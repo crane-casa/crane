@@ -976,3 +976,33 @@ test "a drawing whose ratio makes it higher or wider than a layout has is as hig
         },
     });
 }
+
+test "what is as high as there is room for it has no height of a box farther out in quirks mode, as a percentage has (Quirks Mode 3.5, CSS Sizing 4 stretch, GitHub #2620)" {
+    // (Firefox 162 has no `stretch` of a height, and the same boxes for its automatic one. Safari 27.3 was not asked.)
+    for ([_]bool{ true, false }) |quirks| try test_page.expectBrowser(&.{
+        .{
+            .what = "as wide as its ratio makes it of a height that nothing around it has",
+            .page =
+            \\<div t=i style="width:327px;height:50px"><b t=b style="float:left"><i t=f style="display:block;float:right;height:stretch;aspect-ratio:2"></i></b></div>
+            ,
+            .quirks = quirks,
+            .browser = "i=0,0,327,50 | b=0,0,0,0 | f=0,0,0,0",
+        },
+        .{
+            .what = "as high",
+            .page =
+            \\<div t=i style="width:327px;height:50px"><div t=b><i t=f style="display:block;height:stretch;width:10px"></i></div></div>
+            ,
+            .quirks = quirks,
+            .browser = "i=0,0,327,50 | b=0,0,327,0 | f=0,0,10,0",
+        },
+        .{
+            .what = "a percentage",
+            .page =
+            \\<div t=i style="width:327px;height:50px"><div t=b><i t=f style="display:block;height:100%;width:10px"></i></div></div>
+            ,
+            .quirks = quirks,
+            .browser = if (quirks) "i=0,0,327,50 | b=0,0,327,50 | f=0,0,10,50" else "i=0,0,327,50 | b=0,0,327,0 | f=0,0,10,0",
+        },
+    });
+}

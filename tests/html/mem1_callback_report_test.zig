@@ -21,6 +21,7 @@ const testing = std.testing;
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const loop_settle = @import("loop_settle.zig");
+const onFreshThread = @import("refcount_holders_helpers.zig").onFreshThread;
 const dev = browser_mod.Browser.developer_console;
 
 const replacements = 1500;
@@ -102,15 +103,41 @@ fn collectsInsideTheCallback() !void {
 }
 
 test "a DOM-heavy timer callback's reported growth makes V8 collect inside it, and the trees it found dead are freed there" {
-    const Thread = struct {
-        fn go(failure: *?anyerror) void {
-            collectsInsideTheCallback() catch |err| {
-                failure.* = err;
-            };
-        }
-    };
-    var failure: ?anyerror = null;
-    const thread = try std.Thread.spawn(.{}, Thread.go, .{&failure});
-    thread.join();
-    if (failure) |err| return err;
+    try onFreshThread(collectsInsideTheCallback);
+}
+
+/// `lists` lists of 1,001 nodes put into the page and replaced in one timer callback, which asks for a full collection after each tenth.
+/// How many objects live at its last statement.
+fn liveBehindCollections(comptime collect: []const u8) !usize {
+    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .enable_test_utils = true });
+    defer browser.deinit();
+    var at_end: AtEnd = .{ .browser = browser };
+    try browser.attachDeveloperConsole(.{ .context = &at_end, .report = AtEnd.report });
+    defer browser.detachDeveloperConsole();
+    try browser.navigate("about:blank", .window);
+    const context = browser.current_context orelse return error.NoPage;
+    try context.loadHTML("<!doctype html><body></body>", .{ .base_url = "about:blank" });
+    try context.runScript(
+        \\const host = document.body.appendChild(document.createElement('div')), list = '<ul>' + '<li>x</li>'.repeat(500) + '</ul>';
+        \\setTimeout(() => {
+        \\  for (let i = 1; i <= 30; i++) { host.innerHTML = list; host.textContent = ''; if (i % 10 === 0) {
+    ++ " " ++ collect ++
+        \\ } }
+        \\  console.log('end');
+        \\}, 0);
+    );
+    try loop_settle.settle(browser);
+    if (!at_end.seen) return error.CallbackDidNotEnd;
+    return at_end.live_objects;
+}
+
+fn dropsBehindACollection() !void {
+    const without = try liveBehindCollections("");
+    const with = try liveBehindCollections("TestUtils.gc();");
+    errdefer std.debug.print("{d} objects at the end of a callback that dropped 30 lists of 1,001 nodes, {d} with a collection after each ten\n", .{ without, with });
+    try testing.expect(with < without + 1001);
+}
+
+test "what a callback drops behind a full collection that it asked for is freed as it drops it, as before the collection" {
+    try onFreshThread(dropsBehindACollection);
 }

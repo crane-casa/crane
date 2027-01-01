@@ -15,6 +15,9 @@
 //! no type another layout, unless one of those names it. Of the functions that an edit may be in, that
 //! is one of 250.
 //!
+//! A type with a member more or less is another one to the compiler, and so is each constant with one of
+//! its values in it. Where no other type holds it, nothing that the compiler keeps is wrong, and it goes on.
+//!
 //! What it does not see: what a function does that is called by one that gives a number to a type, a
 //! new declaration that `@hasDecl` asks for, and a file that is saved twice while the compiler reads the
 //! program and is what it was the second time. For these there is the comparison with a program that was
@@ -72,6 +75,11 @@ const Entry = struct {
     /// other in `File.names`. Nothing that its own block declares is among them.
     first: u32,
     ends: [3]u32,
+    /// Of a container: how many members it has.
+    members: u32 = 0,
+    /// Of a container: whether every text that holds it says the name of its declaration, and whether that is `pub`.
+    is_named: bool = false,
+    is_declared_public: bool = false,
 
     fn before(_: void, a: Entry, b: Entry) bool {
         return if (a.place != b.place) a.place < b.place else if (a.kind != b.kind) @backingInt(a.kind) < @backingInt(b.kind) else a.at < b.at;
@@ -113,7 +121,8 @@ const Changed = struct {
         return switch (self.kind) {
             .members, .local => unreachable,
             .value => which < 2,
-            .head => which == 0,
+            // (Given to a call: `@TypeOf(made())`.)
+            .head => which != 1,
             .type_body, .body => which == 1,
             .count => which == 2,
         };
@@ -262,6 +271,13 @@ pub const Layouts = struct {
             // A container that is gone is no type any more, and what named it is another text.
             if (new == null and (old.kind == .members or old.kind == .count)) continue;
             const at = if (new) |same| same.at else 0;
+            // With more members or fewer it is another type to the compiler, and so is each constant with one in it. What it
+            // keeps then are those of a type that holds this one, and is the same type itself: `.ended` of a
+            // union, null of an optional. So it is looked for, as a constant that is another is.
+            if (old.kind == .members and old.members != new.?.members and old.is_named and new.?.is_named) {
+                try others.append(arena, .{ .file = number, .kind = .value, .is_public = old.is_declared_public or new.?.is_declared_public, .name = old.name, .from = at });
+                continue;
+            }
             if (old.kind == .members or old.kind == .local) return at;
             try others.append(arena, .{ .file = number, .kind = old.kind, .is_public = old.is_public, .name = old.name, .from = at });
         }
@@ -289,8 +305,8 @@ pub const Layouts = struct {
                 searched.some[one.name & 0xffff] = true;
             }
             for (self.files.values(), 0..) |*file, f| for (file.entries, 0..) |entry, e| {
-                // What a function does that gives a number, and what one takes, is not followed further.
-                if (entry.kind == .count or entry.kind == .body or entry.kind == .head) continue;
+                // What a function does that gives a number is not followed further.
+                if (entry.kind == .count or entry.kind == .body) continue;
                 searched.known = known.items;
                 const led = searched.namedBy(@intCast(f), entry.names(file)) orelse continue;
                 if (entry.kind == .members or entry.kind == .local) return led;
@@ -419,6 +435,9 @@ const Reader = struct {
     arena: Allocator,
     tree: *const Ast,
     given: []const bool,
+    /// The container that the declaration which is read is, and nothing else.
+    declared: Ast.Node.OptionalIndex = .none,
+    declared_public: bool = false,
     /// By where they begin, the outer one first.
     containers: []const Span = &.{},
     variables: []const Span = &.{},
@@ -452,6 +471,9 @@ const Reader = struct {
         const decl = tree.fullContainerDecl(&buffer, node).?;
         const is_enum = node != .root and tree.tokenTag(decl.ast.main_token) == .keyword_enum;
         const is_struct = node == .root or tree.tokenTag(decl.ast.main_token) == .keyword_struct;
+        const is_named = self.declared == node.toOptional();
+        const is_declared_public = self.declared_public;
+        self.declared = .none;
         var text: Text = .{ .counts = true };
         if (node != .root) try self.add(&text, tree.firstToken(node), headEnd(tree, decl.ast.main_token));
         var members: usize = 0;
@@ -480,6 +502,24 @@ const Reader = struct {
             try self.finish(counted, .count, place, name, true, decl.ast.main_token);
         }
         try self.finish(text, .members, place, name, true, decl.ast.main_token);
+        const entry = &self.entries.items[self.entries.items.len - 1];
+        entry.members = @intCast(members);
+        entry.is_declared_public = is_declared_public;
+        entry.is_named = is_named and !(self.hasContainer(node) and self.saysThis(node));
+    }
+
+    /// Whether another container stands in the one that is `node`.
+    fn hasContainer(self: *const Reader, node: Ast.Node.Index) bool {
+        const next = Span.from(self.containers, self.tree.firstToken(node) + 1);
+        return next < self.containers.len and self.containers[next].first < self.tree.lastToken(node);
+    }
+
+    /// Whether `@This()` stands in the container that is `node`: that is a name of it too.
+    fn saysThis(self: *const Reader, node: Ast.Node.Index) bool {
+        const tree = self.tree;
+        var t = tree.firstToken(node);
+        while (t < tree.lastToken(node)) : (t += 1) if (tree.tokenTag(t) == .builtin and std.mem.eql(u8, tree.tokenSlice(t), "@This")) return true;
+        return false;
     }
 
     /// The last token before the brace of a container that begins with `main`.
@@ -502,6 +542,10 @@ const Reader = struct {
             const token = variable.ast.mut_token;
             const text = tree.tokenSlice(token + 1);
             try self.openBlock(token + 1, last, null);
+            const outer = self.declared;
+            defer self.declared = outer;
+            self.declared_public = variable.visib_token != null;
+            self.declared = if (tree.tokenTag(token) == .keyword_const) variable.ast.init_node else .none;
             try self.whole(.value, token, last, below(place, "", text), nameOf(text), variable.visib_token != null);
             return self.closeBlock(token + 1, last, below(place, "", text));
         }
@@ -739,6 +783,15 @@ const source_of_tests =
     \\const Way = enum { up, down };
     \\pub const Next = union(enum) { item: Item, few: [limits.room]u8, ended };
     \\const Alone = struct { a: u64, b: ?*Item };
+    \\const Kept = struct { a: u8 };
+    \\const Self = struct { a: u8, const Same = @This(); const In = union { same: Same, other: u32 }; };
+    \\const Given = struct { a: u8 };
+    \\fn give(a: *Alone) Given {
+    \\    return .{ .a = @intCast(a.a) };
+    \\}
+    \\kept: ?Kept,
+    \\given: @TypeOf(give(undefined)),
+    \\lone: struct { a: u8 },
     \\counts: std.EnumArray(Kind, u32),
     \\way: Way,
     \\text: Text(most(3)),
@@ -768,7 +821,7 @@ const source_of_tests =
 ;
 
 fn mayAfter(comptime from: []const u8, comptime to: []const u8) !bool {
-    comptime std.debug.assert(std.mem.count(u8, source_of_tests, from) == 1);
+    std.debug.assert(std.mem.count(u8, source_of_tests, from) == 1);
     const is = try std.mem.replaceOwned(u8, testing.allocator, source_of_tests, from, to);
     defer testing.allocator.free(is);
     const text = try testing.allocator.dupeSentinel(u8, is, 0);
@@ -796,6 +849,12 @@ test "what a layout is made of was changed" {
     try testing.expect(try mayAfter("wide: usize = 2", "wide: usize = 4"));
     // How many members an enumeration has that is given to a type.
     try testing.expect(try mayAfter("low, high", "low, high, higher"));
+    // A type with a member more that another one holds: by its name, by one that is `@This()`, by a function
+    // that gives one, and as a member's type without a name.
+    try testing.expect(try mayAfter("Kept = struct { a: u8 }", "Kept = struct { a: u8, b: u8 }"));
+    try testing.expect(try mayAfter("Self = struct { a: u8,", "Self = struct { a: u8, b: u8,"));
+    try testing.expect(try mayAfter("Given = struct { a: u8 }", "Given = struct { a: u8, b: u8 }"));
+    try testing.expect(try mayAfter("lone: struct { a: u8 }", "lone: struct { a: u8, b: u8 }"));
     // A constant of the block in which a type is, and one that is gone.
     try testing.expect(try mayAfter("    const room = 4;\n", ""));
 }
@@ -805,6 +864,9 @@ test "what no layout is made of was changed" {
     try testing.expect(!try mayAfter("words = 9", "words = 10"));
     try testing.expect(!try mayAfter("a: u64 = 1", "a: u64 = 2"));
     try testing.expect(!try mayAfter("high: usize = 3", "high: usize = 4"));
+    // A type with a member more that no other one holds.
+    try testing.expect(!try mayAfter("Alone = struct { a: u64,", "Alone = struct { a: u64, c: u8,"));
+    try testing.expect(!try mayAfter("Alone = struct { a: u64, b: ?*Item }", "Alone = struct { b: ?*Item }"));
     // What is behind a pointer.
     try testing.expect(!try mayAfter("?*Item", "?*Alone"));
     try testing.expect(!try mayAfter("b: u32 }", "c: u32 }"));

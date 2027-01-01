@@ -44,6 +44,9 @@ pub const Asked = struct {
 
 const asks = [_][]const u8{ "-fno-llvm", "-fno-lld", "-fnew-linker", "-fincremental", "--listen=-" };
 
+/// The same program through LLVM and its linker, from nothing.
+const by_llvm = [_][]const u8{ "-fllvm", "-flld", "--listen=-" };
+
 /// Makes the program.
 pub fn make(arena: Allocator, io: Io, by_build: Asked) !void {
     try Io.Dir.cwd().createDirPath(io, by_build.directory);
@@ -62,7 +65,7 @@ pub fn make(arena: Allocator, io: Io, by_build: Asked) !void {
     const said = while (true) {
         const place = try placeFor(arena, io, asked, names);
         const beside: []const []const u8 = if (names.len > 0) &.{try objectOf(arena, io, given, try std.mem.concat(arena, u8, &.{ place.base, ".unused" }), try libraries.sourceOf(arena, names))} else &.{};
-        const said = try update(arena, io, asked, place, try main.argumentsFor(arena, given, &asks, try std.mem.concat(arena, []const u8, &.{ more.items, beside })));
+        const said = try update(arena, io, asked, place, try std.mem.concat(arena, []const u8, &.{ more.items, beside }));
         if (!said.wrong()) break said;
         const lacks = try libraries.lacking(arena, said.errors) orelse &.{};
         if (lacks.len == 0 or !try libraries.askedFor(arena, io, given, lacks)) _ = try said.orEnd(io);
@@ -94,12 +97,20 @@ pub fn linesOf(arena: Allocator, text: []const u8) ![]const []const u8 {
     return lines.items;
 }
 
-/// What the compiler with the arguments `text` says of the files as they are now.
-fn update(arena: Allocator, io: Io, asked: Asked, place: stay.Place, text: []const u8) !main.Said {
+/// What the compiler with the arguments of the build and `more` says of the files as they are now.
+fn update(arena: Allocator, io: Io, asked: Asked, place: stay.Place, more: []const []const u8) !main.Said {
+    const text = try main.argumentsFor(arena, asked.given, &asks, more);
     var again: usize = 0;
     while (true) : (again += 1) {
         const since = try main.clock(arena, io, asked.directory);
-        const said = try fromOneThatStays(arena, io, place, asked.given, text) orelse try main.once(arena, io, asked.given, try std.mem.concat(arena, u8, &.{ place.arguments, ".once" }), text);
+        // One that was there already may have come to its end by what it had kept of earlier edits:
+        // another begins from nothing. One that ends there too ends by the program itself: the
+        // compiler's own back end has such programs (GitHub #2036). LLVM makes that one, until
+        // an edit that the other has no fault with.
+        const first = try fromOneThatStays(arena, io, place, asked.given, text);
+        const last = if (first == .ended_at_an_edit) try fromOneThatStays(arena, io, place, asked.given, text) else first;
+        if (last == .ended_from_nothing) std.debug.print("llvm_parts: {s}: the compiler's own back end ends at this program, by a fault of its own; LLVM makes it, which takes longer (the next edit may have it go on)\n", .{stay.rootOf(asked.given)});
+        const said = if (last == .said) last.said else try main.once(arena, io, asked.given, try std.mem.concat(arena, u8, &.{ place.arguments, ".once" }), try main.argumentsFor(arena, asked.given, &by_llvm, more));
         // Each file is what it was when the compiler began to read, so `Asked.sum` is of what it read.
         if (said.wrong() or !try main.savedMeanwhile(io, &.{ main.directoryOf(asked.given, "--global-cache-dir"), asked.directory }, said.inputs, since, again)) return said;
     }
@@ -123,18 +134,20 @@ fn placeOf(arena: Allocator, directory: []const u8, name: []const u8) ![]const u
     return std.fs.path.join(arena, &.{ directory, try std.mem.concat(arena, u8, &.{ name, ".bin" }) });
 }
 
-/// Null when none stays and none can be had, or when it ended on the way.
-fn fromOneThatStays(arena: Allocator, io: Io, place: stay.Place, given: []const []const u8, text: []const u8) !?main.Said {
-    const stream = try stay.ask(arena, io, place, try std.process.executablePathAlloc(io, arena), given, text) orelse return null;
+const FromOneThatStays = union(enum) { said: main.Said, ended_at_an_edit, ended_from_nothing, none };
+
+/// `none`: none stays, and none can be had.
+fn fromOneThatStays(arena: Allocator, io: Io, place: stay.Place, given: []const []const u8, text: []const u8) !FromOneThatStays {
+    const asked = try stay.ask(arena, io, place, try std.process.executablePathAlloc(io, arena), given, text) orelse return .none;
+    const stream = asked.stream;
     // Until then nobody else has the program changed.
     defer stream.close(io);
     var buffer: [1 << 16]u8 = undefined;
     var reader = stream.reader(io, &buffer);
-    const said = main.hear(arena, &reader.interface, given) catch |err| if (err == error.ReadFailed) return null else return err;
-    if (said.wrong()) return said;
-    if (said.all and said.inputs.len > 0 and said.made != null) return said;
-    std.debug.print("llvm_parts: the compiler that stayed has ended; the program is made from nothing\n", .{});
-    return null;
+    const said: main.Said = main.hear(arena, &reader.interface, given) catch |err| if (err == error.ReadFailed) .{} else return err;
+    if (said.wrong() or (said.all and said.inputs.len > 0 and said.made != null)) return .{ .said = said };
+    try stay.noteEnd(arena, io, place, given, asked);
+    return if (asked.is_new) .ended_from_nothing else .ended_at_an_edit;
 }
 
 /// The object in which the text of `one`, "<name>:<bytes>", is the path of what `keep` has for that name.
