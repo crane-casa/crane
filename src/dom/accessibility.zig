@@ -1272,8 +1272,8 @@ pub const Names = struct {
 };
 
 /// Whether a page's script hears at `node` itself that it is pressed. An `a` that has no `href` and does so is a link, as in Chrome 160 and Firefox 162: a person or a
-/// client that looks for what there is to press finds it there. HTML-AAM has it `generic` (docs/deviations.md; GitHub #2574). The types are those of Blink's
-/// AXNodeObject::IsClickable, core/events/event_util.cc MouseButtonEventTypes, as asked of Chrome 160.
+/// client that looks for what there is to press finds it there. HTML-AAM has it `generic` (docs/deviations.md; GitHub #2574). The types are the ones of 24 for
+/// which Chrome 160 has a link.
 pub fn hearsPresses(node: *Instance) bool {
     const listeners = @import("event_listener_types.zig");
     inline for (.{ "click", "mousedown", "mouseup", "DOMActivate" }) |event_type| {
