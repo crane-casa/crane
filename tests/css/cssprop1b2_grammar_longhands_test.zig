@@ -335,7 +335,7 @@ fn combined(op: Op, name: []const u8, from: []const u8, to: []const u8, p: f64, 
         .interpolate => try interpolation.interpolate(allocator, l, a.get(l), b.get(l), p),
         .add => try interpolation.add(allocator, l, a.get(l), b.get(l)),
     };
-    const result = interpolation.clampFinal(l, raw);
+    const result = try interpolation.clampFinal(allocator, l, raw);
     var block = Block.init(allocator);
     defer block.deinit();
     block.entries.append(allocator, .{ .typed = .{ .longhand = l, .value = .{ .value = result }, .important = false } }) catch |err| {
@@ -367,12 +367,12 @@ test "clip, contain-intrinsic-*, scrollbar-color and aspect-ratio combine compon
     try combined(.interpolate, "scrollbar-color", "rgb(255, 0, 0) rgb(0, 0, 255)", "rgb(0, 0, 255) rgb(0, 255, 0)", 0.5, "rgb(128, 0, 128) rgb(0, 128, 128)");
     try combined(.interpolate, "scrollbar-color", "#ff000066 #ff000066", "#0000ffcc #00ff00cc", 0.5, "rgba(85, 0, 170, 0.6) rgba(85, 170, 0, 0.6)");
     try combined(.interpolate, "scrollbar-color", "auto", "red blue", 0.25, "auto");
-    // Values 4 §5.7.1: the logarithm of the ratio; never additive.
+    // Values 4 §5.7.1: the logarithm of the ratio, which is what is added too (docs/deviations.md, GitHub #2453).
     try combined(.interpolate, "aspect-ratio", "1 / 1", "4 / 1", 0.5, "2 / 1");
     try combined(.interpolate, "aspect-ratio", "auto 1 / 4", "auto 4 / 1", 0.5, "auto 1 / 1");
     try combined(.interpolate, "aspect-ratio", "auto 1 / 1", "4 / 1", 0.25, "auto 1 / 1");
     try combined(.interpolate, "aspect-ratio", "0 / 1", "4 / 1", 0.25, "0 / 1");
-    try combined(.add, "aspect-ratio", "2 / 1", "3 / 1", 0, "3 / 1");
+    try combined(.add, "aspect-ratio", "2 / 1", "3 / 1", 0, "6 / 1");
 }
 
 test "corner shapes interpolate in normalized half-corner space" {
@@ -439,7 +439,7 @@ test "a scrollbar-color pair is clipped only as the final value" {
     defer a.release();
     const b = try interpolation.add(allocator, l, underlying.get(l), to.get(l));
     defer b.release();
-    const result = interpolation.clampFinal(l, try interpolation.interpolate(allocator, l, a, b, 0.5));
+    const result = try interpolation.clampFinal(allocator, l, try interpolation.interpolate(allocator, l, a, b, 0.5));
     defer result.release();
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);

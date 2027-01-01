@@ -70,7 +70,7 @@ test "animated orphans and widows clamp the final integer to one" {
     inline for (.{ "orphans", "widows" }) |name| {
         const property = css.properties.lookup(name) orelse return error.MissingBoxProperty;
         inline for (.{ @as(i32, -3), @as(i32, 0), @as(i32, 7) }) |number| {
-            const result = css.interpolation.clampFinal(property.longhand, .{ .integer = number });
+            const result = try css.interpolation.clampFinal(testing.allocator, property.longhand, .{ .integer = number });
             try testing.expectEqual(@max(number, 1), result.integer);
         }
     }
