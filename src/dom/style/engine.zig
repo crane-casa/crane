@@ -4960,9 +4960,21 @@ pub const WalkedStyles = struct {
     }
 
     noinline fn make(cached: *element_style.Cached) TextFacts {
-        const facts: TextFacts = .of(cached.style);
+        const facts = TextFacts.of(cached.style).generating(cached.generated.before, cached.generated.after);
         if (cached.text == text_facts.Code.unknown) cached.text = .of(facts);
         return facts;
+    }
+
+    /// The style of the pseudo-element `name` of `node`, whose own stands (`textFacts`), BORROWED until the next read. Null when it has none that stands: then the walk begins
+    /// again, prepared.
+    pub fn pseudo(self: WalkedStyles, node: *const NodeBase, name: []const u8) ?*const ComputedStyle {
+        const slot: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) +% self.delta);
+        const state = slot.* orelse return null;
+        const own = if (state.cached) |*c| c else return null;
+        const cached = &(state.pseudoCached(name) orelse return null).cached;
+        // (One that has an effect may be another by now, with no input of the document's moved.)
+        if (cached.invalidated or cached.@"volatile" or cached.animations != 0 or cached.parent_serial != own.serial or !cached.key.eql(own.key)) return null;
+        return cached.style;
     }
 };
 

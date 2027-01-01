@@ -687,7 +687,7 @@ const Style = struct {
     }
 
     fn of(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
-        var read_: Style = ofFacts(element, .of(style));
+        var read_: Style = ofFacts(element, factsOf(element, style));
         if (bounded) {
             read_.selectable = !dom.style.engine.isInertByStyle(element, style) and !@import("focus.zig").isHostInert(element);
             read_.user_select = switch (style.keywordAt(.user_select)) {
@@ -699,6 +699,14 @@ const Style = struct {
             };
         }
         return read_;
+    }
+
+    /// The facts of `style`, which is `element`'s, and which of its pseudo-elements in the line with its text rules make.
+    inline fn factsOf(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle) TextFacts {
+        const facts: TextFacts = .of(style);
+        const state = dom.style.element_style.existingOf(element) orelse return facts;
+        const cached = if (state.cached) |*c| c else return facts;
+        return facts.generating(cached.generated.before, cached.generated.after);
     }
 
     /// The style of `element`, of innerText's walk, whose facts are `facts`.
@@ -783,6 +791,8 @@ const Frame = struct {
         suffix: enum(u2) { none, cell, row } = .none,
         /// A separator waits in it, or did (`last_row_end`, `last_cell_end`).
         separators: bool = false,
+        /// Rules make an ::after for it (`generated`).
+        generates_after: bool = false,
 
         word_boundary: bool = true,
         text_allowed: bool = true,
@@ -790,12 +800,12 @@ const Frame = struct {
         only_child: bool = false,
         selection: enum(u2) { none, select, optgroup } = .none,
         language_known: bool = false,
-        _: u3 = 0,
+        _: u2 = 0,
 
         /// Whether closing the element adds anything to the text: nothing
         /// for an inline box, one test for it.
         inline fn closes(self: Flags) bool {
-            return @as(u16, @bitCast(self)) & 0x7f != 0;
+            return @as(u16, @bitCast(self)) & 0xff != 0;
         }
     };
 };
@@ -1190,7 +1200,13 @@ const Collector = struct {
                     try self.enter(child, index, reads);
                 }
             } else {
-                if (bounded or top.flags.closes()) try self.close(index, bounded);
+                if (bounded or top.flags.closes()) {
+                    if (top.flags.generates_after) {
+                        if (bounded) self.current_span = self.range.?.boundarySpan(top.node, true);
+                        try self.generated(top.node, "after", reads);
+                    }
+                    try self.close(index, bounded);
+                }
                 // The frame is done with: dropped without pop's copy and its
                 // undefined fill (0xaa bytes in ReleaseSafe; GitHub #655).
                 self.frames.items.len -= 1;
@@ -1318,7 +1334,46 @@ const Collector = struct {
             }
             return;
         }
+        if (facts.generates_before or facts.generates_after) return self.enterGenerating(node, style, data, kind, parent_index, own_index, reads);
         return self.enterChain(node, style, data, kind, parent_index, own_index, bounded);
+    }
+
+    /// `enterChain` of an element that rules make a ::before or an ::after for. They are no text that anybody asks for, but stand in the line with it: a space beside one
+    /// is neither at the line's start nor at its end (GitHub #2573; Chrome 160, Firefox 162 and Safari 27.3).
+    noinline fn enterGenerating(self: *Collector, node: *NodeBase, style: Style, data: dom.element_data.View, kind: Kind, parent_index: ?usize, own_index: u32, comptime reads: Reads) !void {
+        try self.enterChain(node, style, data, kind, parent_index, own_index, reads == .bounded);
+        // What shows no children of its own makes none, and a select's options have another text than their boxes.
+        if (self.frames.items.len <= own_index or kind.showsNoChildren() or kind == .option) return;
+        const frame = &self.frames.items[own_index];
+        if (frame.style.skips_contents or frame.flags.selection != .none) return;
+        frame.flags.generates_after = style.facts.generates_after;
+        if (style.facts.generates_before) try self.generated(node, "before", reads);
+    }
+
+    /// The box of the pseudo-element `name` of `node` is next in the line, if it is in one: a text that is not collected, or an atomic inline.
+    noinline fn generated(self: *Collector, node: *NodeBase, comptime name: []const u8, comptime reads: Reads) !void {
+        var held: ?dom.style.HeldStyle = null;
+        defer if (held) |h| h.release();
+        const style = if (reads == .unprepared) self.styles.?.pseudo(node, name) orelse return error.NotProven else read: {
+            held = (try dom.style.computedStyle(instanceOf(node) orelse return, name)) orelse return;
+            break :read held.?.style;
+        };
+        const facts: TextFacts = .of(style);
+        const content = style.at(.content);
+        if (content.* != .content or facts.box == .none or facts.out_of_flow or facts.floating or facts.block) return;
+        if (facts.atomic) {
+            try self.emitForRange(reads == .bounded, .open_atomic);
+            return self.emitForRange(reads == .bounded, .close_atomic);
+        }
+        var written: std.ArrayList(u8) = .empty;
+        errdefer written.deinit(self.allocator);
+        const items = content.content.items[0 .. content.content.alternate orelse content.content.items.len];
+        // (What a counter says is not asked, nor which quotation mark it is, or picture: something that is no space, and no letter of a word.)
+        for (items) |item| try written.appendSlice(self.allocator, if (item.kind == .text) item.text else "\u{201C}");
+        if (written.items.len == 0) return;
+        const bytes = try written.toOwnedSlice(self.allocator);
+        errdefer self.allocator.free(bytes);
+        try self.emitForRange(reads == .bounded, .{ .text = .{ .bytes = bytes, .whitespace = facts.whitespace, .visible = false, .owned = true } });
     }
 
     /// `enter` of an ordinary element that has nothing in it but `only`, a text:

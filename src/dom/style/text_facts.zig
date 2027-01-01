@@ -74,7 +74,9 @@ pub const TextFacts = packed struct(u32) {
     /// Its `content` is one picture, which most elements show in the place of what is in them (generated_pictures.isTakenBy).
     pictured: bool = false,
 
-    _: u2 = 0,
+    /// Rules make a ::before for it, or an ::after (`generating`). No style's own says so: they are in the line with its text.
+    generates_before: bool = false,
+    generates_after: bool = false,
 
     pub const Whitespace = enum(u3) { collapse, discard, preserve, preserve_breaks, preserve_spaces, break_spaces };
     const Case = enum(u2) { none, capitalize, uppercase, lowercase };
@@ -144,11 +146,21 @@ pub const TextFacts = packed struct(u32) {
         };
     }
 
+    /// These, of an element that rules make a ::before or an ::after for. It is not `ordinary` then, and no `Code` stands for it: nobody else is asked for one.
+    pub inline fn generating(self: TextFacts, before: bool, after: bool) TextFacts {
+        if (!before and !after) return self;
+        var out = self;
+        out.generates_before = before;
+        out.generates_after = after;
+        out.ordinary = false;
+        return out;
+    }
+
     /// These, of an element whose box is a block whatever its style says (Display 4 2.7;
     /// rendered_legend.zig).
     pub fn blockified(self: TextFacts) TextFacts {
         const contents: Keyword = if (self.contents_hidden) .hidden else if (self.contents_auto) .auto else .visible;
-        return make(self.display().blockified(), self.visible, contents, self.whitespace, self.out_of_flow, self.floating, self.transform(), self.pictured);
+        return make(self.display().blockified(), self.visible, contents, self.whitespace, self.out_of_flow, self.floating, self.transform(), self.pictured).generating(self.generates_before, self.generates_after);
     }
 
     /// `display`, but for the parts no text asks (`list-item`, the legacy
