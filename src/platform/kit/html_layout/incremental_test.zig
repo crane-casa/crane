@@ -7972,3 +7972,78 @@ test "fuzz: boxes that are placed by anchors, whose names and places change: eve
     }
     try testing.expect(asked > 100);
 }
+
+test "a table whose lines cross those of its container, with a ratio and a width in percent, says how wide its contents are and not how wide its rows are, whoever asks first (GitHub #2473)" {
+    // (max(20%, 50px), of the 800 px of the page.)
+    const steps = [_]platform.LayoutStep{ .{ .percent = 20 }, .{ .px = 50 }, .{ .kind = .max } };
+    for ([_]f64{ 100, 50, 10 }) |high| {
+        errdefer std.debug.print("{d}%\n", .{high});
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var s = flexbox(.column);
+        s.writing_mode = .sideways_rl;
+        s.max_height = LayoutLength.fixed(26);
+        s.flex_wrap = .wrap;
+        const around = try f.tree.element(body, "button", s);
+        var of_table = test_tree.block();
+        of_table.display.inner = .table;
+        of_table.aspect_ratio = 2;
+        of_table.steps = &steps;
+        of_table.width = .{ .kind = .length, .has_percent = true, .first_step = 0, .step_count = 3 };
+        of_table.height = LayoutLength.percentage(high);
+        const table = try f.tree.element(around, "div", of_table);
+        const select = try f.tree.element(table, "select", test_tree.inlineBox());
+        const beside = try f.tree.element(around, "div", test_tree.block());
+        _ = try f.tree.text(beside, "X");
+        try f.start();
+        // (As high as the line, which is 26 px and not the 80 px of the ratio: Chrome 159 and Firefox 162. Safari 27.3 has 21 px for it, and for the container.)
+        const first = try f.rect(beside);
+        f.mutated(select, .attribute);
+        try f.expectWhole();
+        try testing.expectEqual(first, try f.rect(beside));
+        try testing.expectEqual(@as(f64, 26), first.height);
+    }
+}
+
+test "a fuzz round that once differed (version 29): a table in a container whose lines go down was as high as its room or as its ratio has it, by who asked first (GitHub #2473)" {
+    try fuzzRoundWith(0xeffc3ae1a3bfa514, 29, .{ .marks = false, .changes = 3 });
+}
+
+test "how wide a table is that says it to what is around it counts the percentages of its columns, or does not any more, where a cell or a container of items comes around both, or goes (GitHub #2508)" {
+    for ([_]bool{ false, true }) |is_row| for ([_]bool{ false, true }) |begins_so| for ([_]bool{ false, true }) |in_float| {
+        errdefer std.debug.print("a {s}, {s}, {s}\n", .{ if (is_row) "flex container" else "cell", if (begins_so) "at first" else "later", if (in_float) "a float" else "lines that go down" });
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const plain = test_tree.block();
+        var other = plain;
+        if (is_row) other = flexbox(.row) else other.display = .{ .box = .internal, .internal = .table_cell };
+        const around = try f.tree.element(body, "div", if (begins_so) other else test_tree.contents());
+        // (It says so to a box whose lines go down, and to a float.)
+        var outer = sized(plain, if (in_float) 300 else null, null);
+        if (!in_float) outer.writing_mode = .sideways_rl;
+        var inner = plain;
+        if (in_float) inner.float = .left;
+        const holder = try f.tree.element(try f.tree.element(around, "div", outer), "div", inner);
+        var of_cell = plain;
+        of_cell.display = .{ .box = .internal, .internal = .table_cell };
+        of_cell.width = LayoutLength.percentage(20);
+        _ = try f.tree.text(try f.tree.element(holder, "div", of_cell), "XXX");
+        try f.start();
+        try testing.expectEqual(@as(f64, if (begins_so) 30 else 150), (try f.rect(holder)).width);
+        f.tree.at(around).style = if (begins_so) test_tree.contents() else other;
+        f.restyled(around);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, if (begins_so) 150 else 30), (try f.rect(holder)).width);
+    };
+}
+
+test "a fuzz round that once differed (version 53): a cell came around a table whose columns have percentages, and what was around that kept its width (GitHub #2508)" {
+    var count: usize = 0;
+    try fuzzRoundWith(0x9b0ab12b0097edae, 53, .{ .marks = true, .changes = 3, .extremes = &count });
+}
+
+test "a fuzz round that once differed (version 31): a cell came around a table in lines that go down, of which a column has a width in percent (GitHub #2509)" {
+    try fuzzRoundWith(0xf0cad4846d89d1ce, 31, .{ .marks = true, .changes = 40 });
+}
