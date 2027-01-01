@@ -13006,7 +13006,13 @@ fs/FileSystemDirectoryHandle-getFileHandle.https.any.js
 fs/FileSystemDirectoryHandle-iteration.https.any.js
 fs/FileSystemDirectoryHandle-removeEntry.https.any.js
 fs/FileSystemDirectoryHandle-resolve.https.any.js
+fs/FileSystemFileHandle-create-sync-access-handle.https.window.js
 fs/FileSystemFileHandle-getFile.https.any.js
+fs/FileSystemSyncAccessHandle-close.https.worker.js
+fs/FileSystemSyncAccessHandle-flush.https.worker.js
+fs/FileSystemSyncAccessHandle-getSize.https.worker.js
+fs/FileSystemSyncAccessHandle-read-write.https.worker.js
+fs/FileSystemSyncAccessHandle-truncate.https.worker.js
 fs/FileSystemWritableFileStream-piped.https.any.js
 fs/FileSystemWritableFileStream-write.https.any.js
 fs/FileSystemWritableFileStream.https.any.js

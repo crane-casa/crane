@@ -200,13 +200,18 @@ pub const FileRelay = struct {
         var its = question;
         errdefer its.deinit();
         const work = &its.value.work;
+        const length = switch (work.*) {
+            .read => |r| r.length,
+            .read_handle => |r| r.length,
+            else => 0,
+        };
+        if (length > most_read) return refused("more of a file than one answer has");
         if (work.openOf()) |open| {
             if (!self.has(open)) return refused("an open file that it has not");
         } else {
             const key = StorageKey.parse(its.value.key) orelse return refused("the files of no site");
             if (key.isOpaque() or std.mem.findScalar(u8, its.value.key, 0) != null) return refused("the files of no site");
             if (!work.hasValidNames()) return refused("a name that no file has");
-            if (work.* == .read and work.read.length > most_read) return refused("more of a file than one answer has");
         }
         const call = try self.allocator.create(Asked);
         _ = self.refs.fetchAdd(1, .monotonic);

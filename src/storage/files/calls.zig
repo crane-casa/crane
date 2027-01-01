@@ -18,11 +18,19 @@ pub const Work = union(enum) {
     children: struct { path: Path, after: ?[]const u8, most: u32 },
     state: Path,
     /// Of a `File` that getFile() made.
-    read: struct { path: Path, content: store.Id, offset: u64, length: u32 },
+    read: struct { path: Path, content: store.Id, change: u64, offset: u64, length: u32 },
     open_stream: struct { path: Path, keep: bool },
+    /// Of a synchronous handle.
+    open_handle: Path,
+    /// Into a stream or a handle, and its size.
     write: struct { open: store.Id, offset: u64, bytes: []const u8 },
     resize: struct { open: store.Id, size: u64 },
+    /// A stream's.
     close: store.Id,
+    /// Of a handle.
+    read_handle: struct { open: store.Id, offset: u64, length: u32 },
+    size_of_handle: store.Id,
+    flush_handle: store.Id,
 
     /// A copy. OWNED.
     pub fn clone(self: Work, allocator: Allocator) Allocator.Error!Work {
@@ -40,8 +48,9 @@ pub const Work = union(enum) {
         return switch (self.*) {
             .write => |w| w.open,
             .resize => |r| r.open,
-            .close => |open| open,
-            else => null,
+            .read_handle => |r| r.open,
+            .close, .size_of_handle, .flush_handle => |open| open,
+            .child, .remove, .children, .state, .read, .open_stream, .open_handle => null,
         };
     }
 
@@ -51,10 +60,10 @@ pub const Work = union(enum) {
             .child => |c| .{ c.path, c.name },
             .remove => |r| .{ r.path, r.name },
             .children => |c| .{ c.path, null },
-            .state => |path| .{ path, null },
+            .state, .open_handle => |path| .{ path, null },
             .read => |r| .{ r.path, null },
             .open_stream => |o| .{ o.path, null },
-            .write, .resize, .close => return true,
+            .write, .resize, .close, .read_handle, .size_of_handle, .flush_handle => return true,
         };
         for (path) |one| if (!isValidName(one)) return false;
         return if (name) |its| isValidName(its) else true;
@@ -69,6 +78,7 @@ pub const Outcome = union(enum) {
     bytes: []const u8,
     /// Whoever gets it ends it: `close`, or `FileStore.letGo`.
     opened: FileStore.Opened,
+    size: u64,
 
     /// Not what `opened` holds.
     pub fn deinit(self: *Outcome, allocator: Allocator) void {
@@ -97,12 +107,21 @@ fn performOrFail(files: *FileStore, browser: *platform.BrowserPlatform, allocato
         .read => |r| {
             const bytes = try allocator.alloc(u8, r.length);
             errdefer allocator.free(bytes);
-            const got = try files.read(browser, site, r.path, r.content, r.offset, bytes);
+            const got = try files.read(browser, site, r.path, r.content, r.change, r.offset, bytes);
             return .{ .bytes = if (got == bytes.len) bytes else try allocator.realloc(bytes, got) };
         },
         .open_stream => |o| return .{ .opened = try files.openStream(browser, site, o.path, o.keep) },
-        .write => |w| try files.writeStream(w.open, w.offset, w.bytes),
-        .resize => |r| try files.resizeStream(r.open, r.size),
+        .open_handle => |path| return .{ .opened = try files.openHandle(browser, site, path) },
+        .read_handle => |r| {
+            const bytes = try allocator.alloc(u8, r.length);
+            errdefer allocator.free(bytes);
+            const got = try files.readHandle(r.open, r.offset, bytes);
+            return .{ .bytes = if (got == bytes.len) bytes else try allocator.realloc(bytes, got) };
+        },
+        .size_of_handle => |open| return .{ .size = try files.sizeOfHandle(open) },
+        .flush_handle => |open| try files.flushHandle(open),
+        .write => |w| try files.write(w.open, w.offset, w.bytes),
+        .resize => |r| try files.resize(r.open, r.size),
         .close => |open| try files.closeStream(browser, open),
     }
     return .done;

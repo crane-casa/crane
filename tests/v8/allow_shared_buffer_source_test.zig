@@ -383,6 +383,40 @@ test "writeIntoBufferSource refuses a detached buffer and what is no buffer sour
     try std.testing.expect(!engine.writeIntoBufferSource(test_realm.?, .{ .number = 1 }, &.{1}));
 }
 
+test "borrowAllowSharedBufferSourceBytes reads and writes in place, a buffer, shared or not, and a view's own window" {
+    defer test_agent.close();
+    try setUp();
+    inline for (.{ "ArrayBuffer", "SharedArrayBuffer" }) |kind| {
+        const made = try eval("globalThis.whole = new " ++ kind ++ "(6); new Uint8Array(whole).fill(9)");
+        ffi.v8_Value_Dispose(made);
+        const cases = [_]struct { []const u8, usize, [6]u8 }{
+            .{ "new Uint8Array(whole, 1, 2)", 2, .{ 9, 1, 1, 9, 9, 9 } },
+            .{ "new DataView(whole, 4)", 2, .{ 9, 1, 1, 9, 1, 1 } },
+            .{ "whole", 6, .{ 1, 1, 1, 1, 1, 1 } },
+        };
+        for (cases) |case| {
+            const handle = try eval(case[0]);
+            defer ffi.v8_Value_Dispose(handle);
+            const bytes = engine.borrowAllowSharedBufferSourceBytes(test_realm.?, runtime.JSValue.fromHandle(handle)) orelse return error.NotBorrowed;
+            try std.testing.expectEqual(case[1], bytes.len);
+            try std.testing.expectEqual(if (case[1] == 6) 1 else 9, bytes[case[1] - 1]);
+            @memset(bytes, 1);
+            const whole = try eval("new Uint8Array(whole)");
+            const read = try convert(whole);
+            defer iface.freeConvertedArg(AllowSharedBufferSource, testing_allocator, read);
+            const now = try bytesAtTheStep(read);
+            defer testing_allocator.free(now);
+            try std.testing.expectEqualSlices(u8, &case[2], now);
+        }
+    }
+    const detached = try eval("(() => { const b = new ArrayBuffer(4); b.transfer(); return b; })()");
+    defer ffi.v8_Value_Dispose(detached);
+    try std.testing.expectEqual(0, (engine.borrowAllowSharedBufferSourceBytes(test_realm.?, runtime.JSValue.fromHandle(detached)) orelse return error.NotBorrowed).len);
+    const object = try eval("({ byteLength: 2 })");
+    defer ffi.v8_Value_Dispose(object);
+    try std.testing.expectEqual(null, engine.borrowAllowSharedBufferSourceBytes(test_realm.?, runtime.JSValue.fromHandle(object)));
+}
+
 test "anything else is a TypeError" {
     defer test_agent.close();
     try setUp();

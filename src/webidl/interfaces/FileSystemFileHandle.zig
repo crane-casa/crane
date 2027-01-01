@@ -250,7 +250,7 @@ pub const FileSystemFileHandle = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .call_createSyncAccessHandle = false, // FileSystemFileHandleImpl.call_createSyncAccessHandle is a NotImplemented stub
+        .call_createSyncAccessHandle = @hasDecl(FileSystemFileHandleImpl, "call_createSyncAccessHandle"),
         .call_getFile = @hasDecl(FileSystemFileHandleImpl, "call_getFile"),
         .call_createWritable = @hasDecl(FileSystemFileHandleImpl, "call_createWritable"),
     };

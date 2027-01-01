@@ -1105,8 +1105,6 @@ EXCLUDE = [
     # The site's own files (#273) come in with what they ask for.
     ('fs/FileSystemBaseHandle-IndexedDB', 'handles that a database keeps: to come with #273'),
     ('fs/FileSystemBaseHandle-postMessage-', 'handles that are sent: to come with #273'),
-    ('fs/FileSystemFileHandle-create-sync-access-handle.https.window.js', 'the synchronous handle: to come with #273'),
-    ('fs/FileSystemSyncAccessHandle-', 'the synchronous handle: to come with #273'),
     ('fs/FileSystemFileHandle-move.https.any.js', 'move(), which is in no standard: to come with #273'),
     ('fs/FileSystemBaseHandle-buckets.https.any.js', 'navigator.storageBuckets: only Chrome has it'),
     ('fs/FileSystemBaseHandle-getUniqueId.https.any.js', 'getUniqueId(): only Chrome has it'),

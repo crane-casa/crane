@@ -82,7 +82,7 @@ const Page = struct {
         var state = try self.ask(.{ .state = path });
         defer state.deinit();
         try testing.expectEqual(bytes.len, state.value.state.size);
-        var answer = try self.ask(.{ .read = .{ .path = path, .content = state.value.state.content, .offset = 0, .length = @intCast(bytes.len) } });
+        var answer = try self.ask(.{ .read = .{ .path = path, .content = state.value.state.content, .change = 0, .offset = 0, .length = @intCast(bytes.len) } });
         defer answer.deinit();
         try testing.expect(std.mem.eql(u8, bytes, answer.value.bytes));
     }
@@ -167,7 +167,7 @@ test "a page's process that asks for an open file which it was not given, for a 
         .{ site, .{ .child = .{ .path = &.{".."}, .name = "a", .kind = .file, .create = true } } },
         .{ site, .{ .child = .{ .path = &.{}, .name = "a/b", .kind = .file, .create = true } } },
         .{ site, .{ .remove = .{ .path = &.{}, .name = "", .recursive = true } } },
-        .{ site, .{ .read = .{ .path = &.{"a"}, .content = 1, .offset = 0, .length = std.math.maxInt(u32) } } },
+        .{ site, .{ .read = .{ .path = &.{"a"}, .content = 1, .change = 0, .offset = 0, .length = std.math.maxInt(u32) } } },
     };
     for (asked) |ask| {
         const key, const work = ask;

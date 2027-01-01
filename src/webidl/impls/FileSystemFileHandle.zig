@@ -11,10 +11,6 @@ const handles = @import("fs").handles;
 pub const State = interfaces.FileSystemFileHandle.State;
 pub const InternalState = struct {};
 
-pub const ImplError = error{
-    NotImplemented,
-};
-
 /// Operation: getFile (2.3.1)
 pub fn call_getFile(instance: *runtime.Instance) anyerror!runtime.JSValue {
     return handles.getFile(instance);
@@ -25,9 +21,7 @@ pub fn call_createWritable(instance: *runtime.Instance, options: webidl.Opt(dict
     return handles.createWritable(instance, options.was_passed and options.value.keepExistingData orelse false);
 }
 
-/// Operation: createSyncAccessHandle (2.3.3)
-/// TODO(#273, piece 2): the synchronous handle of a dedicated worker.
+/// Operation: createSyncAccessHandle (2.3.3), in a dedicated worker alone
 pub fn call_createSyncAccessHandle(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    return handles.createSyncAccessHandle(instance);
 }

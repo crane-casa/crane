@@ -17,6 +17,7 @@ const steps = @import("steps.zig");
 const Source = steps.Source;
 const Outcome = steps.Outcome;
 const writable = @import("writable.zig");
+const sync_access = @import("sync_access.zig");
 const blob_bytes = dom.blob_bytes;
 
 /// "File system locator" (2.1). Its root is the site: `site` is the storage key, serialized, whose files they are.
@@ -237,6 +238,28 @@ pub fn createWritable(file: *runtime.Instance, keep_existing: bool) !runtime.JSV
     return steps.promise(realm, source, locator.site, work, Stream{ .source = source }, Stream.settle);
 }
 
+/// createSyncAccessHandle() (2.3.3). (5: it is in a bucket file system, as every handle is here.)
+pub fn createSyncAccessHandle(file: *runtime.Instance) !runtime.JSValue {
+    const realm = file.ctx;
+    const locator = locatorOf(file) orelse return error.InvalidStateError;
+    const source = try Source.of(realm);
+    const work = try (steps.Work{ .open_handle = locator.path }).clone(source.allocator());
+    const Handle = struct {
+        source: Source,
+
+        // 6.8.2-3.
+        fn settle(self: *@This(), its_realm: runtime.Context, outcome: *Outcome) anyerror!engine.Owned {
+            const open = outcome.opened.open;
+            // The handle's from here on, whatever comes of it.
+            outcome.* = .done;
+            return sync_access.create(its_realm, self.source, open);
+        }
+
+        pub fn deinit(_: *@This(), _: runtime.Context) void {}
+    };
+    return steps.promise(realm, source, locator.site, work, Handle{ .source = source }, Handle.settle);
+}
+
 /// getFile() (2.3.1).
 pub fn getFile(file: *runtime.Instance) !runtime.JSValue {
     const realm = file.ctx;
@@ -272,7 +295,7 @@ fn fileOf(realm: runtime.Context, source: Source, locator: *const Locator, state
     const name = locator.path[locator.path.len - 1];
     const memory = source.allocator();
     const bytes = try memory.create(Bytes);
-    bytes.* = .{ .allocator = memory, .source = source, .content = state.content, .locator = Locator.init(memory, locator.site, .file, locator.path, null) catch |err| {
+    bytes.* = .{ .allocator = memory, .source = source, .content = state.content, .change = state.change, .locator = Locator.init(memory, locator.site, .file, locator.path, null) catch |err| {
         memory.destroy(bytes);
         return err;
     } };
@@ -292,6 +315,7 @@ const Bytes = struct {
     allocator: Allocator,
     source: Source,
     content: files.store.Id,
+    change: u64,
     /// OWNED (`allocator`).
     locator: Locator,
 
@@ -316,11 +340,11 @@ const Bytes = struct {
     fn readInto(context: *anyopaque, offset: u64, into: []u8, _: blob_bytes.ReadMode) blob_bytes.FileReadError!usize {
         const self = of(context);
         const store = self.source.store;
-        const away = store.away orelse return store.read(self.source.browser, self.locator.site, self.locator.path, self.content, offset, into) catch |err| return refusal(err);
+        const away = store.away orelse return store.read(self.source.browser, self.locator.site, self.locator.path, self.content, self.change, offset, into) catch |err| return refusal(err);
         var done: usize = 0;
         while (true) {
             const length = @min(into.len - done, piece);
-            var answer = away.askAndWait(self.locator.site, &.{ .read = .{ .path = self.locator.path, .content = self.content, .offset = offset + done, .length = @intCast(length) } }) catch |err| return refusal(err);
+            var answer = away.askAndWait(self.locator.site, &.{ .read = .{ .path = self.locator.path, .content = self.content, .change = self.change, .offset = offset + done, .length = @intCast(length) } }) catch |err| return refusal(err);
             defer answer.deinit();
             const got = switch (answer.value) {
                 .bytes => |got| got,
