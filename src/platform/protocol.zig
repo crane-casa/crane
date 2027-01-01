@@ -4079,6 +4079,8 @@ pub const LayoutLabel = struct {
     pub const option_in_group: u8 = 'i';
     /// An optgroup's.
     pub const group: u8 = 'g';
+    /// What the button of a popup of many choices says of how many are taken ("2 selected"; HTML 15.5.16, GitHub #2446): it is shown without an option too.
+    pub const count: u8 = 'n';
 };
 
 /// A document's layout input revision, in two parts (LayoutSource.revision;

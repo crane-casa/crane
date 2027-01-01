@@ -1155,7 +1155,7 @@ const Pass = struct {
 
     /// Whether `box` is a customizable select's whose children are in two places (`Builder.selectChildren`).
     fn hasPicker(box: *const Box) bool {
-        return box.style.base_select and box.html_role != .list_box and box.html_role != .foreign_object;
+        return (box.style.base_select or box.style.picker_open) and box.html_role != .list_box and box.html_role != .foreign_object;
     }
 
     /// Whether a box of nobody is in `index`'s level, an inline box's: a table around parts that stand on the line.

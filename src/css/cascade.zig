@@ -352,7 +352,10 @@ pub const Slot = enum { none, contents, block };
 /// InBaseAppearance is inherited, and cleared only on an element that itself
 /// supports base appearance - the nested select of a base select).
 /// A select is one of two kinds, a drop-down box or a list box.
-pub const AppearanceSupport = enum { none, drop_down, list_box, picker };
+///
+/// `always`: the popup of a select of many choices, which is drawn so whatever the
+/// `appearance` of either is (GitHub #2446).
+pub const AppearanceSupport = enum { none, drop_down, list_box, picker, always };
 
 const Candidate = struct {
     decl: *const Declaration,
@@ -2368,6 +2371,7 @@ const Builder = struct {
             .none => inherited,
             .drop_down, .list_box => self.style.keyword(.appearance) == .base_select,
             .picker => inherited and self.style.keyword(.appearance) == .base_select,
+            .always => true,
         };
     }
 

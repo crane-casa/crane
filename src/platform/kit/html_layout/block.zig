@@ -1674,7 +1674,11 @@ pub const Midway = struct {
 
         level.contents = if (tree.turnedIn(index) != box_tree.none) .turned else if (box.isDrawing()) (if (box.first_child == box_tree.none) .none else .foreign) else if (box.replaced != .no) .none else if (box.isItemContainer()) .items else if (part == .table) .table else if (box.html_role == .frameset) .frames else if (hasOnlyInlineChildren(tree, index)) .inline_level else .blocks;
         level.content_height = replaced_height orelse 0;
-        if (box.replaced != .no) box.baseline = replaced.baseline(box, replaced_height.?) orelse std.math.nan(f64);
+        if (box.replaced != .no) {
+            box.baseline = replaced.baseline(box, replaced_height.?) orelse std.math.nan(f64);
+            // (The popup of a select, which is in the top layer.)
+            if (box.replaced == .select and box.first_child != box_tree.none) try recordStatic(ctx, box.first_child, .{ .origin_box = index, .x = 0, .y = 0 });
+        }
         level.lines_end = null;
         level.margin_below = 0;
         level.frame_v = frame_v;

@@ -127,7 +127,7 @@ fn insertionSteps(node: *dom.NodeBase) bool {
     // has the multiple attribute, then return.
     if (isDisabled(content)) return true;
     const owner = select orelse return true;
-    if (associated.hasAttribute(owner, "multiple")) return true;
+    if (!selected_content.showsTaken(owner)) return true;
     // 4. Queue an update of a select's descendant selectedcontent elements
     // given select.
     selected_content.queueUpdate(owner.ctx.allocator, owner) catch {};
@@ -159,7 +159,7 @@ fn movingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) bool {
     // multiple attribute, then return.
     if (isDisabled(content)) return true;
     const owner = select orelse return true;
-    if (associated.hasAttribute(owner, "multiple")) return true;
+    if (!selected_content.showsTaken(owner)) return true;
     // 5. If wasDisabled is false and select is oldSelect, then return:
     // moving an ancestor of select does not change what movedNode reflects.
     if (!was_disabled and old_select == owner) return true;

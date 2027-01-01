@@ -897,6 +897,32 @@ select:not(:-internal-list-box):open::picker(select) {
  overlay: auto !important;
 }
 
+/* A select of many choices with a popup (GitHub #2446), as Chrome 160 has it: a
+ * thin round frame, and a check box before each option. */
+select[multiple]:not(:-internal-list-box)::picker(select) {
+ border-color: light-dark(rgb(118, 118, 118), rgb(133, 133, 133));
+ border-radius: 2px;
+}
+select[multiple]:not(:-internal-list-box) option::checkmark {
+ content: '';
+ box-sizing: border-box;
+ inline-size: 13px;
+ block-size: 13px;
+ flex: none;
+ border: 1px solid light-dark(rgb(118, 118, 118), rgb(133, 133, 133));
+ border-radius: 2px;
+ visibility: visible;
+}
+select[multiple]:not(:-internal-list-box) option:checked::checkmark {
+ content: '\2713' / '';
+ border-color: AccentColor;
+ background-color: AccentColor;
+ color: AccentColorText;
+ font-size: 11px;
+ line-height: 11px;
+ text-align: center;
+}
+
 select:not(:-internal-list-box)::picker-icon {
  content: -internal-auto-base(revert-rule, counter(fake-counter-name, disclosure-open));
  display: block;

@@ -484,11 +484,13 @@ pub const TestTree = struct {
     /// Whether `n` is a select that shows its options in rows.
     fn isListBox(n: *const Node) bool {
         if (!isSelect(n)) return false;
+        var is_of_many = false;
+        var rows: u32 = 0;
         for (n.attributes.items) |attribute| {
-            if (std.mem.eql(u8, attribute[0], "multiple")) return true;
-            if (std.mem.eql(u8, attribute[0], "size") and (std.fmt.parseInt(u32, attribute[1], 10) catch 0) > 1) return true;
+            if (std.mem.eql(u8, attribute[0], "multiple")) is_of_many = true;
+            if (std.mem.eql(u8, attribute[0], "size")) rows = std.fmt.parseInt(u32, attribute[1], 10) catch 0;
         }
-        return false;
+        return rows > 1 or rows == 0 and is_of_many;
     }
 
     /// As Crane's source has the box of one (dom.layout_source `asListBox`).
