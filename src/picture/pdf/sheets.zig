@@ -409,7 +409,6 @@ fn unseen(self: *Player, inner: dl.Range) Error!void {
     var other: Player = .init(self.doc, self.list, self.content, self.now.matrix, self.now.clip);
     defer other.deinit();
     other.links = self.links;
-    other.places = self.places;
     other.depth = self.depth;
     other.is_unseen = true;
     try other.play(inner);

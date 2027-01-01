@@ -241,7 +241,17 @@ pub const Encoded = struct {
 
     /// The same as somebody sees it now, in the colours of the screen: an animated picture has its first frame alone for a canvas. `as_stored`: `image-orientation: none`.
     pub fn decodeNow(self: *const Encoded, allocator: Allocator, as_stored: bool) platform.ImageError!platform.DecodedImage {
-        return self.decodeBy(allocator, .srgb, (platform.monotonicNow().ns -| self.came_ns) / std.time.ns_per_ms, as_stored);
+        return self.decodeBy(allocator, .srgb, self.playedFor(), as_stored);
+    }
+
+    /// How long it has been played, in ms: what an animated picture shows is by that.
+    pub fn playedFor(self: *const Encoded) u64 {
+        return (platform.monotonicNow().ns -| self.came_ns) / std.time.ns_per_ms;
+    }
+
+    /// The same as it was seen when it had been played for `time`.
+    pub fn decodeAt(self: *const Encoded, allocator: Allocator, as_stored: bool, time: u64) platform.ImageError!platform.DecodedImage {
+        return self.decodeBy(allocator, .srgb, time, as_stored);
     }
 
     /// The same of an animated picture's first frame, whichever one is seen now.
