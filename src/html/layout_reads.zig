@@ -558,6 +558,14 @@ pub fn currentLayout(document: *runtime.Instance) u32 {
     }
 }
 
+fn noteFallbacks(document: *runtime.Instance) void {
+    if (platform.capabilities.layout == .unsupported) {
+        return;
+    } else {
+        platform.noteFallbacks(platform_state.of(document.ctx) orelse return, dom.layout_source.nodeId(document));
+    }
+}
+
 /// Whether a read of a box of `document` would lay nothing out.
 pub fn isCurrent(document: *runtime.Instance) bool {
     return currentLayout(document) != 0;
@@ -623,6 +631,8 @@ pub fn rememberSizes(document: *runtime.Instance) void {
     const now: @TypeOf(sizes.*).Moment = .{ .layout = currentLayout(document), .tree = dom.refcount.treeVersion(document) orelse 0, .is_shown = dom.style.documentIsShown(document) };
     if (now.layout != 0 and std.meta.eql(sizes.gone_over, now)) return;
     sizes.gone_over = now;
+    // (And which of its fallbacks a box is placed by: "the timing of this recording/removal is intentionally identical", CSS Anchor Positioning 1 6.5.1.1.)
+    noteFallbacks(document);
     var at: usize = 0;
     while (at < sizes.elements.count()) {
         const element = dom.layout_source.nodeOf(document, .{ .id = sizes.elements.keys()[at] });
