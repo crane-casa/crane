@@ -76,33 +76,46 @@ fn pagesAgree() !void {
     var known: usize = 0;
     for (0..most_rounds) |round| {
         if (round >= rounds and known != 0) break;
-        const seed = random.random().int(u32);
-        errdefer std.debug.print("seed {d}\n", .{seed});
-        // (Documents of their own: one in which nothing was known for a while asks for it more and more rarely.)
-        const made = try helpers.Page.open();
-        defer made.close();
-        const taken = try helpers.Page.open();
-        defer taken.close();
-        try made.run(fuzz);
-        try taken.run(fuzz);
-        var buffer: [64]u8 = undefined;
-        const begin = try std.fmt.bufPrint(&buffer, "start({d}); read(false)", .{seed});
-        try made.run(begin);
-        try taken.run(begin);
-        (try rareOf(taken)).takes_known = true;
-        for (0..steps) |step| {
-            const all = step % 6 == 5;
-            for ([_]helpers.Page{ made, taken }) |page| try page.run(if (all) "change(); globalThis.seen = read(true)" else "change(); read(false)");
-            if (!all) continue;
-            const a = try made.evaluate("seen");
-            defer testing.allocator.free(a);
-            const b = try taken.evaluate("seen");
-            defer testing.allocator.free(b);
-            try testing.expectEqualStrings(a, b);
-        }
-        known += (try rareOf(taken)).known_restyles;
+        known += try pageAgrees(random.random().int(u32));
     }
     try testing.expect(known != 0);
+}
+
+/// How many styles were known in the page of `seed`.
+fn pageAgrees(seed: u32) !usize {
+    if (builtin.mode != .debug) return error.SkipZigTest;
+    errdefer std.debug.print("seed {d}\n", .{seed});
+    // (Documents of their own: one in which nothing was known for a while asks for it more and more rarely.)
+    const made = try helpers.Page.open();
+    defer made.close();
+    const taken = try helpers.Page.open();
+    defer taken.close();
+    try made.run(fuzz);
+    try taken.run(fuzz);
+    var buffer: [64]u8 = undefined;
+    const begin = try std.fmt.bufPrint(&buffer, "start({d}); read(false)", .{seed});
+    try made.run(begin);
+    try taken.run(begin);
+    (try rareOf(taken)).takes_known = true;
+    for (0..steps) |step| {
+        const all = step % 6 == 5;
+        for ([_]helpers.Page{ made, taken }) |page| try page.run(if (all) "change(); globalThis.seen = read(true)" else "change(); read(false)");
+        if (!all) continue;
+        const a = try made.evaluate("seen");
+        defer testing.allocator.free(a);
+        const b = try taken.evaluate("seen");
+        defer testing.allocator.free(b);
+        try testing.expectEqualStrings(a, b);
+    }
+    return (try rareOf(taken)).known_restyles;
+}
+
+fn pageOfAnimations() !void {
+    _ = try pageAgrees(2954880502);
+}
+
+test "a random page that once was not the same: an animation above began a transition where a change was told of more elements than it reached (GitHub #2481)" {
+    try helpers.onFreshThread(pageOfAnimations);
 }
 
 test "random pages with random rules are the same whether what is known is taken or made" {
