@@ -15,8 +15,23 @@ const from = bytes.from;
 
 const Error = bytes.Error || Allocator.Error;
 
-/// The lookups that a text in `script` has for the feature `feature`, onto `out`, each once and in their order.
-pub fn ofFeature(allocator: Allocator, table: []const u8, script: u32, feature: u32, out: *std.ArrayList(u16)) Error!void {
+/// The languages that the scripts of `table` have rules of their own for, onto `out`, each once.
+pub fn languagesOf(allocator: Allocator, table: []const u8, out: *std.ArrayList(u32)) Error!void {
+    const scripts = try from(table, try u16At(table, 4));
+    for (0..try u16At(scripts, 0)) |i| {
+        const script = try from(scripts, try u16At(scripts, 6 + 6 * i));
+        for (0..try u16At(script, 2)) |j| {
+            const language = try u32At(script, 4 + 6 * j);
+            // (No font has a hundred.)
+            if (language == 0 or out.items.len == 256) continue;
+            if (std.mem.indexOfScalar(u32, out.items, language) == null) try out.append(allocator, language);
+        }
+    }
+}
+
+/// The lookups that a text in `script` has for the feature `feature`, onto `out`, each once and in their order. `of_language`: its language's tag; where the script has no rules for that, and for 0, it
+/// is those for any.
+pub fn ofFeature(allocator: Allocator, table: []const u8, script: u32, of_language: u32, feature: u32, out: *std.ArrayList(u16)) Error!void {
     const scripts = try from(table, try u16At(table, 4));
     const features = try from(table, try u16At(table, 6));
     var found: ?usize = null;
@@ -29,7 +44,10 @@ pub fn ofFeature(allocator: Allocator, table: []const u8, script: u32, feature: 
         if (name == tag("DFLT")) other = at else if (other == null and (name == tag("dflt") or name == tag("latn"))) other = at;
     }
     const own = try from(scripts, found orelse other orelse return);
-    const language_at = try u16At(own, 0);
+    var language_at = try u16At(own, 0);
+    if (of_language != 0) for (0..try u16At(own, 2)) |i| {
+        if (try u32At(own, 4 + 6 * i) == of_language) language_at = try u16At(own, 8 + 6 * i);
+    };
     if (language_at == 0) return;
     const language = try from(own, language_at);
     const required = try u16At(language, 2);

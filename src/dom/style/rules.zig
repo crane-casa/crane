@@ -1696,6 +1696,9 @@ fn isLayerName(text: []const u8) bool {
     while (it.next()) |part| {
         if (part.len == 0) return false;
         for (part) |c| if (c == ' ' or c == '\t' or c == '\n' or c == '(' or c == ')' or c == ',' or c == ';' or c == '{') return false;
+        // (CSS Syntax 3 4.3.9: an identifier begins with no digit, not behind a hyphen either, and is no hyphen alone.)
+        const first = if (part[0] == '-') if (part.len == 1) return false else part[1] else part[0];
+        if (std.ascii.isDigit(first)) return false;
     }
     return true;
 }

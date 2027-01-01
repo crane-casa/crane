@@ -137,8 +137,10 @@ fn style(b: *Builder, line: Index, kept: *Kept) Allocator.Error!void {
     b.reader.onLine(kept);
     defer b.reader.onLine(null);
     var by_box: std.AutoHashMapUnmanaged(Index, *const LayoutStyle) = .empty;
+    // (Room first: who has a style has a place for it.)
+    try kept.boxes.ensureUnusedCapacity(b.allocator, 1);
     const own = try styleOf(b, tree.get(line).style, kept.holder) orelse return;
-    try kept.boxes.append(b.allocator, .{ .box = line, .style = own });
+    kept.boxes.appendAssumeCapacity(.{ .box = line, .style = own });
     try by_box.put(b.reader.scratch, line, own);
     var at = tree.get(line).first_child;
     while (at != none) {
@@ -146,6 +148,7 @@ fn style(b: *Builder, line: Index, kept: *Kept) Allocator.Error!void {
         const is_on_lines = box.out_of_flow == .no and (box.kind == .text or box.kind == .inline_box or box.kind == .line_break);
         if (is_on_lines) {
             const above = by_box.get(box.parent) orelse own;
+            try kept.boxes.ensureUnusedCapacity(b.allocator, 1);
             const its = found: {
                 // (A text has the style of what it is in.)
                 if (box.kind == .text and box.style == tree.get(box.parent).style) break :found null;
@@ -155,7 +158,7 @@ fn style(b: *Builder, line: Index, kept: *Kept) Allocator.Error!void {
                 const value = merged(box.style, above);
                 break :same try tree.styles.intern(b.allocator, &value);
             };
-            try kept.boxes.append(b.allocator, .{ .box = at, .style = its });
+            kept.boxes.appendAssumeCapacity(.{ .box = at, .style = its });
             try by_box.put(b.reader.scratch, at, its);
         }
         // (What is in a box of its own has none of the line's.)

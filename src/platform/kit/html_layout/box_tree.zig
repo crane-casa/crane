@@ -898,6 +898,8 @@ pub const Item = struct {
         height: f64 = nan,
         contents: f64 = nan,
         baseline: f64 = nan,
+        /// How high a table's captions were then, above it and below (`Tree.captionsOf` has them as they were laid out last).
+        captions: f64 = 0,
         /// `Tree.subgridNumber`.
         tracks: u64 = 0,
 
@@ -1629,6 +1631,14 @@ pub const Tree = struct {
         self.mark(index);
         const box = self.get(index);
         box.more.asked = .first;
+        // (Out of its grid it has tracks of its own: CSS Grid 2 9. What is in it, where its lines run another way than those around it, was laid out in those that it was handed.)
+        if (self.subgrids.count() != 0) {
+            const inside = subgrid_mod.Inside.of(self, index).box;
+            if (self.subgrids.contains(inside)) {
+                self.dropSubgrid(allocator, inside);
+                self.mark(inside);
+            }
+        }
         if (self.itemOf(index) == null) return;
         self.free_items.appendAssumeCapacity(box.fragment_start - 1);
         box.fragment_start = 0;
@@ -3569,6 +3579,7 @@ pub const Builder = struct {
                 self.tree.styles.release(self.allocator, computed);
                 continue;
             }
+            defer self.tree.styles.release(self.allocator, computed);
             // On a copy of its own: the computed style may be another
             // element's too.
             var blockified = rootStyle(computed);
@@ -3576,11 +3587,10 @@ pub const Builder = struct {
             blockified.writing_mode = flow.lines;
             blockified.direction = flow.direction;
             const is_turned = self.tree.lines_of.root.lines != .horizontal_tb or self.tree.lines_of.body.lines != .horizontal_tb;
+            if (is_turned) try self.tree.keepNear(self.allocator, true, true);
             const style = try self.tree.styles.intern(self.allocator, &blockified);
-            self.tree.styles.release(self.allocator, computed);
             self.tree.page = .of(style.writing_mode);
             self.tree.has_turned = is_turned;
-            if (is_turned) try self.tree.keepNear(self.allocator, true, true);
             self.space = self.tree.page;
             self.tree.root = try self.element(none, child, .element, style);
             break;
@@ -3615,7 +3625,9 @@ pub const Builder = struct {
         return kept.root;
     }
 
+    /// A box more as the last one in `parent`. It takes the caller's reference on its style, and gives that back where there is no memory for it.
     pub fn append(self: *Builder, parent: Index, box: Box) Allocator.Error!Index {
+        errdefer self.tree.styles.release(self.allocator, box.style);
         const index = try self.tree.add(self.allocator, box);
         if (parent != none) self.tree.link(parent, index);
         return index;
@@ -3766,6 +3778,9 @@ pub const Builder = struct {
     /// `element` without its children.
     noinline fn elementAlone(self: *Builder, parent: Index, node: LayoutNode, node_kind: platform.LayoutNodeKind, own_style: *const LayoutStyle, inside: *Inside) Allocator.Error!Index {
         var style = own_style;
+        // (Until a box has it.)
+        var is_held = true;
+        errdefer if (is_held) self.tree.styles.release(self.allocator, own_style);
         var local: []const u8 = "";
         var html = false;
         // (Nothing else has a box there: `foreignIn`.)
@@ -3815,6 +3830,7 @@ pub const Builder = struct {
         const is_seated = own_style.writing_mode != .horizontal_tb or !self.space.isNone();
         if (is_seated) style = try self.seat(own_style, self.space, role, replaced);
         defer if (is_seated) self.tree.styles.release(self.allocator, own_style);
+        is_held = false;
         const kind, var out_of_flow = kindOf(style, replaced, if (named == .br) .line_break else if (role == .word_break) .word_break else if (role.isButton() or role == .alternative or role == .ticked) .button else if (role == .legend and self.isRendered(parent, style)) .legend else .other, floats);
         if (style.top_layer) self.tree.has_top_layer = true;
         if (style.clip_path) self.tree.has_clip_paths = true;
@@ -4235,6 +4251,7 @@ pub const Builder = struct {
                 return self.skipRest(run);
             },
             .contents => {
+                errdefer self.tree.styles.release(self.allocator, read);
                 run.style = try self.placed(read);
                 run.holds = true;
                 return;
@@ -4456,7 +4473,11 @@ pub const Builder = struct {
                     if (marker != null) _ = try self.tree.setMarker(self.allocator, parent, marker);
                     return .passed;
                 }
-                if (columns_alone and (Part.ofDisplay(&style.display) != .column or (kind == .element and try self.isNoPart(child)))) {
+                const is_no_part = columns_alone and (Part.ofDisplay(&style.display) != .column or (kind == .element and self.isNoPart(child) catch |err| {
+                    self.tree.styles.release(self.allocator, style);
+                    return err;
+                }));
+                if (is_no_part) {
                     self.tree.styles.release(self.allocator, style);
                     self.noBox(child);
                     return .passed;

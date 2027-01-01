@@ -29,6 +29,12 @@ pub fn isOff(features: []const Feature, tag: *const [4]u8) bool {
     return false;
 }
 
+/// The language whose rules a text has, by its tag, where `features` say one: kit/sfnt reads the widths by the same (platform.FontFeature.of_language).
+pub fn languageIn(features: []const Feature) ?[4]u8 {
+    for (features) |*feature| if (std.mem.eql(u8, &feature.tag, &.{ 0, 0, 0, 0 })) return std.mem.toBytes(std.mem.nativeToBig(u32, feature.value));
+    return null;
+}
+
 pub const Substitutes = struct {
     /// Of all lookups, in the order that they are applied in.
     subtables: []const Subtable = &.{},
@@ -58,30 +64,36 @@ pub const Substitutes = struct {
         const Asked = struct { lookup: u16, value: u32 };
         var asked: [most]Asked = undefined;
         var count: usize = 0;
-        const language = try Ligatures.languageOf(gsub, script) orelse return .{};
+        const its_language = languageIn(features);
         const records = try bytes.from(gsub, try u16At(gsub, 6));
         for (features, 0..) |*feature, k| {
             const is_last = for (features[k + 1 ..]) |*later| {
                 if (std.mem.eql(u8, &later.tag, &feature.tag)) break false;
             } else true;
             if (!is_last or feature.value == 0) continue;
-            for (0..@as(usize, try u16At(language, 4)) + 1) |i| {
-                const which = if (i == 0) try u16At(language, 2) else try u16At(language, 4 + 2 * i);
-                if (which == 0xFFFF) continue;
-                const record = try bytes.some(records, 2 + 6 * @as(usize, which), 6);
-                if (!std.mem.eql(u8, record[0..4], &feature.tag)) continue;
-                const its = try bytes.from(records, try u16At(record, 4));
-                for (0..try u16At(its, 2)) |j| {
-                    const number = try u16At(its, 4 + 2 * j);
-                    const known = for (asked[0..count]) |one| {
-                        if (one.lookup == number) break true;
-                    } else false;
-                    if (known) continue;
-                    if (count == most) return error.BadFont;
-                    var at = count;
-                    while (at != 0 and asked[at - 1].lookup > number) : (at -= 1) asked[at] = asked[at - 1];
-                    asked[at] = .{ .lookup = number, .value = feature.value };
-                    count += 1;
+            // (A letter of Cyrillic has the form that Serbian has for it, which Latin's rules know nothing of.)
+            const is_by_language = its_language != null and std.mem.eql(u8, &feature.tag, "locl");
+            for ([_]*const [4]u8{ script, "cyrl", "grek" }, 0..) |of_script, nth| {
+                if (nth != 0 and !is_by_language) break;
+                const language = try Ligatures.languageFor(gsub, of_script, its_language) orelse continue;
+                for (0..@as(usize, try u16At(language, 4)) + 1) |i| {
+                    const which = if (i == 0) try u16At(language, 2) else try u16At(language, 4 + 2 * i);
+                    if (which == 0xFFFF) continue;
+                    const record = try bytes.some(records, 2 + 6 * @as(usize, which), 6);
+                    if (!std.mem.eql(u8, record[0..4], &feature.tag)) continue;
+                    const its = try bytes.from(records, try u16At(record, 4));
+                    for (0..try u16At(its, 2)) |j| {
+                        const number = try u16At(its, 4 + 2 * j);
+                        const known = for (asked[0..count]) |one| {
+                            if (one.lookup == number) break true;
+                        } else false;
+                        if (known) continue;
+                        if (count == most) return error.BadFont;
+                        var at = count;
+                        while (at != 0 and asked[at - 1].lookup > number) : (at -= 1) asked[at] = asked[at - 1];
+                        asked[at] = .{ .lookup = number, .value = feature.value };
+                        count += 1;
+                    }
                 }
             }
         }

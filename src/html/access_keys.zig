@@ -59,6 +59,8 @@ pub fn handle(document: *Instance, key: []const u8, click_modifiers: Modifiers) 
     var hold: dom.node_holds.TaskHold = .{};
     hold.take(element);
     defer hold.release();
+    // It is the keyboard that gives the focus, whatever was pressed before (:focus-visible; focus-visible-025.html).
+    focus.noteInputModality(document, false);
     runCommand(element, click_modifiers);
     return true;
 }
@@ -165,6 +167,9 @@ fn runCommand(element: *Instance, click_modifiers: Modifiers) void {
     if (fires_click_only) {
         // A disabled form control's command is disabled.
         if (!localNameIs(element, "a") and form_associated.isDisabled(element)) return;
+        // Stated deviation (docs/deviations.md; GitHub #2490): it has the focus first, as
+        // 4.11.3.7 has it of every other element.
+        focus.focusInView(element, null, .other);
         user_input.fireSyntheticClick(element, click_modifiers);
         return;
     }

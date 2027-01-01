@@ -1169,6 +1169,7 @@ fn takeFocus(new_focus_target_in: *Instance, fallback_target: ?*Instance, trigge
     // focus, the one it designates, which the browsers move all the same
     // (`designatedFocusedArea`).
     const focused = designatedFocusedArea(document);
+    if (trigger == .click and isElement(resolved)) notePressFocused(document);
     // Step 5: already the currently focused area.
     if (focused == resolved) return;
     // Step 6: "Let old chain be the current focus chain of the top-level
@@ -1285,23 +1286,48 @@ fn focusMethodSteps(this: *Instance, document: *Instance, focus_visible: ?bool, 
     // Firefox 160 3/3). Selection.collapse's own editable focus step
     // focuses it; step 2 then finds it focused.
     @import("selection_focus.zig").caretOnFocus(element);
+    decideFocusVisible(element, document, focus_visible);
     // Step 2: "Run the focusing steps for this", with step 4, "If
     // options["preventScroll"] is false, then scroll a target into view given
     // this" (`focusInView`).
     takeFocus(element, null, .other, !prevent_scroll);
-    // Step 3: "If options["focusVisible"] is true, or does not exist but in
-    // an implementation-defined way the user agent determines it would be
-    // best to do so, then indicate focus." Nothing is drawn, but
-    // :focus-visible matches where focus is indicated (Selectors 4 §11.3),
-    // so a given focusVisible decides it for this element - until the next
-    // focus() or user input - over the heuristic (matchesFocusVisible;
-    // Chrome, Firefox and Safari: html/interaction/focus/processing-model/
-    // focusVisible.html).
-    if (traversableOf(document)) |traversable| {
-        const decided: @TypeOf(traversable.focus_visible) = if (focus_visible) |visible| .{ .element = element, .generation = runtime.SlabAllocator.generationOf(element), .visible = visible } else null;
-        if (!sameDecision(traversable.focus_visible, decided)) focusVisibleMoved(document, traversable);
-        traversable.focus_visible = decided;
+}
+
+/// The focus() method's step 3: "If options["focusVisible"] is true, or does
+/// not exist but in an implementation-defined way the user agent determines it
+/// would be best to do so, then indicate focus." Nothing is drawn, but
+/// :focus-visible matches where focus is indicated (Selectors 4 9.4), so a given
+/// focusVisible decides it for the element - until the next focus() or user
+/// input - over the heuristic (matchesFocusVisible; Chrome, Firefox and Safari:
+/// html/interaction/focus/processing-model/focusVisible.html). Before the focus
+/// moves, whose listeners see it.
+fn decideFocusVisible(element: *Instance, document: *Instance, given: ?bool) void {
+    const traversable = traversableOf(document) orelse return;
+    var decided: @TypeOf(traversable.focus_visible) = null;
+    if (given orelse if (goesOnShown(document, traversable)) true else null) |visible| {
+        // One that cannot have the focus leaves it where it is.
+        const area = if (isFocusableArea(element)) element else getFocusableArea(element, .other) orelse return;
+        decided = .{ .element = area, .generation = runtime.SlabAllocator.generationOf(area), .visible = visible };
     }
+    if (!sameDecision(traversable.focus_visible, decided)) focusVisibleMoved(document, traversable);
+    traversable.focus_visible = decided;
+}
+
+/// Whether what a script focuses is shown although a pointer was pressed last: "if the previously-focused element indicated focus, and a script causes focus to move elsewhere, indicate focus
+/// on the newly focused element" and the other way round (Selectors 4 9.4), after a press that gave the focus to nothing. Where nothing has it, a script begins anew and is shown; so it
+/// is in Chrome 159, Firefox 162 and Safari 27.3 (css/selectors/focus-visible-script-focus-002, -003, -006, -007, -016 and -017). What a press focused is not shown, and a
+/// script that goes on from there is not either, whether that was a field or lost the focus in between (-008 to -011 and -018 to -020).
+fn goesOnShown(document: *Instance, traversable: *dom.browser_state.BrowsingContext) bool {
+    const modality = traversable.input_modality orelse return false;
+    if (!modality.pointer or modality.focused) return false;
+    const area = designatedFocusedArea(document);
+    return !isElement(area) or matchesFocusVisible(area);
+}
+
+/// The press that was noted last (`noteInputModality`) gives the focus to an element of `document`.
+fn notePressFocused(document: *Instance) void {
+    const traversable = traversableOf(topLevelDocumentOf(document)) orelse return;
+    if (traversable.input_modality) |*modality| modality.focused = modality.pointer;
 }
 
 fn sameDecision(a: anytype, b: @TypeOf(a)) bool {
@@ -1336,7 +1362,7 @@ fn focusVisibleMoved(document: *Instance, traversable: *dom.browser_state.Browsi
     if (!isElement(area)) return;
     const its = nodeDocument(area) orelse return;
     dom.style.designations.focusVisibleMoved(its, area);
-    dom.update_the_rendering.changed(its);
+    dom.update_the_rendering.stateChanged(its);
 }
 
 /// dom.style.designations: the focus has left the frame that shows `document`, or has come to it.
@@ -1345,7 +1371,7 @@ fn focusVisibleMoved(document: *Instance, traversable: *dom.browser_state.Browsi
 pub fn focusCrossed(document: *Instance) void {
     const traversable = traversableOf(topLevelDocumentOf(document)) orelse return;
     traversable.focus_visible_revision +%= 1;
-    dom.update_the_rendering.changed(document);
+    dom.update_the_rendering.stateChanged(document);
 }
 
 /// HTML "allow focus steps". The focus-without-user-activation feature's
@@ -1551,7 +1577,8 @@ fn isInFocusChain(element: *Instance, document: *Instance) bool {
 /// heuristic, as the selector's definition allows): a focused element
 /// matches when it takes text input, or when the last user interaction in
 /// its top-level traversable was not a pointer press - keyboard focus, and
-/// script focus with no pointer interaction before it.
+/// script focus with no pointer interaction before it. What a script focuses
+/// after a press is `goesOnShown`'s.
 pub fn matchesFocusVisible(element: *Instance) bool {
     if (!matchesFocus(element)) return false;
     const document = nodeDocument(element) orelse return true;
