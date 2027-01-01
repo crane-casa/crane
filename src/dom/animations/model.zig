@@ -21,6 +21,7 @@
 //!
 //! Spec: https://drafts.csswg.org/web-animations-1/#animations
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const Longhand = @import("css").properties.Longhand;
 const runtime = @import("runtime");
@@ -941,6 +942,11 @@ pub const Animation = struct {
     /// Steps 1 to 4, alone where nobody is told of the end yet (css_events.
     /// `waitsToBeSeen`): the current time goes no further than that. Whether it is there.
     pub fn holdAtItsEnd(self: *Animation, did_seek: bool) bool {
+        return self.stateAtItsEnd(did_seek) == .finished;
+    }
+
+    /// `holdAtItsEnd`, and the play state that it is in then.
+    pub fn stateAtItsEnd(self: *Animation, did_seek: bool) PlayState {
         // 1.
         const unconstrained = if (did_seek) self.currentTime() else self.currentTimeIgnoringHold();
         // 2.
@@ -967,7 +973,7 @@ pub const Animation = struct {
         // 3.
         self.previous_current_time = self.currentTime();
         // 4.
-        return self.playState() == .finished;
+        return self.playState();
     }
 
     fn queueFinishNotification(self: *Animation) void {
@@ -1196,6 +1202,11 @@ pub const Animation = struct {
     /// still are those of the last frame. (One that is over and fills, or is
     /// paused, was a change in each frame that its page had for another reason.)
     pub fn timeMoved(self: *Animation) void {
+        self.timeMovedIn(self.playState());
+    }
+
+    /// `timeMoved` of one that is in `state`.
+    pub fn timeMovedIn(self: *Animation, state: PlayState) void {
         if (self.effectModel()) |effect| {
             const place = effect.place();
             if (!place.eql(effect.seen_at)) {
@@ -1204,7 +1215,7 @@ pub const Animation = struct {
                 registry.targetMoves(effect, .time);
             } else if (registry.of(self.instance.ctx)) |own| @import("effect_stack.zig").assertIndexed(own, self, effect);
         }
-        self.attend();
+        self.attendIn(state);
     }
 
     /// Whether time alone moves nothing of it, and it has nothing to do or to tell: it is over, stands or has not been started. It has been
@@ -1234,8 +1245,14 @@ pub const Animation = struct {
 
     /// The frames it needs, and whether it stays alive.
     pub fn attend(self: *Animation) void {
+        self.attendIn(self.playState());
+    }
+
+    /// `play_state`: the one that it is in.
+    fn attendIn(self: *Animation, play_state: PlayState) void {
+        if (comptime builtin.mode == .debug) invariant.assert(play_state == self.playState(), @src());
         const on_progress = self.isOnProgress();
-        const running = self.playState() == .running and !on_progress;
+        const running = play_state == .running and !on_progress;
         const needs_frame = if (on_progress) self.waitsForFrame() else self.queued_events > 0 or self.hasPendingTask() or running;
         const document = self.documentForTiming();
         if (needs_frame) if (document) |d| registry.requestFrameFor(d);

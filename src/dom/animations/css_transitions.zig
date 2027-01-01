@@ -1070,9 +1070,8 @@ pub fn complete(animation: *model.Animation) void {
 
 /// HTML update the rendering step 11, for `animation` before its CSS events:
 /// a running transition that finished completes (section 5).
-pub fn completeIfFinished(animation: *model.Animation) void {
-    if (!isRunningMember(animation)) return;
-    if (animation.playState() == .finished) complete(animation);
+pub fn completeIfFinished(animation: *model.Animation, is_finished: bool) void {
+    if (is_finished and isRunningMember(animation) and (animation.is_unseen or animation.playState() == .finished)) complete(animation);
 }
 
 // ============================================================================

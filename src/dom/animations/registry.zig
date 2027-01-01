@@ -983,7 +983,8 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
         if (animation.documentForTiming() != document) continue;
         animation.alignStart();
         animation.runPendingTasks();
-        const is_finished = animation.holdAtItsEnd(false);
+        const state = animation.stateAtItsEnd(false);
+        const is_finished = state == .finished;
         // (Nothing moves its time from here on.)
         const at = if (animation.css != null) @import("css_events.zig").ask(animation) else null;
         if (@import("css_events.zig").noteWaits(animation, at, &around)) {
@@ -995,10 +996,11 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
         if (animation.css != null) {
             // CSS Transitions 1 section 5: a finished transition moves to
             // the completed transitions before its events are fired.
-            css_transitions.completeIfFinished(animation);
+            css_transitions.completeIfFinished(animation, is_finished);
             @import("css_events.zig").updateAt(animation, at);
         }
-        animation.timeMoved();
+        // (Nobody has one in hand that is unseen, so it is as it was found.)
+        if (animation.is_unseen) animation.timeMovedIn(state) else animation.timeMoved();
         if (is_finished) looksForReplaced(registry);
         animation.rests = animation.isAtRest();
     }
@@ -1044,6 +1046,10 @@ fn commitWhatWaits(document: *runtime.Instance, which: Look) void {
     defer snapshot.deinit(registry.allocator);
     // (The styles are those of now: one that waited may be seen, and tells in the next frame.)
     const waited = if (registry.entryFor(document)) |entry| entry.some_wait else false;
+    // (Each that begins tells of that, and that it runs: of a thousand the list is made once, and not copied each time that it is full.)
+    var begins: usize = 0;
+    for (snapshot.items) |link| begins += @intFromBool((hooks.animationOf(link.get() orelse continue) orelse continue).pending_play);
+    if (begins > 1) if (registry.entryFor(document)) |entry| entry.events.ensureUnusedCapacity(registry.allocator, 2 * begins) catch {};
     var around: @import("css_events.zig").Around = .{};
     for (snapshot.items) |link| {
         const instance = link.get() orelse continue;
