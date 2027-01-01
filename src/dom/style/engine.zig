@@ -1721,16 +1721,16 @@ pub const StyleEngine = struct {
         // outer context, as normal declarations cascade (Cascade 5 6.1).
         var trees = try active.scopesWith(self.allocator, .properties);
         defer trees.deinit(self.allocator);
-        for (trees.items) |scope| for (scope.sheets.items) |sheet| for (sheet.contents.property_rules.items) |entry| {
-            if (sheet.contents.conditionHolds(entry.condition, &active.media))
-                try declared.add(entry.rule.data.property);
-        };
-        // §2.1: the last rule in document stylesheet order wins. Imports are
-        // already substituted by ensureActive; layer precedence is irrelevant.
-        for (active.sheets.items) |sheet| for (sheet.contents.property_rules.items) |entry| {
-            if (sheet.contents.conditionHolds(entry.condition, &active.media))
-                try declared.add(entry.rule.data.property);
-        };
+        var in_order: std.ArrayList(LayeredRule) = .empty;
+        defer in_order.deinit(self.allocator);
+        for (trees.items) |scope| {
+            try rulesByLayer(self.allocator, scope.sheets.items, .property_rules, &active.media, &in_order);
+            for (in_order.items) |entry| try declared.add(entry.rule.data.property);
+        }
+        // §2.1: the last rule in document stylesheet order wins, in the last
+        // of the layers. Imports are already substituted by ensureActive.
+        try rulesByLayer(self.allocator, active.sheets.items, .property_rules, &active.media, &in_order);
+        for (in_order.items) |entry| try declared.add(entry.rule.data.property);
         active.property_rules = .of(declared.entries.count() != 0);
         const existing = if (self.rare) |rare| rare.property_registry else null;
         if (existing == null and declared.entries.count() == 0) return null;
@@ -3264,7 +3264,7 @@ pub const StyleEngine = struct {
         for (pending.items, 0..) |p, index| {
             const map = try self.allocator.alloc(u16, p.contents.layers.items.len);
             errdefer self.allocator.free(map);
-            for (p.layer_nodes, 0..) |node, i| map[i] = layers.nodes.items[node].rank;
+            for (p.layer_nodes, map) |node, *rank| rank.* = if (node) |its| layers.nodes.items[its].rank else 0;
             self.allocator.free(p.layer_nodes);
             try out.ensureUnusedCapacity(self.allocator, 1);
             p.record.ref();
@@ -3298,7 +3298,8 @@ pub const StyleEngine = struct {
     const Pending = struct {
         record: *SheetRecord,
         contents: *Contents,
-        layer_nodes: []usize,
+        /// Null for one that is named only where a condition does not hold: no rule in it applies.
+        layer_nodes: []?usize,
         import_layer_node: ?usize,
     };
 
@@ -3310,23 +3311,49 @@ pub const StyleEngine = struct {
         var url_context = record.urlContext(document);
         const contents = try record.contentsOf(record.parseOptions(&url_context));
         try contents.fileFor(media, isQuirks(document));
-        // The sheet's layer declarations, in order, under `parent_layer`.
-        const layer_nodes = try self.allocator.alloc(usize, contents.layers.items.len);
+        // The sheet's layer declarations, in order, under `parent_layer`, the ones of an @import where that stands. "Layers that are defined inside of a conditional group rule do not contribute to the
+        // layer order unless the condition is true", and that of an @import counts "even if the import fails to load, but is subject to any import conditions" (Cascade 5 6.4.3 and 2).
+        const layer_nodes = try self.allocator.alloc(?usize, contents.layers.items.len);
+        @memset(layer_nodes, null);
         var layer_nodes_owned = true;
         defer if (layer_nodes_owned) self.allocator.free(layer_nodes);
         layers.sheets += 1;
         const sheet = layers.sheets;
-        for (contents.layers.items, 0..) |name, i| layer_nodes[i] = try layers.declare(parent_layer, name, sheet);
-        for (contents.imports.items) |import_rule| {
-            const child = import_rule.child orelse continue;
-            if (!import_rule.media.matches(media)) continue;
-            const child_layer: ?usize = if (import_rule.layer) |l| layer_nodes[l] else parent_layer;
-            try self.addSheet(document, child, child_layer, media, layers, pending, depth + 1);
-        }
+        for (contents.layer_uses.items) |use| switch (use) {
+            .layer => |layer| if (layer_nodes[layer.index] == null and contents.conditionHolds(layer.condition, media)) {
+                layer_nodes[layer.index] = try layers.declare(parent_layer, contents.layers.items[layer.index], sheet);
+            },
+            .import => |index| {
+                const import_rule = &contents.imports.items[index];
+                if (!import_rule.media.matches(media)) continue;
+                if (import_rule.layer) |l| if (layer_nodes[l] == null) {
+                    layer_nodes[l] = try layers.declare(parent_layer, contents.layers.items[l], sheet);
+                };
+                const child = import_rule.child orelse continue;
+                const child_layer: ?usize = if (import_rule.layer) |l| layer_nodes[l] else parent_layer;
+                try self.addSheet(document, child, child_layer, media, layers, pending, depth + 1);
+            },
+        };
         try pending.append(self.allocator, .{ .record = record, .contents = contents, .layer_nodes = layer_nodes, .import_layer_node = parent_layer });
         layer_nodes_owned = false;
     }
 };
+
+const LayeredRule = struct { rule: *style_rules.Rule, layer: u16 };
+
+/// The rules of one kind that one tree's `sheets` have and whose conditions hold, into `out`: in the order of their layers, and of one layer as they come, so that of two for one name the last one wins (Cascade 5
+/// 6.4: at-rules that define a name "use the layer order when resolving collisions").
+fn rulesByLayer(allocator: Allocator, sheets: []const ActiveSheet, comptime kind: enum { font_rules, property_rules }, media: *const MediaValues, out: *std.ArrayList(LayeredRule)) Error!void {
+    dropping.all(out);
+    for (sheets) |*s| for (@field(s.contents, @tagName(kind)).items) |entry| {
+        if (!s.contents.conditionHolds(entry.condition, media)) continue;
+        const layer: u16 = if (entry.layer) |l| s.layer_order[l] else s.import_layer orelse css.cascade.unlayered;
+        // (Most sheets have no layers, and each rule comes last.)
+        var at = out.items.len;
+        while (at != 0 and out.items[at - 1].layer > layer) at -= 1;
+        try out.insert(allocator, at, .{ .rule = entry.rule, .layer = layer });
+    };
+}
 
 /// Cascade 5 6.4.3's layer order as a tree: layers sorted by first
 /// declaration, nested layers grouped within their parent, and a parent's
@@ -13915,8 +13942,10 @@ fn visitFontSheets(engine: *StyleEngine, document: *runtime.Instance, active: *A
     const generation = engine.generation;
     const sheets_version = engine.sheets_version;
     const tree_version = if (builtin.mode == .debug) refcount.treeVersion(document) else null;
-    for (sheets) |sheet| for (sheet.contents.font_rules.items) |entry| {
-        if (!sheet.contents.conditionHolds(entry.condition, &active.media)) continue;
+    var in_order: std.ArrayList(LayeredRule) = .empty;
+    defer in_order.deinit(engine.allocator);
+    try rulesByLayer(engine.allocator, sheets, .font_rules, &active.media, &in_order);
+    for (in_order.items) |entry| {
         try callback.visit(entry.rule, root);
         if (builtin.mode == .debug) {
             // Check before reading the next borrowed index entry: a callback
@@ -13925,7 +13954,7 @@ fn visitFontSheets(engine: *StyleEngine, document: *runtime.Instance, active: *A
             std.debug.assert(refcount.treeVersion(document) == tree_version);
             std.debug.assert(active.contentsCurrent());
         }
-    };
+    }
 }
 
 /// `document`, which no window shows, is a drawing in a picture of `page`'s that has HTML in it, and is laid out as a page of `size` for that (dom.box_paint `DrawingFile`). Its fonts are its own.
