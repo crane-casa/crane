@@ -257,8 +257,16 @@ fn checkEveryTestDirectoryIsASuite(b: *std.Build, suite_dirs: []const []const u8
 /// `lints` runs: what the two must share is the program. The steps are found
 /// by name (tools/lint_steps.zig), so a lint added later is
 /// held to this without being listed anywhere.
-fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step) void {
+///
+/// And fails it when a test program has to be made for a lint: the lints are asked for by themselves, by each
+/// proof of a change, and the 99 programs of src/ were six of every seven instructions of that after a change of one
+/// line (GitHub #2035).
+fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step, test_programs: []const *std.Build.Step.Compile) void {
     const gpa = b.allocator;
+    const needed = stepsUnder(gpa, lints);
+    for (test_programs) |program| if (needed.contains(&program.step)) {
+        lints.dependOn(&b.addFail(b.fmt("build.zig: a lint needs the test program {s}: a lint asks the sources, and what only the programs can say is a check of `test`", .{program.name})).step);
+    };
     var beside: std.ArrayList(*std.Build.Step) = .empty;
     for (test_step.dependencies.items) |step| {
         if (step != lints) beside.append(gpa, step) catch @panic("OOM");
@@ -277,6 +285,43 @@ fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step)
             lints.dependOn(&b.addFail(b.fmt("build.zig: `test` runs {s}'s program ({s}) beside `lints`: make the check a dependency of lints_step, not of test_step", .{ name, program.name })).step);
         };
     }
+}
+
+/// Has the lints run beside one another. A run that has more than its output for a result holds the build's own output
+/// for as long as it takes, and each other such run waits: the lints were one after another, two minutes of each proof
+/// of a change (GitHub #2035). So each is run by tools/quietly.zig, which says what one said if it fails. The run of a
+/// lint by its own name, which may write (`-- --update`), is another step and stays as it is; one that takes the words of
+/// the command line and is under `lints` all the same fails it.
+fn lintsSideBySide(b: *std.Build, lints: *std.Build.Step, quietly: *std.Build.Step.Compile) void {
+    const under = stepsUnder(b.allocator, lints);
+    var steps = under.keyIterator();
+    while (steps.next()) |step| {
+        const run = step.*.cast(std.Build.Step.Run) orelse continue;
+        if (!run.has_side_effects or run.stdio != .infer_from_args or run.captured_stdout != null or run.captured_stderr != null) continue;
+        for (run.argv.items) |arg| if (arg == .passthru) lints.dependOn(&b.addFail(b.fmt("build.zig: `lints` has a step that takes the words of the command line, and could write: {s}. Give `lints` a run of its own", .{run.step.name})).step);
+        run.addArtifactArg(quietly);
+        run.argv.insert(b.allocator, 0, run.argv.pop().?) catch @panic("OOM");
+        run.expectExitCode(0);
+    }
+}
+
+/// The module of a lint whose run costs more than its making: it looks at each word of every source, and in a Debug build
+/// that is 145 to 241 billion instructions. Optimized, with its checks, it is made with 90, once, and runs with a tenth
+/// (GitHub #2035). Its tests are a Debug build's.
+fn optimizedLint(b: *std.Build, path: []const u8) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path(path), .target = b.graph.host, .optimize = .ReleaseSafe });
+}
+
+/// Every step that `step` needs, and itself.
+fn stepsUnder(gpa: std.mem.Allocator, step: *std.Build.Step) std.AutoHashMapUnmanaged(*std.Build.Step, void) {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    stack.append(gpa, step) catch @panic("OOM");
+    while (stack.pop()) |each| {
+        if ((seen.getOrPut(gpa, each) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(gpa, each.dependencies.items) catch @panic("OOM");
+    }
+    return seen;
 }
 
 /// Moves the test suites of tools/ and of tests/wpt_runner/, and `alone_check`, from `test_step`
@@ -897,10 +942,12 @@ fn addSuiteRuntimeInputs(b: *std.Build, run: *std.Build.Step.Run, launch: *const
 /// not the imports': every executable `addSuiteRun` was given whose root is
 /// in src/ lists its tests (`test_launcher <exe> --list`, cached with the
 /// executable), and the tool fails on any src/ file whose blocks none lists,
-/// but for tools/src_test_reach_baseline.txt's. Part of `lints` where `test` makes
-/// every suite (`full`, no -Dtest-file); `check-src-tests` runs it alone, and
-/// `check-src-tests -- --update` lowers the baseline. `not_built`: src/
-/// directories this configuration compiles nothing of.
+/// but for tools/src_test_reach_baseline.txt's. Part of `test` where that makes
+/// every suite (`full`, no -Dtest-file) and has the executables; `check-src-tests`
+/// runs it alone, and `check-src-tests -- --update` lowers the baseline.
+/// `lints` asks the sources (`lint-src-tests`, GitHub #2035): a file that no
+/// executable's root imports by its path is in none, and no executable is made
+/// for that. `not_built`: src/ directories this configuration compiles nothing of.
 fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, lints_step: *std.Build.Step, full: bool, whole: bool, not_built: []const []const u8) void {
     const module = b.createModule(.{
         .root_source_file = b.path("tools/src_test_reach.zig"),
@@ -918,12 +965,19 @@ fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
         return;
     }
     const exe = b.addExecutable(.{ .name = "src_test_reach", .root_module = module });
+    // (A program of its own by its name, for `checkLints`: of what `lints` runs `test` runs nothing beside it.)
+    const by_imports_exe = b.addExecutable(.{ .name = "src_test_imports", .root_module = module });
+    const by_imports = b.addRunArtifact(by_imports_exe);
+    by_imports.setName("lint src/ test blocks are imported");
+    by_imports.addArg("--by-imports");
+    b.step("lint-src-tests", "Fail on a src/ test block whose file no test program's root imports (tools/src_test_reach.zig; lints' form of check-src-tests, which asks the programs)").dependOn(&by_imports.step);
+    lints_step.dependOn(&by_imports.step);
     // The check `test` runs (never with --update), and the named step's,
     // which takes `-- --update` or `-- --list`.
     const check = b.addRunArtifact(exe);
     check.setName("check src/ test blocks run");
     const by_hand = b.addRunArtifact(exe);
-    for ([_]*std.Build.Step.Run{ check, by_hand }) |run| {
+    for ([_]*std.Build.Step.Run{ by_imports, check, by_hand }) |run| {
         // It reads src/ and the baseline, which the build graph does not track.
         run.has_side_effects = true;
         run.setCwd(b.path("."));
@@ -942,6 +996,7 @@ fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
         // One listing per executable.
         if (std.mem.indexOfScalar(*std.Build.Step.Compile, listed.items, test_exe) != null) continue;
         listed.append(b.allocator, test_exe) catch @panic("OOM");
+        by_imports.addArg(b.fmt("--{s}={s}", .{ if (own != null) "own-root" else "root", sub_path }));
         const list = b.addRunArtifact(launch.launcher);
         list.setName(b.fmt("list the tests of {s} ({s})", .{ test_exe.name, sub_path }));
         list.addArtifactArg(test_exe);
@@ -954,7 +1009,7 @@ fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
     }
     by_hand.addPassthruArgs();
     check_step.dependOn(&by_hand.step);
-    lints_step.dependOn(&check.step);
+    test_step.dependOn(&check.step);
 }
 
 /// The file whose tests alone `test_exe` runs (test_launcher `--own`): a module of the WPT runner's, which is a program's root and is
@@ -4640,7 +4695,7 @@ pub fn build(b: *std.Build) void {
     // minutes before a long gate is what the gate runs. Each adds itself
     // where it is defined; checkLints, at the end of build(), fails the step
     // when one did not.
-    const lints_step = b.step("lints", "Run every lint and generated-file check of the test step - each lint-*, codegen-check, check-src-tests, check-impls-boundary - and no test suite");
+    const lints_step = b.step("lints", "Run every lint and generated-file check of the test step - each lint-*, codegen-check, check-impls-boundary - and no test suite");
     test_step.dependOn(lints_step);
     // The storage engines' test executables, compiled and not run (lane
     // prof1, the integrator 2026-11-21 9:03 PM ET: a compile break in a test
@@ -8689,6 +8744,11 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
     }) }), "tools-lint_steps", null).step);
 
+    // tools/quietly.zig: runs each lint of `lints` (lintsSideBySide), std-only.
+    const quietly_module = b.createModule(.{ .root_source_file = b.path("tools/quietly.zig"), .target = b.graph.host, .optimize = .Debug });
+    const quietly = b.addExecutable(.{ .name = "quietly", .root_module = quietly_module });
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = quietly_module }), "tools-quietly", null).step);
+
     // tools/zig_toolchain.zig: the configure's refusal of every Zig but the
     // pinned 0.17 (the comptime block at the top of this file), std-only.
     const zig_toolchain_tests = b.addTest(.{ .root_module = b.createModule(.{
@@ -8799,10 +8859,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     });
-    const lint_impls_exe = b.addExecutable(.{
-        .name = "lint_impls_boundary",
-        .root_module = lint_impls_module,
-    });
+    const lint_impls_exe = b.addExecutable(.{ .name = "lint_impls_boundary", .root_module = optimizedLint(b, "tools/lint_impls_boundary.zig") });
 
     const lint_impls_step = b.step("lint-impls", "Fail on new references into impls (use -- --update after paying debt down)");
     const lint_impls = b.addRunArtifact(lint_impls_exe);
@@ -8850,10 +8907,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     });
-    const lint_engine_exe = b.addExecutable(.{
-        .name = "lint_engine_boundary",
-        .root_module = lint_engine_module,
-    });
+    const lint_engine_exe = b.addExecutable(.{ .name = "lint_engine_boundary", .root_module = optimizedLint(b, "tools/lint_engine_boundary.zig") });
 
     const lint_engine_step = b.step("lint-engine", "Fail on new references to the engine outside its adapter: the engine boundary (use -- --update after paying debt down)");
     const lint_engine = b.addRunArtifact(lint_engine_exe);
@@ -8888,10 +8942,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     });
-    const lint_platform_exe = b.addExecutable(.{
-        .name = "lint_platform_boundary",
-        .root_module = lint_platform_module,
-    });
+    const lint_platform_exe = b.addExecutable(.{ .name = "lint_platform_boundary", .root_module = optimizedLint(b, "tools/lint_platform_boundary.zig") });
 
     const lint_platform_step = b.step("lint-platform", "Fail on new OS or platform-library references outside src/platform/ (use -- --update after paying debt down)");
     const lint_platform = b.addRunArtifact(lint_platform_exe);
@@ -11094,9 +11145,11 @@ pub fn build(b: *std.Build) void {
         for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, &module_graph, launch, step);
     }
 
+    lintsSideBySide(b, lints_step, quietly);
+
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
-    if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) checkLints(b, lints_step, test_step);
+    if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) checkLints(b, lints_step, test_step, launch.test_exes.items);
 
     partToolsTests(b, test_step, test_tools_step, test_selection.alone_check.?, with_tools_tests);
 
