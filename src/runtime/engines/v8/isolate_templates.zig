@@ -470,6 +470,8 @@ pub const IsolateTemplates = struct {
     /// collection: a word of its isolate's record, BORROWED for the isolate's
     /// life.
     young_others: *const usize = &@import("young_rounds.zig").none_counted,
+    /// What its array buffers hold: BORROWED for the isolate's life (young_rounds.zig).
+    buffers: ?*@import("young_rounds.zig").Buffers = null,
     /// The pages that the back/forward cache let go and that wait for a
     /// collection (navigation_collection.zig).
     let_go: @import("navigation_collection.zig").LetGo = .{},

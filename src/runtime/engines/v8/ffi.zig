@@ -4053,6 +4053,7 @@ pub extern fn v8_Isolate_RunYoungCollection(isolate: *Isolate, grown: usize, mos
 /// for an isolate with no record.
 pub extern fn v8_Isolate_SetRoundHooks(isolate: *Isolate, hooks: ?*const @import("young_rounds.zig").Hooks, agent: ?*anyopaque) ?*const usize;
 /// That figure (tests).
+pub extern fn v8_Isolate_BufferCount(isolate: *Isolate) ?*@import("young_rounds.zig").Buffers;
 pub extern fn v8_Isolate_YoungInstanceBytes(isolate: *Isolate) usize;
 /// How many wrappers of the agent's objects, nodes and others, its young collections have dropped since the last full one began.
 pub extern fn v8_Isolate_DroppedSinceFull(isolate: *Isolate) u64;
