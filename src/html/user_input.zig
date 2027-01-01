@@ -455,7 +455,8 @@ fn followLinkOf(target: *Instance, event: *Instance) void {
         if (!isHyperlink(element)) continue;
         // A link that the user edits has none.
         const behavior = dom.activation.of(element) orelse continue;
-        return behavior.run(element, event, target);
+        _ = behavior.run(element, event, target);
+        return;
     }
 }
 
