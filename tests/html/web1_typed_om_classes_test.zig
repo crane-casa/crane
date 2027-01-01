@@ -45,6 +45,10 @@ fn sums() !void {
     defer std.testing.allocator.free(set);
     try std.testing.expectEqualStrings("sum(-3 number), 0 number", set);
     // A value of one unit that the property takes stays what it was set as.
+    // A length in a transform too, of which nobody knows yet that it is not below zero.
+    const transforms = try page.evaluate("[CSS.em(10), CSS.em(-1), new CSSMathSum(CSS.em(1))].map((length) => { a.attributeStyleMap.set('transform', new CSSTransformValue([new CSSPerspective(length)])); return shown(a.attributeStyleMap.get('transform')[0].length); }).join(', ')");
+    defer std.testing.allocator.free(transforms);
+    try std.testing.expectEqualStrings("10 em, sum(-1 em), sum(1 em)", transforms);
     const units = try page.evaluate("[['width', CSS.px(0)], ['margin-top', CSS.em(-3.14)], ['opacity', CSS.percent(50)], ['transition-delay', CSS.s(1)], ['width', new CSSMathSum(CSS.px(1))]].map(([name, value]) => { a.attributeStyleMap.set(name, value); return shown(a.attributeStyleMap.get(name)); }).join(', ')");
     defer std.testing.allocator.free(units);
     try std.testing.expectEqualStrings("0 px, -3.14 em, 50 percent, 1 s, sum(1 px)", units);
