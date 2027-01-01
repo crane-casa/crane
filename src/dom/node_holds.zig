@@ -1178,10 +1178,10 @@ pub const ListNodes = struct {
         return @backingInt(self.how.way) >= @backingInt(Way.tree);
     }
 
-    /// Whoever fills an array for `take` begins it with this in `Shared.head_words` places, which are no finds (selector.answer.Shared).
-    pub const no_find: *NodeBase = @ptrFromInt(@alignOf(NodeBase));
+    /// Whoever fills an array for `take` begins it with these, which are no finds (selector.answer.Shared).
+    pub const no_finds: [Shared.head_words]*NodeBase = @splat(@ptrFromInt(@alignOf(NodeBase)));
 
-    /// Be `found`, the elements that a search of `searched` found below it, behind `Shared.head_words` of `no_find`, for `list`, which
+    /// Be `found`, the elements that a search of `searched` found below it, behind `no_finds`, for `list`, which
     /// has none yet. The list takes its array, but one that is `borrowed`.
     pub fn take(self: *ListNodes, allocator: Allocator, list: *runtime.Instance, searched: *NodeBase, found: *std.ArrayList(*NodeBase), borrowed: bool) Allocator.Error!void {
         invariant.assert(self.len == 0, @src());
@@ -1191,7 +1191,7 @@ pub const ListNodes = struct {
         // Of no document that is alive, or with no memory to be remembered in, nobody would say when a node leaves the tree.
         const document = searched.getNodeDocument() orelse return self.holdNodes(allocator, finds);
         const lists = TreeLists.of(document) orelse return self.holdNodes(allocator, finds);
-        lists.add(list, self) catch return self.holdNodes(allocator, finds);
+        lists.add(document, list, self) catch return self.holdNodes(allocator, finds);
         const nodes = if (borrowed) try allocator.dupe(*NodeBase, found.items) else found.allocatedSlice();
         if (!borrowed) found.* = .empty;
         self.standIn(document, searched, @ptrCast(Shared.begin(@ptrCast(nodes))), count, .{ .way = .tree, .room = @intCast(nodes.len) });
@@ -1200,11 +1200,13 @@ pub const ListNodes = struct {
     /// Be what `answer` remembers of a search of `searched`, whose document is `document`, for `list`, which has none yet.
     pub fn takeAgain(self: *ListNodes, allocator: Allocator, list: *runtime.Instance, searched: *NodeBase, answer: *const Answer) Allocator.Error!void {
         invariant.assert(self.len == 0, @src());
+        // (Its array has not gone with a list since it was asked for: nothing in between lets one end.)
+        invariant.assert(answer.stamp != 0, @src());
         const finds: []const *NodeBase = @ptrCast(answer.addresses());
         if (!answer.isShared()) return self.holdNodes(allocator, finds);
         const document = searched.getNodeDocument() orelse return self.holdNodes(allocator, finds);
         const lists = TreeLists.of(document) orelse return self.holdNodes(allocator, finds);
-        lists.add(list, self) catch return self.holdNodes(allocator, finds);
+        lists.add(document, list, self) catch return self.holdNodes(allocator, finds);
         Shared.hold(answer.found.shared);
         self.standIn(document, searched, @ptrCast(answer.found.shared), finds.len, .{ .way = .lent });
     }
@@ -1391,21 +1393,37 @@ pub const TreeLists = struct {
         self.entries.deinit(self.allocator);
     }
 
-    /// Remember `list`, whose nodes are `nodes`. A full array first drops the lists that have ended, and grows while more than half of
-    /// it stands, so an entry costs a look or two.
-    fn add(self: *TreeLists, list: *runtime.Instance, nodes: *ListNodes) Allocator.Error!void {
-        const capacity = self.entries.capacity;
-        if (self.entries.items.len == capacity) {
-            var stand: usize = 0;
-            for (self.entries.items) |entry| {
-                if (entry.standing() == null) continue;
-                self.entries.items[stand] = entry;
-                stand += 1;
-            }
-            self.entries.shrinkRetainingCapacity(stand);
-            if (2 * stand >= capacity) try self.entries.ensureTotalCapacityPrecise(self.allocator, @max(16, 2 * capacity));
+    /// Remember `list`, whose nodes are `nodes`, of `document`. The lists that have ended are taken out each time that there is no room, so an
+    /// entry costs a look or two; and of a document that has `many`, after each collection and while the page rests: 26,000 were 600 KB
+    /// (GitHub #2424).
+    fn add(self: *TreeLists, document: *NodeBase, list: *runtime.Instance, nodes: *ListNodes) Allocator.Error!void {
+        if (self.entries.items.len == self.entries.capacity) {
+            try self.takeOutEnded();
+            if (self.entries.capacity >= many) tree_ordered_map.makeIndexFor(self, document);
         }
         self.entries.appendAssumeCapacity(.{ .list = list, .generation = runtime.SlabAllocator.generationOf(list), .nodes = nodes });
+    }
+
+    /// So many entries are worth an index, by which the event loop finds them (query_index.collectionOver, `releaseAll`).
+    const many = 1024;
+
+    /// The entries of the lists that have ended go, and room that so few do not need. There is room for one more then.
+    pub noinline fn takeOutEnded(self: *TreeLists) Allocator.Error!void {
+        var stand: usize = 0;
+        for (self.entries.items) |entry| {
+            if (entry.standing() == null) continue;
+            self.entries.items[stand] = entry;
+            stand += 1;
+        }
+        self.entries.shrinkRetainingCapacity(stand);
+        const room = @max(16, 2 * stand);
+        if (self.entries.capacity > 2 * room) {
+            var smaller = try std.ArrayListUnmanaged(Entry).initCapacity(self.allocator, room);
+            smaller.appendSliceAssumeCapacity(self.entries.items);
+            self.entries.deinit(self.allocator);
+            self.entries = smaller;
+        }
+        try self.entries.ensureTotalCapacityPrecise(self.allocator, room);
     }
 
     /// An element is about to leave a tree of `document`, or a tree the document itself: each list that counts on one holds each of its

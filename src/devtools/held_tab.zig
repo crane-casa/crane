@@ -356,6 +356,8 @@ pub fn listed(allocator: Allocator, saved: *const joint_history.Saved) !Listed {
     defer joint.deinit();
     try joint.addInitialEntry(saved.top, "about:blank", null, "null");
     try joint.restore(saved.top, saved, .kept);
+    // A script may just have added more than a history keeps (`JointHistory.describeLines`).
+    _ = joint.forgetSteps();
     var list: std.ArrayList(joint_history.NavigationEntry) = .empty;
     defer list.deinit(allocator);
     const current = try joint.navigationEntries(allocator, &list);

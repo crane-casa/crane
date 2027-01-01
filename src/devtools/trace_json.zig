@@ -70,6 +70,8 @@ pub const Writer = struct {
         switch (named.phase) {
             .complete => try self.json.write(.{ .args = args, .cat = named.categories, .dur = @divFloor(at.start_ns + at.duration_ns, std.time.ns_per_us) - ts, .name = named.name, .ph = "X", .pid = at.whose.process, .tid = at.whose.thread, .ts = ts }),
             .instant, .mark => try self.json.write(.{ .args = args, .cat = named.categories, .name = named.name, .ph = if (named.phase == .instant) "I" else "R", .pid = at.whose.process, .s = "t", .tid = at.whose.thread, .ts = ts }),
+            // (It is written with the profile that it is of: `samples`.)
+            .sample => invariant.fail(@src(), "a sample is not written as one record"),
             .pair => {
                 self.pairs += 1;
                 var buffer: [24]u8 = undefined;
@@ -99,6 +101,25 @@ pub const Writer = struct {
             .evaluate_script => |e| try self.write(page, named, .{ .data = .{ .columnNumber = e.column, .frame = names.frame(e.frame), .lineNumber = e.line, .url = e.url } }),
             .evaluate_module => |e| try self.write(page, named, .{ .data = .{ .frame = names.frame(e.frame), .url = e.url }, .fileName = e.url }),
             .function_call => |e| try self.write(page, named, .{ .data = .{ .columnNumber = e.column, .frame = names.frame(e.frame), .functionName = e.name, .lineNumber = e.line, .url = e.url } }),
+            .compile_script, .compile_module => |e| try self.write(page, named, .{ .data = .{ .columnNumber = e.column, .lineNumber = e.line, .url = e.url }, .fileName = e.url }),
+            .timer_install => |e| try self.write(page, named, .{ .data = .{ .frame = names.frame(e.frame), .singleShot = e.single_shot, .timeout = e.timeout_ms, .timerId = e.timer } }),
+            .timer_remove, .timer_fire => |e| try self.write(page, named, .{ .data = .{ .frame = names.frame(e.frame), .timerId = e.timer } }),
+            .request_animation_frame, .cancel_animation_frame, .fire_animation_frame, .cancel_idle_callback => |e| try self.write(page, named, .{ .data = .{ .frame = names.frame(e.frame), .id = e.id } }),
+            .request_idle_callback => |e| try self.write(page, named, .{ .data = .{ .frame = names.frame(e.frame), .id = e.id, .timeout = e.timeout_ms } }),
+            .fire_idle_callback => |e| try self.write(page, named, .{ .data = .{ .allottedMilliseconds = e.allotted_ms, .frame = names.frame(e.frame), .id = e.id, .timedOut = e.timed_out } }),
+            .event_dispatch => |e| try self.write(page, named, .{ .data = .{ .type = e.type } }),
+            .console_time => |e| {
+                named.name = e.name;
+                try self.write(page, named, Nothing{});
+            },
+            .time_stamp => |e| try self.write(page, named, .{ .data = .{ .frame = names.frame(e.frame), .message = e.message, .name = e.message } }),
+            .minor_gc, .major_gc => |e| try self.write(page, named, .{ .usedHeapSizeAfter = e.after, .usedHeapSizeBefore = e.before }),
+            .profile, .profile_chunk => |e| if (try self.raw(e.data)) |data| {
+                var buffer: [24]u8 = undefined;
+                const id = std.fmt.bufPrint(&buffer, "0x{x}", .{e.id}) catch |err| invariant.unexpected(err, @src());
+                try self.next();
+                try self.json.write(.{ .args = .{ .data = data }, .cat = named.categories, .id = id, .name = named.name, .ph = "P", .pid = page.whose.process, .tid = page.whose.thread, .ts = @divFloor(page.start_ns, std.time.ns_per_us) });
+            },
             .update_style, .layout => |e| try self.write(page, named, .{ .beginData = .{ .frame = names.frame(e.frame) } }),
             .user_measure => |e| {
                 named.name = e.name;
@@ -107,6 +128,12 @@ pub const Writer = struct {
             .user_mark => |e| {
                 named.name = e.name;
                 try self.write(page, named, .{ .data = .{ .startTime = e.start_ms } });
+            },
+            .screenshot => |e| {
+                const encoder = std.base64.standard.Encoder;
+                const text = try self.json.allocator.alloc(u8, encoder.calcSize(e.file.len));
+                defer self.json.allocator.free(text);
+                try self.write(browser, named, .{ .expected_display_time = @divFloor(record.start_ns, std.time.ns_per_us), .frame_sequence = e.number, .snapshot = encoder.encode(text, e.file), .source_id = 1 });
             },
             .navigation_start => |e| try self.write(page, named, .{ .data = .{ .documentLoaderURL = e.url, .isLoadingMainFrame = e.is_main, .isOutermostMainFrame = e.is_main, .navigationId = names.navigation(e.navigation) }, .frame = names.frame(e.frame) }),
             .load_moment => |e| try self.write(page, categories.momentNamed(e.what), .{ .frame = names.frame(e.frame) }),

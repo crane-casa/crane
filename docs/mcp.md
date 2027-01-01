@@ -177,6 +177,23 @@ A client that subscribes gets `notifications/resources/updated` when a read woul
 - **A page's resources go with the page.** A client that has asked for the list then hears `notifications/resources/list_changed`.
 - A category that is switched off (`--no-category-debugging`, `-network`, `-content`) takes its resource with it, and `--slim` has none.
 
+## Why a page is slow
+
+`performance_start_trace` records what a page does while it loads, and says it in text: when its first byte came, when its document and all of it were there, and what its thread was busy with in between. `performance_analyze_insight` has more of each of these, by its name:
+
+| Insight | What it lists |
+|---|---|
+| `DocumentLatency` | how long the page's document took to come, with redirects |
+| `MainThread` | the time of the page's thread, by scripts, styles, layout, parsing and garbage collection |
+| `LongTasks` | each task of more than 50 ms: when, for how long, what was in it |
+| `Functions` | the functions that took the most time by themselves, with file and line |
+| `ForcedReflow` | the styles and layouts that a script had made in its middle, by script |
+| `Requests` | the requests that took the longest |
+
+By itself the trace loads the page anew and ends five seconds after the load. For what a page does on a click, begin with `reload: false` and `autoStop: false`, do it, and call `performance_stop_trace`. With `filePath` the whole trace is a file (`trace.json`, or `trace.json.gz`) that Chrome DevTools' Performance panel and Perfetto open.
+
+The names of the insights are Crane's, but for `DocumentLatency` and `ForcedReflow`. chrome-devtools-mcp's others, and LCP, INP and CLS, are about frames that a person sees: Crane shows none and does not guess them.
+
 ## What a page downloads
 
 A page may download at any moment: a click on a link to an archive, a button that makes a report, a script of its own. Crane saves it without asking, and the next tool's answer says so in a line of its own:

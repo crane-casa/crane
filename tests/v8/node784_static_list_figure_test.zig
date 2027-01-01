@@ -115,7 +115,7 @@ test "GH784: dropping large results makes the engine collect" {
 
 test "GH784: the large results of different searches that are dropped go" {
     // Nothing changes, and no search is one of the last few hundred: a document keeps the last answer for a text
-    // (selector.answer, GitHub #2354), as many as have room in four words a node, and the rest is the lists' alone. The texts fill V8's young generation, so a small collection may come first.
+    // (selector.answer, GitHub #2354), whose nodes are the lists' alone. The texts fill V8's young generation, so a small collection may come first.
     try expectCollected("globalThis.asked ??= 0; for (let i = 0; i < 200; i++) document.querySelectorAll(`b:not(.x${asked++})`); 'ok'", .any);
 }
 

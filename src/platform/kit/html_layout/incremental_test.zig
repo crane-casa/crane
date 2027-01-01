@@ -7242,6 +7242,30 @@ test "a fuzz round that once stopped (version 53): what the lines of a vertical 
     try fuzzRoundWith(0x5d6cb7794f3238c5, 53, .{ .marks = false, .changes = 3 });
 }
 
+test "a fuzz round that once stopped (version 37): what the lines of a vertical item need was asked in a positioned box in another one, and that one was to be laid out for it still when all had been (GitHub #2445)" {
+    try fuzzRoundWith(0xef097cb3b4411d68, 37, .{ .marks = true, .changes = 40 });
+}
+
+test "what is measured in a positioned box has nothing around that laid out again (GitHub #2445)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = test_tree.block();
+    style.position = .absolute;
+    const outer = try f.tree.element(body, "div", style);
+    const inner = try f.tree.element(outer, "div", style);
+    const measured = try f.tree.element(inner, "div", test_tree.block());
+    _ = try f.tree.text(measured, "XX");
+    try f.start();
+    _ = try f.rect(measured);
+    const doc = f.doc();
+    var ctx: @import("block.zig").Context = .{ .tree = &doc.tree, .reader = .{ .source = &f.layout.source.?, .scratch = doc.scratch.allocator() }, .allocator = testing.allocator, .scratch = &doc.contexts, .viewport = doc.frame.viewport, .quirks = doc.frame.quirks };
+    try @import("flex.zig").layOutAfter(&ctx, doc.tree.of(.{ .id = measured }).?);
+    for ([_]struct { u64, bool }{ .{ measured, true }, .{ inner, true }, .{ outer, false }, .{ body, false } }) |one| {
+        try testing.expectEqual(one[1], doc.tree.get(doc.tree.of(.{ .id = one[0] }).?).flags.needs_layout);
+    }
+}
+
 test "a fuzz round that once differed (version 34): the rows of a vertical table that says its width went by how wide it became, and not by what it says (GitHub #1431)" {
     try fuzzRoundWith(0xc87029077806293d, 34, .{ .marks = true, .changes = 40 });
 }

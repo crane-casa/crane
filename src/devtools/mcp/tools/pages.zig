@@ -134,6 +134,7 @@ fn closePage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *R
     } else {
         target.closing = true;
         defer target.closing = false;
+        try @import("performance.zig").pageCloses(ctx.session, target);
         const params = try std.fmt.allocPrint(ctx.arena, "{{\"targetId\":{f}}}", .{std.json.fmt(target.target_id, .{})});
         var r = try ctx.session.client.call("Target.closeTarget", params, "", session_mod.command_timeout_ms);
         defer r.deinit();
@@ -414,7 +415,7 @@ fn command(ctx: *Context, page: *Page, method: []const u8, params: []const u8) !
 /// LifecycleWatcher's timeout, which the navigation's answer and the load
 /// race): past it, "Navigation timeout of <timeout> ms exceeded"; a
 /// navigation error is "<errorText> at <url>".
-fn goto(ctx: *Context, page: *Page, url: []const u8, timeout: u32) !void {
+pub fn goto(ctx: *Context, page: *Page, url: []const u8, timeout: u32) !void {
     // Puppeteer's Frame.goto, first: `if (!this.page()._isUrlAllowed(url))
     // throw new Error(`Navigation to ${url} is blocked by blocklist/allowlist
     // rules`)` (out/Default/gen/src/third_party/index.js:68681,

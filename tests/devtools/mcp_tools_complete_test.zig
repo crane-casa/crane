@@ -1,6 +1,5 @@
 //! Lane mcp-tools1: Batch 6 & remaining MCP tools completeness tests:
-//! - tools that Crane has no part for yet (`screencast_start`, `screencast_stop`,
-//!   `performance_start_trace`, `performance_stop_trace`, `performance_analyze_insight`)
+//! - tools that Crane has no part for yet (`screencast_start`, `screencast_stop`)
 //!   + Chrome-only `lighthouse_audit` returning `"disabled"`; `click_at` hits the HTML
 //!   headless renderer's estimated boxes (#511)
 //! - slim mode (`navigate`, `evaluate`, `screenshot`)
@@ -83,9 +82,6 @@ test "needs-renderer tools return a clear missing-renderer MCP tool error" {
     const cases = [_]struct { name: []const u8, args: []const u8 }{
         .{ .name = "screencast_start", .args = "{\"pageId\":1}" },
         .{ .name = "screencast_stop", .args = "{\"pageId\":1}" },
-        .{ .name = "performance_start_trace", .args = "{\"pageId\":1}" },
-        .{ .name = "performance_stop_trace", .args = "{\"pageId\":1}" },
-        .{ .name = "performance_analyze_insight", .args = "{\"pageId\":1,\"insightSetId\":\"nav-1\",\"insightName\":\"DocumentLatency\"}" },
     };
     for (cases) |c| {
         const r = try h.tool(c.name, c.args);

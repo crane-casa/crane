@@ -83,6 +83,8 @@ pub const capabilities: engine.Capabilities = .{
     .script_abort = .native,
     // Isolate::RequestInterrupt (protocol_agents.zig).
     .script_interrupt = .native,
+    // V8's trace of its samples and its collection callbacks (agent_trace.zig).
+    .agent_tracing = .native,
     // memory_limit.zig's killed state, set by the host, then
     // Isolate::TerminateExecution (protocol_agents.killAgent).
     .agent_kill = .native,
@@ -2352,6 +2354,12 @@ pub fn killAgent(agent: *Agent) void {
     protocol_agents.killAgent(agent);
 }
 // ---- end lane: speed ----
+
+// 4.1 what V8 says of its own work in a trace (agent_trace.zig).
+pub const startTrace = @import("agent_trace.zig").start;
+pub const stopSamples = @import("agent_trace.zig").stopSamples;
+pub const stopTrace = @import("agent_trace.zig").stop;
+pub const setIdle = @import("agent_trace.zig").setIdle;
 
 // 4.1 an interrupt of the agent's running script (protocol_agents.zig).
 pub fn requestInterrupt(agent: *Agent, callback: engine.InterruptCallback, data: ?*anyopaque) void {

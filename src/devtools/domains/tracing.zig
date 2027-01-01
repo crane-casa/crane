@@ -28,6 +28,8 @@ const Start = struct {
     streamCompression: ?[]const u8 = null,
     traceConfig: ?Config = null,
     perfettoConfig: ?[]const u8 = null,
+    screenshotMaxSize: ?i64 = null,
+    screenshotMaxCount: ?i64 = null,
 
     const Config = struct {
         recordMode: ?[]const u8 = null,
@@ -59,6 +61,21 @@ fn start(session: *Session, arena: std.mem.Allocator, command: *const json_rpc.C
         return session.failWithCode(.invalid_params, "Either trace config (preferred), or categories+options should be specified, but not both.");
     }
     var wanted: tracing.Wanted = .{ .returns_stream = isSaid(params.transferMode, "ReturnAsStream") };
+    if (params.screenshotMaxSize) |size| {
+        if (size <= 0 or size > 4096) return session.failWithCode(.invalid_params, "screenshotMaxSize must be in [1, 4096].");
+        wanted.picture_size = @intCast(size);
+    }
+    if (params.screenshotMaxCount) |count| {
+        if (count <= 0 or count > 100_000) return session.failWithCode(.invalid_params, "screenshotMaxCount must be in [1, 100000].");
+        wanted.most_pictures = @intCast(count);
+    }
+    // (Chrome's budget, of pixels. Crane holds files, which count toward the size of the trace.)
+    const most: u64 = 500 * 500 * 4 * 450;
+    const all = @as(u64, wanted.picture_size) * wanted.picture_size * 4 * wanted.most_pictures;
+    if (all > most) {
+        var words: [200]u8 = undefined;
+        return session.failWithCode(.invalid_params, std.fmt.bufPrint(&words, "screenshotMaxSize^2 * 4 * screenshotMaxCount ({d}) exceeds the per-session screenshot memory budget ({d}).", .{ all, most }) catch "screenshotMaxSize and screenshotMaxCount are too large.");
+    }
     if (params.traceConfig) |config| {
         wanted.filter = .{ .included = config.includedCategories orelse &.{}, .excluded = config.excludedCategories orelse &.{} };
         wanted.keeps_newest = isSaid(config.recordMode, "recordContinuously");

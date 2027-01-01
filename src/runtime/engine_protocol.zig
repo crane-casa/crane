@@ -1553,6 +1553,10 @@ pub const Capabilities = struct {
     /// two of its steps (`requestInterrupt`). Unsupported: what the host
     /// asks waits for the script to return.
     script_interrupt: Support,
+    /// The engine says what it does of its own while a client records a trace
+    /// (`startTrace`): its collections, and where the agent's scripts are from
+    /// moment to moment. Unsupported: a trace has neither.
+    agent_tracing: Support,
     /// The host ends an agent for good from any thread (`killAgent`): the
     /// script running now is terminated and none of the agent's runs again,
     /// as a browser terminates a renderer process at shutdown. Unsupported:
@@ -2185,6 +2189,50 @@ pub inline fn interruptedInMicrotask(agent: *Agent) bool {
 pub inline fn abortInterruptedScript(agent: *Agent) void {
     comptime gate(.script_interrupt, "abortInterruptedScript");
     impl.abortInterruptedScript(agent);
+}
+
+/// What the engine says of its own work [agent_tracing] (`startTrace`). Each is called in the middle of that work: it
+/// calls nothing of the protocol, and it waits for nothing that another thread holds while it waits for the agent's.
+pub const TraceHooks = struct {
+    context: *anyopaque,
+    /// On the agent's thread: a collection that its scripts wait for begins, and is over. `before` and `after`: how many
+    /// bytes of the heap are in use.
+    collection_begins: *const fn (context: *anyopaque) void,
+    collection_over: *const fn (context: *anyopaque, is_young: bool, before: u64, after: u64) void,
+    /// On whichever thread makes them, one after the other: the samples of the agent's scripts, in the members that a
+    /// "Profile" (`begins`: when it began) and a "ProfileChunk" of the Trace Event Format have as their `data`, a JSON
+    /// object. Its clock is the monotonic one, in microseconds. `profile`: which, of the process.
+    samples: *const fn (context: *anyopaque, profile: u64, begins: bool, data: []const u8) void,
+};
+
+/// What a trace has of the engine.
+pub const TraceWants = struct { collections: bool, samples: bool };
+
+/// On the agent's thread: from here on the engine says to `hooks` what `wants` has [agent_tracing]. BORROWED until
+/// `stopTrace`. One at a time. The samples begin with the next step of a script. False: it says nothing,
+/// for it runs no script any more.
+pub inline fn startTrace(agent: *Agent, hooks: *const TraceHooks, wants: TraceWants) bool {
+    comptime gate(.agent_tracing, "startTrace");
+    return impl.startTrace(agent, hooks, wants);
+}
+
+/// On the agent's thread: the samples are to end. They have, and the last of them has been said, when an interrupt runs
+/// that is asked for behind this (`requestInterrupt`): between two steps of the script that runs, or by a task of the engine's.
+pub inline fn stopSamples(agent: *Agent) void {
+    comptime gate(.agent_tracing, "stopSamples");
+    impl.stopSamples(agent);
+}
+
+/// On the agent's thread, and not from a hook: nothing more is said to the hooks, on any thread.
+pub inline fn stopTrace(agent: *Agent) void {
+    comptime gate(.agent_tracing, "stopTrace");
+    impl.stopTrace(agent);
+}
+
+/// On the agent's thread, with no script running: the thread is about to wait for work, or has some again. What samples its
+/// scripts tells the one from the other [agent_tracing]; elsewhere it is nothing.
+pub inline fn setIdle(agent: *Agent, is_idle: bool) void {
+    if (comptime capabilities.agent_tracing != .unsupported) impl.setIdle(agent, is_idle);
 }
 
 // ============================================================================
