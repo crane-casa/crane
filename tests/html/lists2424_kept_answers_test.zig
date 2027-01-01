@@ -70,3 +70,21 @@ fn sameSearch() !void {
 test "the book of the static lists of a document is as long as the lists that stand" {
     try helpers.onFreshThread(sameSearch);
 }
+
+/// A page that asks the same again and again drops every list, and the engine collects in the middle of it (GitHub #2479).
+fn askedAcrossCollections() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(page_start);
+    const scope = runtime.BrowserScope.ofInstance(page.browser.current_context.?.document_instance.?);
+    try testing.expectEqual(@as(u64, 2), try searches(page, "(() => { for (let i = 0; i < 6; i++) ask(i % 2); })()"));
+    for (0..3) |_| {
+        try page.run("collectNow()");
+        dom.query_index.collectionOver(scope);
+        try testing.expectEqual(@as(u64, 0), try searches(page, "(() => { must('all', ask(0).length === 20 && ask(1).length === 20); })()"));
+    }
+}
+
+test "a page that asks the same again after a collection is answered at once" {
+    try helpers.onFreshThread(askedAcrossCollections);
+}
