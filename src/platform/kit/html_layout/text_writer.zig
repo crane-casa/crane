@@ -1959,3 +1959,39 @@ test "a word of Hindi is drawn as the syllables that it was measured by, and is 
         try std.testing.expect(advances[0] >= 32 + 256 + spacing);
     }
 }
+
+test "nothing of a syllable is seen while the font of its letters is on its way (GitHub #2468)" {
+    const allocator = std.testing.allocator;
+    var files: Files = .{ .allocator = allocator };
+    defer files.deinit();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    machine_fonts.begin(try glyphs.made_fonts.hindi(arena.allocator()));
+    defer machine_fonts.end();
+    const style: platform.LayoutStyle = .{ .font_size = 2048, .font_generic = .sans_serif };
+    const font: text_metrics.Font = .of(&style);
+    // A KSSA with the sign of an I and a TA with an E over it are four shapes, of which two say what letter they are.
+    for ([_]struct { []const platform.TextWait, []const u8 }{
+        .{ &.{.{ .first = 0x900, .last = 0x97F }}, "ab" },
+        // Of a font that has one letter alone its syllable goes, and no other.
+        .{ &.{.{ .first = 0x924, .last = 0x924 }}, "a\u{915}\u{94D}\u{937}\u{93F}b" },
+        .{ &.{.{ .first = 'a', .last = 'a' }}, "\u{915}\u{94D}\u{937}\u{93F}\u{924}\u{947}b" },
+    }, [_]usize{ 2, 4, 5 }) |case, count| {
+        var to: dl.Builder = .init(allocator);
+        defer to.deinit();
+        var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+        var text: page_text.Drawn = try .writtenBothWays("a\u{915}\u{94D}\u{937}\u{93F}\u{924}\u{947}b", &style, 0, 0, false, arena.allocator());
+        try writer.write(&text, &font, &style, &.{ .waits = case[0].ptr, .wait_count = @intCast(case[0].len) });
+        var made = try to.finish(.{ .x = 1, .y = 1 });
+        defer made.deinit();
+        const list = &made.list;
+        var seen: std.ArrayList(u8) = .empty;
+        var shapes: usize = 0;
+        for (list.tables.glyphs) |*run| {
+            try seen.appendSlice(arena.allocator(), list.textOf(run.text));
+            shapes += dl.some(list.tables.glyph_ids, run.glyphs).len;
+        }
+        try std.testing.expectEqualStrings(case[1], seen.items);
+        try std.testing.expectEqual(count, shapes);
+    }
+}
