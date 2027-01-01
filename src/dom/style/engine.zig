@@ -6293,7 +6293,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             };
             if (resolved.transitions_changed) animation_reader = animations.effect_stack.reader(element);
             const component = if (resolved.transitions_changed) animation_reader.component(e, null) else animated;
-            var serial: u32 = @truncate(animations.effect_stack.nextStyleSerial(document.ctx));
+            var serial: u32 = nextStyleSerial(prepared.registry, document);
             var base_serial: u32 = if (event != null) serial else if (state.cached) |c| c.base_serial else serial;
             // The style it had, computed again (inheritedEqual and
             // nonInheritedEqual, the custom properties and the other
@@ -7005,7 +7005,7 @@ const Known = struct {
             kept.node = null;
         };
         const event = styleChangeEvent(engine, old, prepared.key, false, above.parent_base_serial, false);
-        var serial: u32 = @truncate(animations.effect_stack.nextStyleSerial(prepared.document.ctx));
+        var serial: u32 = nextStyleSerial(prepared.registry, prepared.document);
         var base_serial = if (event != null) serial else before.base_serial;
         // (`readStyleIn` has the same three: its children read the same, they alone hear of it, or all that is below has another number above it. None of the elements
         // that are known is the root.)
@@ -7099,7 +7099,7 @@ const Known = struct {
         const own = &state.cached.?;
         const before = state.pseudoCached(name).?.cached;
         const event = styleChangeEvent(prepared.engine, &before, prepared.key, false, own.base_serial, false);
-        const serial: u32 = @truncate(animations.effect_stack.nextStyleSerial(prepared.document.ctx));
+        const serial: u32 = nextStyleSerial(prepared.registry, prepared.document);
         if (outcome.parent_non_inherited) own.child_explicit_inheritance = true;
         const laid_out = prepared.isLaidOut();
         if (laid_out and !outcome.layout_same) noteCounted(engine, node, before.style, outcome.style, false);
@@ -7375,6 +7375,15 @@ fn preparedGeneration(p: *const Prepared) u64 {
     const generation = p.engine.generation +% animations.effect_stack.beginStyleReadOn(p.registry);
     if (builtin.mode == .debug) invariant.assert(generation == readGeneration(p.engine, p.document), @src());
     return generation;
+}
+
+/// The serial of a style that was just made in `document` (effect_stack.nextStyleSerial), as a cached style keeps it: on `found`, the
+/// registry that was found for the read. An update makes a style for each element that it comes to, and each of them looked the registry
+/// up through the realm's tab (GitHub #2333). Debug builds find it again and check that the two agree.
+fn nextStyleSerial(found: ?*animations.registry.Registry, document: *runtime.Instance) u32 {
+    const registry = found orelse animations.registry.of(document.ctx);
+    if (builtin.mode == .debug) invariant.assert(registry == animations.registry.of(document.ctx), @src());
+    return @truncate(animations.effect_stack.nextStyleSerialOn(registry));
 }
 
 /// effect_stack.component of (`element`, `pseudo`) on the resolution's
@@ -7903,7 +7912,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     };
     if (resolved.transitions_changed) animation_reader.* = animations.effect_stack.reader(element);
     const component = if (resolved.transitions_changed) animations.effect_stack.component(element, p) else pseudo_animated;
-    const serial: u32 = @truncate(animations.effect_stack.nextStyleSerial(res.document.ctx));
+    const serial: u32 = nextStyleSerial(res.registry, res.document);
     const base_serial: u32 = if (event != null) serial else if (had) |prev| prev.base_serial else serial;
     const deps: element_style.SingletonDeps = .{
         .any_focus = reads.any_focus,
