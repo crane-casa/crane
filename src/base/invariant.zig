@@ -146,21 +146,34 @@ pub const fail = if (safe) failSafe else failFast;
 pub const unexpected = if (safe) unexpectedSafe else unexpectedFast;
 
 /// Line 1 for `kind` at `src` (a comptime constant).
+///
+/// Put together without std.fmt, which the compiler would run once for each site: 7 ms for each of 940 in a Debug
+/// program, a tenth of its analysis, and a release has a message for each assert as well (GitHub #2611).
 pub fn siteMessage(comptime kind: []const u8, comptime src: SourceLocation) []const u8 {
-    return comptime std.fmt.comptimePrint("{s}{s}{s}", .{ kind, site_separator, siteText(src) });
+    return comptime literal(kind ++ site_separator ++ siteText(src));
+}
+
+/// `text` with a zero behind it, as a literal has it: the linker keeps such words together, and one of two that are the same.
+fn literal(comptime text: []const u8) []const u8 {
+    return comptime (text ++ "\x00")[0..text.len :0];
 }
 
 /// `<module>:<file>:<line>:<column> in <function>`.
 const site_text = "{s}:{s}:{d}:{d}" ++ fn_separator ++ "{s}";
 
 fn siteText(comptime src: SourceLocation) []const u8 {
-    return comptime std.fmt.comptimePrint(site_text, .{ src.module, src.file, src.line, src.column, src.fn_name });
+    return comptime src.module ++ ":" ++ src.file ++ ":" ++ decimal(src.line) ++ ":" ++ decimal(src.column) ++ fn_separator ++ src.fn_name;
+}
+
+/// `n` as `{d}` writes it.
+fn decimal(comptime n: u32) []const u8 {
+    return comptime if (n < 10) &.{'0' + n} else decimal(n / 10) ++ &[_]u8{'0' + n % 10};
 }
 
 /// `fail`'s whole message: line 1, then its words on line 2.
 pub fn failMessage(comptime src: SourceLocation, comptime what: []const u8) []const u8 {
     comptime checkWhat(what);
-    return comptime siteMessage(invariant_kind, src) ++ "\n" ++ what;
+    return comptime literal(siteMessage(invariant_kind, src) ++ "\n" ++ what);
 }
 
 fn checkWhat(comptime what: []const u8) void {
@@ -191,7 +204,7 @@ inline fn failFast(comptime src: SourceLocation, comptime what: []const u8) nore
 
 noinline fn unexpectedSafe(err: anyerror, comptime src: SourceLocation) noreturn {
     @branchHint(.cold);
-    unexpectedPanic(@errorName(err), comptime site_separator ++ siteText(src), @returnAddress());
+    unexpectedPanic(@errorName(err), comptime literal(site_separator ++ siteText(src)), @returnAddress());
 }
 
 inline fn unexpectedFast(_: anyerror, comptime src: SourceLocation) noreturn {
