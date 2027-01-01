@@ -109,7 +109,7 @@ pub const Desk = struct {
     jobs: jobs_.Jobs,
     settings: *const settings_.Settings,
     checks: []const Check,
-    /// Names of tests whose failure has an issue.
+    /// Names of tests whose failure has an issue, and words that have one, between » and « (`results.saysKnown`).
     known: []const []const u8 = &.{},
     /// Whether the checks behind main are there to take out what they find. Until then all stand in front.
     behind: bool = false,
@@ -390,11 +390,16 @@ const Judging = struct {
             if (which == .each_time and c.stands != .front) continue;
             // What failed by chance has been asked again already.
             if (which == .all) for (try results.chances(arena, done.log)) |f| {
-                if (!(try seen.getOrPut(arena, f.names[0])).found_existing) try self.note(.chance, c, f, done.path);
+                if (!(try seen.getOrPut(arena, f.names[0])).found_existing) try self.note(if (self.saysKnown(f)) .known else .chance, c, f, done.path);
             };
             var groups: std.array_hash_map.String(std.ArrayList(Failure)) = .empty;
             for (try results.failures(arena, done.log, done.exit)) |f| for (try results.apart(arena, f)) |one| {
                 if (which == .each_time and (one.kind != .@"test" or !results.failedEachTime(one))) continue;
+                // What it says has an issue: nobody is asked whose it is.
+                if (self.saysKnown(one)) {
+                    if (which == .all) try self.note(.known, c, one, done.path);
+                    continue;
+                }
                 // One test may fail in two checks.
                 if (one.kind == .@"test" and (try seen.getOrPut(arena, one.names[0])).found_existing) continue;
                 const of = switch (one.kind) {
@@ -542,6 +547,12 @@ const Judging = struct {
     fn isKnown(self: *const Judging, failure: Failure) bool {
         return for (self.d.known) |k| {
             if (std.mem.eql(u8, k, failure.names[0])) break true;
+        } else false;
+    }
+
+    fn saysKnown(self: *const Judging, failure: Failure) bool {
+        return for (self.d.known) |k| {
+            if (results.saysKnown(k, failure)) break true;
         } else false;
     }
 

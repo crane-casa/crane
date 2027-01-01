@@ -711,7 +711,7 @@ pub const Paper = struct {
 };
 
 /// Whether nothing failed in `a` but tests that stand in the landing program's `known.txt` with their issue, and that passed
-/// alone right behind; they go into `into`. In the week before January 1, 2027 four proofs of changes that had nothing to do with
+/// alone right behind, or whose own words stand there; they go into `into`. In the week before January 1, 2027 four proofs of changes that had nothing to do with
 /// such a test ended by one, and each lane proved the whole again. One that fails alone too may be the change's own doing.
 fn isKnown(r: *const Run, a: *const Asked, found: []const results.Failure, into: *std.ArrayList([]const u8)) !bool {
     // The tests that the change brings are to pass each time, and what stands behind the tests in a command has not run.
@@ -722,11 +722,13 @@ fn isKnown(r: *const Run, a: *const Asked, found: []const results.Failure, into:
     };
     var names: std.ArrayList([]const u8) = .empty;
     for (found) |several| for (try results.apart(r.arena, several)) |f| {
-        if (!results.passedAlone(f)) return false;
         var lines_ = std.mem.tokenizeAny(u8, text, "\r\n");
         const line = while (lines_.next()) |l| {
             const name, const issue = std.mem.cutScalar(u8, l, '\t') orelse continue;
-            if (std.mem.startsWith(u8, issue, "#") and std.mem.eql(u8, name, f.names[0])) break l;
+            if (!std.mem.startsWith(u8, issue, "#")) continue;
+            // What it says has the issue: that is main's, and may fail each time.
+            if (results.saysKnown(name, f)) break try std.fmt.allocPrint(r.arena, "{s}\t{s}", .{ f.names[0], issue });
+            if (results.passedAlone(f) and std.mem.eql(u8, name, f.names[0])) break l;
         } else return false;
         try names.append(r.arena, line);
     };
