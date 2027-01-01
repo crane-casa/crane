@@ -29,6 +29,7 @@
 //! EventStateManager::UpdateAncestorState (dom/events/EventStateManager.cpp), whose
 //! ElementState change RestyleManager compares with the selectors' state dependencies.
 
+const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const NodeBase = @import("../node_base.zig").NodeBase;
@@ -59,6 +60,18 @@ pub fn isHeard(document: *Instance) bool {
 /// a style before is not after (StyleEngine.designationMoved).
 pub fn counted(document: *Instance) void {
     if (invalidation.engineOfNode(documentNode(document) orelse return)) |engine| engine.designationMoved();
+}
+
+/// The same where the state at `place` of a key (`singletonOf`) came from one element to another, or to none
+/// (StyleEngine.designatesAnother).
+pub fn movedOn(document: *Instance, place: usize) void {
+    counted(document);
+    if (invalidation.engineOfNode(documentNode(document) orelse return)) |engine| engine.designatesAnother(document, place);
+}
+
+/// The same of the pointer's `state`, which designates `another` element or the one that it did.
+pub fn pointedOn(document: *Instance, state: pointer_states.State, another: bool) void {
+    if (another) movedOn(document, style_engine.singletonOf(state)) else counted(document);
 }
 
 fn documentNode(document: *Instance) ?*NodeBase {
@@ -189,7 +202,10 @@ pub fn pointed(document: *Instance, state: pointer_states.State, was: ?*Instance
     const base = documentNode(document) orelse return;
     const engine = invalidation.engineOfNode(base) orelse return;
     const designation: Designation = if (state == .hovered) .hover else .active;
-    var moving = Moving.begin(base, designation) orelse return engine.pointerUnread(state, was, is);
+    const place = style_engine.singletonOf(state);
+    const was_key = engine.keyOf(place, was);
+    engine.designatesAnother(document, place);
+    var moving = Moving.begin(base, designation) orelse return engine.pointerUnread(place, was_key, is);
     const inside = if (was) |element| if (instance_bridge.getNodeBase(element)) |node| node.is_connected and node.getNodeDocument() == base else false else false;
     if (!inside and was != null and isInLabel(was.?)) {
         // A label's control, which had the state from it, may be in the document still, and the
@@ -199,7 +215,7 @@ pub fn pointed(document: *Instance, state: pointer_states.State, was: ?*Instance
         // What the keyboard holds down is :active alone (`userActionMatches`).
         walk(&moving, document, designation, if (inside) was else null, is, if (state == .activated) &nothingAbove else &abovePointed);
     }
-    if (!moving.reached) engine.pointerUnread(state, was, is);
+    if (!moving.reached) engine.pointerUnread(place, was_key, is);
 }
 
 fn isInLabel(element: *Instance) bool {
@@ -213,7 +229,7 @@ fn isInLabel(element: *Instance) bool {
 /// designated in it (html.focus `designatedFocusedArea`).
 pub fn focused(document: *Instance, was: ?*Instance, is: ?*Instance) void {
     if (was == is) return;
-    counted(document);
+    movedOn(document, style_engine.focus_place);
     if (laidOut(document)) |base| {
         move(document, base, .focus, was, is, &hostOf);
         move(document, base, .focus_visible, was, is, &hostOf);
@@ -251,12 +267,14 @@ pub fn slotMoved(base: *NodeBase, slot: *NodeBase, node: *NodeBase) void {
     focusInSlotMoved(base, node);
     if (!base.documentBits().designations_seen or !mayHoldDesignated(node)) return;
     const document = base.registeredInstance() orelse return;
-    for (pointer_states.everyOf(document), [_]?Designation{ .hover, .active, null }) |maybe, state| {
+    for (pointer_states.everyOf(document), std.enums.values(pointer_states.State)) |maybe, state| {
         if (!comesUpTo(maybe orelse continue, node)) continue;
-        waysMoved(document);
-        var moving = Moving.begin(base, state orelse continue) orelse continue;
+        waysMoved(document, style_engine.singletonOf(state));
+        // (What the keyboard holds down is :active alone.)
+        const designation: Designation = if (state == .hovered) .hover else if (state == .pointed) .active else continue;
+        var moving = Moving.begin(base, designation) orelse continue;
         // A slot that has left the document does not say any more what was around it.
-        if (slot.is_connected) walk(&moving, document, state.?, slot.registeredInstance(), null, &abovePointed) else moving.everything();
+        if (slot.is_connected) walk(&moving, document, designation, slot.registeredInstance(), null, &abovePointed) else moving.everything();
     }
 }
 
@@ -266,7 +284,7 @@ fn focusInSlotMoved(base: *NodeBase, node: *NodeBase) void {
     const document = base.registeredInstance() orelse return;
     const area = focused_area.get(document) orelse return;
     if (!area.isLive() or !comesUpTo(area.element, node)) return;
-    waysMoved(document);
+    waysMoved(document, style_engine.focus_place);
     var moving = Moving.begin(base, .focus_within) orelse return;
     moving.everything();
 }
@@ -276,11 +294,11 @@ fn mayHoldDesignated(node: *const NodeBase) bool {
     return node.node_type == NodeBase.ELEMENT_NODE and (node.child_facts.designated or node.firstChild() != null or node.is_shadow_host);
 }
 
-/// What is above an element that the pointer designates is something else, and the element is not.
-fn waysMoved(document: *Instance) void {
+/// What is above an element that the state at `place` of a key designates is something else, and the element is not.
+fn waysMoved(document: *Instance, place: usize) void {
     counted(document);
     const engine = invalidation.engineOfNode(documentNode(document) orelse return) orelse return;
-    engine.designationWaysMoved();
+    engine.designationWaysMoved(place);
     @import("../update_the_rendering.zig").stateChanged(document);
 }
 
@@ -326,7 +344,7 @@ pub fn focusVisibleMoved(document: *Instance, element: *Instance) void {
 /// dom.target_element: the target element of `document` was `was`, and is `is`.
 pub fn targeted(document: *Instance, was: ?*Instance, is: ?*Instance) void {
     if (was == is) return;
-    counted(document);
+    movedOn(document, style_engine.target_place);
     move(document, laidOut(document) orelse return, .target, was, is, &nothingAbove);
 }
 
