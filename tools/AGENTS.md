@@ -41,6 +41,11 @@ the test programs of src/ made cost more than all others together. `checkLints` 
 name. What only the programs can say is a check of `test`, which has them (`check-src-tests`), and `lints` has the half of the
 question that the sources answer (`lint-src-tests`).
 
+**They run beside one another**: build.zig has each run by tools/quietly.zig, which says what a lint said only if it fails
+(`lintsSideBySide`; [lesson](../docs/lessons/workflow-a-build-step-that-reads-the-tree-keeps-the-others-waiting.md)). A lint that looks
+at each word of every source is optimized (`optimizedLint`) where its run in a Debug build costs more than making it so: about 90
+billion instructions.
+
 ## lint-impls: the check of the impls boundary
 
 The rule itself: [src/webidl/AGENTS.md](../src/webidl/AGENTS.md), "The impls boundary".

@@ -289,13 +289,16 @@ fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step,
 
 /// Has the lints run beside one another. A run that has more than its output for a result holds the build's own output
 /// for as long as it takes, and each other such run waits: the lints were one after another, two minutes of each proof
-/// of a change (GitHub #2035). So each is run by tools/quietly.zig, which says what one said if it fails.
+/// of a change (GitHub #2035). So each is run by tools/quietly.zig, which says what one said if it fails. The run of a
+/// lint by its own name, which may write (`-- --update`), is another step and stays as it is; one that takes the words of
+/// the command line and is under `lints` all the same fails it.
 fn lintsSideBySide(b: *std.Build, lints: *std.Build.Step, quietly: *std.Build.Step.Compile) void {
     const under = stepsUnder(b.allocator, lints);
     var steps = under.keyIterator();
     while (steps.next()) |step| {
         const run = step.*.cast(std.Build.Step.Run) orelse continue;
         if (!run.has_side_effects or run.stdio != .infer_from_args or run.captured_stdout != null or run.captured_stderr != null) continue;
+        for (run.argv.items) |arg| if (arg == .passthru) lints.dependOn(&b.addFail(b.fmt("build.zig: `lints` has a step that takes the words of the command line, and could write: {s}. Give `lints` a run of its own", .{run.step.name})).step);
         run.addArtifactArg(quietly);
         run.argv.insert(b.allocator, 0, run.argv.pop().?) catch @panic("OOM");
         run.expectExitCode(0);
