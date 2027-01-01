@@ -9,6 +9,7 @@ const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const SVGImageElement = interfaces.SVGImageElement;
 const dom = @import("dom");
+const same_object = dom.same_object;
 const engine = @import("engine");
 const images = dom.style.engine.available_images;
 const resources = dom.style.engine.resource_loading.svg_resources;
@@ -29,8 +30,16 @@ pub const InternalState = struct {
     /// has not run: until it runs it holds a keep of the element and a delay
     /// of its node document's load event.
     queued: ?Queued = null,
+    allocator: std.mem.Allocator,
+    /// The promises of decode() that wait for the picture that is asked for.
+    decodes: std.ArrayList(engine.PromiseCapability) = .empty,
+    /// How often another picture was asked for: a decode() is for the one that was when it was called.
+    revision: u32 = 0,
 
     pub fn deinit(self: *InternalState) void {
+        for (self.decodes.items) |*capability| engine.releasePromiseCapability(capability);
+        self.decodes.deinit(self.allocator);
+        self.decodes = .empty;
         // The element goes - its realm is ending, since a queued update keeps
         // it otherwise: the microtask will find it gone, the keep goes with the
         // realm, and the load delay ends here.
@@ -68,7 +77,7 @@ const Registry = runtime.InstanceRegistry(.svg_image_element, InternalState);
 pub fn installHooks() void {
     resources.installAttributeSteps();
     dom.image_sources.installSvgImageElement(pictureOf, usabilityOf);
-    dom.style.hooks.install(.{ .svg_image_resource_changed = queueUpdate });
+    dom.style.hooks.install(.{ .svg_image_resource_changed = resourceChanged });
     dom.orphan_states.installRegistrySweep(Registry);
     dom.document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareAbort, .abort = abortDocument });
 }
@@ -94,7 +103,7 @@ pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime State
     _ = StateType;
     _ = args;
     const internal = try Registry.createIn(instance, runtime.arenaOf(instance));
-    internal.* = .{};
+    internal.* = .{ .allocator = instance.ctx.allocator };
     instance.getState(State).own._internal = internal;
 }
 
@@ -102,6 +111,15 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     if (Registry.get(instance)) |internal| internal.deinit();
     if (instance.stateAs(State)) |state| state.own._internal = null;
     Registry.remove(instance);
+}
+
+/// Another address, or another way to ask for it: who waits for the picture before is told that it does not come, and the next one is loaded.
+fn resourceChanged(instance: *runtime.Instance) void {
+    if (Registry.get(instance)) |internal| {
+        internal.revision +%= 1;
+        settleDecodes(instance, internal, .rejected);
+    }
+    queueUpdate(instance);
 }
 
 /// SVG 2 §§12.3, 16.1.7: an href change loads the image, whether or not it
@@ -197,7 +215,7 @@ fn updateNow(instance: *runtime.Instance) void {
             _ = loader.forget();
             loader.answered = false;
         }
-        return;
+        return settleDecodes(instance, internal, .rejected);
     };
     if (internal.loader == null) internal.loader = images.Loader.create(instance) catch return;
     const data = dom.element_data.of(instance) orelse return;
@@ -206,7 +224,113 @@ fn updateNow(instance: *runtime.Instance) void {
         .initiator = .image,
         .cors = images.CorsSetting.fromAttribute(cors),
         .invalid_source = .queue_error,
+        .changed = &pictureAnswered,
     }) catch {};
+    // Nothing is asked for in a document that nobody shows.
+    if (Registry.get(instance)) |now| if (now.loader) |loader| if (!loader.pending and !loader.answered) settleDecodes(instance, now, .rejected);
+}
+
+/// decode(), which SVG 2 does not have (specs/supplementary/svg-image-decode.idl; docs/deviations.md; GitHub #1466): HTML 4.8.4.1's method steps, for the picture that `href` names.
+pub fn call_decode(instance: *runtime.Instance) anyerror!runtime.JSValue {
+    const internal = Registry.get(instance) orelse return error.InvalidStateError;
+    // 1. "Let promise be a new promise."
+    var promise = try engine.createPromise(instance.ctx);
+    errdefer engine.releasePromiseCapability(&promise);
+    engine.promiseAnswerComes(&promise);
+    const result = try engine.retainValue(instance.ctx, promise.promiseValue().?);
+    errdefer result.release();
+    // 2. "Queue a microtask", behind the one that asks for the picture (`queueUpdate`).
+    const allocator = instance.ctx.allocator;
+    const waiting = try allocator.create(DecodeMicrotask);
+    errdefer allocator.destroy(waiting);
+    waiting.* = .{ .allocator = allocator, .element = .to(instance), .revision = internal.revision, .capability = promise };
+    try engine.queueRealmMicrotask(instance.ctx, &DecodeMicrotask.steps, waiting);
+    // 3. "Return promise."
+    return result.take();
+}
+
+/// Step 2's microtask.
+const DecodeMicrotask = struct {
+    allocator: std.mem.Allocator,
+    element: same_object.Link,
+    revision: u32,
+    capability: engine.PromiseCapability,
+
+    const steps: engine.PromiseReactionSteps = .{ .fulfilled = run, .dropped = drop };
+
+    fn run(data: ?*anyopaque, _: runtime.JSValue) void {
+        const self: *DecodeMicrotask = @ptrCast(@alignCast(data.?));
+        defer self.allocator.destroy(self);
+        const instance = self.element.instance;
+        const internal = (if (self.element.isLive()) Registry.get(instance) else null) orelse return engine.releasePromiseCapability(&self.capability);
+        // 2.3: it waits for the picture.
+        internal.decodes.append(internal.allocator, self.capability) catch return engine.releasePromiseCapability(&self.capability);
+        // 2.2: "If this's node document is not fully active, or this's current request's state is broken, then reject promise with an "EncodingError" DOMException." So too where another
+        // picture was asked for since, and where none is.
+        const waits = internal.queued != null or if (internal.loader) |loader| loader.pending and !loader.answered else false;
+        const is_there = if (internal.loader) |loader| loader.answered else false;
+        if (internal.revision != self.revision or !isInActiveDocument(instance)) {
+            const last = internal.decodes.items.len - 1;
+            var one: [1]engine.PromiseCapability = .{internal.decodes.items[last]};
+            internal.decodes.items.len = last;
+            settle(instance, &one, .rejected);
+        } else if (!waits) if (is_there) pictureAnswered(instance) else settleDecodes(instance, internal, .rejected);
+    }
+
+    fn drop(data: ?*anyopaque) void {
+        const self: *DecodeMicrotask = @ptrCast(@alignCast(data.?));
+        engine.releasePromiseCapability(&self.capability);
+        self.allocator.destroy(self);
+    }
+};
+
+fn isInActiveDocument(instance: *runtime.Instance) bool {
+    const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return false;
+    return dom.document_activity.activity(document, runtime.SlabAllocator.generationOf(document)) == .fully_active;
+}
+
+/// The picture that is asked for is there, or does not come: step 2.3 "decode the image", and the answer. It is decoded here where nobody has drawn it yet.
+fn pictureAnswered(instance: *runtime.Instance) void {
+    const internal = Registry.get(instance) orelse return;
+    if (internal.decodes.items.len == 0) return;
+    const loader = internal.loader orelse return settleDecodes(instance, internal, .rejected);
+    const image = (if (loader.answered) loader.image else null) orelse return settleDecodes(instance, internal, .rejected);
+    // ("If decoding does not need to be performed for this image (for example because it is a vector graphic)".)
+    if (image.needsDecoding()) _ = image.decodeNow(runtime.BrowserScope.ofInstance(instance));
+    settleDecodes(instance, internal, if (!image.vector and image.decodingFails()) .rejected else .resolved);
+}
+
+const Answer = enum { resolved, rejected };
+
+fn settleDecodes(instance: *runtime.Instance, internal: *InternalState, answer: Answer) void {
+    if (internal.decodes.items.len == 0) return;
+    var waiting = internal.decodes;
+    internal.decodes = .empty;
+    defer waiting.deinit(internal.allocator);
+    settle(instance, waiting.items, answer);
+}
+
+fn settle(instance: *runtime.Instance, capabilities: []engine.PromiseCapability, answer: Answer) void {
+    const Steps = struct {
+        realm: runtime.Context,
+        capabilities: []engine.PromiseCapability,
+        answer: Answer,
+
+        fn run(data: ?*anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(data.?));
+            for (self.capabilities) |*capability| switch (self.answer) {
+                .resolved => engine.resolvePromise(capability, .undefined) catch {},
+                .rejected => {
+                    const exception = engine.createDOMException(self.realm, "EncodingError", "The image cannot be decoded.") catch continue;
+                    defer exception.release();
+                    engine.rejectPromise(capability, exception.value) catch {};
+                },
+            };
+        }
+    };
+    var steps: Steps = .{ .realm = instance.ctx, .capabilities = capabilities, .answer = answer };
+    _ = runtime.global_tasks.answerInRealm(instance.ctx, Steps.run, &steps);
+    for (capabilities) |*capability| engine.releasePromiseCapability(capability);
 }
 
 fn insertionSteps(node: *dom.NodeBase) bool {

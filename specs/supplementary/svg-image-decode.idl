@@ -1,0 +1,9 @@
+// Crane supplementary IDL - not in webref.
+// SVGImageElement's `decode()`, as HTML 4.8.4.1 has it for an img. SVG 2's interface has
+// no such member; all three browsers have it (GitHub #1466): Chrome 160, Firefox 162 and
+// Safari 27.3, and WPT asks for it in
+// html/semantics/embedded-content/the-img-element/decode/image-decode-svg.tentative.html.
+
+partial interface SVGImageElement {
+  [NewObject] Promise<undefined> decode();
+};
