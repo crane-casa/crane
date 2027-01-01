@@ -1086,6 +1086,12 @@ pub inline fn createFile(path: Str, readers: FileReaders) Error!OpenFile {
     return impl.createFile(path, readers);
 }
 
+/// A new file for writing and for `readFileAt`, for its owner alone, which has no name from the moment on that it is there: nobody else opens it, and it is gone when it is closed, or with the process,
+/// however that ends. On the volume of `tempDirectory`. What a client reads piece by piece of a page's own (GitHub #2487).
+pub inline fn createUnnamedFile() Error!OpenFile {
+    return impl.createUnnamedFile();
+}
+
 /// Write all of `bytes` at the end of `file`. On an error some of them may be there.
 pub inline fn appendToFile(file: OpenFile, bytes: Bytes) Error!void {
     return impl.appendToFile(file, bytes);
@@ -3691,6 +3697,17 @@ pub const PrintSheet = extern struct {
     look: ?*const fn (context: ?*anyopaque, n: u32, sheet: *const PrintedSheet, out: *PrintPage) callconv(.c) void = null,
     /// What sheet `n` has come to, each once, before anything of them is written.
     tell: ?*const fn (context: ?*anyopaque, n: u32, sheet: *const PrintedSheet) callconv(.c) void = null,
+    /// How many of them are written into the list before `written` is asked. 0: all.
+    at_once: u32 = 0,
+    /// All of them are told (`tell`) and nothing is written: whether they are to be. Null: they are.
+    told: ?*const fn (context: ?*anyopaque, all: *const PrintedSheets) callconv(.c) bool = null,
+    /// `count` of them from `first` on are in the list, and nothing of any other: who asked takes them, and lets the list begin anew. Null: nobody is asked.
+    written: ?*const fn (context: ?*anyopaque, first: u32, count: u32) callconv(.c) Next = null,
+    /// Whether sheet `n` is to be written, for who asked `written`. Null: all are.
+    wanted: ?*const fn (context: ?*anyopaque, n: u32) callconv(.c) bool = null,
+
+    /// `again`: the same ones once more. `ends`: no more of them.
+    pub const Next = enum(u8) { goes_on, again, ends };
 };
 
 /// One of them: how high, as `PrintSheet.height` is; how much further the page's own background goes than what is printed on, as the paper lies, from the top one round; and which side of a bound book it is.

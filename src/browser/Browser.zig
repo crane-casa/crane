@@ -291,6 +291,10 @@ pub const BrowserConfig = struct {
     /// (a display list, and the PDF file made of it), before the page is called too
     /// large: for a host with little memory. Null, the default: 1 GB.
     picture_memory_limit: ?usize = null,
+    /// How many bytes a print of a page may have of a disk where it is written into a file
+    /// as it is made (`crane --print-to-pdf`, Page.printToPDF as a stream), before the page
+    /// is called too long. Null, the default: 1 GB.
+    print_file_limit: ?u64 = null,
     /// Whether the Browser's window agent has the engine's half from the start, and
     /// not from what first asks for it (engine.AgentOptions.waits). For a process that
     /// is copied for each page, whose copies are to have it.
@@ -783,6 +787,7 @@ pub const Browser = struct {
         // agent's is given below.
         if (config.js_memory_limit) |bytes| (try scope.of(@import("html").worker_host.AgentMemoryLimit)).bytes = bytes;
         if (config.picture_memory_limit) |bytes| (try scope.of(@import("html").page_picture.MemoryLimit)).bytes = bytes;
+        if (config.print_file_limit) |bytes| (try scope.of(@import("html").page_picture.MemoryLimit)).of_file = bytes;
         // The loop's cross-thread sink, made before the agent so the agent is
         // made with it (GH #469): a task the engine posts for the agent from
         // another thread - the collection a memory-pressure notice asks for

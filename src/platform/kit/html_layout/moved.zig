@@ -574,7 +574,7 @@ const farthest = 1 << 25;
 
 /// The smallest rectangle around what is seen of `rect` through `matrix`:
 /// empty where it is all behind the eye.
-fn boundsOf(matrix: *const Matrix, rect: Rect) Rect {
+pub fn boundsOf(matrix: *const Matrix, rect: Rect) Rect {
     const m = seenOf(matrix);
     var corners: [4][3]f64 = undefined;
     for (&corners, [_][2]f64{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }) |*corner, at| {

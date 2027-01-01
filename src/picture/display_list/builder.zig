@@ -43,15 +43,23 @@ fn free(allocator: Allocator, kept: ?*Kept) void {
 pub const Budget = struct {
     commands: usize = 8_000_000,
     bytes: usize = 1 << 30,
+    /// How many bytes all of them may have that were ever made, those too that were let go of.
+    ever: u64 = std.math.maxInt(u64),
     /// Somebody asked for more than was left: what the lists were to be made for is too large.
     is_spent: bool = false,
+    /// True from the moment on that nobody waits for the lists any more; then nothing is left either.
+    given_up: ?*const std.atomic.Value(bool) = null,
 
     pub const Part = struct { commands: usize = 0, bytes: usize = 0 };
 
     pub fn take(self: *Budget, part: Part) error{TooLarge}!void {
-        if (part.commands > self.commands or part.bytes > self.bytes) self.is_spent = true;
+        if (part.commands > self.commands or part.bytes > self.bytes or part.bytes > self.ever) self.is_spent = true;
+        if (self.given_up) |given_up| if (given_up.load(.monotonic)) {
+            self.is_spent = true;
+        };
         if (self.is_spent) return error.TooLarge;
         self.commands -= part.commands;
+        self.ever -= part.bytes;
         self.bytes -= part.bytes;
     }
 
@@ -744,5 +752,6 @@ test "a list with a picture that is not there is refused, and its memory is give
         try b.add(.image, .{ .image = 3, .source = .of(0, 0, 1, 1), .target = .of(0, 0, 1, 1) });
         try std.testing.expectError(error.BadList, b.finishOr(.{ .x = 1, .y = 1 }, .refuse));
     }
-    try std.testing.expectEqual(whole, budget);
+    try std.testing.expectEqual(whole.commands, budget.commands);
+    try std.testing.expectEqual(whole.bytes, budget.bytes);
 }

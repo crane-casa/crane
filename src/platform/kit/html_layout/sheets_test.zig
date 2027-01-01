@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const platform = @import("platform");
+const sorting = @import("sorting");
 const test_page = @import("test_page.zig");
 const TestTree = @import("test_tree.zig").TestTree;
 const testing = std.testing;
@@ -91,15 +92,68 @@ const Printed = struct {
         page.layout.setSource(source);
         var builder: platform.display_list.Builder = .init(testing.allocator);
         defer builder.deinit();
-        const made = try page.layout.printList(TestTree.document, on, &builder);
-        var list = try builder.finish(.{ .x = 200, .y = @floatCast(on.step * @as(f64, @floatFromInt(made.count))) });
-        defer list.deinit();
-        try platform.display_list.check(&list.list);
-        var walk: Walk = .{ .list = &list.list, .out = out, .names = page.names.items, .step = @floatCast(on.step) };
-        try walk.all();
+        var taking: Taking = .{ .printed = self, .on = on, .builder = &builder, .out = out };
+        var asked = on;
+        asked.context, asked.written = .{ &taking, if (on.at_once == 0) null else Taking.written };
+        if (on.look != null) asked.look = Taking.look;
+        const made = try page.layout.printList(TestTree.document, asked, &builder);
+        try taking.failure;
+        if (on.at_once == 0) try taking.take(made.count);
         try out.print("{d}", .{made.count});
         if (made.times != 1) try out.print(" x{d}", .{made.times});
     }
+
+    /// What takes the sheets, as many at a time as are written.
+    const Taking = struct {
+        printed: *Printed,
+        on: platform.PrintSheet,
+        builder: *platform.display_list.Builder,
+        out: *std.Io.Writer,
+        next: u32 = 0,
+        /// The first ones are asked for twice.
+        has_again: bool = false,
+        failure: anyerror!void = {},
+
+        fn written(context: ?*anyopaque, first: u32, count: u32) callconv(.c) platform.PrintSheet.Next {
+            const self: *Taking = @ptrCast(@alignCast(context));
+            self.check(first, count) catch |err| {
+                self.failure = err;
+                return .ends;
+            };
+            if (!self.has_again) {
+                self.has_again = true;
+                self.builder.deinit();
+                self.builder.* = .init(testing.allocator);
+                return .again;
+            }
+            self.next += count;
+            self.take(first + count) catch |err| {
+                self.failure = err;
+                return .ends;
+            };
+            return .goes_on;
+        }
+
+        fn look(context: ?*anyopaque, n: u32, printed: *const platform.PrintedSheet, to: *platform.PrintPage) callconv(.c) void {
+            const self: *Taking = @ptrCast(@alignCast(context));
+            self.on.look.?(self.on.context, n, printed, to);
+        }
+
+        fn check(self: *Taking, first: u32, count: u32) !void {
+            try testing.expectEqual(self.next, first);
+            try testing.expect(count != 0 and count <= self.on.at_once);
+        }
+
+        /// `end`: the sheet behind the last one that is there.
+        fn take(self: *Taking, end: u32) !void {
+            var list = try self.builder.finish(.{ .x = 200, .y = @floatCast(self.on.step * @as(f64, @floatFromInt(end))) });
+            defer list.deinit();
+            self.builder.* = .init(testing.allocator);
+            try platform.display_list.check(&list.list);
+            var walk: Walk = .{ .list = &list.list, .out = self.out, .names = self.printed.page.names.items, .step = @floatCast(self.on.step) };
+            try walk.all();
+        }
+    };
 
     const Walk = struct {
         list: *const platform.display_list.List,
@@ -168,6 +222,28 @@ fn expectOn(on: platform.PrintSheet, html: []const u8, wanted: []const u8) !void
         std.debug.print("{s}\n", .{html});
         return err;
     };
+    // The same is on the sheets where they are written one by one, or two at a time.
+    for ([_]u32{ 1, 2 }) |at_once| {
+        var few = on;
+        few.at_once = at_once;
+        var other_buffer: [4096]u8 = undefined;
+        var other: std.Io.Writer = .fixed(&other_buffer);
+        try printed.say(&other, few);
+        var own: [2][256][]const u8 = undefined;
+        var counts: [2]usize = .{ 0, 0 };
+        for (&own, &counts, [_][]const u8{ wanted, other.buffered() }) |*words, *count, said| {
+            var each = std.mem.tokenizeScalar(u8, said, ' ');
+            while (each.next()) |word| : (count.* += 1) words[count.*] = word;
+            sorting.unstable([]const u8, words[0..count.*], {}, struct {
+                fn isBefore(_: void, a: []const u8, b: []const u8) bool {
+                    return std.mem.lessThan(u8, a, b);
+                }
+            }.isBefore);
+        }
+        errdefer std.debug.print("{d} at a time: {s}\n{s}\nand not {s}\n", .{ at_once, html, other.buffered(), wanted });
+        try testing.expectEqual(counts[0], counts[1]);
+        for (own[0][0..counts[0]], own[1][0..counts[1]]) |a, b| try testing.expectEqualStrings(a, b);
+    }
 }
 
 test "what has no room on a sheet goes on on the next one" {

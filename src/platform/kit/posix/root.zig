@@ -763,6 +763,24 @@ pub fn createFile(path: Str, readers: platform.FileReaders) Error!platform.OpenF
     return if (fd < 0) errnoError(lastErrno()) else @fromBackingInt(fd);
 }
 
+pub fn createUnnamedFile() Error!platform.OpenFile {
+    var room: [std.fs.max_path_bytes]u8 = undefined;
+    var fixed: std.heap.FixedBufferAllocator = .init(&room);
+    const directory = tempDirectory(fixed.allocator()) catch return error.Io;
+    var nonce: [16]u8 = undefined;
+    fillRandom(&nonce);
+    var path_buffer: [std.fs.max_path_bytes + 1]u8 = undefined;
+    const z = std.fmt.bufPrintSentinel(&path_buffer, "{s}/crane-{x}", .{ directory, &nonce }, 0) catch return error.Io;
+    const fd = std.c.open(z, .{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true, .CLOEXEC = true }, @as(c_uint, 0o600));
+    if (fd < 0) return errnoError(lastErrno());
+    // (Where that is not done the name would stay behind: then there is no file.)
+    if (std.c.unlink(z) != 0) {
+        defer _ = std.c.close(fd);
+        return errnoError(lastErrno());
+    }
+    return @fromBackingInt(fd);
+}
+
 pub fn appendToFile(file: platform.OpenFile, bytes: Bytes) Error!void {
     return writeAll(@intCast(@backingInt(file)), bytes.slice());
 }

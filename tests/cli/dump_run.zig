@@ -21,14 +21,17 @@ pub const Run = struct {
 };
 
 pub fn runDump(processes: Processes, args: []const []const u8) !Run {
-    return runDumpWith(processes, args, null);
+    return runDumpWith(processes, args, .{});
 }
 
-/// `runDump`, in a program whose pictures and prints may take `picture_memory_limit` bytes.
-pub fn runDumpWith(processes: Processes, args: []const []const u8, picture_memory_limit: ?usize) !Run {
+/// What the pages of a program may have: BrowserConfig.picture_memory_limit and print_file_limit.
+pub const Limits = struct { memory: ?usize = null, file: ?u64 = null };
+
+pub fn runDumpWith(processes: Processes, args: []const []const u8, limits: Limits) !Run {
     var bad: []const u8 = "";
     var options = try cli.parse(args, &bad);
-    options.picture_memory_limit = picture_memory_limit;
+    options.picture_memory_limit = limits.memory;
+    options.print_file_limit = limits.file;
     options.process_per_tab = processes == .a_process_each;
     var run: Run = .{ .code = 0, .out = .init(testing.allocator), .err = .init(testing.allocator) };
     errdefer run.deinit();

@@ -56,7 +56,7 @@ pub const Wait = struct {
         const remote, const completion = .{ self.remote, self.completion };
         const allocator = remote.allocator;
         if (remote.openContextById(self.top) == null) return remote_end.failWith(completion, no_such_window);
-        const file = page_print.ofTraversable(remote.browser, self.top, allocator, self.request) catch |err| return remote_end.failWith(completion, switch (err) {
+        const file = page_print.ofTraversable(remote.browser, self.top, allocator, self.request, null) catch |err| return remote_end.failWith(completion, switch (err) {
             error.OutOfMemory => out_of_memory,
             error.NoRoom => .{ .code = .invalid_argument, .message = "the margins leave nothing of the page" },
             error.NoSheet => .{ .code = .invalid_argument, .message = "pageRanges names no page that there is" },
