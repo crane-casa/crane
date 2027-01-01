@@ -2553,6 +2553,7 @@ fn checkTestFilters(b: *std.Build, launch: *const TestLaunch) void {
         // It looks for the files that the patterns may mean.
         check.setCwd(b.path("."));
         check.has_side_effects = true;
+        saysAsItEnds(check);
         top.step.dependOn(&check.step);
     }
 }
@@ -9157,7 +9158,10 @@ pub fn build(b: *std.Build) void {
     // each flag set, a sub-build of this root with `--cache-poison=disallowed`
     // - under which the configure panics at the first poisoning call, naming
     // it - builds check-configure-environment, which fails on any Run step
-    // that carries an environment of its own. Nothing else is built.
+    // that carries an environment of its own, and on a step of the tests or
+    // the lints that holds the build's output while it runs
+    // (nothingHoldsTheOutput): one that an option alone brings is in no
+    // other configuration (GitHub #2624). Nothing else is built.
     const configure_cache_step = b.step("check-configure-cache", "Check that no configure of this build poisons Zig's configure cache or copies the configure-time environment into a Run step: a sub-build per flag set with --cache-poison=disallowed (nothing is compiled)");
     const configure_environment_step = b.step("check-configure-environment", "Fail on any Run step this configuration gives an environment of its own, or that holds the build's output while it runs (check-configure-cache builds it under each flag set)");
     // The flag sets: the gates' own, and each one under which the configure
@@ -9172,6 +9176,8 @@ pub fn build(b: *std.Build) void {
         &.{ engine_flag, "-Dsanitize-thread" },
         &.{ engine_flag, "-Dverify-base=HEAD" },
         &.{ engine_flag, kit_build.system_library_flag },
+        // And what brings steps of its own: the checks of a filter, the compilers that stay.
+        &.{ engine_flag, "-Dtest-filter=basic_parser*", "-Dstay" },
     }) |flags| {
         const sub_build = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "check-configure-environment", "--cache-poison=disallowed" });
         sub_build.setName(b.fmt("configure this build with --cache-poison=disallowed {s}", .{std.mem.join(b.allocator, " ", flags) catch @panic("OOM")}));

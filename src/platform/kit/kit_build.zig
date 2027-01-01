@@ -781,8 +781,9 @@ pub fn systemLibraryCheck(b: *std.Build, options: Options, probe: *std.Build.Ste
     const run = b.addRunArtifact(probe);
     run.setName("check the system libcurl for WebSockets");
     run.addArg("curl-websockets");
-    // Its answer is the machine's: asked on every build.
+    // Its answer is the machine's: asked on every build, and shown as the step ends (build.zig `saysAsItEnds`).
     run.has_side_effects = true;
+    run.expectExitCode(0);
     return run;
 }
 
