@@ -2938,13 +2938,14 @@ pub fn set_selectionDirection(instance: *runtime.Instance, value: ?runtime.DOMSt
 /// Operation: select - "1. If this element is an input element, and either
 /// select() does not apply to this element or the corresponding control has
 /// no selectable text, return. 2. Set the selection range with 0 and
-/// infinity."
+/// infinity." It gives the element the focus before that, and scrolls nothing (docs/deviations.md; GitHub #2590).
 pub fn call_select(instance: *runtime.Instance) anyerror!void {
     const input_type = typeOf(instance);
     if (!input_type.selectApplies()) return;
     // Only the text-entry states have text to select here: the others are
     // pickers with no text of their own.
     if (!input_type.selectionApplies() and input_type != .email and input_type != .number) return;
+    @import("html").focus.focusMethod(instance, null, true);
     setSelectionRange(instance, 0, std.math.maxInt(u32), null);
 }
 
