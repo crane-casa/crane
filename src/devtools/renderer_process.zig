@@ -391,7 +391,7 @@ const RendererProcess = struct {
                 }
                 const arena = arena_state.allocator();
                 const command = try commandOf(m.raw, arena) orelse return;
-                var one: targets.Session = .{ .id = half.id, .implicit = false, .kind = .worker, .connection_id = 0, .link = half.link, .worker = half, .server = self };
+                var one: targets.Session = .{ .id = half.id, .implicit = false, .kind = .worker, .connection_id = 0, .link = half.link, .worker = half, .server = null };
                 dispatch.dispatch(server.FetchWorkerHandlers, &one, arena, &command);
             },
             .detach_worker => |line| if (self.worker_sessions.fetchSwapRemove(line)) |half| {
@@ -403,7 +403,7 @@ const RendererProcess = struct {
                 const arena = arena_state.allocator();
                 const command = try commandOf(d.raw, arena) orelse return;
                 const holds: fetch_interception.BrowserHolds = .{ .list = self.fetches.?, .doors = &.{self.door.?}, .sides = &.{side}, .session = link };
-                var one: targets.Session = .{ .id = .{ .text = link.id_buffer }, .implicit = link.sessionId().len == 0, .kind = .browser, .connection_id = 0, .link = link, .holds = &holds, .server = self };
+                var one: targets.Session = .{ .id = .{ .text = link.id_buffer }, .implicit = link.sessionId().len == 0, .kind = .browser, .connection_id = 0, .link = link, .holds = &holds, .server = null };
                 dispatch.dispatch(AtOnce, &one, arena, &command);
             },
             .release_worker => |worker| if (self.workerOf(worker)) |relay| {
@@ -477,7 +477,7 @@ const RendererProcess = struct {
         const command = try commandOf(raw, arena) orelse return;
         var context: targets.Context = .{ .id = .{ .text = side.context_id }, .host = side.host, .side = side, .owned = false, .door = self.door.? };
         var target: targets.Target = .{ .id = session.target_id, .type = .page, .context = &context, .tab = session.tab, .url = &.{}, .title = &.{}, .window_id = 0 };
-        var half: targets.Session = .{ .id = .{ .text = session.link.id_buffer }, .implicit = false, .kind = .page, .connection_id = 0, .link = session.link, .target = &target, .page = session, .server = self };
+        var half: targets.Session = .{ .id = .{ .text = session.link.id_buffer }, .implicit = false, .kind = .page, .connection_id = 0, .link = session.link, .target = &target, .page = session, .server = null };
         dispatch.dispatch(AtOnce, &half, arena, &command);
     }
 

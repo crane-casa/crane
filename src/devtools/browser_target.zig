@@ -51,7 +51,7 @@ pub const Handlers = struct {
 };
 
 fn serverOf(session: *Session) *Server {
-    return @ptrCast(@alignCast(session.server));
+    return @ptrCast(@alignCast(session.server.?));
 }
 
 /// The target `target_id` names, or the session's own.
