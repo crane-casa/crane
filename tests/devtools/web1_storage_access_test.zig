@@ -169,3 +169,15 @@ test "a frame that loads its own next page takes its storage access with it, and
         try sites.expect("false", "ask('document.hasStorageAccess()')");
     }
 }
+
+test "a frame's first document is answered although the next one has its window by then (GitHub #1380)" {
+    for (events.forms) |own_processes| {
+        errdefer std.debug.print("a process for each page: {}\n", .{own_processes});
+        var sites: Sites = undefined;
+        try sites.start(own_processes);
+        defer sites.fx.stop();
+        try sites.show();
+        // (The first document may be gone when the first answer comes, or when the second does: both come.)
+        try sites.expect("undefined true undefined", "(async () => { const f = document.createElement('iframe'); f.srcdoc = 'text'; const loaded = new Promise(done => f.onload = done); document.body.append(f); const first = f.contentDocument; const one = first.requestStorageAccess(); const two = first.hasStorageAccess(); const three = first.requestStorageAccess(); await loaded; return [await one, await two, await three].join(' ') })().then(said => said.replace(/^ /, 'undefined ').replace(/ $/, ' undefined'))");
+    }
+}
