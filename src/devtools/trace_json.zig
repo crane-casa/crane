@@ -129,6 +129,12 @@ pub const Writer = struct {
                 named.name = e.name;
                 try self.write(page, named, .{ .data = .{ .startTime = e.start_ms } });
             },
+            .screenshot => |e| {
+                const encoder = std.base64.standard.Encoder;
+                const text = try self.json.allocator.alloc(u8, encoder.calcSize(e.file.len));
+                defer self.json.allocator.free(text);
+                try self.write(browser, named, .{ .expected_display_time = @divFloor(record.start_ns, std.time.ns_per_us), .frame_sequence = e.number, .snapshot = encoder.encode(text, e.file), .source_id = 1 });
+            },
             .navigation_start => |e| try self.write(page, named, .{ .data = .{ .documentLoaderURL = e.url, .isLoadingMainFrame = e.is_main, .isOutermostMainFrame = e.is_main, .navigationId = names.navigation(e.navigation) }, .frame = names.frame(e.frame) }),
             .load_moment => |e| try self.write(page, categories.momentNamed(e.what), .{ .frame = names.frame(e.frame) }),
             .frame_started_loading => |e| try self.write(page, named, .{ .frame = names.frame(e.frame) }),

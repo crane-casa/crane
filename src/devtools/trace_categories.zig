@@ -51,6 +51,7 @@ pub fn named(kind: Kind) Named {
         .profile => .{ .name = "Profile", .categories = by_default ++ "v8.cpu_profiler", .phase = .sample },
         .profile_chunk => .{ .name = "ProfileChunk", .categories = by_default ++ "v8.cpu_profiler", .phase = .sample },
         .user_measure => .{ .name = "", .categories = "blink.user_timing", .phase = .pair },
+        .screenshot => .{ .name = "Screenshot", .categories = by_default ++ "devtools.screenshot", .phase = .instant },
         .user_mark => .{ .name = "", .categories = "blink.user_timing", .phase = .instant },
         .navigation_start => .{ .name = "navigationStart", .categories = "blink.user_timing", .phase = .mark },
         .load_moment => .{ .name = "", .categories = "blink.user_timing,rail", .phase = .mark },
