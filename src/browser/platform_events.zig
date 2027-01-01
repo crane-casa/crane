@@ -497,10 +497,15 @@ const PreferencesChange = struct {
 
 /// An input of every document's media values and layout moved that the
 /// platform owns: the Browser's layout inputs counter moves (Navigables.
-/// layout_inputs). On the window agent's thread, the list's.
+/// layout_inputs), and each tab is given a rendering opportunity, in which the
+/// MediaQueryLists of its documents tell their listeners (HTML "update the
+/// rendering" step 10). On the window agent's thread, the list's.
 fn layoutInputsMoved(scope: *runtime.BrowserScope) void {
     const navigables = dom.browser_state.existingNavigablesIn(scope) orelse return;
     navigables.layout_inputs +%= 1;
+    for (navigables.live.items) |navigable| if (navigable.parent == null) if (navigable.getActiveDocument()) |document| {
+        dom.update_the_rendering.requestFrame(@ptrCast(@alignCast(document)));
+    };
 }
 
 /// A platform geolocation watch update, on its way to the window's loop.
