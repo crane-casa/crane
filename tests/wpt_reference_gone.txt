@@ -1,0 +1,2 @@
+# Reference tests that were in tests/wpt_reference_guard.txt and are not: the address, a tab, why.
+# Written by wpt_reference_guard (tests/wpt_runner/reference_list.zig), from the reasons that --gone gives it.
