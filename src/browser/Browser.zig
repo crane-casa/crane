@@ -280,6 +280,13 @@ pub const BrowserConfig = struct {
     /// worker's), never the process (GH #418). Null, the default: the
     /// engine's own ceiling, which it sizes from the machine's memory.
     js_memory_limit: ?usize = null,
+    /// How many bytes the files that sites write (navigator.storage.getDirectory()) take in memory at most, where the Browser has no profile
+    /// directory to keep them in. Null, the default: a quarter of the memory of the machine, or of the container where that allows less. That is
+    /// this Browser's own quarter: a host that makes many Browsers gives them one `file_memory`, or a number here.
+    file_memory_limit: ?u64 = null,
+    /// The same for several Browsers: what the files of all of them take together. BORROWED, until the last of them has ended. Null: each has
+    /// `file_memory_limit` for itself. Of a Browser with a Profile it is the Profile's that counts (Profile.Options.file_memory).
+    file_memory: ?*@import("storage").files.Bound = null,
     /// Whether the Browser's window agent has the engine's half from the start, and
     /// not from what first asks for it (engine.AgentOptions.waits). For a process that
     /// is copied for each page, whose copies are to have it.
@@ -946,6 +953,11 @@ pub const Browser = struct {
         if (config.away) |away| {
             network.channel = away.network;
             away.cache_storage.serve(try scope.of(@import("service_worker").cache.store.Storage));
+            away.files.serve(try scope.of(@import("storage").FileStore));
+        } else if (config.profile == null and (config.file_memory != null or config.file_memory_limit != null)) {
+            const files = try scope.of(@import("storage").FileStore);
+            files.bound = config.file_memory;
+            files.own_bound.limit = config.file_memory_limit orelse 0;
         }
         if (config.profile == null) try network.configure(networkOptions(config, if (scope.existing(@import("html").platform_state.PlatformState)) |state| state.browser else null));
         // What a response's Clear-Site-Data header clears: this Browser's

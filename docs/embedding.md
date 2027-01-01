@@ -45,6 +45,7 @@ The library starts no process, on any system: each Browser is a thread of your p
 What that gives up: a page that ends its process ends your program, with everything that the other pages hold. A fault in Crane or in its JavaScript engine does that. What a page's script does is held back before:
 
 - **Memory.** `.js_memory_limit` (C: `js_memory_limit`) is how many bytes the scripts of one agent may hold; without one it is the engine's own ceiling. Script that goes past it ends its Browser (`CRANE_EVENT_CRASHED`) or its worker, and not your process. Give each page a Browser of its own, on one `Profile`, where one page's end is to take no other page along.
+- **Files of sites.** With a `.profile_dir` what pages write with `navigator.storage.getDirectory()` is under `files/` there. Without one it is in memory, a quarter of the machine's at most, or of the container's: `.file_memory_limit` is another number. That is for one Browser or Profile; a host with many gives all of them one bound, `.file_memory`.
 - **Time.** A script that does not come to its end holds its Browser's thread, and each call that waits for that thread; no other Browser waits. An evaluation comes back after its time, 30 s unless you say another, and lets the script go on. `crane_tab_stop_script` stops it, from any thread (Zig: `browser.browserHost().abortTabScript(tab)`), and the page goes on with its next task.
 - **Depth.** A script that calls itself without end gets its `RangeError`.
 

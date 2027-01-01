@@ -239,6 +239,8 @@ pub const Server = struct {
     /// Thread-safe.
     allocator: Allocator,
     options: Options,
+    /// What the files of sites take in memory at most, in all browser contexts together (GitHub #273).
+    file_memory: @import("storage").files.Bound,
     /// The devtools thread's inbox.
     inbox: *runtime.TaskSink,
     /// The browser target's id: /devtools/browser/<id>.
@@ -388,6 +390,7 @@ pub const Server = struct {
         self.* = .{
             .allocator = allocator,
             .options = options,
+            .file_memory = .init(options.context_config.file_memory_limit),
             .inbox = try runtime.TaskSink.create(allocator),
             .browser_id = ids.Token.of(std.mem.readInt(u64, random_bytes[0..8], .little), std.mem.readInt(u64, random_bytes[8..16], .little)),
             .token_high = token_high,
