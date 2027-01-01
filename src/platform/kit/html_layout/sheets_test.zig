@@ -303,7 +303,7 @@ test "what is in the top layer is on its sheets once, whatever it stands in: wha
         .{ "<div t=d style=\"position:fixed;top:5px;width:10px;height:10px\"><div t=b style=\"position:absolute;top:20px;left:0;width:10px;height:10px\"></div></div>" ++ long, "a=0:0,0,200,100 a=1:0,0,200,100 a=2:0,0,200,50 d=0:0,5,10,10 d=1:0,5,10,10 d=2:0,5,10,10 b=0:0,20,10,10 3" },
         .{ "<div t=d style=\"transform:translate(0,0);height:250px\"><div t=b style=\"position:absolute;top:20px;left:0;width:10px;height:10px\"></div></div>", "d=0:3,0,200,100 d=1:3,0,200,100 d=2:3,0,200,50 b=0:0,20,10,10 3" },
         // One that has no box of its own, as a `<wbr>` has none, stands on its line, and is moved with that.
-        .{ "<div t=d style=\"transform:translate(0,0);height:250px\"><div style=\"height:120px\"></div><span t=b style=\"padding:0 5px\"></span></div>", "d=0:3,0,200,100 d=1:3,0,200,100 d=2:3,0,200,50 b=1:3,20,10,10 3" },
+        .{ "<div t=d style=\"transform:translate(0,0);height:250px\"><div style=\"height:120px\"></div><span t=b style=\"padding:0 5px\"></span></div>", "d=0:3,0,200,100 d=1:3,0,200,100 b=1:3,20,10,10 d=2:3,0,200,50 3" },
     }) |row| {
         const html, const wanted = row;
         var printed: Printed = try .init(html, "");

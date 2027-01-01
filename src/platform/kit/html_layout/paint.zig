@@ -574,7 +574,7 @@ pub const Painter = struct {
         if (!tree.any_blends) return;
         for (order) |index| {
             const box = tree.get(index);
-            if (box.kind == .text or !box.style.blends or box.style.top_layer) continue;
+            if (box.kind == .text or !box.style.blends or box.isTopLayer()) continue;
             var at = box.parent;
             while (at != box_tree.none and tree.get(at).parent != box_tree.none and !hit_test.isStackingContext(tree, at)) at = tree.get(at).parent;
             if (at != box_tree.none) try self.isolated.put(self.kept, at, {});
@@ -1104,7 +1104,7 @@ pub const Painter = struct {
     /// Whether what box `index` has behind it in the top layer is in no box: nothing that it has in it is.
     fn hasBackdropBehind(self: *const Painter, index: Index) bool {
         const box = self.tree.get(index);
-        return box.style.top_layer and (box.replaced != .no or box.style.content_visibility_hidden) and box.kind != .text;
+        return box.isTopLayer() and (box.replaced != .no or box.style.content_visibility_hidden);
     }
 
     /// The backgrounds of the ::first-line of the blocks whose first line box `index` is on, under all that is on it: it is the first box there that is painted.
@@ -1626,7 +1626,7 @@ pub const Painter = struct {
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             try around.append(allocator, at);
             // Nothing around what is in the top layer moves it or clips it, and nothing that is around one has a part in its own picture.
-            if (at == self.alone or tree.get(at).style.top_layer and tree.get(at).kind != .text) break;
+            if (at == self.alone or tree.get(at).isTopLayer()) break;
         }
         var clips: std.ArrayList(Index) = .empty;
         at = tree.scrolledIn(index);
