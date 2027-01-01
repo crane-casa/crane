@@ -215,14 +215,16 @@ How much that is, is how little a change reaches ([`split.zig`](../tools/llvm_pa
 
 What no name can hide is a field more in a large structure: what reads the fields behind it is other code.
 
-In billion instructions, January 1, 2027, on an arm64 Mac with `-j4`, with 3.1 GB held at most:
+In billion instructions of all processes together, January 1, 2027, with `-j4`:
 
-| | crane |
-| :--- | :--- |
-| from nothing, with the C libraries | 6,331 |
-| after one changed line in `src/dom/mutation.zig` | 980 |
-| after one changed function | 848 |
-| a release from nothing | 10,846 |
+| | macOS arm64 | Linux x86_64 |
+| :--- | ---: | ---: |
+| crane from nothing, with the C libraries | 6,331 | 6,611 |
+| after one changed line in `src/dom/mutation.zig` | 980 | 929 |
+| after one changed function | 848 | 806 |
+| the first web tests' runner of the same tree after it | 3,828 | 3,685 |
+
+After a change it holds 3.2 GB at most, in the one process of the analysis, which is most of what is left of the work.
 
 `-Dkept-objects=<directory>` keeps the objects in one place for all trees of a machine: a part that one tree has made is there for the others. What no build took for a week is deleted there, and what was taken the longest ago where the directory has more than 16 GB.
 
