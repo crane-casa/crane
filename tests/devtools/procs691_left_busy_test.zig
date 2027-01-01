@@ -282,7 +282,7 @@ test "a tab has one page at most that was left and goes on, however many were" {
 }
 
 /// Stands before the first page's process, and has the browser hear late that the page's thread has come to a reload: with the page's request for it, which is on its
-/// way by then, and behind that nothing for a while. The page hears nothing either between the reload and its request, but for the answers that it waits for.
+/// way by then, and behind that nothing for a while. The page hears nothing either between the reload and its request. But its questions go through, and the answers that it waits for.
 const Gate = struct {
     /// The system's number of that process.
     process: i64 = 0,
@@ -393,6 +393,11 @@ const Gate = struct {
             if (kept.items.len == 0 and !(self.holds.load(.acquire) and isPassed(arena.allocator(), all))) {
                 if (!write(self.browser, all)) return;
                 _ = arena.reset(.retain_capacity);
+                continue;
+            }
+            // (Its thread waits for the answer to a question, and would never come to the request.)
+            if (headerOf(all).call != 0) {
+                if (!write(self.browser, all)) return;
                 continue;
             }
             kept.append(arena.allocator(), all) catch return;
