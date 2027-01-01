@@ -221,6 +221,26 @@ test "a screenshot without the background shows what is under the page" {
     try white.expect(300, 200, .{ .{ 0, 0, red }, .{ 20, 20, [3]u8{ 255, 255, 255 } } });
 }
 
+test "cmds1: the place of an element in a frame, for a clip, is its place in the page" {
+    var fx: events.Fixture = .{};
+    const page = try start(&fx);
+    defer fx.stop();
+    try page.run("document.body.insertAdjacentHTML('beforeend', `<iframe style='position: absolute; left: 30px; top: 1020px; border: 5px solid blue; width: 100px; height: 80px' srcdoc=\"<body style='margin: 0; background: blue'><div style='position: absolute; left: 10px; top: 12px; width: 40px; height: 30px; background: red'>\"></iframe>`)");
+    try page.expect("true", "new Promise((done) => { const frame = document.querySelector('iframe'); frame.onload = () => done(true); if (frame.contentDocument?.querySelector('div')) done(true); })");
+    try page.run("scrollTo(0, 900)");
+    const found = try page.ok("Runtime.evaluate", .{ .expression = "document.querySelector('iframe').contentDocument.querySelector('div')" });
+    const model = try page.ok("DOM.getBoxModel", .{ .objectId = cdp.stringAt(found, "result.objectId").? });
+    const border = cdp.at(model, "model.border").?.array.items;
+    // (The box is the window's, and a clip the page's.)
+    const picture = try shot(page, .{ .clip = Clip{ .x = number(border[0]), .y = number(border[1]) + 900, .width = number(border[4]) - number(border[0]), .height = number(border[5]) - number(border[1]) } });
+    defer picture.deinit();
+    try picture.expect(40, 30, .{ .{ 0, 0, red }, .{ 39, 0, red }, .{ 0, 29, red }, .{ 39, 29, red } });
+}
+
+fn number(value: std.json.Value) f64 {
+    return if (value == .integer) @floatFromInt(value.integer) else value.float;
+}
+
 /// take_screenshot's answer: the line that it says, and its picture.
 fn taken(h: *Harness, arguments: []const u8, words: []const u8) !Picture {
     const arena = h.arena.allocator();
@@ -259,6 +279,16 @@ test "an agent's take_screenshot is of the window, of the whole page or of an el
         try button.expect(80, 30, .{ .{ 0, 0, red }, .{ 79, 29, red } });
         const both = try h.tool("take_screenshot", try std.fmt.allocPrint(arena, "{{\"pageId\":1,\"uid\":\"{s}\",\"fullPage\":true}}", .{uid}));
         try testing.expect(std.mem.indexOf(u8, both.text, "Providing both \"uid\" and \"fullPage\" is not allowed.") != null);
+    }
+    // One in a frame, at its place in the page.
+    try testing.expect(!(try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => new Promise((done) => { const frame = Object.assign(document.createElement('iframe'), { style: 'position:absolute;left:40px;top:50px;border:5px solid #00f;width:100px;height:80px', srcdoc: `<body style='margin:0;background:#00f'><button style='position:absolute;left:10px;top:12px;width:40px;height:30px;padding:0;border:0;background:#f00;color:#f00'>inner</button>`, onload: () => done(1) }); document.body.append(frame); })\"}")).is_error);
+    {
+        const framed = try h.tool("take_snapshot", "{\"pageId\":1}");
+        const there = std.mem.indexOf(u8, framed.text, " button \"inner\"") orelse return error.NoButton;
+        const inner = framed.text[std.mem.lastIndexOf(u8, framed.text[0..there], "uid=").? + 4 .. there];
+        const button = try taken(&h, try std.fmt.allocPrint(arena, "{{\"pageId\":1,\"uid\":\"{s}\"}}", .{inner}), "Took a screenshot of node with uid");
+        defer button.deinit();
+        try button.expect(40, 30, .{ .{ 0, 0, red }, .{ 39, 29, red } });
     }
     {
         defer h.letGo();
