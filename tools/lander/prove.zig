@@ -138,12 +138,12 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
         // With a seed of its own each time, as in front of main: with the one that is made of the program's bytes
         // the build leaves out what it ran before, and a proof that ran nothing says nothing. On December 31, 2026
         // one of a change that touched nothing of the directory was refused for it: 0 tests ran, and its files had 1973.
-        const own = if (std.mem.eql(u8, d, "browser")) "zig build test-browser -Dlaunch-seed=random -j4 --summary line" else try std.fmt.allocPrint(arena, "zig build test-launch -Dspec={s} -Dlaunch-seed=random -j4 --summary line", .{d});
+        const own = if (std.mem.eql(u8, d, "browser")) "zig build test-browser -Dlaunch-seed=random -j4 --summary line" else try std.fmt.allocPrint(arena, "zig build test-launch -Dspec={s} -Dlaunch-seed=random -j4 --summary line", .{if (std.mem.eql(u8, d, "cli")) reaches.spec_of_cli else d});
         try out.append(arena, .{
             .name = try std.fmt.allocPrint(arena, "tests-{s}", .{d}),
             .kind = .directory,
             // Behind the first command, for its caches: half as long again, up to four and a half minutes.
-            .command = if (of_processes) try std.fmt.allocPrint(arena, "{s} && zig build check-tests -Dspec={s} -Dplatform-without=page_processes -j4 --summary line", .{ own, d }) else own,
+            .command = if (of_processes) try std.fmt.allocPrint(arena, "{s} && zig build check-tests -Dspec={s} -Dplatform-without=page_processes -j4 --summary line", .{ own, if (std.mem.eql(u8, d, "cli")) reaches.spec_of_cli else d }) else own,
         });
     }
     const has_lists = for (change.paths) |p| {

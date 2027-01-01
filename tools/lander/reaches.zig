@@ -10,6 +10,9 @@ const Git = change_times.Git;
 
 const table = @embedFile("reaches.txt");
 
+/// The word that the build has for tests/cli, which has the tests of the program `crane`.
+pub const spec_of_cli = "browser";
+
 /// The directories below tests/ that `path` asks for, by the first line of reaches.txt that it matches.
 pub fn testsOf(arena: Allocator, path: []const u8) ![]const []const u8 {
     var lines = std.mem.tokenizeScalar(u8, table, '\n');
@@ -167,7 +170,7 @@ test "every directory of tests that reaches.txt names is one that the build know
         while (try each.next(testing.io)) |entry| if (entry.kind == .directory and try hasOwnFile(arena, dir, entry.name)) {
             for (try testsOf(arena, try std.fmt.allocPrint(arena, "{s}/{s}/x.zig", .{ top, entry.name }))) |d| {
                 // The engine's own directory is its build file's to name.
-                if (std.mem.eql(u8, d, "v8")) continue;
+                if (std.mem.eql(u8, d, "v8") or std.mem.eql(u8, d, "cli")) continue;
                 if (for (known) |k| {
                     if (std.mem.eql(u8, k, d)) break true;
                 } else false) continue;

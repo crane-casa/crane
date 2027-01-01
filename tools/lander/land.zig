@@ -49,7 +49,16 @@ const State = struct {
     stuck: ?[]const u8 = null,
     /// Its members that went back while the rest of it is asked about still.
     gone: []const []const u8 = &.{},
+    /// The checks of which it is told that they failed.
+    told: []const []const u8 = &.{},
 };
+
+/// Members of a round that alone reach a test which fails each time. The round began again without them, and the trees of the one
+/// that had them say beside it whether it is their doing. Nobody lands them meanwhile.
+const Aside = struct { number: u32, round: round_.Round, checks: []const []const u8, changes: []const []const u8 };
+
+/// Of more than so many it is the search's to say who it is first: each of them lands one round later.
+const aside_at_most = 2;
 
 /// A line of the journal.
 pub const Entry = struct {
@@ -116,9 +125,11 @@ pub const Lander = struct {
     pub fn step(self: *Lander, arena: Allocator) !Step {
         // Main is about to go back (behind.zig): what lands now would only have it begin again.
         if (self.moves_main and (try self.fileText(arena, "wayback.json")) != null) return .idle;
+        const asks = try self.askAside(arena);
         var state = (try self.read(arena, State, "round.json")) orelse {
             try self.keepWebTests(arena, try self.standsOn(arena));
-            return self.begin(arena);
+            const next = try self.begin(arena);
+            return if (asks and next == .idle) .wait else next;
         };
         const base = try self.standsOn(arena);
         try self.keepWebTests(arena, state.round.head());
@@ -135,7 +146,10 @@ pub const Lander = struct {
         try chance.ofMain(self, arena, state.number, state.round.head(), asked.of_main);
         state.gone = try self.tellBack(arena, &state, asked);
         switch (verdict) {
-            .wait => return .wait,
+            .wait => {
+                state.told = try self.tellFailed(arena, &state, asked.failed);
+                return if (try self.setAside(arena, state, asked.sure, base)) .again else .wait;
+            },
             .stuck => |why| return self.waitFor(arena, state, why),
             .green => |notes| {
                 // Whoever was told that it is out does not land after all.
@@ -164,22 +178,7 @@ pub const Lander = struct {
         for (asked.out) |o| {
             const m = state.round.members[o.member];
             if (isAmong(gone.items, m.change)) continue;
-            var text: Io.Writer.Allocating = .init(arena);
-            try text.writer.print("{s} failed, and {s}: {s}\n", .{ o.check, switch (o.why) {
-                .its_file => "it changed that file",
-                .its_area => "it alone reaches that",
-                .its_merge => "it begins to fail with this change",
-            }, o.log });
-            try results.write(&text.writer, &.{o.failure});
-            var first = true;
-            for (asked.unasked) |u| if (u.member == o.member) {
-                if (first) try text.writer.writeAll("This failed in the same round, and may be its doing too; nobody was asked:\n");
-                first = false;
-                const suite = blame.suiteOf(u.failure.step);
-                for (u.failure.names) |name| try text.writer.print("  {s}: {s}\n", .{ if (suite.len > 0) suite else u.failure.step, name });
-                if (u.failure.names.len == 0) try text.writer.print("  {s}\n", .{u.failure.step});
-            };
-            try self.sendBack(arena, state.number, m.change, m.commit, text.written());
+            try self.sendBack(arena, state.number, m.change, m.commit, try whyBack(arena, o, asked.unasked));
             try gone.append(arena, m.change);
         }
         if (gone.items.len > state.gone.len) {
@@ -190,17 +189,117 @@ pub const Lander = struct {
         return gone.items;
     }
 
-    /// Joins the round again without who went back.
-    fn joinWithout(self: *Lander, arena: Allocator, state: State, main: []const u8) !Step {
+    fn whyBack(arena: Allocator, o: round_.Out, unasked: []const round_.Unasked) ![]const u8 {
+        var text: Io.Writer.Allocating = .init(arena);
+        try text.writer.print("{s} failed, and {s}: {s}\n", .{ o.check, switch (o.why) {
+            .its_file => "it changed that file",
+            .its_area => "it alone reaches that",
+            .its_merge => "it begins to fail with this change",
+        }, o.log });
+        try results.write(&text.writer, &.{o.failure});
+        var first = true;
+        for (unasked) |u| if (u.member == o.member) {
+            if (first) try text.writer.writeAll("This failed in the same round, and may be its doing too; nobody was asked:\n");
+            first = false;
+            const suite = blame.suiteOf(u.failure.step);
+            for (u.failure.names) |name| try text.writer.print("  {s}: {s}\n", .{ if (suite.len > 0) suite else u.failure.step, name });
+            if (u.failure.names.len == 0) try text.writer.print("  {s}\n", .{u.failure.step});
+        };
+        return text.written();
+    }
+
+    /// Says at once what has failed: until the trees have answered whose it is the round stands still, and on January 1, 2027
+    /// nobody knew for ten minutes why. The checks that were told, each once.
+    fn tellFailed(self: *Lander, arena: Allocator, state: *const State, failed: []const round_.Failed) ![]const []const u8 {
+        var told: std.ArrayList([]const u8) = .empty;
+        try told.appendSlice(arena, state.told);
+        for (failed) |f| if (!isAmong(told.items, f.check)) {
+            try told.append(arena, f.check);
+            try self.tell(arena, .{ .at = self.now, .what = .asks, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{s} failed with {s}{s}: {s}", .{ f.check, f.names[0], if (f.names.len > 1) try std.fmt.allocPrint(arena, " and {d} more", .{f.names.len - 1}) else "", f.log }) });
+        };
+        if (told.items.len > state.told.len) {
+            var s = state.*;
+            s.told = told.items;
+            try self.write(arena, "round.json", s);
+        }
+        return told.items;
+    }
+
+    /// Begins the round again without the one or two who alone reach what fails for sure. One search at a time. Answers whether it did.
+    fn setAside(self: *Lander, arena: Allocator, state: State, sure: []const round_.Sure, main: []const u8) !bool {
+        if (sure.len == 0 or (try self.fileText(arena, "aside.json")) != null) return false;
+        var changes: std.ArrayList([]const u8) = .empty;
+        var checks: std.ArrayList([]const u8) = .empty;
+        for (sure) |s| {
+            if (s.suspects.len == 0) return false;
+            for (s.suspects) |i| if (!isAmong(changes.items, state.round.members[i].change)) try changes.append(arena, state.round.members[i].change);
+            if (!isAmong(checks.items, s.check)) try checks.append(arena, s.check);
+        }
+        if (changes.items.len > aside_at_most) return false;
+        const left = try self.withoutThese(arena, &state, try std.mem.concat(arena, []const u8, &.{ changes.items, state.gone }));
+        if (left.len == 0) return false;
+        try self.write(arena, "aside.json", Aside{ .number = state.number, .round = state.round, .checks = checks.items, .changes = changes.items });
+        try self.tell(arena, .{ .at = self.now, .what = .asks, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{s} alone reach{s} {s}: the others begin again, and the trees say beside them whose it is", .{ try std.mem.join(arena, " and ", changes.items), if (changes.items.len == 1) "es" else "", sure[0].failure.names[0] }) });
+        // What is asked about the trees between goes on; the other checks of this one have nobody left who waits for them.
+        try self.jobs.end(arena, state.round.head());
+        var s = state;
+        s.again += 1;
+        s.stuck = null;
+        s.gone = &.{};
+        s.told = &.{};
+        _ = try self.joinOn(arena, s, left, main, left.len);
+        return true;
+    }
+
+    /// Asks on about those who were set aside. Whose it is goes back, the others wait for the next round as anybody does. Answers whether it asks still.
+    fn askAside(self: *Lander, arena: Allocator) !bool {
+        const a = (try self.read(arena, Aside, "aside.json")) orelse return false;
+        var checks: std.ArrayList(*const checks_.Check) = .empty;
+        for (self.checks) |*c| if (isAmong(a.checks, c.name)) try checks.append(arena, c);
+        const d = try self.desk(arena);
+        var asked: round_.Asked = .{};
+        switch (try round_.judgeAsking(&d, &a.round, checks.items, &asked)) {
+            .wait => return true,
+            // By chance, or main's own.
+            .green => |notes| {
+                try chance.record(self, arena, a.round.head(), notes);
+                try self.noteDown(arena, a.round.head(), a.number, notes);
+            },
+            .stuck => |why| for (a.round.members) |m| if (isAmong(a.changes, m.change)) {
+                try self.sendBack(arena, a.number, m.change, m.commit, try std.fmt.allocPrint(arena, "a test fails that no other change of the round reaches, and the trees do not say whether it is this one's doing: {s}\n", .{why}));
+            },
+            .red => |red| for (red.out) |o| {
+                const m = a.round.members[o.member];
+                try self.sendBack(arena, a.number, m.change, m.commit, try whyBack(arena, o, asked.unasked));
+                // It may be one that nobody suspected, and that is in the round which began without the others.
+                if (try self.read(arena, State, "round.json")) |open| for (open.round.members) |in| if (std.mem.eql(u8, in.commit, m.commit) and !isAmong(open.gone, in.change)) {
+                    var s = open;
+                    s.gone = try std.mem.concat(arena, []const u8, &.{ open.gone, &.{in.change} });
+                    try self.write(arena, "round.json", s);
+                };
+            },
+        }
+        try self.remove(arena, "aside.json");
+        return false;
+    }
+
+    /// The candidates of a round but for these members and whoever stands on one of them.
+    fn withoutThese(self: *Lander, arena: Allocator, state: *const State, changes: []const []const u8) ![]const join.Candidate {
         var left: std.ArrayList(join.Candidate) = .empty;
         for (state.candidates) |c| {
-            // Whoever stands on one that goes back is told so when the next round begins.
             const stays = for (state.round.members) |m| {
-                if (isAmong(state.gone, m.change) and (std.mem.eql(u8, m.change, c.change) or try self.git.isAncestor(arena, m.commit, c.commit))) break false;
+                if (isAmong(changes, m.change) and (std.mem.eql(u8, m.change, c.change) or try self.git.isAncestor(arena, m.commit, c.commit))) break false;
             } else true;
             if (stays) try left.append(arena, c);
         }
-        if (left.items.len > 0) return self.joinAgain(arena, state, left.items, main);
+        return left.items;
+    }
+
+    /// Joins the round again without who went back.
+    fn joinWithout(self: *Lander, arena: Allocator, state: State, main: []const u8) !Step {
+        // Whoever stands on one that goes back is told so when the next round begins.
+        const left = try self.withoutThese(arena, &state, state.gone);
+        if (left.len > 0) return self.joinAgain(arena, state, left, main);
         try self.endTrees(arena, &state);
         try self.webTestsAt(arena, main);
         try self.remove(arena, "round.json");
@@ -353,6 +452,7 @@ pub const Lander = struct {
         s.again += 1;
         s.stuck = null;
         s.gone = &.{};
+        s.told = &.{};
         return self.joinOn(arena, s, candidates, main, candidates.len);
     }
 
@@ -443,11 +543,17 @@ pub const Lander = struct {
         var bases: std.ArrayList(?[]const u8) = .empty;
         const urgent = (try self.fileText(arena, "urgent.txt")) orelse "";
         const back = try self.wentBack(arena);
+        const aside = try self.read(arena, Aside, "aside.json");
         // What it found right at an earlier look: a commit and its failing test do not change.
         const fine = (try self.fileText(arena, "fine.txt")) orelse "";
         for (try self.handedIn(arena, main)) |line| {
             const commit, const branch = std.mem.cutScalar(u8, line, ' ') orelse continue;
             const change = change_times.changeName(branch);
+            // Whoever is asked about still, and what stands on him; but not what his lane made of it since.
+            if (aside) |a| if (for (a.round.members) |m| {
+                if (!isAmong(a.changes, m.change)) continue;
+                if (std.mem.eql(u8, m.commit, commit) or (!std.mem.eql(u8, m.change, change) and try self.git.isAncestor(arena, m.commit, commit))) break true;
+            } else false) continue;
             const below = for (back) |b| {
                 if (std.mem.eql(u8, b.commit, commit)) break b;
                 if (try self.git.isAncestor(arena, b.commit, commit)) break b;
@@ -702,6 +808,7 @@ pub const Lander = struct {
             try w.writeByte('\n');
             if (s.stuck) |why| try w.print("  it needs you: {s}\n", .{why});
         } else try w.writeAll("no round\n");
+        if (try self.read(arena, Aside, "aside.json")) |a| try w.print("asked about beside it, since round {d}: {s}\n", .{ a.number, try std.mem.join(arena, " ", a.changes) });
         const under_way = try self.read(arena, State, "round.json");
         for (try self.waiting(arena, false)) |c| {
             if (under_way) |s| if (for (s.round.members) |m| {

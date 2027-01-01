@@ -137,6 +137,7 @@ const Judging = struct {
     out: std.ArrayList(Out) = .empty,
     unasked: std.ArrayList(Unasked) = .empty,
     notes: std.ArrayList(Note) = .empty,
+    sure: std.ArrayList(Sure) = .empty,
 
     /// What became of a job, or null as long as it runs. One that never began, or whose
     /// machine ended it, is given again, twice.
@@ -281,6 +282,10 @@ const Judging = struct {
         const is_sure = for (left.items) |f| {
             if (!results.failedEachTime(f)) break false;
         } else true;
+        if (kind == .@"test" and is_sure) {
+            std.mem.sort(usize, suspects.items, {}, std.sort.asc(usize));
+            try self.sure.append(arena, .{ .check = check.name, .failure = try together(arena, left.items), .suspects = try arena.dupe(usize, suspects.items) });
+        }
         if (kind == .@"test" and !is_sure) {
             const alone = (try self.result(name, self.round.head(), check, command)) orelse return;
             var still: std.ArrayList(Failure) = .empty;
@@ -644,6 +649,8 @@ fn formOf(arena: Allocator, command: []const u8) ![]const u8 {
 /// The step of the build that runs a suite: that of its directory where the build knows it by a name.
 fn stepOf(arena: Allocator, specs: []const []const u8, suite: []const u8) ![]const u8 {
     if (std.mem.eql(u8, suite, "tests-browser")) return "test-browser";
+    // (On January 1, 2027 one of these took ten minutes without an answer.)
+    if (std.mem.eql(u8, suite, "tests-cli")) return "test-launch -Dspec=" ++ reaches.spec_of_cli;
     if (std.mem.startsWith(u8, suite, "tools-") or std.mem.startsWith(u8, suite, "wpt_runner-")) return "test-tools";
     // On December 31, 2026 such a question took twelve minutes at each tree: it had every test program of the browser made.
     const directory = if (std.mem.startsWith(u8, suite, "kit_")) "platform" else if (std.mem.findScalar(u8, suite, '-')) |i| suite[i + 1 ..] else "";
@@ -729,6 +736,14 @@ pub fn judgeAsking(d: *const Desk, round: *const Round, checks: []const *const C
         try ended.append(arena, .{ c, done });
     }
     if (j.stuck) |why| return .{ .stuck = why };
+    var failed: std.ArrayList(Failed) = .empty;
+    for (ended.items) |e| if (e[1].exit != 0) {
+        var names: std.ArrayList([]const u8) = .empty;
+        for (try results.failures(arena, e[1].log, e[1].exit)) |f| try names.appendSlice(arena, f.names);
+        if (names.items.len > 0) try failed.append(arena, .{ .check = e[0].name, .names = names.items, .log = e[1].path });
+    };
+    asked.failed = failed.items;
+    defer asked.sure = j.sure.items;
     // What does not compile, and is one member's own file, keeps every check of this tree from
     // saying more. The others go on without it now, and not when the last check has ended.
     if (j.running > 0) {
