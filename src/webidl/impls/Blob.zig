@@ -94,9 +94,7 @@ fn setExactType(instance: *runtime.Instance, serialized_type: []const u8) anyerr
     const data = internal;
     if (data.ref_count.load(.acquire) != 1) return error.InvalidState;
     if (std.mem.eql(u8, data.mime_type, serialized_type)) return;
-    const owned_type = try data.allocator.dupe(u8, serialized_type);
-    data.allocator.free(data.mime_type);
-    data.mime_type = owned_type;
+    try data.setType(serialized_type);
 }
 
 // ============================================================================
