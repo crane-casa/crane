@@ -104,7 +104,7 @@ V8's wrapper, one large C++ file, is compiled once for all programs of a Debug b
 
 ### A Debug build in parts
 
-Where LLVM makes the code of a Debug build, the build does not have the compiler make the whole program in one process. Zig's own work on it is one process, which ends with a file of the whole program for LLVM. `tools/llvm_parts` cuts the file into 64 parts and compares them with it. LLVM then makes an object of each part, a process each, and one more links them. A part has nothing in it that another part changes, so after a change LLVM gets only the parts that the change is in, one or two of them, and the build takes the objects of all others from the time before. So is every Debug `crane`, `crane-lib` and `crane-webdriver` made, and every test program with the browser in it.
+Where LLVM makes the code of a Debug build, the build does not have the compiler make the whole program in one process. Zig's own work on it is one process, which ends with a file of the whole program for LLVM. `tools/llvm_parts` cuts the file into 64 parts and compares them with it. LLVM then makes an object of each part, a process each, and one more links them. A part has nothing in it that another part changes, so after a change LLVM gets only the parts that the change is in, one or two of them, and the build takes the objects of all others from the time before. So is every Debug `crane` and `crane-lib` made, and every test program with the browser in it.
 
 LLVM makes it on every target but x86-64 Linux, where the compiler has a back end of its own for a Debug program. There only a program without debug information (`-Dstrip-programs`, `-Dstrip-tests`) and one with the thread checker go through LLVM: without debug information that back end can take the wrong branch after a comparison of two floats ([#1861](https://github.com/crane-casa/crane/issues/1861)).
 
@@ -186,14 +186,9 @@ In billion instructions and GB for each process, with a counted profile that fit
 | in one part: the second | 1,880, 10.0 GB | 1,785, 10.1 GB | 1,773, 6.2 GB |
 | in one part: the machine code, in eight processes | 3,255, up to 2.6 GB each | 3,026, up to 3.4 GB each | 2,924, up to 2.2 GB each |
 
-The WebDriver browser is made in the same steps by `crane-webdriver-release` (GitHub #2475). As one compile (`crane-webdriver -Doptimize=ReleaseSafe`) nearly all of it was the work of one process, which nothing else could help. Whole builds from an empty cache, with debug information, January 1, 2027:
+`crane-webdriver` has no browser in it (GitHub #2610): it starts a `crane` for each session, the one beside it or that of `--crane=<path>`, and drives it over its DevTools pipe ([docs/devtools.md](devtools.md)), as chromedriver, geckodriver and safaridriver drive theirs. From an empty cache it is built in two minutes, with 0.8 GB in the largest process, and is a program of 1 MB. So whoever needs both builds `crane-release crane-webdriver-release`, and the browser that WebDriver drives is the one that ships. Until January 1, 2027 it was a browser of its own, which took as long as the release.
 
-| | the largest process | held at once | billion instructions | the wait, on a machine that did nothing else |
-| :--- | :--- | :--- | :--- | :--- |
-| Linux x86_64, `-j2`: one compile | 24.5 GB | 24.6 GB | 14,450 | |
-| the same in parts | 8.0 GB | 8.0 GB | 11,810 | |
-| Linux arm64, `-j6`: one compile | 36.7 GB | 36.8 GB | 12,968 | 22 minutes |
-| the same in parts | 8.1 GB | 14.4 GB | 10,304 | 13 minutes |
+**Where no program may start another one** (`-Dplatform-without=page_processes`, and iOS) `crane-webdriver` has the browser in it, with every session in the one process, by the same code of a session (`src/webdriver/in_process.zig`). A program that has Crane built in takes that module for a WebDriver server of its own. Such a build of it is as large as the browser and is made in one compile.
 
 ## Getting V8
 
@@ -244,15 +239,15 @@ zig build build-cost -j2 -- --build=crane -- zig build crane -j2  # what a build
 zig build check-release-linkage -j2  # the release CLI loads only the system's libraries (with -Dtarget=<arch>-linux-gnu.2.31: and needs no newer glibc)
 zig build crane-release -j2 -Dstrip-programs  # without debug information, for a machine that only runs it ("A crash of a stripped program", below)
 zig build crane-lib-release -j2      # libcrane.a + include/crane.h
-zig build crane-webdriver -j2        # the WebDriver browser (zig-out/bin/crane-webdriver)
-zig build crane-webdriver-release -j2 # the same as crane-release is built: optimized, in parts
+zig build crane-webdriver -j2        # the WebDriver server (zig-out/bin/crane-webdriver), which starts the crane beside it: build that too
+zig build crane-webdriver-release -j2 # the same, optimized, beside the crane of crane-release
 zig build test -j2                   # unit and integration tests, codegen-check, every boundary lint
 zig build wpt-runner -j2             # the production WPT runner (the same build as crane-release)
 ```
 
 ### What the shipped build checks
 
-The release crane, the production WPT runner, the WebDriver browser of `crane-webdriver-release` and the embeddable library (`crane-lib-release`'s `libcrane.a`) are one configuration ([`tests/wpt_runner/build_mode.zig`](../tests/wpt_runner/build_mode.zig), `releaseRunner`; `releaseLibrary` for the library, which differs only in that no archive is optimized at link time): ReleaseSafe, so Crane's Zig keeps its safety checks, and Crane's own C++ (`v8_wrapper.cpp`) and the C libraries keep the C sanitizer's undefined-behaviour checks as traps. libcurl's own sources have none in any build (`libcurl_sanitize_c` in `src/platform/kit/curl/curl_build.zig` says why). Two things are checked in every other build and not in this one, each by a decision of the user's:
+The release crane, the production WPT runner and the embeddable library (`crane-lib-release`'s `libcrane.a`) are one configuration ([`tests/wpt_runner/build_mode.zig`](../tests/wpt_runner/build_mode.zig), `releaseRunner`; `releaseLibrary` for the library, which differs only in that no archive is optimized at link time): ReleaseSafe, so Crane's Zig keeps its safety checks, and Crane's own C++ (`v8_wrapper.cpp`) and the C libraries keep the C sanitizer's undefined-behaviour checks as traps. libcurl's own sources have none in any build (`libcurl_sanitize_c` in `src/platform/kit/curl/curl_build.zig` says why). Two things are checked in every other build and not in this one, each by a decision of the user's:
 
 | Without checks | Where it says so | Decided |
 |---|---|---|

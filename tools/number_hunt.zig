@@ -585,7 +585,7 @@ const Hunt = struct {
             .webdriver => {
                 const port = try self.freePort();
                 site.relay = .{ .http = port };
-                return self.begin(log_path, &.{ self.options.webdriver, "--port", try std.fmt.allocPrint(arena, "{d}", .{port}) }, false);
+                return self.begin(log_path, &.{ self.options.webdriver, "--port", try std.fmt.allocPrint(arena, "{d}", .{port}), try std.fmt.allocPrint(arena, "--crane={s}", .{self.options.crane}) }, false);
             },
             .mcp => {
                 var child = try self.begin(log_path, &.{
@@ -687,6 +687,13 @@ const Hunt = struct {
                 turn.end = .{ .ended = causeOf(log) orelse try std.fmt.allocPrint(arena, "status {d}", .{code}) };
                 break;
             }
+            // The program that serves WebDriver goes on when the browser that it drives has ended, and says so (src/webdriver/child.zig `sayItsEnd`).
+            if (self.set == .webdriver) if (try self.saidInLog(log_path, "the browser ended by itself")) {
+                try Io.sleep(io, .fromMilliseconds(200), .awake);
+                const log = Io.Dir.cwd().readFileAlloc(io, log_path, arena, .limited(64 << 20)) catch "";
+                turn.end = .{ .ended = causeOf(log) orelse "it ended by itself" };
+                break;
+            };
             if (memoryOf(io, child.id.?) > self.options.memory_mb) {
                 turn.end = .memory;
                 break;
@@ -696,6 +703,12 @@ const Hunt = struct {
             try Io.sleep(io, .fromMilliseconds(20), .awake);
         }
         return turn;
+    }
+
+    fn saidInLog(self: *Hunt, log_path: []const u8, words: []const u8) Allocator.Error!bool {
+        const log = Io.Dir.cwd().readFileAlloc(self.io, log_path, self.gpa, .limited(64 << 20)) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else false;
+        defer self.gpa.free(log);
+        return std.mem.indexOf(u8, log, words) != null;
     }
 };
 

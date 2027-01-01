@@ -88,10 +88,10 @@ pub fn holds(mode: Mode, method: []const u8) bool {
     };
 }
 
-/// Whether the devtools thread has nothing to do for `method` than to hand it to the page: Crane's own domain, but for who hears of it
-/// (domains/crane_webdriver.zig).
+/// Whether the devtools thread has nothing to do for `method` than to hand it to the page: what the MCP server asks of a page
+/// (domains/crane_content.zig).
 pub fn isThePagesAlone(method: []const u8) bool {
-    return std.mem.startsWith(u8, method, "Crane.") and !std.mem.eql(u8, method, "Crane.enable") and !std.mem.eql(u8, method, "Crane.disable");
+    return std.mem.startsWith(u8, method, "Crane._");
 }
 
 /// Whether Chrome's browser process answers `method` itself.

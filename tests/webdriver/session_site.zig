@@ -4,6 +4,7 @@
 const std = @import("std");
 const testing = std.testing;
 const webdriver = @import("webdriver");
+const in_process = @import("webdriver_in_process");
 const platform = @import("platform");
 const devtools = @import("devtools");
 const give_up = @import("give_up");
@@ -66,6 +67,9 @@ pub const Site = struct {
 /// A session and its client.
 pub const Client = struct {
     arena: std.heap.ArenaAllocator,
+    here: in_process.Options = .{},
+    /// Of `Form.program`.
+    apart: if (platform.capabilities.page_processes == .unsupported) void else webdriver.child.Options = undefined,
     sessions: webdriver.SessionManager,
     site: Site,
     id: []const u8 = "",
@@ -73,8 +77,8 @@ pub const Client = struct {
     capabilities: std.json.Value = .null,
 
     /// Where the session's pages are: threads of this program, or processes of their own, each this program again
-    /// (tests/test_runner/runner.zig).
-    pub const Form = enum { threads, processes };
+    /// (tests/test_runner/runner.zig). With `program` its browser is one, as crane-webdriver has it (GitHub #2610).
+    pub const Form = enum { threads, processes, program };
     pub const forms: []const Form = if (platform.capabilities.page_processes == .unsupported) &.{.threads} else &.{ .threads, .processes };
 
     pub fn start(self: *Client, form: Form, pages: []const Page) !void {
@@ -85,11 +89,15 @@ pub const Client = struct {
     pub fn startWith(self: *Client, form: Form, pages: []const Page, always: []const u8) !void {
         self.arena = .init(testing.allocator);
         errdefer self.arena.deinit();
-        self.sessions = .init(testing.allocator);
-        errdefer self.sessions.deinit();
+        self.here = .{};
         if (comptime platform.capabilities.page_processes != .unsupported) if (form == .processes) {
-            self.sessions.page_processes = .{};
+            self.here.page_processes = .{};
         };
+        if (comptime platform.capabilities.page_processes != .unsupported) {
+            if (form == .program) self.apart = .{ .program = try std.process.executablePathAlloc(testing.io, self.arena.allocator()) };
+            self.sessions = .init(testing.allocator, if (form == .program) self.apart.starter() else self.here.starter());
+        } else self.sessions = .init(testing.allocator, self.here.starter());
+        errdefer self.sessions.deinit();
         try self.site.start(pages);
         errdefer self.site.stop();
         self.id = "";
@@ -165,7 +173,7 @@ pub const Client = struct {
     pub fn crashCurrent(self: *Client) !void {
         const session = self.sessions.getSession(self.id).?;
         const handle = try std.fmt.parseInt(u64, std.mem.trim(u8, try self.say(.GET, "/window", ""), "\""), 10);
-        const link = try session.server.openLocal();
+        const link = try in_process.serverOf(&session.browser).openLocal();
         defer link.close();
         var client: devtools.mcp.client.Client = .{ .allocator = testing.allocator, .link = link };
         var listed = try client.call("Target.getTargets", "{}", "", give_up.default_ms);
