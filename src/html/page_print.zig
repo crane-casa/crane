@@ -21,7 +21,7 @@ const Allocator = std.mem.Allocator;
 const Contexts = page_contexts.Contexts;
 const Look = page_contexts.Look;
 
-pub const Error = Allocator.Error || platform.Error || error{ NoRoom, TooLarge };
+pub const Error = Allocator.Error || platform.Error || page_picture.Taker.Failure || error{NoRoom};
 
 /// What somebody asks to print on, in px. The page's own rules have a say in it: its margins are taken before these, as Chrome 160 and Firefox 161 do.
 pub const Paper = struct {
@@ -38,9 +38,22 @@ pub const Paper = struct {
     has_backgrounds: bool = false,
 };
 
-/// The document in a list of sheets that are all as wide as one another.
+/// Who takes the sheets of a page.
+pub const Taker = struct {
+    context: *anyopaque,
+    /// How many there are and how each looks is known, and nothing is taken yet. False: no more is wanted.
+    begin: *const fn (context: *anyopaque, printed: *const Printed) page_picture.Taker.Failure!bool,
+    /// `list` has sheet `n` of them, at `place`. It is let go of after the next one that has another list.
+    take: *const fn (context: *anyopaque, printed: *const Printed, n: u32, list: *const platform.display_list.List) page_picture.Taker.Failure!void,
+    /// The list that the last sheets were in is let go of.
+    forget: *const fn (context: *anyopaque) void,
+    wants: *const fn (context: *anyopaque, n: u32) bool,
+};
+
+/// The document on sheets that are all as wide as one another.
 const Layout = struct {
-    picture: page_picture.Picture,
+    /// What the lists were of: the pixels of the page's pictures, and the words of its headings.
+    kept: ?page_picture.Picture = null,
     marks: dom.print_marks.Marks,
     /// How long the lines are of what is printed on, as it was asked for, and by how much larger that is in the list.
     along: f64,
@@ -64,7 +77,7 @@ pub const Sheet = struct {
 };
 
 /// Where a sheet is in its list, and how large what is seen of the page is there; and where that is on the paper, and how many px of the list one of that has.
-pub const Place = struct { list: *const platform.display_list.List, x: f64, y: f64, width: f64, height: f64, left: f64, top: f64, times: f64 };
+pub const Place = struct { x: f64, y: f64, width: f64, height: f64, left: f64, top: f64, times: f64 };
 
 pub const Printed = struct {
     allocator: Allocator,
@@ -78,11 +91,12 @@ pub const Printed = struct {
     is_from_right: bool = false,
 
     pub fn deinit(self: *Printed) void {
-        for (self.layouts.items) |*own| own.picture.deinit();
+        for (self.layouts.items) |*own| if (own.kept) |*kept| kept.deinit();
         self.layouts.deinit(self.allocator);
         self.sheets.deinit(self.allocator);
         self.contexts.destroy();
         self.arena.deinit();
+        self.allocator.destroy(self);
     }
 
     pub fn placeOf(self: *const Printed, n: usize) Place {
@@ -93,7 +107,6 @@ pub const Printed = struct {
         const area = own.sheets[sheet.n].area;
         const top, const right, const bottom, const left = look.paddings;
         return .{
-            .list = &own.picture.list.list,
             // (Lines that go to the left begin at the right.)
             .x = area.x + (if (self.is_from_right) area.width - look.area[0] * times else 0) - left * times,
             .y = area.y - top * times,
@@ -184,9 +197,14 @@ fn sizeOf(paper: *const Paper) platform.Size {
     return .{ .width = paper.width / paper.scale, .height = paper.height / paper.scale };
 }
 
+/// What ends a print that would go on: more than `bytes` of all of its lists together, or a word that nobody waits for it any more.
+pub const Ends = struct { bytes: u64, given_up: ?*const std.atomic.Value(bool) = null };
+
 /// What is printed of `document`, the page of a top-level traversable; null where no window shows it, or no renderer lays it out on paper, and error.NoRoom where nothing is left of the paper. The page is
 /// told before and after ("printing steps", HTML 8.9.2, steps 3 and 5), and its lists of media queries between that and its layout, as Chrome 160, Firefox 161 and Safari 27.3 do.
-pub fn of(document: *runtime.Instance, paper: Paper, allocator: Allocator) Error!?Printed {
+///
+/// `taker` has the sheets while the page is laid out on them, some at a time. What is printed in their margins is not among them (page_contexts.zig, print_margins.zig): that is asked for after this.
+pub fn of(document: *runtime.Instance, paper: Paper, taker: Taker, ends: Ends, allocator: Allocator) Error!?*Printed {
     if (platform.capabilities.layout == .unsupported) return null;
     const window = (@import("interfaces").Document.get_defaultView(document) catch null) orelse return null;
     const context = dom.browser_state.browsingContextOf(window) orelse return null;
@@ -211,50 +229,62 @@ pub fn of(document: *runtime.Instance, paper: Paper, allocator: Allocator) Error
     for (documents.items) |entry| if (runtime.SlabAllocator.generationOf(entry.document) == entry.generation) dom.style.reportMediaQueryChanges(entry.document);
     if (navigables.byId(id) != context or context.getActiveDocument() != @as(*anyopaque, document)) return null;
 
-    var out: Printed = .{
+    const out = try allocator.create(Printed);
+    out.* = .{
         .allocator = allocator,
         .paper = paper,
-        .contexts = try .make(document, .of(&paper), allocator),
+        .contexts = Contexts.make(document, .of(&paper), allocator) catch |err| {
+            allocator.destroy(out);
+            return err;
+        },
         .arena = .init(allocator),
     };
     errdefer out.deinit();
-    var laying: Laying = .{ .out = &out, .document = document, .most = paper.most };
+    out.contexts.budget.ever, out.contexts.budget.given_up = .{ ends.bytes, ends.given_up };
+    var laying: Laying = .{ .out = out, .document = document, .most = paper.most, .taker = &taker, .first = undefined };
     for (out.contexts.looks) |*all| for (all) |look| {
         if (!hasRoom(.{ .width = look.area[0] / paper.scale, .height = look.area[1] / paper.scale })) return error.NoRoom;
         for (look.area, 0..) |own, axis| laying.highest = @max(laying.highest, (own + look.paddings[1 - axis] + look.paddings[3 - axis]) / paper.scale);
     };
     out.is_vertical = out.contexts.is_vertical;
     // The window is as large as the first sheet, whose name the layout knows alone, and how the lines run.
-    var first = out.contexts.lookOf(0, &.{});
-    for (0..4) |_| {
-        for (out.layouts.items) |*own| own.picture.deinit();
-        dropping.all(&out.layouts);
-        laying.window = .{ .width = first.area[0] / paper.scale, .height = first.area[1] / paper.scale };
+    laying.first = out.contexts.lookOf(0, &.{});
+    for (0..4) |round| {
+        laying.letGo();
+        laying.window = .{ .width = laying.first.area[0] / paper.scale, .height = laying.first.area[1] / paper.scale };
         context.printing = .{ .window = laying.window, .asked = asked, .sheet = sizeOf(&paper) };
         context.layoutInputsMoved();
-        if (!try laying.add(laying.alongOf(first), .{})) {
+        laying.stage = if (round == 3) .last else .first;
+        if (!try laying.add(laying.alongOf(laying.first), .{})) {
             out.deinit();
             return null;
         }
-        const was = first;
-        first = out.contexts.lookOf(0, &out.layouts.items[0].sheets[0]);
+        if (laying.stage == .taken) return out;
+        const was = laying.first;
+        laying.first = out.contexts.lookOf(0, &out.layouts.items[0].sheets[0]);
         const is_vertical = laying.printed.is_vertical;
-        if (is_vertical == out.is_vertical and std.meta.eql(first.area, was.area)) break;
+        if (is_vertical == out.is_vertical and std.meta.eql(laying.first.area, was.area)) break;
         out.is_vertical = is_vertical;
     }
     // Who gives the sheets several widths has a mind of what is on each: none is made smaller for what is on another.
-    if (laying.hasSeveral()) {
-        laying.most = 1;
-        if (out.layouts.items[0].times != 1) {
-            out.layouts.items[0].picture.deinit();
-            dropping.all(&out.layouts);
-            _ = try laying.add(laying.alongOf(first), .{});
-        }
+    laying.stage = .telling;
+    laying.most = 1;
+    if (out.layouts.items[0].times != 1) {
+        laying.letGo();
+        _ = try laying.add(laying.alongOf(laying.first), .{});
     }
-    // (Of two lines of a page one is to the left of the other where the sheets are.)
-    const all = out.layouts.items[0].sheets;
-    out.is_from_right = out.is_vertical and all.len > 1 and all[1].area.x < all[0].area.x;
+    laying.tellDirection();
     try laying.choose();
+    if (!try taker.begin(taker.context, out)) return out;
+    // (Each of them is laid out once more to be taken, and the one before is let go of.)
+    laying.stage = .taking;
+    for (0..out.layouts.items.len) |at| {
+        laying.at = @intCast(at);
+        for (out.sheets.items) |*sheet| {
+            if (sheet.layout == at) break;
+        } else continue;
+        try laying.takeAgain();
+    }
     return out;
 }
 
@@ -275,6 +305,26 @@ const Laying = struct {
     known: Layout.Known = .{},
     more: i64 = 0,
     failure: Allocator.Error!void = {},
+    taker: *const Taker,
+    /// What the first sheet looks like, as far as it is known.
+    first: *Look,
+    stage: Stage = .first,
+    /// Which layout is taken now.
+    at: u32 = 0,
+    /// Which sheet of the document each sheet of that layout is; none for one that is in none.
+    numbers: []const ?u32 = &.{},
+
+    const Stage = enum {
+        /// The sheets are taken if the window is as large as the first of them, and all are as wide.
+        first,
+        /// The same, however large the window is.
+        last,
+        /// They are told alone.
+        telling,
+        taking,
+        /// They were all as wide as one another, and are taken.
+        taken,
+    };
 
     /// (What sticks out of a sheet is between it and the next one, and is not seen there.)
     const gap = 256;
@@ -308,11 +358,93 @@ const Laying = struct {
             .tell = tell,
         };
         try out.layouts.ensureUnusedCapacity(out.allocator, 1);
-        const made = try page_picture.make(self.document, .{ .paper = .{ .sheet = sheet, .has_backgrounds = out.paper.has_backgrounds, .budget = &out.contexts.budget } }, out.allocator) orelse return false;
+        if (self.stage != .taking) out.layouts.appendAssumeCapacity(.{ .marks = undefined, .along = along, .times = 1, .sheets = &.{}, .known = known });
+        const made = try page_picture.make(self.document, .{ .paper = .{
+            .sheet = sheet,
+            .has_backgrounds = out.paper.has_backgrounds,
+            .budget = &out.contexts.budget,
+            .taker = .{ .context = self, .begin = isToBeTaken, .take = take, .wants = wants },
+        } }, out.allocator) orelse return false;
+        const own = self.layoutNow();
+        own.kept, own.marks, own.times, own.sheets = .{ made[0], made[2], made[1].times, self.sheets.items };
         self.printed = made[1];
-        out.layouts.appendAssumeCapacity(.{ .picture = made[0], .marks = made[2], .along = along, .times = made[1].times, .sheets = self.sheets.items, .known = known });
         try self.failure;
         return self.sheets.items.len != 0;
+    }
+
+    fn layoutNow(self: *Laying) *Layout {
+        const all = self.out.layouts.items;
+        return if (self.stage == .taking) &all[self.at] else &all[all.len - 1];
+    }
+
+    /// The layouts that there are.
+    fn letGo(self: *Laying) void {
+        for (self.out.layouts.items) |*own| if (own.kept) |*kept| kept.deinit();
+        dropping.all(&self.out.layouts);
+    }
+
+    fn from(context: *anyopaque) *Laying {
+        return @ptrCast(@alignCast(context));
+    }
+
+    fn take(context: *anyopaque, first: u32, count: u32, list: *const platform.display_list.List) page_picture.Taker.Failure!void {
+        const self = from(context);
+        for (first..first + count) |k| if (self.numbers[k]) |n| try self.taker.take(self.taker.context, self.out, n, list);
+        self.taker.forget(self.taker.context);
+    }
+
+    fn wants(context: *anyopaque, k: u32) bool {
+        const self = from(context);
+        return if (self.numbers[k]) |n| self.taker.wants(self.taker.context, n) else false;
+    }
+
+    /// All sheets of this layout are told. Whether they are taken as they are: almost every document has one width for all of them.
+    fn isToBeTaken(context: *anyopaque, all: *const platform.PrintedSheets) page_picture.Taker.Failure!bool {
+        const self = from(context);
+        const out = self.out;
+        try self.failure;
+        if (self.stage == .telling) return false;
+        const own = self.layoutNow();
+        own.sheets, own.times = .{ self.sheets.items, all.times };
+        if (self.stage != .taking) {
+            const now = out.contexts.lookOf(0, &own.sheets[0]);
+            if (all.is_vertical != out.is_vertical or !std.meta.eql(now.area, self.first.area)) {
+                if (self.stage == .first) return false;
+                out.is_vertical = all.is_vertical;
+            }
+            self.first = now;
+            if (self.hasSeveral()) return false;
+            self.tellDirection();
+            self.choose() catch |err| return switch (err) {
+                error.OutOfMemory, error.TooLarge, error.GivenUp, error.WriteFailed => |same| same,
+                // (A list of one width asks for no other.)
+                else => error.OutOfMemory,
+            };
+            self.stage = .taken;
+            if (!try self.taker.begin(self.taker.context, out)) return false;
+        }
+        const numbers = try out.arena.allocator().alloc(?u32, own.sheets.len);
+        @memset(numbers, null);
+        const at: u32 = if (self.stage == .taking) self.at else @intCast(out.layouts.items.len - 1);
+        for (out.sheets.items, 0..) |*sheet, n| if (sheet.layout == at and sheet.n < numbers.len) {
+            numbers[sheet.n] = @intCast(n);
+        };
+        self.numbers = numbers;
+        return true;
+    }
+
+    /// The layout that is taken now, as it was laid out before.
+    fn takeAgain(self: *Laying) Error!void {
+        const own = &self.out.layouts.items[self.at];
+        if (own.kept) |*kept| kept.deinit();
+        own.kept = null;
+        if (!try self.add(own.along, own.known)) return error.OutOfMemory;
+    }
+
+    /// Of two lines of a page one is to the left of the other where the sheets are.
+    fn tellDirection(self: *Laying) void {
+        const all = self.out.layouts.items[0].sheets;
+        self.out.is_from_right = self.out.is_vertical and all.len > 1 and all[1].area.x < all[0].area.x;
     }
 
     fn look(context: ?*anyopaque, n: u32, sheet: *const platform.PrintedSheet, to: *platform.PrintPage) callconv(.c) void {

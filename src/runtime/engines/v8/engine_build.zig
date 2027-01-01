@@ -1148,6 +1148,7 @@ pub const facts: engine_build.Facts = .{
     .tests = tests,
     .startup = .{ .test_import = "test_snapshot" },
     .sanitizer_test_import = "header_check_programs",
+    .own_functions = "v8_",
     // src/runtime/engines/v8/debug.zig: -Ddebug=true -Ddebug-scope=v8.
     .debug_scope = "v8",
     // What `resolve` reads at configure time under -Dv8-dir=<dir>: the

@@ -157,6 +157,8 @@ const enum_prefixes = .{
     .{ "ProxyKind", "CRANE_PROXY_" },
     .{ "FocusMode", "CRANE_FOCUS_" },
     .{ "ColorScheme", "CRANE_COLOR_SCHEME_" },
+    .{ "GamepadMapping", "CRANE_GAMEPAD_MAPPING_" },
+    .{ "GamepadEffectKind", "CRANE_GAMEPAD_EFFECT_" },
 };
 
 /// The C constant of `Enum`'s tag `tag`.

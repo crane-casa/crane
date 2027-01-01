@@ -109,6 +109,9 @@ fn watchArmsFiresOnceAndRestsUnarmed() !void {
     const dom = @import("dom");
     const page = try helpers.Page.open();
     defer page.close();
+    // A page that has shown nothing yet waits for that (dom.paint_timing).
+    try page.run("document.body.append('A text')");
+    try page.settle();
     try settle(page);
     const document = page.browser.current_context.?.document_instance.?;
     // The page's tab's frame clock (each tab has its own; this page is the

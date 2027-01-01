@@ -1233,12 +1233,17 @@ fn legacyCanceledActivation(instance: *runtime.Instance) void {
     }
 }
 
-/// "The activation behavior for input elements element, given event".
-fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) void {
+/// "The activation behavior for input elements element, given event". A checkbox and a radio button end the click, and a button that submits or resets its form; no other does.
+fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) bool {
     const input_type = typeOf(instance);
     // 1. Not mutable (disabled; readonly where it applies), and neither a
     // checkbox nor a radio button: nothing.
-    if (!isMutable(instance, input_type) and input_type != .checkbox and input_type != .radio) return;
+    if (!isMutable(instance, input_type) and input_type != .checkbox and input_type != .radio) return false;
+    const ends = switch (input_type) {
+        .checkbox, .radio => true,
+        .submit, .image, .reset => form_associated.formOwner(instance) != null,
+        else => false,
+    };
     // 2. The input activation behavior of the state.
     switch (input_type) {
         .checkbox, .radio => {
@@ -1249,16 +1254,16 @@ fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, 
                 // the pre-activation state with the post-click state. The
                 // spec's unconditional steps below omit that condition.
                 const internal = stateOf(instance);
-                if (internal.saved_checkedness == internal.checkedness) return;
+                if (internal.saved_checkedness == internal.checkedness) return true;
             }
             // 1. If the element is not connected, then return.
-            if (!(interfaces.Node.get_isConnected(instance) catch false)) return;
+            if (!(interfaces.Node.get_isConnected(instance) catch false)) return true;
             // Firefox 158 + Safari 27 (integrator Q24 probe, 2026-10-27)
             // mark user validity for successful scripted activation too;
             // Chrome 156 differs. WebKit didDispatchClick reaches
             // dispatchFormControlChangeEvent without a trusted-event gate.
             // Cancellation has already run legacyCanceledActivation instead.
-            setUserValidity(instance, true) catch return;
+            setUserValidity(instance, true) catch return true;
             // 2. Fire input, bubbling and composed. 3. Fire change, bubbling.
             _ = dom.fire_event.fire(instance, "input", .{ .bubbles = true, .composed = true }) catch |err| {
                 log.warn("input event not fired: {}", .{err});
@@ -1274,7 +1279,7 @@ fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, 
             // activated the control while explicitly selecting a coordinate,
             // then set the element's selected coordinate to that coordinate.")
             if (input_type == .image) if (getInternal(instance)) |internal| {
-                (internal.restOf() catch return).selected_coordinate = coordinateOf(event);
+                (internal.restOf() catch return true).selected_coordinate = coordinateOf(event);
             };
             if (form_associated.formOwner(instance)) |owner| dom.form_submission.submit(owner, instance, userInvolvement(event)) catch |err| {
                 log.warn("form not submitted: {}", .{err});
@@ -1291,9 +1296,10 @@ fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, 
         else => {},
     }
     // 3. If element has a form owner and element's type attribute is not in the Button state, then return.
-    if (input_type != .button and form_associated.formOwner(instance) != null) return;
+    if (input_type != .button and form_associated.formOwner(instance) != null) return ends;
     // 4. Run the popover target attribute activation behavior.
     @import("html").popover.targetAttributeActivation(instance, dispatched_at);
+    return ends;
 }
 
 /// Where in the button the click that activates it is: its offset, as in Chrome
@@ -2678,10 +2684,18 @@ pub fn get_webkitdirectory(instance: *runtime.Instance) anyerror!bool {
     return reflection.get(bool, instance, .{ .name = "webkitdirectory" });
 }
 
-/// Getter for webkitEntries
+/// Getter for webkitEntries (File and Directory Entries API 5). Its text has null where the attribute does not apply; its type has no null, and
+/// Chrome, Firefox and Safari give an empty array.
 pub fn get_webkitEntries(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    const engine = @import("engine");
+    const realm = instance.ctx;
+    const files = (try get_files(instance)) orelse return (try engine.createFrozenArray(realm, &.{})).take();
+    const entries = try @import("fs").entries.ofFiles(realm, files);
+    defer realm.allocator.free(entries);
+    const values = try realm.allocator.alloc(runtime.JSValue, entries.len);
+    defer realm.allocator.free(values);
+    for (entries, values) |entry, *value| value.* = .fromInstance(entry);
+    return (try engine.createFrozenArray(realm, values)).take();
 }
 
 /// Setter for colorSpace
@@ -2932,13 +2946,14 @@ pub fn set_selectionDirection(instance: *runtime.Instance, value: ?runtime.DOMSt
 /// Operation: select - "1. If this element is an input element, and either
 /// select() does not apply to this element or the corresponding control has
 /// no selectable text, return. 2. Set the selection range with 0 and
-/// infinity."
+/// infinity." It gives the element the focus before that, and scrolls nothing (docs/deviations.md; GitHub #2590).
 pub fn call_select(instance: *runtime.Instance) anyerror!void {
     const input_type = typeOf(instance);
     if (!input_type.selectApplies()) return;
     // Only the text-entry states have text to select here: the others are
     // pickers with no text of their own.
     if (!input_type.selectionApplies() and input_type != .email and input_type != .number) return;
+    @import("html").focus.focusMethod(instance, null, true);
     setSelectionRange(instance, 0, std.math.maxInt(u32), null);
 }
 

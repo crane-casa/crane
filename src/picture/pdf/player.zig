@@ -34,9 +34,7 @@ pub const Player = struct {
     /// The path that is being made.
     path: Text,
     /// Where links are written: null for what is no page's own.
-    links: ?*Text = null,
-    /// Where in the document they may lead to.
-    places: []const documents.Place = &.{},
+    links: ?*const documents.Maker.Links = null,
     /// How texts are drawn: unseen where a picture shows them.
     is_unseen: bool = false,
     /// How deep frames are in one another.
@@ -94,11 +92,36 @@ pub const Player = struct {
     }
 
     pub fn play(self: *Player, range: dl.Range) Error!void {
+        self.first = range.start;
+        return self.playSome(range, false);
+    }
+
+    /// The same of what is on a sheet, whose larger parts may come again on other ones (`Document.putAgain`).
+    pub fn playBlocks(self: *Player, range: dl.Range) Error!void {
+        self.first = range.start;
+        return self.playSome(range, true);
+    }
+
+    /// So many commands a part has to have to be looked for on other sheets.
+    const least_block = 8;
+
+    /// The commands of `range`, one with all that it holds.
+    fn playBlock(self: *Player, range: dl.Range) Error!void {
+        const content = self.content;
+        defer self.content = content;
+        var own: Content = .init(self.doc.allocator);
+        defer own.deinit();
+        own.outer = content.outer;
+        self.content = &own;
+        try self.playSome(range, false);
+        if (!try self.doc.putAgain(content, &own)) try self.doc.put(content, &own);
+    }
+
+    fn playSome(self: *Player, range: dl.Range, has_blocks: bool) Error!void {
         const allocator = self.doc.allocator;
         const commands = self.list.commandsOf(range);
         const reaches = try self.doc.reachesOf(self.list);
         const more = 2 / self.doc.grid().per;
-        self.first = range.start;
         // The texts up to there stand on their line in the order of the list.
         var ordered: usize = 0;
         var i: usize = 0;
@@ -119,6 +142,15 @@ pub const Player = struct {
                 if (self.now.clip.isEmpty()) {
                     i = endOf(commands, i);
                     continue;
+                }
+                if (has_blocks and self.levels.items.len == 0) {
+                    const end = endOf(commands, i);
+                    const block: dl.Range = .{ .start = @intCast(at), .len = @intCast(end - i + 1) };
+                    if (block.len >= least_block and !takesSoFar(self.list, block)) {
+                        try self.playBlock(block);
+                        i = end;
+                        continue;
+                    }
                 }
                 try self.levels.ensureUnusedCapacity(allocator, 1);
             } else if (command.op != .pop and self.now.clip.isEmpty()) continue;
@@ -384,7 +416,6 @@ pub const Player = struct {
             var inner: Player = .init(self.doc, framed.list, self.content, matrix, seen);
             defer inner.deinit();
             inner.links = self.links;
-            inner.places = self.places;
             inner.is_unseen = self.is_unseen;
             inner.depth = self.depth + 1;
             try inner.takeTints(self);
@@ -395,24 +426,19 @@ pub const Player = struct {
 
     /// Where the document or another one can be gone to from (12.5.6.5).
     fn addLink(self: *Player, link: *const dl.Link) Error!void {
-        const out = self.links orelse return;
+        const links = self.links orelse return;
         const m = self.now.matrix;
         const is = Box.around(m, link.rect).with(self.now.clip);
         const target = self.list.textOf(link.target);
         if (is.isEmpty() or target.len == 0) return;
         const is_own = target[0] == '#';
-        // HTML 7.4.6.4, "find a potential indicated element": no name is the top of the document, and "top" is, where nothing has that name.
-        var is_top = false;
-        if (is_own) {
-            const name = target[1..];
-            is_top = name.len == 0 or !documents.hasPlace(self.places, name) and std.ascii.eqlIgnoreCase(name, "top");
-            if (!is_top and !documents.hasPlace(self.places, name)) return;
-        }
         // (No reader runs a script of an address, and those that are in a page of a browser should not be asked to.)
-        else if (std.ascii.startsWithIgnoreCase(target, "javascript:")) return;
+        if (std.ascii.startsWithIgnoreCase(target, "javascript:")) return;
         // Annotations are in the page's own space, whatever its content does.
         const base = documents.points_per_pixel;
         const height = self.doc.paper.bottom;
+        var out: Text = .init(self.doc.allocator);
+        defer out.deinit();
         try out.add("<</Type/Annot/Subtype/Link/F 4/Border[0 0 0]/Rect[");
         try out.point(is.left * base, (height - is.bottom) * base);
         try out.point(is.right * base, (height - is.top) * base);
@@ -424,10 +450,7 @@ pub const Player = struct {
             for ([_]shapes.Point{ m.apply(link.rect.x, bottom), m.apply(right, bottom), m.apply(right, link.rect.y), m.apply(link.rect.x, link.rect.y) }) |p| try out.point(p.x * base, (height - p.y) * base);
             try out.add("]");
         }
-        if (is_own) {
-            try out.add("/Dest");
-            if (is_top) try out.add(self.doc.top) else try out.string(target[1..]);
-        } else {
+        if (!is_own) {
             // An address is ASCII (12.6.4.8): what is not is in its bytes, as in any address that is sent.
             var ascii: Text = .init(self.doc.allocator);
             defer ascii.deinit();
@@ -436,6 +459,6 @@ pub const Player = struct {
             try out.string(ascii.bytes.items);
             try out.add(">>");
         }
-        try out.add(">>");
+        try links.add(out.bytes.items, if (is_own) target[1..] else null);
     }
 };

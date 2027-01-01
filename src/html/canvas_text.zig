@@ -74,9 +74,10 @@ fn measure(context: *Instance, state: *Context2D, text: []const u8) !Metrics {
         // 2.
         const shown = try withSpaces(allocator, text);
         defer if (shown.ptr != text.ptr) allocator.free(shown);
-        // 3, 7 and 8. (4-6: no language has figures of its own here.)
+        // 3, 4, 7 and 8. (5 and 6 are of `lang` too: languageOf.)
         const is_turned = isRightToLeft(context, state);
-        const style = try dom.canvas_2d.textStyle(state, fontsOf(context), shown, if (is_turned) .rtl else .ltr);
+        const fonts = fontsOf(context);
+        const style = try dom.canvas_2d.textStyle(state, fonts, shown, languageOf(context, state, fonts), if (is_turned) .rtl else .ltr);
         const measured = platform.textInk(browser, style, shown) orelse return .{};
         // 10. "The anchor point": how far it is from where the text begins, and how high over the alphabetic baseline.
         const anchor = anchorOf(state, is_turned).of(style.font_size, &measured);
@@ -135,7 +136,8 @@ pub fn drawText(context: *Instance, state: *Context2D, kind: dom.canvas_2d.Style
     defer if (shown.ptr != text.ptr) allocator.free(shown);
     if (shown.len == 0) return;
     const is_turned = isRightToLeft(context, state);
-    _ = try dom.canvas_2d.textStyle(state, fontsOf(context), shown, if (is_turned) .rtl else .ltr);
+    const fonts = fontsOf(context);
+    _ = try dom.canvas_2d.textStyle(state, fonts, shown, languageOf(context, state, fonts), if (is_turned) .rtl else .ltr);
     // 3-4.
     return dom.canvas_2d.drawText(state, kind, .{ .browser = browser, .shown = shown, .x = x, .y = y, .max_width = max_width, .anchor = anchorOf(state, is_turned) });
 }
@@ -172,6 +174,16 @@ fn withSpaces(allocator: Allocator, text: []const u8) Allocator.Error![]const u8
 }
 
 /// 7. The direction of the text.
+/// Steps 4 to 6 (4.12.5.1.5): "the language of the text": what `lang` says, or with "inherit" the language of the canvas element, or what an OffscreenCanvas was made in. Empty where no font of `fonts` has
+/// rules of their own for any: nobody else asks.
+fn languageOf(context: *Instance, state: *const Context2D, fonts: ?dom.canvas_2d.Fonts) []const u8 {
+    if (!(fonts orelse return "").set.knowsLanguages()) return "";
+    if (state.drawing.lang) |own| return own;
+    const canvas = dom.canvas_2d.elementOf(context) orelse
+        return dom.image_bitmaps.inheritedLanguageOf(interfaces.OffscreenCanvasRenderingContext2D.get_canvas(context) catch return "");
+    return dom.selector_matching.languageOf(dom.instance_bridge.getNodeBase(canvas) orelse return "");
+}
+
 fn isRightToLeft(context: *Instance, state: *const Context2D) bool {
     switch (state.drawing.direction) {
         ._ltr_ => return false,

@@ -738,7 +738,7 @@ pub const Navigator = struct {
         // [SameObject] - Return cached instance
         if (kept_clipboard(state)) |cached| return cached;
         const value = try NavigatorImpl.get_clipboard(instance);
-        try @import("dom").same_object_cache.made(instance, value, "clipboard", .impl_keeps);
+        try @import("dom").same_object_cache.made(instance, value, "clipboard", .per_miss);
         state.own.cached_clipboard = value;
         state.own.cached_clipboard_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -1673,7 +1673,7 @@ pub const Navigator = struct {
         .call_getBattery = false, // NavigatorImpl.call_getBattery is a NotImplemented stub
         .call_share = false, // NavigatorImpl.call_share is a NotImplemented stub
         .call_unregisterProtocolHandler = mixins.NavigatorContentUtils.implemented.call_unregisterProtocolHandler,
-        .call_getGamepads = false, // NavigatorImpl.call_getGamepads is a NotImplemented stub
+        .call_getGamepads = @hasDecl(NavigatorImpl, "call_getGamepads"),
         .call_javaEnabled = mixins.NavigatorPlugins.implemented.call_javaEnabled,
         .call_createHandwritingRecognizer = false, // NavigatorImpl.call_createHandwritingRecognizer is a NotImplemented stub
     };

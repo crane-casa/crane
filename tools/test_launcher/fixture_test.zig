@@ -5,6 +5,7 @@
 //! Not part of any suite: build.zig compiles it only for the launcher's tests.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 // The state "poisons" leaves behind for "needs a clean process". A fixture
 // for an order dependence; this file is not engine code.
@@ -21,6 +22,7 @@ test "crashes" {
 }
 
 test "hangs" {
+    letTheLauncherLook();
     // Longer than the launcher's timeout in the fixture run.
     std.Io.sleep(std.testing.io, .fromSeconds(3600), .awake) catch {};
 }
@@ -75,4 +77,16 @@ test "takes twenty million instructions, on two threads" {
     const thread = try std.Thread.spawn(.{}, takeTenMillion, .{});
     takeTenMillion();
     thread.join();
+}
+
+// At its limit in the middle of its work: what the launcher says of it is not what it says of "hangs" (standing.zig).
+test "computes without end" {
+    letTheLauncherLook();
+    while (true) takeTenMillion();
+}
+
+// As tests/test_runner/runner.zig does, which this file is not run by.
+fn letTheLauncherLook() void {
+    if (builtin.os.tag != .linux) return;
+    _ = std.os.linux.prctl(@backingInt(std.os.linux.PR.SET_PTRACER), std.os.linux.PR.SET_PTRACER_ANY, 0, 0, 0);
 }

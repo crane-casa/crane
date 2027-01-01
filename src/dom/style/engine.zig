@@ -1225,10 +1225,8 @@ pub const StyleEngine = struct {
         /// How often a state came to designate another element of the document
         /// (`designationMoved`): the layout hears of those one by one.
         designation_moves: u64 = 0,
-        /// How often what is above an element that the pointer designates became something else, and the element
-        /// did not (`designationWaysMoved`). In the key of a style that asked for it, with the element's generation
-        /// (`pointerKey`).
-        pointer_ways: u64 = 0,
+        /// For each state of a key (`Key.singletons`), what is around the elements that it designates (`Ways`).
+        ways: [5]Ways = @splat(.{}),
         /// The element whose own style the layout heard of last, with nothing
         /// asked since (`layoutAsks`): its next write says nothing new. Compared,
         /// never read: it may be gone.
@@ -1300,34 +1298,65 @@ pub const StyleEngine = struct {
         return rare.animations.updated != null or rare.invalidation.asked != null;
     }
 
-    /// The pointer's `state` went from `was` to `is`, and no selector asks for it of
+    /// The pointer's `state` went from an element whose key was `was` to `is`, and no selector asks for it of
     /// an element that came to it or lost it: every style is what it was, and no
     /// update is due for that. (In a page that declares a transition each move of
     /// the mouse walked all of its elements.)
-    pub fn pointerUnread(self: *StyleEngine, state: pointer_states.State, was: ?*runtime.Instance, is: ?*runtime.Instance) void {
+    pub fn pointerUnread(self: *StyleEngine, place: usize, was: u64, is: ?*runtime.Instance) void {
         const rare = self.rare orelse return;
-        const place = singletonOf(state);
         for ([_]?*AnimationGate.Inputs{
             if (rare.animations.updated) |*inputs| inputs else null,
             if (rare.invalidation.asked) |*inputs| inputs else null,
         }) |maybe| if (maybe) |inputs| {
             const kept = &inputs.key.singletons[place];
-            if (kept.* == self.pointerKey(was)) kept.* = self.pointerKey(is);
+            if (kept.* == was) kept.* = self.keyOf(place, is);
         };
     }
 
-    /// The pointer designates the element that it did, and other elements are above it: a slot has it now, or has it no
-    /// more (designations.zig `slotMoved`; GitHub #1142). A style that asked for :hover or :active is stale.
-    pub fn designationWaysMoved(self: *StyleEngine) void {
-        if (self.rare) |rare| rare.invalidation.pointer_ways +%= 1;
+    /// What is around the elements that a state of a key designates, as far as the key has to say it. The element itself
+    /// does not: it may be designated, left, put into another place, and designated again, and a style that nobody read in
+    /// between is of the first place (GitHub #2457).
+    const Ways = struct {
+        /// How often that may have become something else. In the key, with the element's generation (`keyOf`).
+        count: u64 = 0,
+        /// How far the tree had come (`treeMoves`) when the state last went from one element to another, or to none.
+        at: u64 = 0,
+    };
+
+    /// The state at `place` of a key designates another element of `document`, or none, from now on. Where the tree has changed
+    /// since it last did, it has other keys for every element: whoever it designated until then may be anywhere. (Nobody
+    /// looks at what the change was: it costs a page that goes back to an element at once, with no style read since, one read
+    /// of the styles that asked for the state, and nothing else.)
+    pub fn designatesAnother(self: *StyleEngine, document: *runtime.Instance, place: usize) void {
+        if (self.active == null) return;
+        const rare = self.ensureRare() catch return self.moveGeneration(.slot_fallback);
+        const ways = &rare.invalidation.ways[place];
+        const moves = self.treeMoves(document);
+        if (ways.at == moves) return;
+        ways.* = .{ .count = ways.count +% 1, .at = moves };
     }
 
-    /// What a key has for `element`, which the pointer designates, or a key that is held down. (By the factor two
-    /// counts are farther apart than two generations of a Browser come to be.)
-    fn pointerKey(self: *const StyleEngine, element: ?*runtime.Instance) u64 {
-        const generation = designationKey(element orelse return 0);
-        const ways = if (self.rare) |rare| rare.invalidation.pointer_ways else 0;
-        return generation +% ways *% 0x9e3779b97f4a7c15;
+    /// How often the tree of `document` changed, or what its slots have. Each of these only grows.
+    fn treeMoves(self: *const StyleEngine, document: *runtime.Instance) u64 {
+        const handled = if (self.rare) |rare| rare.invalidation.state_changes else 0;
+        return (refcount.treeVersion(document) orelse 0) +% self.slotVersion() +% handled;
+    }
+
+    /// The state at `place` designates the element that it did, and other elements are above it: a slot has it now, or has it no
+    /// more (designations.zig `slotMoved`; GitHub #1142). A style that asked for the state is stale.
+    pub fn designationWaysMoved(self: *StyleEngine, place: usize) void {
+        if (self.rare) |rare| rare.invalidation.ways[place].count +%= 1;
+    }
+
+    /// What a key has for `element`, which the state at `place` designates. (By the factor two counts are farther apart than
+    /// two generations of a Browser come to be.)
+    pub fn keyOf(self: *const StyleEngine, place: usize, element: ?*runtime.Instance) u64 {
+        return designationKey(element orelse return 0) +% self.waysOf(place);
+    }
+
+    fn waysOf(self: *const StyleEngine, place: usize) u64 {
+        const rare = self.rare orelse return 0;
+        return rare.invalidation.ways[place].count *% 0x9e3779b97f4a7c15;
     }
 
     /// Some state designates another element of the document, or none, now: a read
@@ -1349,6 +1378,14 @@ pub const StyleEngine = struct {
     /// cached.
     pub fn hasActiveSheets(self: *const StyleEngine) bool {
         return self.active != null;
+    }
+
+    /// Whether `document`, whose engine this is, has no style sheet but the browser's own, and no style of it was read: what is hidden in it its markup says
+    /// (dom.paint_timing).
+    pub fn isUnstyled(self: *const StyleEngine, document: *runtime.Instance) bool {
+        if (self.active != null or self.owners.items.len != 0) return false;
+        if (self.rare) |rare| if (rare.adopting.count() != 0 or rare.inspector_sheet != null) return false;
+        return if (hooks.adoptedSheetsOf(document)) |adopted| adopted.records.items.len == 0 else true;
     }
 
     /// Whether the document was in quirks mode at its last read of a style.
@@ -1723,16 +1760,16 @@ pub const StyleEngine = struct {
         // outer context, as normal declarations cascade (Cascade 5 6.1).
         var trees = try active.scopesWith(self.allocator, .properties);
         defer trees.deinit(self.allocator);
-        for (trees.items) |scope| for (scope.sheets.items) |sheet| for (sheet.contents.property_rules.items) |entry| {
-            if (sheet.contents.conditionHolds(entry.condition, &active.media))
-                try declared.add(entry.rule.data.property);
-        };
-        // §2.1: the last rule in document stylesheet order wins. Imports are
-        // already substituted by ensureActive; layer precedence is irrelevant.
-        for (active.sheets.items) |sheet| for (sheet.contents.property_rules.items) |entry| {
-            if (sheet.contents.conditionHolds(entry.condition, &active.media))
-                try declared.add(entry.rule.data.property);
-        };
+        var in_order: std.ArrayList(LayeredRule) = .empty;
+        defer in_order.deinit(self.allocator);
+        for (trees.items) |scope| {
+            try rulesByLayer(self.allocator, scope.sheets.items, .property_rules, &active.media, &in_order);
+            for (in_order.items) |entry| try declared.add(entry.rule.data.property);
+        }
+        // §2.1: the last rule in document stylesheet order wins, in the last
+        // of the layers. Imports are already substituted by ensureActive.
+        try rulesByLayer(self.allocator, active.sheets.items, .property_rules, &active.media, &in_order);
+        for (in_order.items) |entry| try declared.add(entry.rule.data.property);
         active.property_rules = .of(declared.entries.count() != 0);
         const existing = if (self.rare) |rare| rare.property_registry else null;
         if (existing == null and declared.entries.count() == 0) return null;
@@ -2447,7 +2484,7 @@ pub const StyleEngine = struct {
     }
 
     /// Whether a rule of the document's sheets is for a ::first-letter or a ::first-line.
-    fn stylesFirstText(self: *const StyleEngine) bool {
+    pub fn stylesFirstText(self: *const StyleEngine) bool {
         const active = if (self.active) |*a| a else return false;
         for (active.sheets.items) |*s| if (s.facts.first_text) return true;
         for (active.scopes.values()) |*scope| for (scope.sheets.items) |*s| if (s.facts.first_text) return true;
@@ -2580,6 +2617,14 @@ pub const StyleEngine = struct {
         if (singletons.focused != stamp.focused or !std.mem.eql(u64, &singletons.key, &stamp.key.singletons)) return false;
         const focused = singletons.focused orelse return true;
         return areaHasFocus(self, focused, &stamp.key) == stamp.focus_matches;
+    }
+
+    /// Whether a sheet of `document`'s own tree may have an @view-transition rule (SheetRecord.mayAskForTransition).
+    fn mayAskForTransition(self: *const StyleEngine, document: *runtime.Instance) bool {
+        for (self.owners.items) |owner| if (owner.root.node_type == NodeBase.DOCUMENT_NODE and owner.record.mayAskForTransition()) return true;
+        const adopted = hooks.adoptedSheetsOf(document) orelse return false;
+        for (adopted.records.items) |record| if (record.mayAskForTransition()) return true;
+        return false;
     }
 
     /// The active sheets, rebuilt first if anything they depend on moved.
@@ -3266,7 +3311,7 @@ pub const StyleEngine = struct {
         for (pending.items, 0..) |p, index| {
             const map = try self.allocator.alloc(u16, p.contents.layers.items.len);
             errdefer self.allocator.free(map);
-            for (p.layer_nodes, 0..) |node, i| map[i] = layers.nodes.items[node].rank;
+            for (p.layer_nodes, map) |node, *rank| rank.* = if (node) |its| layers.nodes.items[its].rank else 0;
             self.allocator.free(p.layer_nodes);
             try out.ensureUnusedCapacity(self.allocator, 1);
             p.record.ref();
@@ -3300,7 +3345,8 @@ pub const StyleEngine = struct {
     const Pending = struct {
         record: *SheetRecord,
         contents: *Contents,
-        layer_nodes: []usize,
+        /// Null for one that is named only where a condition does not hold: no rule in it applies.
+        layer_nodes: []?usize,
         import_layer_node: ?usize,
     };
 
@@ -3312,23 +3358,49 @@ pub const StyleEngine = struct {
         var url_context = record.urlContext(document);
         const contents = try record.contentsOf(record.parseOptions(&url_context));
         try contents.fileFor(media, isQuirks(document));
-        // The sheet's layer declarations, in order, under `parent_layer`.
-        const layer_nodes = try self.allocator.alloc(usize, contents.layers.items.len);
+        // The sheet's layer declarations, in order, under `parent_layer`, the ones of an @import where that stands. "Layers that are defined inside of a conditional group rule do not contribute to the
+        // layer order unless the condition is true", and that of an @import counts "even if the import fails to load, but is subject to any import conditions" (Cascade 5 6.4.3 and 2).
+        const layer_nodes = try self.allocator.alloc(?usize, contents.layers.items.len);
+        @memset(layer_nodes, null);
         var layer_nodes_owned = true;
         defer if (layer_nodes_owned) self.allocator.free(layer_nodes);
         layers.sheets += 1;
         const sheet = layers.sheets;
-        for (contents.layers.items, 0..) |name, i| layer_nodes[i] = try layers.declare(parent_layer, name, sheet);
-        for (contents.imports.items) |import_rule| {
-            const child = import_rule.child orelse continue;
-            if (!import_rule.media.matches(media)) continue;
-            const child_layer: ?usize = if (import_rule.layer) |l| layer_nodes[l] else parent_layer;
-            try self.addSheet(document, child, child_layer, media, layers, pending, depth + 1);
-        }
+        for (contents.layer_uses.items) |use| switch (use) {
+            .layer => |layer| if (layer_nodes[layer.index] == null and contents.conditionHolds(layer.condition, media)) {
+                layer_nodes[layer.index] = try layers.declare(parent_layer, contents.layers.items[layer.index], sheet);
+            },
+            .import => |index| {
+                const import_rule = &contents.imports.items[index];
+                if (!import_rule.media.matches(media)) continue;
+                if (import_rule.layer) |l| if (layer_nodes[l] == null) {
+                    layer_nodes[l] = try layers.declare(parent_layer, contents.layers.items[l], sheet);
+                };
+                const child = import_rule.child orelse continue;
+                const child_layer: ?usize = if (import_rule.layer) |l| layer_nodes[l] else parent_layer;
+                try self.addSheet(document, child, child_layer, media, layers, pending, depth + 1);
+            },
+        };
         try pending.append(self.allocator, .{ .record = record, .contents = contents, .layer_nodes = layer_nodes, .import_layer_node = parent_layer });
         layer_nodes_owned = false;
     }
 };
+
+const LayeredRule = struct { rule: *style_rules.Rule, layer: u16 };
+
+/// The rules of one kind that one tree's `sheets` have and whose conditions hold, into `out`: in the order of their layers, and of one layer as they come, so that of two for one name the last one wins (Cascade 5
+/// 6.4: at-rules that define a name "use the layer order when resolving collisions").
+fn rulesByLayer(allocator: Allocator, sheets: []const ActiveSheet, comptime kind: enum { font_rules, property_rules }, media: *const MediaValues, out: *std.ArrayList(LayeredRule)) Error!void {
+    dropping.all(out);
+    for (sheets) |*s| for (@field(s.contents, @tagName(kind)).items) |entry| {
+        if (!s.contents.conditionHolds(entry.condition, media)) continue;
+        const layer: u16 = if (entry.layer) |l| s.layer_order[l] else s.import_layer orelse css.cascade.unlayered;
+        // (Most sheets have no layers, and each rule comes last.)
+        var at = out.items.len;
+        while (at != 0 and out.items[at - 1].layer > layer) at -= 1;
+        try out.insert(allocator, at, .{ .rule = entry.rule, .layer = layer });
+    };
+}
 
 /// Cascade 5 6.4.3's layer order as a tree: layers sorted by first
 /// declaration, nested layers grouped within their parent, and a parent's
@@ -3678,11 +3750,11 @@ fn singletonStateWith(engine: *const StyleEngine, document: *runtime.Instance, f
         // ElementState::FOCUSRING), and restyle what its pseudo-class reaches. (By the factor two
         // revisions are farther apart than two generations of a Browser come to be.)
         const revision = if (focus_visible_revision) |kept| kept.* else @import("../focus_matching.zig").focusVisibleRevision(document);
-        key[0] = d.generation +% revision *% 0x9e3779b97f4a7c15;
+        key[focus_place] = d.generation +% engine.waysOf(focus_place) +% revision *% 0xc2b2ae3d27d4eb4f;
         focused = d.element;
     };
-    for (std.enums.values(pointer_states.State)) |state| key[singletonOf(state)] = engine.pointerKey(pointer_states.get(document, state));
-    key[4] = designationKey(target_element.get(document));
+    for (std.enums.values(pointer_states.State)) |state| key[singletonOf(state)] = engine.keyOf(singletonOf(state), pointer_states.get(document, state));
+    key[target_place] = engine.keyOf(target_place, target_element.get(document));
     return .{ .key = key, .focused = focused };
 }
 
@@ -3723,8 +3795,12 @@ fn holdsInItsTrees(host: *const NodeBase, element: *runtime.Instance) bool {
     return false;
 }
 
+/// The places of the focused area and of the target among a document's singletons.
+pub const focus_place = 0;
+pub const target_place = 4;
+
 /// The place of `state` among a document's singletons.
-fn singletonOf(state: pointer_states.State) usize {
+pub fn singletonOf(state: pointer_states.State) usize {
     return switch (state) {
         .hovered => 1,
         .pointed => 2,
@@ -4209,6 +4285,13 @@ pub fn frameScheme(window: *runtime.Instance) Error!?frame_reads.Scheme {
 fn schemeOf(container: *runtime.Instance) Error!?frame_reads.Scheme {
     const held = (try repeatedStyle(container)) orelse return null;
     defer held.release();
+    // `normal`, in a page that supports none by its own word: what the page prefers goes on to the frame (csswg-drafts#7493; Chrome 159 and Firefox 161 asked, and Safari 27.3 by
+    // css-color-adjust/rendering/dark-color-scheme/color-scheme-iframe-preferred-nested.sub.html).
+    if (held.style.get(.color_scheme) != .color_scheme) {
+        const document = (interfaces.Node.get_ownerDocument(container) catch null) orelse return null;
+        const engine = hooks.engineOf(document) orelse return null;
+        if (engine.page_color_schemes.eql(.none)) return if ((if (engine.active) |*active| active.media else hooks.mediaValues(document)).prefers_color_scheme == .dark) .dark else .light;
+    }
     return if (held.style.flags.used_color_scheme == .dark) .dark else .light;
 }
 
@@ -5016,6 +5099,12 @@ pub const TreeStyleReader = struct {
     /// recalculation that the first one to resolve a style begins, one for all
     /// of them, which the pass ends (GitHub #847).
     recalculation: ?*?script_timing.StyleWork = null,
+    /// The style recalculation of the styles that a walk makes one after another (`walkStyle`, `walkChild`): begun at the first, and ended where
+    /// the walk comes to a style that stands, or with the scope. Each was one by itself, whose two reads of the clock and what goes with them
+    /// were 15 % of an `innerText` that makes every style of a page (GitHub #2528). What the walk does between two of them is counted with them.
+    series: ?script_timing.StyleWork = null,
+    /// The read is of an element of such a walk whose style is not there.
+    in_series: bool = false,
     /// What it reads is gone by to count: the texts, which note what a layout's pass had made so (`GeneratedText.gone_by`).
     counts: ?*generated_text.GeneratedText = null,
     /// The reads that found the prepared inputs moved and prepared again
@@ -5035,6 +5124,7 @@ pub const TreeStyleReader = struct {
     }
 
     pub fn deinit(self: *TreeStyleReader) void {
+        self.endSeries();
         self.filter.deinit();
         self.lineage.deinit(self.allocator);
         invariant.assert(!self.lists_out, @src());
@@ -5166,6 +5256,7 @@ pub const TreeStyleReader = struct {
     /// another style or leaves another lineage (`checkReaderHit`).
     pub fn walkStyle(self: *TreeStyleReader, element: *runtime.Instance) Error!?*const ComputedStyle {
         if (self.directHit(element)) |hit| {
+            self.endSeries();
             if (builtin.mode != .debug) {
                 try hit.commit(self);
                 return hit.entry.style;
@@ -5182,7 +5273,20 @@ pub const TreeStyleReader = struct {
         // counts (rare: the full read's answer is the pointer read's, only
         // slower - the pointer read is its shortcut, checked equal in Debug
         // builds by checkReaderHit).
+        return self.readInSeries(element);
+    }
+
+    /// The full read of an element of a walk, whose pointer read failed: what it makes is of the walk's series.
+    fn readInSeries(self: *TreeStyleReader, element: *runtime.Instance) Error!?*const ComputedStyle {
+        self.in_series = true;
+        defer self.in_series = false;
         return sizedStyle(element, null, &self.filter, self, readStyle(element, null, &self.filter, self, true));
+    }
+
+    fn endSeries(self: *TreeStyleReader) callconv(hot) void {
+        if (self.series == null) return;
+        script_timing.endStyleOrLayoutWork(self.series);
+        self.series = null;
     }
 
     /// The style of the pseudo-element `name` (none of a select's picker, nor a highlight) of `element`, whose own the reader was asked for
@@ -5229,6 +5333,7 @@ pub const TreeStyleReader = struct {
     pub fn walkChild(self: *TreeStyleReader, element: *runtime.Instance, node: *NodeBase, parent: *NodeBase, k: usize) Error!?*const ComputedStyle {
         switch (self.directChildRead(element, node, parent, k)) {
             .hit => |hit| {
+                self.endSeries();
                 if (builtin.mode != .debug) {
                     try hit.commit(self);
                     return hit.entry.style;
@@ -5244,7 +5349,7 @@ pub const TreeStyleReader = struct {
             // pointer read would make the same check and fail it again (three
             // checks an element of a restyle walk). The full read, without
             // them.
-            .missed => return sizedStyle(element, null, &self.filter, self, readStyle(element, null, &self.filter, self, true)),
+            .missed => return self.readInSeries(element),
             .unchecked => return self.walkStyle(element),
         }
     }
@@ -5454,6 +5559,7 @@ pub const ReadScope = struct {
 
     pub fn close(self: ReadScope) void {
         if (self.rare) |rare| {
+            if (rare.tree_reader) |r| r.endSeries();
             rare.tree_reads -= 1;
             if (rare.tree_reads == 0) rare.tree_reader = null;
             rare.has_cache.close();
@@ -6293,7 +6399,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             };
             if (resolved.transitions_changed) animation_reader = animations.effect_stack.reader(element);
             const component = if (resolved.transitions_changed) animation_reader.component(e, null) else animated;
-            var serial: u32 = @truncate(animations.effect_stack.nextStyleSerial(document.ctx));
+            var serial: u32 = nextStyleSerial(prepared.registry, document);
             var base_serial: u32 = if (event != null) serial else if (state.cached) |c| c.base_serial else serial;
             // The style it had, computed again (inheritedEqual and
             // nonInheritedEqual, the custom properties and the other
@@ -6513,10 +6619,10 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     if (!hasPseudoElement(element, p)) return null;
     var known: ?restyle_memo.Outcome = null;
     defer if (known) |*outcome| Known.compared(outcome);
-    if (reader) |r| if (!res.in_walk) if (restyle_memo.Key.Part.of(p)) |part| if (state.pseudoCached(p) != null and currentPseudoStyle(&res, element, state, p, &animation_reader) == null) {
+    if (reader) |r| if (!res.in_walk) if (restyle_memo.Key.Part.of(p)) |part| if (state.pseudoCached(p) != null and currentPseudoStyle(&res, element, state, p, &.of(&state.cached.?), &animation_reader) == null) {
         if (try Known.readPseudo(&res, r, prepared, node, element, state, part, &forced, &known)) |style| return style;
     };
-    if (reader) |r| if (isGeneratedPseudo(p) and currentPseudoStyle(&res, element, state, p, &animation_reader) == null) {
+    if (reader) |r| if (isGeneratedPseudo(p) and currentPseudoStyle(&res, element, state, p, &.of(&state.cached.?), &animation_reader) == null) {
         res.element_path = try Known.pathForRules(r, prepared, node);
     };
     const cached = try pseudoStyle(&res, element, node, state, p, &animation_reader, &generation);
@@ -6528,9 +6634,9 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
 }
 
 /// A read of `document` makes a style: a style recalculation of its begins, unless one did (Long Animation Frames 3.2.3). `own`: the read's.
-fn beginForced(document: *runtime.Instance, reader: ?*const TreeStyleReader, own: *?script_timing.StyleWork) void {
+fn beginForced(document: *runtime.Instance, reader: ?*TreeStyleReader, own: *?script_timing.StyleWork) void {
     if (if (reader) |r| r.in_update else false) return;
-    const begun = (if (reader) |r| r.recalculation else null) orelse own;
+    const begun = if (reader) |r| (r.recalculation orelse if (r.in_series) &r.series else own) else own;
     if (begun.* != null) return;
     begun.* = script_timing.beginForcedStyleRecalculation(document);
     if (builtin.mode == .debug) if (begun.* != null) if (hooks.engineOf(document)) |engine| if (engine.rare) |rare| {
@@ -6777,27 +6883,27 @@ const Known = struct {
         if (builtin.mode == .debug) engine.rare.?.known_restyles += 1;
     }
 
-    /// For the element `node` that an update is at. Null: it is to be made the full way.
-    fn of(reader: *TreeStyleReader, node: *NodeBase, element: *runtime.Instance) Error!?Known {
-        const state = element_style.existingOfNode(node) orelse return null;
-        if (!isCandidate(state)) return null;
-        const parent = node.parent_node orelse return null;
+    /// For the element `node` that an update is at. Whether `known` is it now: else it is to be made the full way. (In its place, and not handed
+    /// back: of 250 elements that a class restyles each has one.)
+    fn of(reader: *TreeStyleReader, node: *NodeBase, element: *runtime.Instance, state: *ElementStyle, known: *Known) Error!bool {
+        if (!isCandidate(state)) return false;
+        const parent = node.parent_node orelse return false;
         // The first that the update comes to: the styles above it are read as for one that is made the full way.
         if (reader.lineage.items.len == 0) {
-            const engine = hooks.engineOf(node.documentInstance() orelse return null) orelse return null;
-            const rare = engine.rare orelse return null;
+            const engine = hooks.engineOf(node.documentInstance() orelse return false) orelse return false;
+            const rare = engine.rare orelse return false;
             if (rare.restyles.used == 0) {
                 _ = rare.restyles.tries();
-                return null;
+                return false;
             }
-            if (!rare.restyles.serves() or parent.node_type != NodeBase.ELEMENT_NODE) return null;
-            _ = resolvedStyleWith(instanceOf(parent) orelse return null, null, null, reader) catch return null;
+            if (!rare.restyles.serves() or parent.node_type != NodeBase.ELEMENT_NODE) return false;
+            _ = resolvedStyleWith(instanceOf(parent) orelse return false, null, null, reader) catch return false;
         }
-        const prepared: *const Prepared = if (reader.prepared) |*p| p else return null;
-        const rare = mayServe(reader, prepared) orelse return null;
-        const k = try reach(reader, prepared, &rare.paths, &rare.mentions.?, parent) orelse return null;
+        const prepared: *const Prepared = if (reader.prepared) |*p| p else return false;
+        const rare = mayServe(reader, prepared) orelse return false;
+        const k = try reach(reader, prepared, &rare.paths, &rare.mentions.?, parent) orelse return false;
         try learnPaths(reader, prepared, rare);
-        return ask(reader, prepared, rare, node, element, k);
+        return ask(reader, prepared, rare, node, element, state, k, known);
     }
 
     /// A read of a script's or a layout's, of an element whose flat parent the reader has: the style, where it is known. `asked`: it was looked for.
@@ -6809,7 +6915,8 @@ const Known = struct {
         // (The length set directly, as in `readStyleIn`.)
         reader.lineage.items.len = k + 1;
         asked.* = true;
-        const known = try below(reader, prepared, node, element) orelse return null;
+        var known: Known = undefined;
+        if (!try below(reader, prepared, node, element, &known)) return null;
         beginForced(prepared.document, reader, forced);
         try known.takeByRead(reader, prepared, node, element);
         try known.goOn(reader, node);
@@ -6819,7 +6926,8 @@ const Known = struct {
     /// An element that such a read comes by, or whose pseudo-element it is of. Whether it took a known style; `place` is where it is then. Debug builds
     /// hand out what is known, to be compared.
     noinline fn takeOnTheWay(reader: *TreeStyleReader, prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance, forced: *?script_timing.StyleWork, place: *Place, out: if (builtin.mode == .debug) *?Known else void) Error!bool {
-        const known = try below(reader, prepared, node, element) orelse return false;
+        var known: Known = undefined;
+        if (!try below(reader, prepared, node, element, &known)) return false;
         if (builtin.mode == .debug) {
             toCompare(&known.outcome);
             out.* = known;
@@ -6845,25 +6953,26 @@ const Known = struct {
         toCompare(outcome);
         if (!isTaken(prepared.engine)) return null;
         beginForced(prepared.document, reader, forced);
-        try takePseudo(outcome, prepared, node, element, state, part, if (res.in_layout) .layout else .script);
+        takePseudo(outcome, prepared, node, element, state, part, if (res.in_layout) .layout else .script);
         if (res.counts) |counts| if (prepared.isLaidOut() and !outcome.layout_same) try counts.wentBy(element, false);
         return state.pseudoCached(@tagName(part)).?.cached.style;
     }
 
     /// For any other read, whose reader goes down to the element: its flat parent is the last of the lineage.
-    fn below(reader: *TreeStyleReader, prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance) Error!?Known {
+    fn below(reader: *TreeStyleReader, prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance, known: *Known) Error!bool {
         noteAsked(prepared.engine);
         const rare = mayServe(reader, prepared) orelse {
             // (Nothing was ever written down: it says as much of the page as one that was not found.)
             if (prepared.engine.rare) |rare| if (rare.restyles.used == 0) {
                 _ = rare.restyles.tries();
             };
-            return null;
+            return false;
         };
-        const above = if (reader.lineage.getLastOrNull()) |*last| last.node else return null;
-        if (node.parent_node != above) return null;
+        const above = if (reader.lineage.getLastOrNull()) |*last| last.node else return false;
+        if (node.parent_node != above) return false;
         try learnPaths(reader, prepared, rare);
-        return ask(reader, prepared, rare, node, element, reader.lineage.items.len - 1);
+        const state = element_style.existingOfNode(node) orelse return false;
+        return ask(reader, prepared, rare, node, element, state, reader.lineage.items.len - 1, known);
     }
 
     /// Whether the element that `state` is of had a style that says all of it: nothing that is its own alone is in it.
@@ -6901,32 +7010,34 @@ const Known = struct {
         reader.restyles_entered = true;
     }
 
-    fn ask(reader: *TreeStyleReader, prepared: *const Prepared, rare: *StyleEngine.Rare, node: *NodeBase, element: *runtime.Instance, k: usize) Error!?Known {
+    fn ask(reader: *TreeStyleReader, prepared: *const Prepared, rare: *StyleEngine.Rare, node: *NodeBase, element: *runtime.Instance, state: *ElementStyle, k: usize, known: *Known) Error!bool {
         const engine = prepared.engine;
-        const state = element_style.existingOfNode(node) orelse return null;
         const cached = &state.cached.?;
-        if (hasOwnPlace(prepared, node, element) or hasFocus(engine, prepared.focused_element, &prepared.key, element, node)) return null;
+        if (hasOwnPlace(prepared, node, element) or hasFocus(engine, prepared.focused_element, &prepared.key, element, node)) return false;
         // (One that a script has begun since says so itself.)
-        if (preparedComponent(prepared, element) != 0) return null;
+        if (preparedComponent(prepared, element) != 0) return false;
         const above = &reader.lineage.items[k];
-        if (!isPlainAbove(above)) return null;
-        if (cached.validFor(prepared.key, false) and cached.parent_serial == above.parent_serial) return null;
-        if (!rare.restyles.tries()) return null;
+        if (!isPlainAbove(above)) return false;
+        if (cached.validFor(prepared.key, false) and cached.parent_serial == above.parent_serial) return false;
+        if (!rare.restyles.tries()) return false;
         // What its rules say.
-        const data = element_data.ofNode(node) orelse return null;
+        const data = element_data.ofNode(node) orelse return false;
         const path = try rare.paths.knownPath(engine.allocator, above.path, data, &rare.mentions.?, prepared.active.quirks);
-        const answers = rare.paths.answersOf(path) orelse return null;
+        const answers = rare.paths.answersOf(path) orelse return false;
         reader.found = .{ .node = node, .place = .{ .path = path, .root = above.root } };
-        if (answers.hints.any() and !isWithoutHints(answers.hints, data)) return null;
+        if (answers.hints.any() and !isWithoutHints(answers.hints, data)) return false;
         enter(reader, prepared, rare);
-        var known: Known = .{ .outcome = undefined, .state = state, .k = k, .place = .{ .path = path, .root = above.root }, .reads = .{} };
+        known.reads = .{};
         const said = askAgain(reader, prepared.document, &answers, above.root.?, node, &known.reads, if (builtin.mode == .debug) null else rare.has_cache.forRead(prepared.dom_version, prepared.key.generation));
-        if (said.unfit or known.reads.@"volatile") return null;
-        const found = rare.restyles.look(&.{ .path = path, .generated = cached.generated, .answers = said.bits, .parent = above.parent_style.?, .last = cached.style }) orelse return null;
+        if (said.unfit or known.reads.@"volatile") return false;
+        const found = rare.restyles.look(&.{ .path = path, .generated = cached.generated, .answers = said.bits, .parent = above.parent_style.?, .last = cached.style }) orelse return false;
         // One that may keep its serial tells what is below it more than the outcome has.
-        if (keepsSerial(cached, &prepared.key, above.parent_serial) and (cached.child_explicit_inheritance or found.customs_moved)) return null;
+        if (keepsSerial(cached, &prepared.key, above.parent_serial) and (cached.child_explicit_inheritance or found.customs_moved)) return false;
         known.outcome = found.*;
-        return known;
+        known.state = state;
+        known.k = k;
+        known.place = .{ .path = path, .root = above.root };
+        return true;
     }
 
     /// The paths of those of the reader's lineage that have none yet, which are the last of it.
@@ -7005,7 +7116,7 @@ const Known = struct {
             kept.node = null;
         };
         const event = styleChangeEvent(engine, old, prepared.key, false, above.parent_base_serial, false);
-        var serial: u32 = @truncate(animations.effect_stack.nextStyleSerial(prepared.document.ctx));
+        var serial: u32 = nextStyleSerial(prepared.registry, prepared.document);
         var base_serial = if (event != null) serial else before.base_serial;
         // (`readStyleIn` has the same three: its children read the same, they alone hear of it, or all that is below has another number above it. None of the elements
         // that are known is the root.)
@@ -7083,29 +7194,28 @@ const Known = struct {
     }
 
     /// The same for the pseudo-element `part` of an element that `path` is of, whose own style is current.
-    fn ofPseudo(prepared: *const Prepared, element: *runtime.Instance, state: *ElementStyle, part: restyle_memo.Key.Part, path: match_sharing.Path) ?restyle_memo.Outcome {
+    fn ofPseudo(prepared: *const Prepared, element: *runtime.Instance, state: *ElementStyle, part: restyle_memo.Key.Part, path: match_sharing.Path) callconv(hot) ?restyle_memo.Outcome {
         const rare = prepared.engine.rare.?;
         const own = &state.cached.?;
-        const cached = &(state.pseudoCached(@tagName(part)) orelse return null).cached;
+        const cached = &(state.partCached(part) orelse return null).cached;
         if (!isStill(state, cached) or preparedComponentOf(prepared, element, @tagName(part)) != 0) return null;
         const found = rare.restyles.find(&.{ .path = path, .part = part, .parent = own.style, .last = cached.style, .was_rendered = cached.rendered }) orelse return null;
         return found.*;
     }
 
-    fn takePseudo(outcome: *const restyle_memo.Outcome, prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance, state: *ElementStyle, part: restyle_memo.Key.Part, by: By) Error!void {
+    fn takePseudo(outcome: *const restyle_memo.Outcome, prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance, state: *ElementStyle, part: restyle_memo.Key.Part, by: By) callconv(hot) void {
         const engine = prepared.engine;
-        const name = @tagName(part);
         noteKnown(engine);
         const own = &state.cached.?;
-        const before = state.pseudoCached(name).?.cached;
+        const before = state.partCached(part).?.cached;
         const event = styleChangeEvent(prepared.engine, &before, prepared.key, false, own.base_serial, false);
-        const serial: u32 = @truncate(animations.effect_stack.nextStyleSerial(prepared.document.ctx));
+        const serial: u32 = nextStyleSerial(prepared.registry, prepared.document);
         if (outcome.parent_non_inherited) own.child_explicit_inheritance = true;
         const laid_out = prepared.isLaidOut();
         if (laid_out and !outcome.layout_same) noteCounted(engine, node, before.style, outcome.style, false);
         const layout_was = state.layout;
         outcome.style.retain();
-        try state.setPseudoCached(name, .{
+        state.replacePart(part, .{
             .style = outcome.style,
             .key = prepared.key,
             .@"volatile" = false,
@@ -7115,7 +7225,7 @@ const Known = struct {
             .parent_base_serial = own.base_serial,
             .rendered = outcome.rendered,
         });
-        if (outcome.layout_same) state.layout.restorePseudo(name, layout_was) else if (laid_out and by != .layout) @import("../layout_source.zig").changed(element, .style);
+        if (outcome.layout_same) state.layout.setPart(part, layout_was.partChanged(part)) else if (laid_out and by != .layout) @import("../layout_source.zig").changed(element, .style);
         if (laid_out and before.rendered != .no and outcome.rendered == .no) state.layout.own = true;
         if (outcome.is_moved) @import("../layout_source.zig").changed(element, .transform);
         if (engine.resourceState()) |resources| resources.styleMade(element, true, before.style, outcome.style, before.rendered != outcome.rendered, false, false);
@@ -7375,6 +7485,15 @@ fn preparedGeneration(p: *const Prepared) u64 {
     const generation = p.engine.generation +% animations.effect_stack.beginStyleReadOn(p.registry);
     if (builtin.mode == .debug) invariant.assert(generation == readGeneration(p.engine, p.document), @src());
     return generation;
+}
+
+/// The serial of a style that was just made in `document` (effect_stack.nextStyleSerial), as a cached style keeps it: on `found`, the
+/// registry that was found for the read. An update makes a style for each element that it comes to, and each of them looked the registry
+/// up through the realm's tab (GitHub #2333). Debug builds find it again and check that the two agree.
+fn nextStyleSerial(found: ?*animations.registry.Registry, document: *runtime.Instance) u32 {
+    const registry = found orelse animations.registry.of(document.ctx);
+    if (builtin.mode == .debug) invariant.assert(registry == animations.registry.of(document.ctx), @src());
+    return @truncate(animations.effect_stack.nextStyleSerialOn(registry));
 }
 
 /// effect_stack.component of (`element`, `pseudo`) on the resolution's
@@ -7828,8 +7947,17 @@ fn isQueryContainer(style: *const ComputedStyle) bool {
 /// stale. A pseudo-element's style inherits from its originating element's
 /// (`state.cached`, already current). H-R3-ENGINE-KEY.
 fn pseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, p: []const u8, animation_reader: *animations.effect_stack.Reader, generation: *?u64) ResolveError!*const element_style.Cached {
-    if (currentPseudoStyle(res, element, state, p, animation_reader)) |cached| return cached;
-    if (!isHighlightPseudo(p)) return resolvePseudoStyle(res, element, node, state, p, null, animation_reader, generation);
+    if (view_transition_tree.around(p)) |outer| {
+        // CSS View Transitions 1 3.2: one that is in another "inherits from" that, as an element from the one around it.
+        const name = try outer.allocName(res.allocator);
+        defer res.allocator.free(name);
+        const around: Around = .of(try pseudoStyle(res, element, node, state, name, animation_reader, generation));
+        if (currentPseudoStyle(res, element, state, p, &around, animation_reader)) |cached| return cached;
+        return resolvePseudoStyle(res, element, node, state, p, &around, null, animation_reader, generation);
+    }
+    const own: Around = .of(&state.cached.?);
+    if (currentPseudoStyle(res, element, state, p, &own, animation_reader)) |cached| return cached;
+    if (!isHighlightPseudo(p)) return resolvePseudoStyle(res, element, node, state, p, &own, null, animation_reader, generation);
     (try res.engine.ensureRare()).highlights_read = true;
     // CSS Pseudo 4 §3.5: a highlight pseudo-element inherits from the same
     // highlight of its originating element's parent element: resolved first,
@@ -7841,7 +7969,7 @@ fn pseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, st
     try stale.append(res.allocator, .{ .element = element, .node = node, .state = state });
     var inherited: ?*const ComputedStyle = null;
     while (highlightParent(stale.items[stale.items.len - 1].node)) |parent| {
-        if (currentPseudoStyle(res, parent.element, parent.state, p, animation_reader)) |cached| {
+        if (currentPseudoStyle(res, parent.element, parent.state, p, &.of(&parent.state.cached.?), animation_reader)) |cached| {
             inherited = cached.style;
             break;
         }
@@ -7849,7 +7977,7 @@ fn pseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, st
     }
     while (true) {
         const at = stale.pop().?;
-        const cached = try resolvePseudoStyle(res, at.element, at.node, at.state, p, inherited, animation_reader, generation);
+        const cached = try resolvePseudoStyle(res, at.element, at.node, at.state, p, &.of(&at.state.cached.?), inherited, animation_reader, generation);
         if (stale.items.len == 0) return cached;
         inherited = cached.style;
     }
@@ -7858,18 +7986,30 @@ fn pseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, st
 /// An element whose pseudo-element's style is asked for.
 const Originating = struct { element: *runtime.Instance, node: *NodeBase, state: *ElementStyle };
 
+/// What a pseudo-element inherits from: its originating element, or for one in the tree of a view transition the pseudo-element around it. A copy, since the list that the second one is in may grow.
+const Around = struct {
+    style: *const ComputedStyle,
+    base: ?*const ComputedStyle,
+    serial: u32,
+    base_serial: u32,
+    rendered: element_style.Rendered,
+    @"volatile": bool,
+
+    fn of(cached: *const element_style.Cached) Around {
+        return .{ .style = cached.style, .base = cached.base, .serial = cached.serial, .base_serial = cached.base_serial, .rendered = cached.rendered, .@"volatile" = cached.@"volatile" };
+    }
+};
+
 /// The cached style of `element`'s pseudo-element `p`, when it is current.
-fn currentPseudoStyle(res: *Resolution, element: *runtime.Instance, state: *ElementStyle, p: []const u8, animation_reader: *animations.effect_stack.Reader) ?*const element_style.Cached {
-    const own = &state.cached.?;
+fn currentPseudoStyle(res: *Resolution, element: *runtime.Instance, state: *ElementStyle, p: []const u8, own: *const Around, animation_reader: *animations.effect_stack.Reader) ?*const element_style.Cached {
     const cached = &(state.pseudoCached(p) orelse return null).cached;
     if (cached.@"volatile" or own.@"volatile" or !cached.validFor(res.key, false)) return null;
     return if (cached.animations == animation_reader.component(element, p) and cached.parent_serial == own.serial) cached else null;
 }
 
-/// `pseudoStyle`, resolved again. `highlight_parent`: what a highlight
+/// `pseudoStyle`, resolved again. `own`: what it inherits from, but for a highlight. `highlight_parent`: what a highlight
 /// pseudo-element inherits from (null: the root's, or no highlight).
-fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, p: []const u8, highlight_parent: ?*const ComputedStyle, animation_reader: *animations.effect_stack.Reader, generation: *?u64) ResolveError!*const element_style.Cached {
-    const own = &state.cached.?;
+fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, p: []const u8, own: *const Around, highlight_parent: ?*const ComputedStyle, animation_reader: *animations.effect_stack.Reader, generation: *?u64) ResolveError!*const element_style.Cached {
     const pseudo_animated = animation_reader.component(element, p);
     var reads: selector_matching.StateReads = .{};
     res.highlight = isHighlightPseudo(p);
@@ -7903,7 +8043,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     };
     if (resolved.transitions_changed) animation_reader.* = animations.effect_stack.reader(element);
     const component = if (resolved.transitions_changed) animations.effect_stack.component(element, p) else pseudo_animated;
-    const serial: u32 = @truncate(animations.effect_stack.nextStyleSerial(res.document.ctx));
+    const serial: u32 = nextStyleSerial(res.registry, res.document);
     const base_serial: u32 = if (event != null) serial else if (had) |prev| prev.base_serial else serial;
     const deps: element_style.SingletonDeps = .{
         .any_focus = reads.any_focus,
@@ -7926,7 +8066,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     const layout_was = state.layout;
     if (laid_out and !layout_same) noteCounted(res.engine, node, if (had) |prev| prev.style else null, resolved.style, false);
     if (res.engine.resourceState()) |resources| resources.styleMade(element, true, if (had) |prev| prev.style else null, resolved.style, if (had) |prev| prev.rendered != resolved.rendered else true, false, false);
-    if (res.pseudo_path != match_sharing.unknown) if (state.pseudoCached(p)) |old| keepPseudoOutcome(res, p, state, own, &old.cached, &resolved, &reads, event != null, layout_same, is_moved);
+    if (res.pseudo_path != match_sharing.unknown) if (state.pseudoCached(p)) |old| keepPseudoOutcome(res, p, state, &state.cached.?, &old.cached, &resolved, &reads, event != null, layout_same, is_moved);
     try state.setPseudoCached(p, .{
         .style = resolved.style,
         .base = resolved.base,
@@ -7940,11 +8080,11 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
         .parent_base_serial = own.base_serial,
         .rendered = resolved.rendered,
     });
-    if (layout_same) state.layout.restorePseudo(p, layout_was) else if (laid_out and !res.in_layout) @import("../layout_source.zig").changed(element, .style);
+    if (layout_same) state.layout.restorePseudo(p, layout_was) else if (laid_out and !res.in_layout) @import("../layout_source.zig").pseudoChanged(element, p, .style);
     // (One that went is no child of the element's when the layout reads those, which it may do for another reason: that is the element's to say, `LayoutRead.listed`.)
     if (laid_out and had != null and had.?.rendered != .no and resolved.rendered == .no) state.layout.own = true;
     if (laid_out and !layout_same and had != null) if (res.counts) |counts| try counts.wentBy(element, false);
-    if (is_moved) @import("../layout_source.zig").changed(element, .transform);
+    if (is_moved) @import("../layout_source.zig").pseudoChanged(element, p, .transform);
     return &state.pseudoCached(p).?.cached;
 }
 
@@ -8004,6 +8144,58 @@ pub fn authorDeclares(element: *runtime.Instance, names: []const []const u8) Err
 /// The style of `element`, or of its pseudo-element `pseudo`, with `parent` for what it inherits from: of what is in a ::first-line, which "inherits from the first-line", and of a ::first-letter,
 /// "in the innermost" element around the letter (CSS Pseudo 4 2.1.2, 2.2.2). Resolved at every call, and nothing keeps it. Null: no style, or a pseudo-element that no rule is for.
 pub fn styleUnder(element: *runtime.Instance, pseudo: ?[]const u8, parent: *const ComputedStyle, in_layout: bool) Error!?HeldStyle {
+    return styleWith(element, pseudo, parent, in_layout, null);
+}
+
+/// An `@position-try` rule as `position-try-fallbacks` names it: `name` as it is written, in the tree of nodes whose scope is `scope`.
+pub const Fallback = struct { name: []const u8, scope: u64 };
+
+/// The style of `element`, or of its pseudo-element `pseudo`, with what the rule of `fallback` declares in the position fallback origin (CSS Anchor Positioning 1
+/// 6.4), for the layout, which alone knows whether the box has room so. Null where there is no such rule: "the option is skipped". Resolved at every call.
+pub fn fallbackStyle(element: *runtime.Instance, pseudo: ?[]const u8, fallback: Fallback, in_layout: bool) Error!?HeldStyle {
+    const node = instance_bridge.getNodeBase(element) orelse return null;
+    const engine = hooks.engineOf((if (node.documentIsLive()) node.documentInstance() else null) orelse return null) orelse return null;
+    const active = if (engine.active) |*active| active else return null;
+    if (positionTryOf(active, fallback) == null) return null;
+    const parent = if (pseudo != null) element_style.existingOf(element) else if (highlightParent(node)) |around| around.state else null;
+    const cached = if ((parent orelse return null).cached) |*cached| cached else return null;
+    const held = held_style.hold(element.ctx, cached.style);
+    defer held.release();
+    return styleWith(element, pseudo, held.style, in_layout, fallback);
+}
+
+/// The declarations of the rule: of that tree, or of the nearest one around it (CSS Scoping's tree-scoped references, as `counterStyleOf`).
+fn positionTryOf(active: *Active, fallback: Fallback) ?*const css.declarations.DeclarationBlock {
+    var tree: ?*NodeBase = null;
+    if (fallback.scope != 0) for (active.scopes.keys()) |root| if (scopeSerial(root) == fallback.scope) {
+        tree = root;
+        break;
+    };
+    while (tree) |root| {
+        if (active.scopeOf(root)) |sheets| if (positionTryIn(active, sheets.sheets.items, fallback.name)) |found| return found;
+        const host = interfaces.ShadowRoot.get_host(instanceOf(root) orelse break) catch break;
+        const outer = treeRoot(instance_bridge.getNodeBase(host) orelse break);
+        tree = if (isShadowRoot(outer)) outer else null;
+    }
+    return positionTryIn(active, active.sheets.items, fallback.name);
+}
+
+/// "If multiple @position-try rules are declared with the same name, they cascade ... the same as @keyframes rules do" (6.4).
+fn positionTryIn(active: *const Active, sheets: []const ActiveSheet, name: []const u8) ?*const css.declarations.DeclarationBlock {
+    var best: ?*const css.declarations.DeclarationBlock = null;
+    var best_layer: u16 = 0;
+    for (sheets) |*s| for (s.contents.position_try_rules.items) |entry| {
+        if (!std.mem.eql(u8, entry.rule.prelude, name) or !s.contents.conditionHolds(entry.condition, &active.media)) continue;
+        const layer: u16 = if (entry.layer) |l| s.layer_order[l] else s.import_layer orelse css.cascade.unlayered;
+        if (best == null or layer >= best_layer) {
+            best = &entry.rule.data.position_try;
+            best_layer = layer;
+        }
+    };
+    return best;
+}
+
+fn styleWith(element: *runtime.Instance, pseudo: ?[]const u8, parent: *const ComputedStyle, in_layout: bool, fallback: ?Fallback) Error!?HeldStyle {
     const node = instance_bridge.getNodeBase(element) orelse return null;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return null;
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
@@ -8037,15 +8229,16 @@ pub fn styleUnder(element: *runtime.Instance, pseudo: ?[]const u8, parent: *cons
     };
     try collectMatched(&res, element, node, state, pseudo, &reads);
     if (pseudo != null and res.matched.items.len == 0) return null;
+    if (fallback) |its| if (positionTryOf(res.active, its)) |block| try res.matched.append(res.allocator, .{ .block = block, .source = .{ .origin = .position_try, .tree_scope = .{ .serial = its.scope } } });
     var providers: Providers = .of(&res, element, node, pseudo);
     var ctx = contextOf(&res, &providers, element, pseudo, parent, false);
-    if (pseudo == null) if (highlightParent(node)) |around| {
+    if (pseudo == null and fallback == null) if (highlightParent(node)) |around| {
         ctx.beyond_first_line = around.state.cached.?.style;
     };
     const made = try css.cascade.cascade(ctx, res.matched.items);
     defer made.release();
     // What runs on the element runs there too.
-    if (animationComponent(&res, element, pseudo) != 0) if (try resolveAnimated(&res, element, animations.effect_stack.effectsOf(element) orelse &.{}, pseudo, ctx, made)) |moved| {
+    if (animationComponent(&res, element, pseudo) != 0) if (try resolveAnimated(&res, element, animations.effect_stack.effectsOf(element, pseudo) orelse &.{}, pseudo, ctx, made)) |moved| {
         defer moved.release();
         return held_style.hold(element.ctx, moved);
     };
@@ -8520,13 +8713,15 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
             .generation = change.generation,
         }) or transitions_changed;
     }
+    // (Most pages have no animation, and ask nothing.)
+    if (rendered != .no and (state.animations != null or res.registry == null or res.registry.?.animations.items.len != 0)) animations.css_transitions.noteAbove(element, pseudo, base, change.event != null);
     // Which custom properties an effect's keyframes read, its cascade does not say
     // (GitHub #1043).
     const effects = animationComponent(res, element, pseudo) != 0;
     if (effects and base.custom_reads != .all) (try ComputedStyle.writable(&base)).custom_reads = .all;
     // H-R3-ENGINE-RESOLVE.
     if (effects) {
-        const stack = animations.effect_stack.effectsOf(element) orelse &.{};
+        const stack = animations.effect_stack.effectsOf(element, pseudo) orelse &.{};
         const animated = animations.effect_stack.animated(stack, pseudo);
         if (try resolveAnimated(res, element, stack, pseudo, ctx, base)) |style| {
             // A keyframe's length: the effects stand as they are.
@@ -8571,7 +8766,7 @@ fn shownByEffects(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
     if (builtin.mode == .debug) if (res.engine.rare) |rare| {
         rare.displays_moved += 1;
     };
-    const style = (try resolveAnimated(res, element, animations.effect_stack.effectsOf(element) orelse &.{}, pseudo, ctx, base)) orelse return false;
+    const style = (try resolveAnimated(res, element, animations.effect_stack.effectsOf(element, pseudo) orelse &.{}, pseudo, ctx, base)) orelse return false;
     defer style.destroy();
     if (res.unsized) return error.Unsized;
     return style.display().box != .none;
@@ -8870,10 +9065,10 @@ const KeyframesLookup = struct {
 /// (GH #609; CSS Mixins 1 §3's <dashed-function>s).
 fn findKeyframes(res: *Resolution, node: *NodeBase, declaring_scope: u64, name: []const u8) ?animations.css_animations.Keyframes.Found {
     // The document's own sheets declare in scope 0: nothing is outside them.
-    if (declaring_scope == 0) return .{ .rule = keyframesIn(res, res.active.sheets.items, name) orelse return null };
+    if (declaring_scope == 0) return .{ .rule = keyframesIn(res, res.active.sheets.items, name) orelse userAgentKeyframes(res, name) orelse return null };
     var root = declaringTree(res, node, declaring_scope);
     while (true) {
-        if (root.node_type == NodeBase.DOCUMENT_NODE) return .{ .rule = keyframesIn(res, res.active.sheets.items, name) orelse return null };
+        if (root.node_type == NodeBase.DOCUMENT_NODE) return .{ .rule = keyframesIn(res, res.active.sheets.items, name) orelse userAgentKeyframes(res, name) orelse return null };
         if (res.active.scopeOf(root)) |scope| if (keyframesIn(res, scope.sheets.items, name)) |rule| return .{ .rule = rule, .tree_scope = scopeSerial(root) };
         if (!isShadowRoot(root)) return null;
         const host = interfaces.ShadowRoot.get_host(instanceOf(root) orelse return null) catch return null;
@@ -8881,6 +9076,15 @@ fn findKeyframes(res: *Resolution, node: *NodeBase, declaring_scope: u64, name: 
         while (next.parent_node) |p| next = p;
         root = next;
     }
+}
+
+/// A @keyframes rule of the user agent's: those of view transitions (CSS View Transitions 2 7, and the one that a transition writes for each of its groups), which any page may name too. Each
+/// name begins with `-ua-`.
+fn userAgentKeyframes(res: *Resolution, name: []const u8) ?*style_rules.Rule {
+    if (!std.mem.startsWith(u8, name, "-ua-")) return null;
+    if (res.engine.rare) |rare| if (rare.view_transition_sheet) |dynamic| for (dynamic.keyframes_rules.items) |entry| if (std.mem.eql(u8, entry.rule.prelude, name)) return entry.rule;
+    for ((ua_sheet.get() orelse return null).rules.keyframes_rules.items) |entry| if (std.mem.eql(u8, entry.rule.prelude, name)) return entry.rule;
+    return null;
 }
 
 /// The root of the tree whose scope serial is `declaring_scope`, which declares
@@ -9843,7 +10047,8 @@ fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, o
     if (cached.generated.before) out.before = pseudoGenerates(element, "before", true, reader, failed);
     if (cached.generated.after) out.after = pseudoGenerates(element, "after", true, reader, failed);
     if (display.list_item and (outside_markers or generated_text.isInside(style) or mayMoveLine(element, style, &cached)) and !@import("rendered_legend.zig").isFieldset(element)) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
-    if (inTopLayerOf(element) and style.keyword(.overlay) == .auto) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
+    // (A document element has none while it is fullscreen, as it stays where it is: what it has to be behind is all that there is. So in Chrome 159; Firefox 162 and Safari 27.3 were not asked.)
+    if (inTopLayerOf(element) and style.keyword(.overlay) == .auto and !@import("../layout_source.zig").isDocumentElement(element)) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
     if (style.flags.in_base_appearance) partsOfSelect(element, reader, failed, &out);
     return out;
 }
@@ -12842,7 +13047,8 @@ const UpdateWalk = struct {
         // found it hidden since the last update, so what it has cached does not
         // say that what is below it was noted.
         var noted = false;
-        if (element_style.existingOfNode(node)) |state| {
+        const existing = element_style.existingOfNode(node);
+        if (existing) |state| {
             noted = state.walk.below_hidden and if (state.cached) |*cached| cached.rendered == .no else false;
             state.walk = state.walk.updated();
         }
@@ -12850,17 +13056,18 @@ const UpdateWalk = struct {
         defer if (self.reader) |reader| {
             reader.at = null;
         };
-        const known: ?Known = if (self.reader) |reader| try Known.of(reader, node, element) else null;
-        if (known) |*it| Known.toCompare(&it.outcome);
-        defer if (known) |*it| Known.compared(&it.outcome);
-        if (known) |*it| if (Known.isTaken(self.reader.?.prepared.?.engine)) {
+        var known: Known = undefined;
+        const is_known = if (self.reader) |reader| (if (existing) |state| try Known.of(reader, node, element, state, &known) else false) else false;
+        if (is_known) Known.toCompare(&known.outcome);
+        defer if (is_known) Known.compared(&known.outcome);
+        if (is_known and Known.isTaken(self.reader.?.prepared.?.engine)) {
             const reader = self.reader.?;
-            it.take(reader, &reader.prepared.?, node, element, .update);
-            try it.goOn(reader, node);
+            known.take(reader, &reader.prepared.?, node, element, .update);
+            try known.goOn(reader, node);
             if (self.generated == null) self.generated = generatedPseudoRules(node);
-            try self.updateKnownPseudos(node, element, it);
+            try self.updateKnownPseudos(node, element, &known);
             return .{};
-        };
+        }
         const style = resolvedStyleWith(element, null, self.filter, self.reader) catch |err| return if (err == error.Unsized) err else .{};
         if (style == null) {
             leaveFlatTree(node);
@@ -12869,10 +13076,10 @@ const UpdateWalk = struct {
         if (self.generated == null) self.generated = generatedPseudoRules(node);
         const state = element_style.existingOfNode(node) orelse return .{};
         const cached = if (state.cached) |*cached| cached.* else return .{};
-        if (builtin.mode == .debug) if (known) |*it| {
-            checkKnown(self.reader.?.prepared.?.engine, &it.outcome, &cached, "an element");
+        if (builtin.mode == .debug and is_known) {
+            checkKnown(self.reader.?.prepared.?.engine, &known.outcome, &cached, "an element");
             Known.noteKnown(self.reader.?.prepared.?.engine);
-        };
+        }
         // What its pseudo-elements' styles hang on is known as far as its own does.
         if (self.reader) |reader| reader.of_pseudos = if (reader.lineage.getLastOrNull()) |last| (if (last.node == node and isPlainAbove(&last)) .{ .path = last.path, .root = last.root } else .nowhere) else .nowhere;
         if (self.reader) |reader| if (reader.of_pseudos.path == match_sharing.untracked) {
@@ -12938,19 +13145,18 @@ const UpdateWalk = struct {
         const state = known.state;
         const reader = self.reader.?;
         reader.of_pseudos = known.place;
-        for (state.pseudo.items) |*p| if (!isGeneratedPseudo(p.name)) return self.updatePseudos(node, element, state);
+        for (state.pseudo.items) |*p| if (p.part == null) return self.updatePseudos(node, element, state);
         const own = &state.cached.?;
         if (own.generated == element_style.Generated{}) return;
         const list_item = own.style.display().list_item;
         for ([_]restyle_memo.Key.Part{ .marker, .before, .after }, [_]bool{ own.generated.marker, own.generated.before, own.generated.after }) |part, is_there| {
-            const name = @tagName(part);
             if (!is_there) continue;
-            if (state.pseudoCached(name) == null and (!self.generated.? or part == .marker and !list_item)) continue;
+            if (state.partCached(part) == null and (!self.generated.? or part == .marker and !list_item)) continue;
             if (Known.ofPseudo(&reader.prepared.?, element, state, part, known.place.path)) |outcome| {
-                try Known.takePseudo(&outcome, &reader.prepared.?, node, element, state, part, .update);
+                Known.takePseudo(&outcome, &reader.prepared.?, node, element, state, part, .update);
                 continue;
             }
-            _ = resolvedStyleWith(element, name, self.filter, reader) catch |err| {
+            _ = resolvedStyleWith(element, @tagName(part), self.filter, reader) catch |err| {
                 if (err == error.Unsized) return err;
             };
         }
@@ -13199,7 +13405,7 @@ pub fn ensureViewTransitionState(document: *runtime.Instance) Error!?*@import(".
 }
 
 /// Replace `document`'s dynamic view transition style sheet's rules with
-/// `text` (null: no rules). Every cached style is recomputed against it.
+/// `text` (null: no rules). Its rules are for the pseudo-elements of the document element alone, so the styles of those are made again, and no other.
 pub fn setViewTransitionSheet(document: *runtime.Instance, text: ?[]const u8) Error!void {
     const engine = hooks.engineOf(document) orelse return;
     // No rules to clear without a rare record: none is made for it.
@@ -13208,7 +13414,29 @@ pub fn setViewTransitionSheet(document: *runtime.Instance, text: ?[]const u8) Er
     const made: ?*Contents = if (text) |t| try Contents.parse(engine.allocator, t, .{ .user_agent = true }) else null;
     if (rare.view_transition_sheet) |old| old.destroy();
     rare.view_transition_sheet = made;
-    engine.moveGeneration(.view_transition);
+    // Its rules have animations, which begin with no read.
+    if (made != null) engine.noteAnimationDeclaration(document);
+    const root = (interfaces.Document.get_documentElement(document) catch null) orelse return;
+    hintsChanged(root);
+    @import("../layout_source.zig").changed(root, .style);
+}
+
+/// The @view-transition rule of `document` that counts (View Transitions 2 12.3): the last one whose conditions hold, of the strongest cascade layer. Not a shadow tree's. BORROWED, until script runs.
+pub fn viewTransitionRule(document: *runtime.Instance) Error!?*const css.view_transition_rule.Data {
+    const engine = hooks.engineOf(document) orelse return null;
+    // (To build the sheets asks for the size of the window, a frame's of the boxes around it: not for a page that has no such rule.)
+    if (!engine.mayAskForTransition(document)) return null;
+    const active = try engine.ensureActive(document);
+    var best: ?*const css.view_transition_rule.Data = null;
+    var best_layer: u16 = 0;
+    for (active.sheets.items) |*s| for (s.contents.view_transition_rules.items) |entry| {
+        if (!s.contents.conditionHolds(entry.condition, &active.media)) continue;
+        const layer: u16 = if (entry.layer) |l| s.layer_order[l] else s.import_layer orelse css.cascade.unlayered;
+        if (best != null and layer < best_layer) continue;
+        best = entry.rule.data.view_transition;
+        best_layer = layer;
+    };
+    return best;
 }
 
 /// Whether `document`'s style engine matches Fullscreen 5.2's user-agent
@@ -13982,8 +14210,10 @@ fn visitFontSheets(engine: *StyleEngine, document: *runtime.Instance, active: *A
     const generation = engine.generation;
     const sheets_version = engine.sheets_version;
     const tree_version = if (builtin.mode == .debug) refcount.treeVersion(document) else null;
-    for (sheets) |sheet| for (sheet.contents.font_rules.items) |entry| {
-        if (!sheet.contents.conditionHolds(entry.condition, &active.media)) continue;
+    var in_order: std.ArrayList(LayeredRule) = .empty;
+    defer in_order.deinit(engine.allocator);
+    try rulesByLayer(engine.allocator, sheets, .font_rules, &active.media, &in_order);
+    for (in_order.items) |entry| {
         try callback.visit(entry.rule, root);
         if (builtin.mode == .debug) {
             // Check before reading the next borrowed index entry: a callback
@@ -13992,7 +14222,7 @@ fn visitFontSheets(engine: *StyleEngine, document: *runtime.Instance, active: *A
             std.debug.assert(refcount.treeVersion(document) == tree_version);
             std.debug.assert(active.contentsCurrent());
         }
-    };
+    }
 }
 
 /// `document`, which no window shows and nobody has read a style of, is for paper of `size` (what is printed in the margins of a sheet: html.print_margins): its media queries and its lengths of

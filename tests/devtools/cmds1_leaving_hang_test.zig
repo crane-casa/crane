@@ -17,7 +17,10 @@ fn standing(comptime again: []const u8) []const u8 {
     return "<!doctype html><title>stands</title><script>onbeforeunload = () => { set" ++ again ++ "(() => { fetch('/stands'); for (;;); }) }</script>";
 }
 
-/// Work for longer than a script may take that is in a navigation's way, a second and a quarter: two seconds and more on the fastest of
+/// How long a script may take here that is in a navigation's way.
+const busy_ms = 1000;
+
+/// Work for longer than that, a second and a quarter: two seconds and more on the fastest of
 /// the machines that run this, each round waiting for the sum of the one before.
 const works = "{ let sum = 0; for (let i = 0; i < 2e9; i++) sum += i; globalThis.sum = sum; }";
 
@@ -37,7 +40,7 @@ test "a script that begins to stand while the next page is on its way does not k
     for (events.forms) |in_own_process| {
         for ([_][]const u8{ "/once", "/again" }) |path| {
             errdefer std.debug.print("{s}, a process for each page: {}\n", .{ path, in_own_process });
-            var fx: events.Fixture = .{ .own_processes = in_own_process };
+            var fx: events.Fixture = .{ .own_processes = in_own_process, .limits = .{ .busy_ms = busy_ms } };
             try fx.start(.{}, &pages);
             defer fx.stop();
             const tab: Tab = .first(&fx);
@@ -132,7 +135,7 @@ const Between = struct {
 test "a script that begins to stand between the word of a navigation and the navigation does not keep the tab" {
     for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
-        var fx: events.Fixture = .{ .own_processes = in_own_process };
+        var fx: events.Fixture = .{ .own_processes = in_own_process, .limits = .{ .busy_ms = busy_ms } };
         var between: Between = .{ .fx = &fx, .child = fx.gpa.allocator() };
         fx.server_allocator = between.allocator();
         try fx.start(.{}, &pages);
@@ -157,7 +160,7 @@ test "a script that begins to stand between the word of a navigation and the nav
 test "a page whose last handler never ends is left" {
     for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
-        var fx: events.Fixture = .{ .own_processes = in_own_process };
+        var fx: events.Fixture = .{ .own_processes = in_own_process, .limits = .{ .busy_ms = busy_ms } };
         try fx.start(.{}, &pages);
         defer fx.stop();
         const tab: Tab = .first(&fx);
@@ -180,7 +183,7 @@ test "an embedder's navigation leaves a page whose script begins to stand meanwh
     };
     for ([_][]const u8{ "/once", "/again", "/leaving" }) |path| {
         errdefer std.debug.print("{s}\n", .{path});
-        var fx: events.Fixture = .{ .own_processes = false };
+        var fx: events.Fixture = .{ .own_processes = false, .limits = .{ .busy_ms = busy_ms } };
         try fx.start(.{}, &pages);
         defer fx.stop();
         const tab: Tab = .first(&fx);
@@ -202,7 +205,7 @@ test "an embedder's navigation leaves a page whose script begins to stand meanwh
 test "the page that comes keeps its script, however long that runs" {
     for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
-        var fx: events.Fixture = .{ .own_processes = in_own_process };
+        var fx: events.Fixture = .{ .own_processes = in_own_process, .limits = .{ .busy_ms = busy_ms } };
         try fx.start(.{}, &pages);
         defer fx.stop();
         const tab: Tab = .first(&fx);
@@ -215,7 +218,7 @@ test "the page that comes keeps its script, however long that runs" {
 test "a page that stays, for the navigation comes to nothing, keeps its scripts" {
     for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
-        var fx: events.Fixture = .{ .own_processes = in_own_process };
+        var fx: events.Fixture = .{ .own_processes = in_own_process, .limits = .{ .busy_ms = busy_ms } };
         try fx.start(.{}, &pages);
         defer fx.stop();
         const tab: Tab = .first(&fx);

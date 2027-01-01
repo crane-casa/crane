@@ -230,6 +230,9 @@ const more_pages = [_]struct { []const u8, []const u8, []const Pixel }{
     // What a script highlights, by a range that does not move; what is selected; a dialog over all; a box that is scrolled; a canvas.
     .{ "<style>p { margin: 0; font: 40px/40px monospace } ::highlight(own) { background: #00ff00 }</style><p>&nbsp;&nbsp;&nbsp;&nbsp;</p>", "const text = document.querySelector('p').firstChild; CSS.highlights.set('own', new Highlight(new StaticRange({ startContainer: text, startOffset: 1, endContainer: text, endOffset: 3 })))", &.{ .{ 10, 20, 0xFFFFFF }, .{ 36, 20, 0x00FF00 }, .{ 60, 20, 0x00FF00 }, .{ 84, 20, 0xFFFFFF } } },
     .{ "<style>p { margin: 0; font: 40px/40px monospace } ::selection { background: #0000ff }</style><p>&nbsp;&nbsp;&nbsp;&nbsp;</p>", "const text = document.querySelector('p').firstChild; getSelection().setBaseAndExtent(text, 1, text, 3)", &.{ .{ 10, 20, 0xFFFFFF }, .{ 36, 20, 0x0000FF }, .{ 60, 20, 0x0000FF }, .{ 84, 20, 0xFFFFFF } } },
+    // The background of what is selected is over the letter beside it, whose edge goes 5 px into it, and under a line that is under all of them (GitHub #2469).
+    .{ "<style>p { margin: 0; font: 40px/40px monospace; color: #ff0000; -webkit-text-stroke: 10px #ff0000 } ::selection { background: #0000ff; color: transparent }</style><p>\u{2588}\u{2588}</p>", "const text = document.querySelector('p').firstChild; getSelection().setBaseAndExtent(text, 0, text, 1)", &.{ .{ 10, 20, 0x0000FF }, .{ 21, 20, 0x0000FF }, .{ 30, 20, 0xFF0000 } } },
+    .{ "<style>p { margin: 0; font: 40px/40px monospace; text-decoration: underline 6px #00ff00 } ::selection { background: #0000ff }</style><p>&nbsp;&nbsp;</p>", "const text = document.querySelector('p').firstChild; getSelection().setBaseAndExtent(text, 0, text, 1)", &.{ .{ 12, 10, 0x0000FF }, .{ 12, 38, 0x00FF00 }, .{ 36, 10, 0xFFFFFF }, .{ 36, 38, 0x00FF00 } } },
     .{ "<style>dialog { margin: 45px 70px; border: 0; padding: 0; width: 60px; height: 60px; background: #ff0000 } ::backdrop { background: #00ff00 }</style><div style='position: relative; z-index: 9; width: 200px; height: 150px; background: #0000ff'></div><dialog></dialog>", "document.querySelector('dialog').showModal()", &.{ .{ 5, 5, 0x00FF00 }, .{ 100, 75, 0xFF0000 } } },
     .{ "<div id=s style='width: 60px; height: 60px; overflow: hidden'><div style='height: 100px; background: #ff0000'></div><div style='height: 100px; background: #0000ff'></div></div>", "document.querySelector('#s').scrollTop = 70", &.{ .{ 30, 10, 0xFF0000 }, .{ 30, 50, 0x0000FF }, .{ 30, 70, 0xFFFFFF } } },
     .{ "<div style='transform: scale(0)'><dialog style='margin: 0; border: 0; padding: 0; width: 60px; height: 60px; background: #ff0000'></dialog></div>", "document.querySelector('dialog').showModal()", &.{.{ 30, 30, 0xFF0000 }} },
@@ -341,6 +344,21 @@ fn everyPage() !void {
 
 test "a page's picture has what is seen of each box, where it is and in its order" {
     try helpers.onFreshThread(everyPage);
+}
+
+fn writtenTwice() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    // The list is written once more when the highlight has asked how large the container is.
+    const markup = "<style>#around { container-type: inline-size; width: 200px } p { margin: 0; font: 40px/40px monospace } ::highlight(own) { background: #00ff00; text-decoration-thickness: 1cqw }</style>" ++
+        "<img style='display: block; width: 40px; height: 40px' src='data:image/bmp;base64,Qk1OAAAAAAAAADYAAAAoAAAABAAAAAIAAAABABgAAAAAABgAAAATCwAAEwsAAAAAAAAAAAAAAIAAAIAAAIAAAIAAAIAAAIAAAIAAAIAA'><div id=around><p>&nbsp;&nbsp;&nbsp;&nbsp;</p></div>";
+    const script = "const text = document.querySelector('p').firstChild; CSS.highlights.set('own', new Highlight(new StaticRange({ startContainer: text, startOffset: 1, endContainer: text, endOffset: 3 })))";
+    const page = try helpers.Page.open();
+    defer page.close();
+    try testing.expectEqual(0, try wrongPixels(page, markup, script, &.{ .{ 20, 20, 0x008000 }, .{ 10, 60, 0xFFFFFF }, .{ 36, 60, 0x00FF00 } }));
+}
+
+test "a picture that is written anew, for a highlight that asks how large a container is, has its images" {
+    try helpers.onFreshThread(writtenTwice);
 }
 
 fn letters() !void {

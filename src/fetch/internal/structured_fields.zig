@@ -1,6 +1,6 @@
 //! RFC 9651 §4.2 parsing, projected onto what its callers consume: a
 //! Dictionary's String values (Reporting §3.3), token inner lists (SRI
-//! §3.8), an Item's Boolean (HTML's `Origin-Agent-Cluster`), and an Item's
+//! §3.8), an Item's Boolean (HTML's `Origin-Agent-Cluster`), one member's Boolean (`Document-Policy`), and an Item's
 //! Token with its `report-to` String (HTML's opener and embedder policies). Other items and
 //! parameters are fully validated before being discarded; one malformed
 //! value rejects the entire field. Keys borrow the input; String values are
@@ -223,6 +223,38 @@ pub fn parseItemBoolean(allocator: Allocator, input: []const u8) Error!?bool {
     parser.spaces();
     if (parser.peek() != null) return error.InvalidField;
     return boolean;
+}
+
+/// The Boolean of the member `name` of a Dictionary (RFC 9651 §4.2.2), the last one of that name: true for a name that stands alone; null where there is none, and where it
+/// is of another type.
+pub fn parseDictionaryBoolean(allocator: Allocator, input: []const u8, name: []const u8) Error!?bool {
+    for (input) |c| if (c > 127) return error.InvalidField;
+    var parser: Parser = .{ .allocator = allocator, .input = input };
+    parser.spaces();
+    var found: ?bool = null;
+    while (parser.peek() != null) {
+        const is_it = std.mem.eql(u8, try parser.key(), name);
+        var value: ?bool = true;
+        if (parser.consume('=')) {
+            value = if (std.mem.startsWith(u8, input[parser.position..], "?1")) true else if (std.mem.startsWith(u8, input[parser.position..], "?0")) false else null;
+            if (try parser.member()) |string| allocator.free(string);
+        } else try parser.parameters();
+        if (is_it) found = value;
+        parser.ows();
+        if (parser.peek() == null) break;
+        if (!parser.consume(',')) return error.InvalidField;
+        parser.ows();
+        if (parser.peek() == null) return error.InvalidField;
+    }
+    return found;
+}
+
+test "the Boolean of a member of a dictionary" {
+    for ([_]struct { []const u8, ?bool }{
+        .{ "a", true },               .{ "a=?0", false }, .{ "b=1, a;report-to=x", true }, .{ "a=?0;b, c=(1 2), a", true }, .{ "a, a=1", null }, .{ "b=\"a\"", null }, .{ "no-a", null }, .{ "", null },
+        .{ "a=?1 , b=:YQ==:", true },
+    }) |row| try std.testing.expectEqual(row[1], try parseDictionaryBoolean(std.testing.allocator, row[0], "a"));
+    for ([_][]const u8{ "a,", "a b", "a=", "a=?2", "A" }) |wrong| try std.testing.expectError(error.InvalidField, parseDictionaryBoolean(std.testing.allocator, wrong, "a"));
 }
 
 /// An Item projected onto a Token and its `report-to` String parameter:

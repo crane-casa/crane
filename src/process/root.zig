@@ -23,6 +23,7 @@
 pub const start = @import("start.zig");
 pub const hook = @import("hook.zig");
 pub const Hook = hook.Hook;
+pub const Known = hook.Known;
 pub const List = hook.List;
 
 test {

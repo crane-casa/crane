@@ -39,9 +39,10 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
-const fs = @import("fs");
+const hot = invariant.hot;
 const infra = @import("infra");
 const platform = @import("platform");
+const session_away = @import("session_away.zig");
 const profile_mod = @import("profile.zig");
 
 // ============================================================================
@@ -459,6 +460,10 @@ pub const StorageProxyMap = struct {
     /// map is all there is.
     area: ?*profile_mod.Area = null,
 
+    /// In a page's process, of a session storage area: each change is said to the
+    /// browser's, which has the tab's (session_away.zig; GitHub #2558).
+    told: ?@import("ipc").Only(*session_away.ToldArea) = null,
+
     /// The UserAgentStorage whose area this is, when several Browsers -
     /// each its own thread - share it (a Profile's, lane conc1 B3): every
     /// read and write of the map is made under its `lock`, and what is read
@@ -470,8 +475,14 @@ pub const StorageProxyMap = struct {
 
     const Self = @This();
 
+    /// What another process of the tab has written is here, where the map is a page's copy. Before each read; a write comes behind one.
+    fn renew(self: Self) callconv(hot) void {
+        if (self.told) |told| told.renew(self.backing_map, self.allocator);
+    }
+
     /// Get a value from the map
     pub fn get(self: Self, key: []const u8) ?[]const u8 {
+        self.renew();
         return self.backing_map.get(key);
     }
 
@@ -497,11 +508,12 @@ pub const StorageProxyMap = struct {
         if (self.backing_map.getEntry(key)) |entry| {
             memory.free(entry.value_ptr.*);
             entry.value_ptr.* = value_copy;
-            return;
+        } else {
+            const key_copy = try memory.dupe(u8, key);
+            errdefer memory.free(key_copy);
+            try self.backing_map.put(key_copy, value_copy);
         }
-        const key_copy = try memory.dupe(u8, key);
-        errdefer memory.free(key_copy);
-        try self.backing_map.put(key_copy, value_copy);
+        if (self.told) |told| told.tell(key, value);
     }
 
     /// Delete a key from the map
@@ -511,6 +523,7 @@ pub const StorageProxyMap = struct {
         }
         if (self.backing_map.fetchRemove(key)) |old| {
             const memory = self.writeMemory();
+            if (self.told) |told| told.tell(key, null);
             memory.free(old.key);
             memory.free(old.value);
             return true;
@@ -520,17 +533,20 @@ pub const StorageProxyMap = struct {
 
     /// Check if a key exists
     pub fn has(self: Self, key: []const u8) bool {
+        self.renew();
         return self.backing_map.contains(key);
     }
 
     /// Get the number of entries
     pub fn count(self: Self) usize {
+        self.renew();
         return self.backing_map.count();
     }
 
     /// Clear all entries
     pub fn clear(self: Self) void {
         if (self.area) |area| area.recordClear();
+        if (self.told) |told| if (self.count() != 0) told.tell(null, null);
         const memory = self.writeMemory();
         var iter = self.backing_map.iterator();
         while (iter.next()) |entry| {
@@ -566,6 +582,9 @@ pub const StorageBottle = struct {
     /// proxy maps record their changes there. Owned by the Profile.
     area: ?*profile_mod.Area = null,
 
+    /// `StorageProxyMap.told`, of its proxy maps. OWNED.
+    told: ?@import("ipc").Only(*session_away.ToldArea) = null,
+
     /// The bytes the Browsers of a Profile reserved in this bottle - a
     /// shared localStorage bottle - for writes their cached areas hold until
     /// a checkpoint (storage.cached_area; GH #413, lane conc1 #413-5b,
@@ -596,6 +615,7 @@ pub const StorageBottle = struct {
     pub fn deinit(self: *Self) void {
         // Its area lets go of the map; the Browser's end flushed it already.
         if (self.area) |area| area.detachMap();
+        if (self.told) |told| told.destroy();
         // Free all map entries
         var iter = self.map.iterator();
         while (iter.next()) |entry| {
@@ -612,6 +632,7 @@ pub const StorageBottle = struct {
             .backing_map = &self.map,
             .allocator = self.allocator,
             .area = self.area,
+            .told = self.told,
         };
     }
 
@@ -808,6 +829,12 @@ pub const StorageShed = struct {
     /// Allocator for this shed
     allocator: std.mem.Allocator,
 
+    /// A tab's, in a page's process: where the browser's hears of each change (session_away.zig), and by which number it has the tab. BORROWED: the process's.
+    away: ?@import("ipc").Only(*session_away.SessionStorageChannel) = null,
+    tab: u64 = 0,
+    /// The tab had a page before in a process that has gone, and the browser has what that one wrote: each area is asked for at its first use.
+    asks: bool = false,
+
     const Self = @This();
 
     /// Create a new storage shed
@@ -878,11 +905,13 @@ pub const StorageShed = struct {
     /// the session storage area of `key`. Whether anything was there. The
     /// shelf stays: the tab's Storage objects read it.
     pub fn clearSessionArea(self: *Self, key: StorageKey) bool {
+        // One that the tab's page has not used yet is there all the same.
+        if (self.asks and self.getShelf(key) == null) _ = obtainSessionStorageBottleMap(self, key, .sessionStorage) catch return false;
         const shelf = self.getShelf(key) orelse return false;
         const bucket = shelf.getDefaultBucket() orelse return false;
         const bottle = bucket.getBottle(.sessionStorage) orelse return false;
         if (bottle.map.count() == 0) return false;
-        const area: StorageProxyMap = .{ .backing_map = &bottle.map, .allocator = bottle.allocator };
+        const area: StorageProxyMap = .{ .backing_map = &bottle.map, .allocator = bottle.allocator, .told = bottle.told };
         area.clear();
         return true;
     }
@@ -955,8 +984,6 @@ pub const UserAgentStorage = struct {
     /// key. (Session storage is not the user agent's: each traversable
     /// navigable holds a shed of its own - `initTraversableStorageShed`.)
     shed: StorageShed,
-    /// The bucket file systems (navigator.storage.getDirectory()).
-    buckets: fs.BucketManager,
     /// The Browser's profile directory, when it has one (`attachProfile`):
     /// its localStorage areas are read from it and their changes committed
     /// to it (profile.zig). Null: every area is in memory alone.
@@ -965,12 +992,13 @@ pub const UserAgentStorage = struct {
     /// this storage none, nor a lock that anybody takes for one. Set before any
     /// realm asks for one, with `shared`. BORROWED: the process's.
     away: ?@import("ipc").Only(*@import("away.zig").LocalStorageChannel) = null,
+    /// There, too: what the sheds of its tabs say their changes to (`StorageShed.away`).
+    session_away: ?@import("ipc").Only(*session_away.SessionStorageChannel) = null,
 
     pub fn init(allocator: std.mem.Allocator) UserAgentStorage {
         return .{
             .allocator = allocator,
             .shed = StorageShed.init(allocator, .local),
-            .buckets = fs.BucketManager.init(allocator),
         };
     }
 
@@ -979,7 +1007,6 @@ pub const UserAgentStorage = struct {
     /// Browser flushed - `flushProfile` - while its platform state lived).
     pub fn deinit(self: *UserAgentStorage) void {
         self.shed.deinit();
-        self.buckets.deinit();
         if (self.profile) |profile| profile.destroy();
         self.profile = null;
     }
@@ -1216,17 +1243,6 @@ pub const UserAgentStorage = struct {
         if (origin.len == 0 or std.mem.eql(u8, origin, "null")) return null;
         return try self.shed.obtainShelf(StorageKey.initBorrowed(origin, "", false));
     }
-
-    /// The bucket file system of `origin`'s storage bucket, made on first use.
-    pub fn bucketFileSystem(self: *UserAgentStorage, origin: []const u8) !*fs.BucketFileSystem {
-        // Validate origin (same rules as storage key)
-        if (origin.len == 0 or std.mem.eql(u8, origin, "null")) {
-            return error.SecurityError;
-        }
-        self.lock();
-        defer self.unlock();
-        return self.buckets.getOrCreate(origin);
-    }
 };
 
 /// A traversable navigable's storage shed: session storage. Storage 4.3: "A
@@ -1260,20 +1276,6 @@ pub const UserAgentStorage = struct {
 /// Storage object's proxy map stays valid while its shed lives.
 pub fn initTraversableStorageShed(allocator: std.mem.Allocator) StorageShed {
     return StorageShed.init(allocator, .session);
-}
-
-// ============================================================================
-// Bucket File System Integration (File System Standard)
-// ============================================================================
-
-/// Get the bucket file system for an origin
-/// https://fs.spec.whatwg.org/#dom-storagemanager-getdirectory
-///
-/// This returns the BucketFileSystem associated with the origin's storage
-/// bucket in `user_agent_storage` - its Browser's. Each origin gets its own
-/// isolated file system.
-pub fn getBucketFileSystem(user_agent_storage: *UserAgentStorage, origin: []const u8) !*fs.BucketFileSystem {
-    return user_agent_storage.bucketFileSystem(origin);
 }
 
 // ============================================================================
@@ -1410,8 +1412,91 @@ pub fn obtainSessionStorageBottleMap(
     // "Obtain a session storage shelf": failure for a key "obtain a storage
     // key" refuses; else the key's shelf, made on first use.
     const storage_key = obtainStorageKey(key) orelse return null;
+    const is_new = shed.getShelf(storage_key) == null;
     const shelf = try shed.obtainShelf(storage_key);
+    const map = (try bottleMapOf(shed.allocator, shelf, identifier)) orelse return null;
+    const away = shed.away orelse return map;
+    if (!is_new) return map;
+    // (Not heard of, nor asked for: the tab has no such area, and it is tried again.)
+    errdefer shed.removeShelf(storage_key);
+    if (shed.asks or away.is_shared.load(.acquire)) try away.load(shed.tab, storage_key, map.backing_map, map.allocator);
+    shelf.getDefaultBucket().?.getBottle(identifier).?.told = try .create(shed.allocator, away, shed.tab, storage_key);
     return bottleMapOf(shed.allocator, shelf, identifier);
+}
+
+/// Storage "legacy-clone a traversable storage shed", steps 1.1-1.3: the
+/// opener's top-level traversable's session storage shed, `source`, copied
+/// into `target`, the NEW traversable's - empty: made for its tab before it
+/// has script or storage proxies.
+///
+/// Every shelf is copied under its own storage key - origin, top-level site,
+/// ancestor bit - so a document of the popup reads a copy only where its own
+/// key is equal: under the opener's top-level site, a same-site popup has
+/// the opener's data, and an origin framed under another top-level site
+/// starts empty (webstorage/sessionStorage-basic-partitioned.sub.html, all
+/// three browsers 1/1; Chromium's SessionStorageNamespace clone copies every
+/// area by its StorageKey alike). Nothing is published until every
+/// allocation succeeds; no storage event is generated. The copied shed owns
+/// every string independently.
+pub fn cloneSessionStorage(source: *const StorageShed, target: *StorageShed) std.mem.Allocator.Error!void {
+    invariant.assert(source != target, @src());
+    const allocator = target.allocator;
+    // HTML's caller supplies an empty new traversable. Reusing a named
+    // popup never enters this algorithm or replaces a live shed.
+    invariant.assert(target.shelves.count() == 0, @src());
+
+    var copy = StorageShed.init(allocator, .session);
+    errdefer copy.deinit();
+    try copy.shelves.ensureTotalCapacity(source.shelves.count());
+    var source_shelves = source.shelves.iterator();
+    while (source_shelves.next()) |entry| {
+        const bucket = entry.value_ptr.getDefaultBucket() orelse continue;
+        const bottle = bucket.getBottle(.sessionStorage) orelse continue;
+        var key = try entry.key_ptr.clone(allocator);
+        errdefer key.deinit();
+        var shelf = try cloneSessionShelf(allocator, bottle);
+        errdefer shelf.deinit();
+        if (target.away) |away| shelf.getDefaultBucket().?.getBottle(.sessionStorage).?.told = try .create(allocator, away, target.tab, key);
+        copy.shelves.putAssumeCapacityNoClobber(key, shelf);
+    }
+
+    // Nothing failed: the copy is the new traversable's. Its shelves stay in
+    // their own allocation.
+    std.mem.swap(@TypeOf(copy.shelves), &target.shelves, &copy.shelves);
+    copy.deinit();
+    // The browser's process copies what it has of the tab, and so what no page of this process has asked it for yet.
+    target.asks = source.asks;
+    if (target.away) |away| away.copy(source.tab, target.tab);
+}
+
+fn cloneSessionShelf(allocator: std.mem.Allocator, source: *const StorageBottle) std.mem.Allocator.Error!StorageShelf {
+    // Construct the new session shelf with scoped cleanup at each ownership
+    // transfer. The legacy generic shelf constructors lack these errdefers.
+    var shelf: StorageShelf = .{ .allocator = allocator, .bucket_map = std.StringHashMap(StorageBucket).init(allocator) };
+    errdefer shelf.deinit();
+    var bucket: StorageBucket = .{
+        .allocator = allocator,
+        .bottle_map = std.AutoHashMap(StorageIdentifier, StorageBottle).init(allocator),
+        .storage_type = .session,
+        .mode = .best_effort,
+    };
+    errdefer bucket.deinit();
+    var bottle = StorageBottle.init(allocator, source.quota);
+    errdefer bottle.deinit();
+    try bottle.map.ensureTotalCapacity(source.map.count());
+    var entries = source.map.iterator();
+    while (entries.next()) |entry| {
+        const key = try allocator.dupe(u8, entry.key_ptr.*);
+        errdefer allocator.free(key);
+        const value = try allocator.dupe(u8, entry.value_ptr.*);
+        bottle.map.putAssumeCapacityNoClobber(key, value);
+    }
+    // Reserve the two remaining containers before either takes ownership.
+    try bucket.bottle_map.ensureUnusedCapacity(1);
+    try shelf.bucket_map.ensureUnusedCapacity(1);
+    bucket.bottle_map.putAssumeCapacityNoClobber(.sessionStorage, bottle);
+    shelf.bucket_map.putAssumeCapacityNoClobber("default", bucket);
+    return shelf;
 }
 
 // ============================================================================
@@ -1679,10 +1764,4 @@ test "UserAgentStorage - two user agents' sheds share nothing under one storage 
     try std.testing.expect(in_b.get("k") == null);
     const in_a_again = (try obtainLocalStorageBottleMap(&a, example_key, .localStorage)).?;
     try std.testing.expectEqualStrings("a", in_a_again.get("k").?);
-
-    // Their bucket file systems too.
-    const fs_a = try getBucketFileSystem(&a, "https://example.com");
-    try std.testing.expect(fs_a == try getBucketFileSystem(&a, "https://example.com"));
-    try std.testing.expect(fs_a != try getBucketFileSystem(&b, "https://example.com"));
-    try std.testing.expectError(error.SecurityError, getBucketFileSystem(&a, "null"));
 }

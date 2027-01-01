@@ -169,7 +169,7 @@ fn written(allocator: Allocator, lists: []const dl.List, options: root.Options) 
     root.writeLists(allocator, &out.writer, lists, options) catch |err| switch (err) {
         // (What it writes to is memory.)
         error.WriteFailed, error.OutOfMemory => return error.OutOfMemory,
-        error.TooLarge => return error.TooLarge,
+        error.TooLarge, error.GivenUp => return error.TooLarge,
     };
     return out.toOwnedSlice();
 }
@@ -531,6 +531,134 @@ test "what is made a picture and stands on each page is in the document once" {
     try testing.expectEqual(4, read.countOf("/Subtype/Image"));
 }
 
+/// A document that `make` draws sheet by sheet.
+fn madeBy(allocator: Allocator, options: root.Options, make: *const fn (maker: *root.Maker, allocator: Allocator) anyerror!void) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const maker: *root.Maker = try .begin(allocator, &out.writer, options);
+    defer maker.end();
+    try make(maker, allocator);
+    return out.toOwnedSlice();
+}
+
+test "the sheets of a document come in any order, each from a list of its own that is let go of, and a link finds the place on one that came later" {
+    const allocator = testing.allocator;
+    const bytes = try madeBy(allocator, .{ .has_levels = true }, struct {
+        fn make(maker: *root.Maker, its: Allocator) !void {
+            for (0..3) |_| _ = try maker.addSheet(100, 100, 0);
+            // (The list of each is where that of the one before was.)
+            for ([_]u32{ 0, 2, 1 }) |n| {
+                var b: dl.Builder = .init(its);
+                defer b.deinit();
+                var name: [1]u8 = .{'a' + @as(u8, @intCast(n))};
+                try b.place(&name, .{ .x = 0, .y = 10 });
+                if (n == 0) for ([_][]const u8{ "#c", "#nowhere", "#top" }) |target| try b.add(.link, .{ .rect = .of(0, 0, 50, 10), .target = try b.textOf(target) });
+                try b.add(.fill_rect, .{ .rect = .of(@floatFromInt(n), 1, 5, 5), .paint = .of(.black) });
+                if (n == 1) b.title = try b.textOf("Its name");
+                var owned = try b.finish(.{ .x = 100, .y = 100 });
+                defer owned.deinit();
+                const parts = [_]root.Part{.{ .list = &owned.list }};
+                try maker.draw(n, .page, &parts);
+                if (n == 2) for ([_]root.Maker.Level{ .above, .below }) |level| try maker.draw(n, level, &parts);
+                maker.forget();
+            }
+            try maker.finish(&.{.{ .text = "Three", .level = 1, .page = 2, .y = 5 }});
+        }
+    }.make);
+    defer allocator.free(bytes);
+    var read: Read = try .of(allocator, bytes);
+    defer read.deinit();
+    try testing.expectEqual(3, read.countOf("/Type/Page/"));
+    try testing.expectEqual(1, read.countOf("/Title(Its name)"));
+    // One that leads to a place, and the top of the document; the other leads nowhere.
+    try testing.expectEqual(1, read.countOf("/Dest(c)"));
+    var links: usize = 0;
+    for (read.objects) |*object| links += std.mem.count(u8, object.body, "/Subtype/Link");
+    try testing.expectEqual(2, links);
+    var places: usize = 0;
+    for (read.objects) |*object| places += std.mem.count(u8, object.body, "/XYZ 0 67.5 null]");
+    try testing.expectEqual(3, places);
+    // What is below the page comes first, and each begins as a page does.
+    for (read.objects) |*object| if (object.has("/Contents[")) {
+        try testing.expectEqual(3, std.mem.count(u8, object.body[std.mem.find(u8, object.body, "/Contents[").?..], " 0 R"));
+    };
+    try testing.expectEqual(1, read.countOf("/Contents["));
+    for (read.objects) |*object| if (object.stream) |stream| if (std.mem.find(u8, stream, " re\nf\n") != null) {
+        try testing.expect(std.mem.startsWith(u8, stream, "q\n.75 0 0 -.75 0 75 cm\n") or std.mem.startsWith(u8, stream, "q\n0.75 0 0 -0.75 0 75 cm\n"));
+        try testing.expect(std.mem.endsWith(u8, stream, "Q\n"));
+    };
+}
+
+/// `count` sheets, each with text of its own colour and then a header of forty boxes, which is another one on each if it is `different`.
+fn withHeaders(allocator: Allocator, count: u32, different: bool, blurs: bool) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const maker: *root.Maker = try .begin(allocator, &out.writer, .{ .draw = draw });
+    defer maker.end();
+    for (0..count) |_| _ = try maker.addSheet(400, 400, 0);
+    for (0..count) |n| {
+        var b: dl.Builder = .init(allocator);
+        defer b.deinit();
+        const y: f32 = @floatFromInt(400 * n);
+        try b.add(.fill_rect, .{ .rect = .of(0, y + 200, 50, 50), .paint = .of(.hex(@intCast(0x100000 + 0x1000 * n))) });
+        try b.add(.clip_rect, .{ .shape = .{ .rect = .of(0, y, 400, 400) } });
+        try b.add(.transform, .{ .e = 0, .f = y });
+        if (blurs) try b.add(.layer, .{ .bounds = .of(0, 0, 400, 20), .filters = try b.filtersOf(&.{.{ .kind = .blur, .numbers = @as([2]f32, .{ 3, 3 }) ++ @as([18]f32, @splat(0)) }}) });
+        for (0..40) |i| try b.add(.fill_rect, .{ .rect = .of(@floatFromInt(9 * i), if (different) @floatFromInt(n) else 1, 5, 5), .paint = .of(.black) });
+        if (blurs) try b.pop();
+        try b.pop();
+        try b.pop();
+        var owned = try b.finish(.{ .x = 400, .y = @floatFromInt(400 * count) });
+        defer owned.deinit();
+        try maker.draw(@intCast(n), .page, &.{.{ .list = &owned.list, .area = .of(0, y, 400, 400) }});
+        maker.forget();
+    }
+    try maker.finish(&.{});
+    return out.toOwnedSlice();
+}
+
+test "a header that is the same on every sheet is drawn twice in the document, however many there are: once where it is first, and once for all others (GitHub #2487)" {
+    const allocator = testing.allocator;
+    var long: [2]usize = undefined;
+    for ([_]u32{ 3, 30 }, &long) |count, *bytes| {
+        const file = try withHeaders(allocator, count, false, false);
+        defer allocator.free(file);
+        bytes.* = file.len;
+        var read: Read = try .of(allocator, file);
+        defer read.deinit();
+        var drawn: usize = 0;
+        for (read.objects) |*object| if (object.stream) |stream| if (std.mem.count(u8, stream, " re\nf\n") >= 40) {
+            drawn += 1;
+        };
+        try testing.expectEqual(2, drawn);
+        try testing.expectEqual(1, read.countOf("/Subtype/Form"));
+        // Each sheet but the first names it, and draws it in black, whatever colour came before.
+        var named: usize = 0;
+        for (read.objects) |*object| if (object.stream) |stream| if (std.mem.find(u8, stream, " Do\n")) |at| {
+            named += 1;
+            try testing.expect(std.mem.find(u8, stream[0..at], "q\n0 g\n") != null);
+        };
+        try testing.expectEqual(count - 1, named);
+    }
+    // Some hundred bytes for a sheet.
+    try testing.expect(long[1] - long[0] < 27 * 700);
+    const file = try withHeaders(allocator, 4, true, false);
+    defer allocator.free(file);
+    var read: Read = try .of(allocator, file);
+    defer read.deinit();
+    try testing.expectEqual(0, read.countOf("/Subtype/Form"));
+}
+
+test "a blurred header that is the same on every sheet is one picture (GitHub #2487)" {
+    const allocator = testing.allocator;
+    const file = try withHeaders(allocator, 5, false, true);
+    defer allocator.free(file);
+    var read: Read = try .of(allocator, file);
+    defer read.deinit();
+    // (Its colours and how much of them is seen.)
+    try testing.expectEqual(2, read.countOf("/Subtype/Image"));
+}
+
 test "the pictures of a very long document have no more pixels together than it is given" {
     const allocator = testing.allocator;
     var b: dl.Builder = .init(allocator);
@@ -681,6 +809,27 @@ test "a filter of colours alone, and the shadow of one, leave what they are of a
     try testing.expectEqual(1, std.mem.count(u8, text, "TJ"));
     try testing.expectEqual(0, std.mem.count(u8, text, "3 Tr"));
     try testing.expectEqual(2, read.countOf("/Subtype/Image"));
+}
+
+test "what is black in a group, or on a tile, says so: where it is drawn another colour may hold" {
+    const allocator = testing.allocator;
+    var b: dl.Builder = .init(allocator);
+    defer b.deinit();
+    try b.add(.fill_rect, .{ .rect = .of(0, 0, 10, 10), .paint = .of(.hex(0xcc0000)) });
+    try b.add(.layer, .{ .bounds = .of(0, 0, 100, 40), .opacity = 0.5 });
+    try b.add(.fill_rect, .{ .rect = .of(0, 0, 100, 40), .paint = .of(.black) });
+    try b.pop();
+    const bytes = try onePage(&b, 100, 100);
+    defer allocator.free(bytes);
+    var read: Read = try .of(allocator, bytes);
+    defer read.deinit();
+    var forms: usize = 0;
+    for (read.objects) |*object| if (object.has("/Subtype/Form")) {
+        forms += 1;
+        const stream = object.stream.?;
+        try testing.expect(std.mem.find(u8, stream[0..std.mem.find(u8, stream, "f\n").?], "0 g\n") != null);
+    };
+    try testing.expectEqual(1, forms);
 }
 
 test "what is behind a pane of glass is a picture as large as that, and what is on it is not" {

@@ -95,12 +95,21 @@ fn shownIn(browser: *Browser, id: u64) ?*runtime.Instance {
 }
 
 /// Whether nothing is on its way to traversable `id`'s page or to a frame of it, and each picture that has come has been read.
-pub fn isAtRest(browser: *Browser, id: u64) bool {
+fn isAtRest(browser: *Browser, id: u64) bool {
+    return isNothingOnItsWay(browser, id, Browser.networkRequestsInFlight);
+}
+
+/// The same of what the page shows alone, its pictures, sheets and fonts: a request that a script has open may be open for as long as the page is.
+pub fn hasWhatItShows(browser: *Browser, id: u64) bool {
+    return isNothingOnItsWay(browser, id, Browser.shownRequestsInFlight);
+}
+
+fn isNothingOnItsWay(browser: *Browser, id: u64, comptime inFlight: fn (*Browser, u64) u32) bool {
     const document = shownIn(browser, id) orelse return true;
-    if (browser.networkRequestsInFlight(id) != 0) return false;
+    if (inFlight(browser, id) != 0) return false;
     var documents = dom.navigables.inclusiveDescendantDocuments(document, browser.allocator);
     defer documents.deinit(browser.allocator);
-    for (documents.items) |entry| if (entry.browsing_context) |context| if (browser.networkRequestsInFlight(context.id) != 0) return false;
+    for (documents.items) |entry| if (entry.browsing_context) |context| if (inFlight(browser, context.id) != 0) return false;
     return !awaitsImage(documents.items);
 }
 
@@ -134,6 +143,8 @@ pub const Settling = struct {
     still_since: ?i64 = null,
     /// It is seen as it stands from then on, but for its images, until `images_until`.
     until: i64,
+    /// Nothing is waited for but the smooth scrolls (`ofScrolls`).
+    scrolls_alone: bool = false,
     images_until: ?i64 = null,
 
     const look_ms = 4;
@@ -150,6 +161,14 @@ pub const Settling = struct {
         if (self.timer != 0) return self;
         allocator.destroy(self);
         return null;
+    }
+
+    /// The same for the smooth scrolls alone (dom.smooth_scrolls): null where there is none.
+    pub fn ofScrolls(browser: *Browser, id: u64, allocator: Allocator, context: *anyopaque, then: *const fn (context: *anyopaque) void) Allocator.Error!?*Settling {
+        if (!scrolls(browser, id)) return null;
+        const self = try of(browser, id, allocator, context, then) orelse return null;
+        self.scrolls_alone = true;
+        return self;
     }
 
     /// Nobody is to be called.
@@ -170,6 +189,7 @@ pub const Settling = struct {
     }
 
     fn isOver(self: *Settling, now: i64) bool {
+        if (self.scrolls_alone) return now >= self.until or !scrolls(self.browser, self.id);
         if (self.images_until == null and now < self.until) {
             if (self.moves()) {
                 self.still_since = null;
@@ -210,7 +230,12 @@ pub const Settling = struct {
             _ = html.page_picture.isShown(document);
             if (dom.animations.registry.restWithin(document, soon_ms) > 0) return true;
         }
-        return false;
+        return scrolls(self.browser, self.id);
+    }
+
+    /// Whether a box of the tab is on its way.
+    fn scrolls(browser: *Browser, id: u64) bool {
+        return dom.smooth_scrolls.anyInTab(shownIn(browser, id) orelse return false);
     }
 };
 

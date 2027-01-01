@@ -14,6 +14,7 @@ const fetch = @import("fetch");
 const html = @import("html");
 const frames = @import("frames.zig");
 const host_bridge = @import("host_bridge.zig");
+const NodeIds = @import("node_ids.zig").NodeIds;
 const network_events = @import("network_events.zig");
 const json_rpc = @import("json_rpc.zig");
 const BrowserSide = @import("browser_side.zig").BrowserSide;
@@ -56,6 +57,31 @@ pub fn onMilestone(side: *BrowserSide, milestone: *const host_bridge.Milestone) 
             const bc = frameOf(side, milestone.navigable_id) orelse return;
             moments(side, bc, &.{ .dom_complete, .load_event_start, .load_event_end });
             if (on(side, .mark_load)) |recorder| recorder.mark(.{ .mark_load = .{ .frame = bc.id, .page = bc.getTop().id } }, nowNs());
+        },
+        .painted => |painted| {
+            const bc = frameOf(side, milestone.navigable_id) orelse return;
+            const navigation = if (frames.of(browser)) |known| known.loaderOf(bc) else 0;
+            switch (painted.what) {
+                .first => if (on(side, .first_paint)) |recorder| recorder.mark(.{ .first_paint = .{ .frame = bc.id, .navigation = navigation } }, painted.at_ns),
+                .contentful => if (on(side, .first_contentful_paint)) |recorder| recorder.mark(.{ .first_contentful_paint = .{ .frame = bc.id, .navigation = navigation } }, painted.at_ns),
+            }
+        },
+        .largest_painted => |painted| if (on(side, .largest_contentful_paint)) |recorder| {
+            const bc = frameOf(side, milestone.navigable_id) orelse return;
+            const element: *runtime.Instance = @ptrCast(@alignCast(painted.element));
+            const ids = browser.scope.of(NodeIds) catch return;
+            var name = interfaces.Node.get_nodeName(element) catch return;
+            defer name.deinit(element.ctx.allocator);
+            recorder.mark(.{ .largest_contentful_paint = .{
+                .frame = bc.id,
+                .navigation = if (frames.of(browser)) |known| known.loaderOf(bc) else 0,
+                .is_main = bc.parent == null,
+                .node = ids.idOf(element) catch return,
+                .name = name.asSlice(),
+                .size = painted.size,
+                .index = painted.index,
+                .is_picture = painted.is_picture,
+            } }, painted.at_ns);
         },
         .navigable_destroyed => if (on(side, .frame_deleted)) |recorder| recorder.mark(.{ .frame_deleted = .{ .frame = milestone.navigable_id } }, nowNs()),
         else => {},

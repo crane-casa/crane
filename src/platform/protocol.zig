@@ -1067,9 +1067,9 @@ pub inline fn tempDirectory(allocator: std.mem.Allocator) Error![]u8 {
     return impl.tempDirectory(allocator);
 }
 
-/// A file open for writing, which `createFile` made: the platform's own number for it.
-/// One thread at a time writes it.
-pub const FileWriter = enum(i64) { _ };
+/// A file that is open: for writing at its end, made by `createFile`, or for reading and writing
+/// at any place, by `openFile`. The platform's own number for it. One thread at a time uses it.
+pub const OpenFile = enum(i64) { _ };
 
 /// Who may read a new file.
 pub const FileReaders = enum(u8) {
@@ -1082,19 +1082,58 @@ pub const FileReaders = enum(u8) {
 /// Make the file `path`, empty, for writing. `error.AlreadyExists` when anything has the
 /// name, a symbolic link among it, wherever it leads (O_EXCL). A download, whose name a
 /// page gives (HTML "handle as a download" step 5.1).
-pub inline fn createFile(path: Str, readers: FileReaders) Error!FileWriter {
+pub inline fn createFile(path: Str, readers: FileReaders) Error!OpenFile {
     return impl.createFile(path, readers);
 }
 
+/// A new file for writing and for `readFileAt`, for its owner alone, which has no name from the moment on that it is there: nobody else opens it, and it is gone when it is closed, or with the process,
+/// however that ends. On the volume of `tempDirectory`. What a client reads piece by piece of a page's own (GitHub #2487).
+pub inline fn createUnnamedFile() Error!OpenFile {
+    return impl.createUnnamedFile();
+}
+
 /// Write all of `bytes` at the end of `file`. On an error some of them may be there.
-pub inline fn appendToFile(file: FileWriter, bytes: Bytes) Error!void {
+pub inline fn appendToFile(file: OpenFile, bytes: Bytes) Error!void {
     return impl.appendToFile(file, bytes);
 }
 
 /// `file` is closed, whatever this answers: an error says that what was written may not
 /// all be there.
-pub inline fn closeFile(file: FileWriter) Error!void {
+pub inline fn closeFile(file: OpenFile) Error!void {
     return impl.closeFile(file);
+}
+
+/// Which file `openFile` opens: one that is there, or a new and empty one.
+pub const FileOpening = enum(u8) { existing, new };
+
+/// Open the file `path` for reading and writing at any place. A new one is its owner's alone (0600),
+/// and `error.AlreadyExists` when anything has the name; an existing one is `error.NotFound` when
+/// nothing has it, and `error.AccessDenied` when a symbolic link has it. A site's own files
+/// (File System, "bucket file system"; GitHub #273).
+pub inline fn openFile(path: Str, opening: FileOpening) Error!OpenFile {
+    return impl.openFile(path, opening);
+}
+
+/// Fill `buffer` with the file's bytes from `offset` on. How many there were: fewer than the
+/// buffer takes only at the file's end, none from there on. What was never written is zeros.
+pub inline fn readFileAt(file: OpenFile, offset: u64, buffer: []u8) Error!usize {
+    return impl.readFileAt(file, offset, buffer);
+}
+
+/// Write all of `bytes` at `offset`, and make the file as long as that takes. On an error some of
+/// them may be there; `error.NoSpace` for a place that no file reaches, too.
+pub inline fn writeFileAt(file: OpenFile, offset: u64, bytes: Bytes) Error!void {
+    return impl.writeFileAt(file, offset, bytes);
+}
+
+/// The file has `size` bytes from now on: what was behind them is gone, and what is new is zeros.
+pub inline fn resizeFile(file: OpenFile, size: u64) Error!void {
+    return impl.resizeFile(file, size);
+}
+
+/// What was written to the file is on the disk when this answers, as a transaction of a store is.
+pub inline fn syncFile(file: OpenFile) Error!void {
+    return impl.syncFile(file);
 }
 
 /// What `renameFile` does with a file that has the new name.
@@ -2140,7 +2179,9 @@ pub const BoxFlags = packed struct(u32) {
     /// Positioning 1 3.3; GitHub #1749).
     goes_across: bool = false,
     goes_down: bool = false,
-    _: u26 = 0,
+    /// Nobody sees it, for what its `position-visibility` says of its anchor or of its room, or that of a box that it is in (6.6; GitHub #2408).
+    out_of_sight: bool = false,
+    _: u25 = 0,
 };
 
 /// Which boxes a hit test finds (`hitTest`): those a pointer finds, or also
@@ -2656,6 +2697,10 @@ pub const LayoutStyle = extern struct {
     /// `text-box-edge` (6.3), of which `auto` is `text`.
     text_box_over: TextEdge = .text,
     text_box_under: TextEdge = .text,
+    /// `initial-letter` (CSS Inline 3 7.3) of a ::first-letter: as high as so many lines, 0 where it is `normal`; and so many lines go down with it, 0 where that is the same number without its
+    /// fraction (`drop`), 1 for `raise`.
+    initial_size: f32 = 0,
+    initial_sink: u32 = 0,
     /// `overflow-anchor: none` (CSS Scroll Anchoring 1 3): neither the box nor what is in it keeps the place that a scroll container around it is scrolled to, and as a
     /// scroll container it is not held.
     overflow_anchor_none: bool = false,
@@ -2964,6 +3009,19 @@ pub const LayoutAnchors = extern struct {
     option_count: u32 = 0,
     /// `position-try-order` (6.2).
     order: Order = .normal,
+    /// `position-visibility` (6.6); `always` is none of the three.
+    sight: Sight = .{},
+
+    /// When nobody sees the box, nor what is in it.
+    pub const Sight = packed struct(u8) {
+        /// Where it asks for its default anchor, and there is none.
+        anchor_valid: bool = false,
+        /// Where its default anchor is not seen itself, or is cut off as a whole by what is between it and the box's containing block.
+        anchor_visible: bool = true,
+        /// Where it has no room, its fallbacks neither.
+        no_overflow: bool = false,
+        _: u5 = 0,
+    };
 
     pub const Name = extern struct { name: u64 = 0, tree: u64 = 0 };
 
@@ -2974,6 +3032,11 @@ pub const LayoutAnchors = extern struct {
         area: Area = .{},
         tactics: [5]Tactic = @splat(.flip_block),
         tactic_count: u8 = 0,
+        /// The style of the box by an `@position-try` rule (6.4), which the tactics are of then: of its insets, its margins, its sizes, its self-alignment and its
+        /// `anchors` alone, whose own options say nothing. Null for the box's own style.
+        style: ?*const LayoutStyle = null,
+        /// There is no rule of that name: "the option is skipped", and takes its place in the list alone.
+        is_none: bool = false,
     };
     pub const Tactic = enum(u8) { flip_block, flip_inline, flip_start, flip_x, flip_y };
 
@@ -3583,6 +3646,11 @@ pub const LayoutSource = extern struct {
     /// read of what is above what: no box moves by it, and nothing reports it. One whose
     /// style makes a stacking context may be among them (`LayoutStyle.stacks`). Optional.
     animatedLayers: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 = null,
+    /// The elements of `document` that are shown somewhere else than where they stand, in a picture of each ("captured in a view transition", CSS View Transitions 1 4): nothing of one is hit, nor of
+    /// what is in it, and it is a stacking context. The first is no such element but the one whose box, with all in it, shows those pictures (`::view-transition`), and is hit, whatever it is in; `none`
+    /// where there is no such box. The count, of which the first `capacity` are written to `out`; 0 for a document that shows all where it stands. Asked as `animatedLayers` is, and no box moves by it.
+    /// Optional.
+    captured: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 = null,
     /// The content box of `node`'s box, one with `LayoutStyle.size_container`, is
     /// `width` by `height` px now, which it was not when this was told last - 0 on
     /// an axis that `size_containment` does not hold -, or `node` has no such box
@@ -3665,6 +3733,10 @@ pub const LayoutSource = extern struct {
     ///
     /// Asked for a layout, once the float has its size. That it is another one says the style. Optional: every line goes around the margin box.
     floatShape: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, width: f64, lines: ShapeLines, out: [*]ShapeRow, capacity: u32) callconv(.c) u32 = null,
+    /// What the letters of `text`, as they are shown, cover on a line in `style`: the rectangle around their outlines, from where the text begins on the baseline to the right and down, in `out`; of no size
+    /// where nobody sees any. Asked for an initial letter in a font of the page's own, or of the machine's, whose outlines the layout has not read: it is as large as what is seen of it (CSS Inline 3
+    /// 7.5.5). False, or null: nobody knows it.
+    lettersInk: ?*const fn (context: ?*anyopaque, style: *const LayoutStyle, text: Str, out: *Rect) callconv(.c) bool = null,
     /// The foreignObject elements that the drawing of `svg`, an svg element with a box,
     /// shows, in the order that it paints them in (SVG 2 12.1; GitHub #1117): the count,
     /// as `children` has it. Each is a block container in the box of `svg`, with the
@@ -3729,6 +3801,17 @@ pub const PrintSheet = extern struct {
     look: ?*const fn (context: ?*anyopaque, n: u32, sheet: *const PrintedSheet, out: *PrintPage) callconv(.c) void = null,
     /// What sheet `n` has come to, each once, before anything of them is written.
     tell: ?*const fn (context: ?*anyopaque, n: u32, sheet: *const PrintedSheet) callconv(.c) void = null,
+    /// How many of them are written into the list before `written` is asked. 0: all.
+    at_once: u32 = 0,
+    /// All of them are told (`tell`) and nothing is written: whether they are to be. Null: they are.
+    told: ?*const fn (context: ?*anyopaque, all: *const PrintedSheets) callconv(.c) bool = null,
+    /// `count` of them from `first` on are in the list, and nothing of any other: who asked takes them, and lets the list begin anew. Null: nobody is asked.
+    written: ?*const fn (context: ?*anyopaque, first: u32, count: u32) callconv(.c) Next = null,
+    /// Whether sheet `n` is to be written, for who asked `written`. Null: all are.
+    wanted: ?*const fn (context: ?*anyopaque, n: u32) callconv(.c) bool = null,
+
+    /// `again`: the same ones once more. `ends`: no more of them.
+    pub const Next = enum(u8) { goes_on, again, ends };
 };
 
 /// One of them: how high, as `PrintSheet.height` is; how much further the page's own background goes than what is printed on, as the paper lies, from the top one round; and which side of a bound book it is.
@@ -4357,6 +4440,14 @@ pub inline fn currentLayout(browser: *BrowserPlatform, document: LayoutNode) u32
     return impl.currentLayout(browser, document);
 }
 
+/// A frame of `document` is at the point where its ResizeObservers are told: each box that has fallbacks (`LayoutAnchors.options`) keeps the one that it is placed
+/// by now for its last successful one (CSS Anchor Positioning 1 6.5.1.1; GitHub #2410), which its next layouts try first. What a script reads between two frames
+/// leaves nothing. Lays nothing out.
+pub inline fn noteFallbacks(browser: *BrowserPlatform, document: LayoutNode) void {
+    comptime gate(.layout, "noteFallbacks");
+    return impl.noteFallbacks(browser, document);
+}
+
 /// Whether `document` has the layout `number` still (`currentLayout`), where the caller knows that what nobody reports stands as it did then (LayoutSource.pulledInputs):
 /// what asks once more in a frame for each read of a style there. False where that takes more than a look; `currentLayout` says then.
 pub inline fn layoutStands(browser: *BrowserPlatform, document: LayoutNode, number: u32) bool {
@@ -4465,6 +4556,28 @@ pub inline fn lineEnds(browser: *BrowserPlatform, document: LayoutNode, node: La
 pub inline fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: Rect, to: *display_list.Builder) Error!bool {
     comptime gate(.layout, "displayList");
     return impl.displayList(browser, document, canvas, to);
+}
+
+/// The picture of an element of `document` that is captured (LayoutSource.captured), as `displayList` writes one: all that is in it but for what is captured itself, with what the element says of its own
+/// look - its opacity, its filter - and nothing that is around it, nor its own transform. Its border box begins at 0, 0; the document element's is the whole window, with the canvas of the page. False
+/// where the element has no box.
+pub inline fn elementList(browser: *BrowserPlatform, document: LayoutNode, element: LayoutNode, to: *display_list.Builder) Error!bool {
+    comptime gate(.layout, "elementList");
+    return impl.elementList(browser, document, element, to);
+}
+
+/// Whether the box of `node` is in one piece, or in several, in more than one column (CSS Fragmentation 4 2.1, "box fragment"; an inline box on several lines is in one).
+pub const BoxPieces = enum(u8) { no_box, one, several };
+
+pub inline fn boxPieces(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) BoxPieces {
+    comptime gate(.layout, "boxPieces");
+    return impl.boxPieces(browser, document, node);
+}
+
+/// Where each of `nodes` stands in the order in which `document` is painted, the lowest first: into `places`, as many. One without a box is before all others. False where nobody paints it.
+pub inline fn paintPlaces(browser: *BrowserPlatform, document: LayoutNode, nodes: []const LayoutNode, places: []u32) bool {
+    comptime gate(.layout, "paintPlaces");
+    return impl.paintPlaces(browser, document, nodes, places);
 }
 
 /// What there is to be seen of `document` on sheets of paper, written into `to` (`displayList`): how many of them. Where each is `sheet.tell` hears; a box that sticks out of one is between that and
@@ -4873,6 +4986,9 @@ pub const PickedFile = extern struct {
     /// directory's own name first ("photos/2026/a.jpg") - File's
     /// webkitRelativePath. Empty for a file chosen on its own.
     relative_path: Str = .{},
+    /// Of a chosen directory (`userDirectory`): a directory in it that has
+    /// nothing in it, which no file would tell of. It has no token.
+    is_empty_directory: bool = false,
 };
 
 /// The files chosen; none: canceled. BORROWED for `deliver`.
@@ -4932,7 +5048,9 @@ pub inline fn userFile(browser: *BrowserPlatform, path: Str, reply: Reply(Picked
 /// The files of a directory the HOST chose by its path (a remote end's
 /// DOM.setFileInputFiles on an input with webkitdirectory: Blink's
 /// FileInputType::SetFilesFromDirectory): every regular file under it, at
-/// any depth, each with its own token and its `relative_path`. Dropped when
+/// any depth, each with its own token and its `relative_path`, and every
+/// directory that is empty (`PickedFile.is_empty_directory`; File and Directory
+/// Entries API: a page goes through a directory that is dropped). Dropped when
 /// `path` (BORROWED for the call) names no directory the platform can list.
 pub inline fn userDirectory(browser: *BrowserPlatform, path: Str, reply: Reply(PickedFiles)) void {
     comptime gate(.file_picker, "userDirectory");
@@ -5384,7 +5502,21 @@ pub const FontLimits = extern struct {
 };
 
 /// A feature of a font: its four letters, big-endian, and 0 for off, 1 for on, or which of several forms it is to have.
-pub const FontFeature = extern struct { tag: u32, value: u32 };
+///
+/// And one that is none, `of_language`: its value is the tag of the language whose rules the text has, where the font has some of its own for that (`FontLetters.languages`).
+pub const FontFeature = extern struct {
+    tag: u32,
+    value: u32,
+
+    /// (No feature has such a name: that is of letters.)
+    pub const of_language: u32 = 0;
+
+    /// The language that `features` say; 0: what the font does for any.
+    pub fn languageIn(features: []const FontFeature) u32 {
+        for (features) |feature| if (feature.tag == of_language) return feature.value;
+        return 0;
+    }
+};
 
 /// A face's slope, as the font reports it (OS/2 fsSelection ITALIC and
 /// OBLIQUE): CSS Fonts 4 2.4's font-style.
@@ -5515,6 +5647,8 @@ pub const FontLetters = struct {
     has_sizes: bool = false,
     /// It has letters of its own for each of the features of small capitals that were asked for (`smcp`, `c2sc`, `pcap`, `c2pc`, `unic`).
     has_small_capitals: bool = false,
+    /// The languages that it has rules of their own for, by their tags (OpenType 1.9.1, "Language system tags"), whatever script these are of.
+    languages: []const u32 = &.{},
 
     pub const Functions = struct {
         at: *const fn (context: *anyopaque, axes: FontAxes) error{OutOfMemory}!*const FontAdvances,
@@ -6700,15 +6834,82 @@ pub const DeviceResponse = extern struct {
     data: Bytes = .{},
 };
 
+/// One button of a gamepad, as GamepadButton has it: how far it is pressed, from 0 to 1, whether that is pressed - a switch says
+/// so itself, and of an analog one its provider knows from where on - and whether it is touched (as pressed, where nothing
+/// feels a touch).
+pub const GamepadButtonState = extern struct {
+    value: f64 = 0,
+    pressed: bool = false,
+    touched: bool = false,
+};
+
+/// The layout of a gamepad's buttons and axes: GamepadMappingType.
+pub const GamepadMapping = enum(u8) { none, standard };
+
+/// What a gamepad can be asked to do to a hand: GamepadHapticEffectType.
+pub const GamepadEffects = extern struct {
+    dual_rumble: bool = false,
+    trigger_rumble: bool = false,
+};
+
+/// A finger on one of a gamepad's touch surfaces, its place from -1 to 1 across and down.
+pub const GamepadTouch = extern struct {
+    /// The same one for as long as the finger stays.
+    id: u32 = 0,
+    surface: u32 = 0,
+    x: f64 = 0,
+    y: f64 = 0,
+};
+
+/// A touch surface, in units of its device; 0 by 0 where it does not say.
+pub const GamepadTouchSurface = extern struct {
+    width: u32 = 0,
+    height: u32 = 0,
+};
+
+/// A gamepad that is connected, and how it stands now. Its provider has brought it to the specification's terms: buttons and axes
+/// in the order of `mapping`, an axis from -1 to 1 (left and up are -1), a button from 0 to 1.
 pub const GamepadState = extern struct {
-    index: u32,
-    connected: bool,
-    id: [64]u8 = @as([64]u8, @splat(0)),
-    timestamp: Instant = .{ .ns = 0 },
-    axes: [8]f64 = @as([8]f64, @splat(0)),
+    /// Its provider's name for it, the same for as long as it is connected.
+    device: u64,
+    /// What a page reads as its `id`: the product, never the one piece of it (no serial number). UTF-8, `id_length` bytes.
+    id: [256]u8 = @splat(0),
+    id_length: u32 = 0,
+    mapping: GamepadMapping = .none,
+    effects: GamepadEffects = .{},
     axis_count: u32 = 0,
-    buttons: [32]f64 = @as([32]f64, @splat(0)),
     button_count: u32 = 0,
+    /// No page reads the touches yet: no browser has `Gamepad.touches`.
+    touch_count: u32 = 0,
+    touch_surface_count: u32 = 0,
+    axes: [32]f64 = @splat(0),
+    /// A flight stick may say that it has 128.
+    buttons: [128]GamepadButtonState = @splat(.{}),
+    touches: [16]GamepadTouch = @splat(.{}),
+    touch_surfaces: [4]GamepadTouchSurface = @splat(.{}),
+};
+
+/// GamepadHapticEffectType.
+pub const GamepadEffectKind = enum(u8) { dual_rumble, trigger_rumble };
+
+/// A vibration that a page asked for: GamepadEffectParameters. The magnitudes are from 0 to 1.
+pub const GamepadEffect = extern struct {
+    kind: GamepadEffectKind,
+    /// Milliseconds: both together are no more than 5,000.
+    start_delay: u32 = 0,
+    duration: u32 = 0,
+    strong_magnitude: f64 = 0,
+    weak_magnitude: f64 = 0,
+    left_trigger: f64 = 0,
+    right_trigger: f64 = 0,
+};
+
+/// Who moves the motors of the gamepads that the embedder supplies (`hearGamepadEffects`).
+pub const GamepadEffectListener = extern struct {
+    context: ?*anyopaque,
+    /// Play `effect` on `device` from now on, in place of the one that it plays; null: be still. BORROWED for the call. On the
+    /// thread that asked for it, the Browser's.
+    call: *const fn (context: ?*anyopaque, device: u64, effect: ?*const GamepadEffect) callconv(.c) void,
 };
 
 /// The chooser: requestDevice / requestPort / Bluetooth requestDevice.
@@ -6741,10 +6942,36 @@ pub inline fn deviceRequest(handle: *DeviceHandle, request: *const DeviceRequest
     return impl.deviceRequest(handle, request, reply);
 }
 
-/// Gamepad API snapshot into `out`; the count written.
+/// The gamepads that are connected now, as many as `out` has room for; the answer is how many there are. Any thread.
 pub inline fn gamepads(browser: *BrowserPlatform, out: []GamepadState) usize {
     comptime gate(.gamepad, "gamepads");
     return impl.gamepads(browser, out);
+}
+
+/// The embedder's gamepads, all of them, as they are now: what `gamepads` answers from here on. What differs from the last list is
+/// told as `gamepads_changed`. BORROWED for the call. Any thread.
+pub inline fn supplyGamepads(browser: *BrowserPlatform, pads: []const GamepadState) Error!void {
+    comptime gate(.gamepad, "supplyGamepads");
+    return impl.supplyGamepads(browser, pads);
+}
+
+/// Play `effect` on `device`, in place of the one that it plays. False: it has no such device, or nobody moves its motors. Crane
+/// counts the time itself, and says nothing at the end.
+pub inline fn playGamepadEffect(browser: *BrowserPlatform, device: u64, effect: *const GamepadEffect) bool {
+    comptime gate(.gamepad, "playGamepadEffect");
+    return impl.playGamepadEffect(browser, device, effect);
+}
+
+/// `device` is to be still now.
+pub inline fn stopGamepadEffect(browser: *BrowserPlatform, device: u64) void {
+    comptime gate(.gamepad, "stopGamepadEffect");
+    return impl.stopGamepadEffect(browser, device);
+}
+
+/// Who hears of the effects that pages play on the embedder's gamepads; null: nobody. It is copied. The Browser's thread.
+pub inline fn hearGamepadEffects(browser: *BrowserPlatform, listener: ?*const GamepadEffectListener) void {
+    comptime gate(.gamepad, "hearGamepadEffects");
+    return impl.hearGamepadEffects(browser, listener);
 }
 
 // ---- 6.10.10 Payments, credentials, sharing, input and UI ----
@@ -7557,7 +7784,8 @@ pub const PlatformEventKind = enum(u16) {
     sensor_reading,
     orientation,
     device_event,
-    gamepad_connected,
+    /// `gamepads` has a new answer.
+    gamepads_changed,
     battery_changed,
     idle_changed,
     pressure_changed,
@@ -7577,7 +7805,7 @@ pub const NotificationAction = enum(u8) { click, close };
 pub const PlatformEvent = extern struct {
     kind: PlatformEventKind,
     tab: TabId = 0,
-    /// online_changed, capture_muted, gamepad_connected: the new value.
+    /// online_changed, capture_muted: the new value.
     flag: bool = false,
     screen: ScreenInfo = std.mem.zeroes(ScreenInfo),
     preferences: UserPreferences = .{},
@@ -7600,8 +7828,6 @@ pub const PlatformEvent = extern struct {
     sensor: ?*SensorHandle = null,
     /// device_event.
     device: ?*DeviceHandle = null,
-    /// gamepad_connected.
-    index: u32 = 0,
     /// window_rect_changed, virtual_keyboard_geometry.
     rect: Rect = .{},
     /// Readings, messages and payloads (sensor values, push data, key session

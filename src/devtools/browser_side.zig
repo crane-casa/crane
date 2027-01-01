@@ -154,6 +154,8 @@ pub const TargetEvent = union(enum) {
 /// crash is posted (`make`), plain data in the side's allocator - nothing of
 /// the crashed Browser's heap.
 pub const CrashKeep = struct {
+    const SessionAreas = @import("storage").SessionAreas;
+
     allocator: Allocator,
     tabs: std.ArrayListUnmanaged(Tab) = .empty,
     /// What the page's process said of its sessions' domains, by the line of each (GitHub #691).
@@ -199,6 +201,8 @@ pub const CrashKeep = struct {
         /// it (B3; [rulings crash420-7, -8]). Null when it could not be
         /// saved: the revived tab starts on a history of its own.
         history: ?host_bridge.Browser.SavedHistory = null,
+        /// What its pages had in their session storage, OWNED, for the same tab. Null: nothing.
+        session_storage: ?*SessionAreas = null,
     };
 
     /// Browser thread, the Browser crashed: what it keeps.
@@ -218,7 +222,7 @@ pub const CrashKeep = struct {
                 saved.deinit(allocator);
                 continue;
             };
-            const one: Tab = .{ .tab = t.id, .entries = kept.entries, .current = kept.current, .window = @import("browser").viewport.windowBounds(browser.scope, t.id), .history = saved };
+            const one: Tab = .{ .tab = t.id, .entries = kept.entries, .current = kept.current, .window = @import("browser").viewport.windowBounds(browser.scope, t.id), .history = saved, .session_storage = browser.saveSessionStorage(t.id, allocator) catch null };
             self.tabs.append(allocator, one) catch freeTab(allocator, one);
         }
         // A Profile's jar outlives the Browser; a Browser's own is copied.
@@ -266,6 +270,7 @@ pub const CrashKeep = struct {
         allocator.free(tab.entries);
         var history = tab.history;
         if (history) |*h| h.deinit(allocator);
+        if (tab.session_storage) |areas| areas.release();
     }
 
     /// Free a kept jar this keep owned (taken from it).

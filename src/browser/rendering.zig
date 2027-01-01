@@ -266,6 +266,8 @@ pub const Frames = struct {
     /// each document's default timeline, animation time and pending
     /// animation event queue. Step 11 runs them.
     animations: dom_mod.animations.Registry,
+    /// Its boxes that a smooth scroll moves (CSSOM View 3.1).
+    smooth_scrolls: dom_mod.smooth_scrolls.Registry,
     /// The loop's clock - its Browser's (EventLoop.browser_clock) - which the
     /// refresh grid and the frame timer are read against: a virtual clock
     /// gives frames in virtual time. BORROWED, as the loop's.
@@ -280,7 +282,7 @@ pub const Frames = struct {
     tab: ?*runtime.TabScope = null,
 
     pub fn init(allocator: Allocator, origin_ns: i64) Frames {
-        return .{ .allocator = allocator, .origin_ns = origin_ns, .animations = dom_mod.animations.Registry.init(allocator) };
+        return .{ .allocator = allocator, .origin_ns = origin_ns, .animations = dom_mod.animations.Registry.init(allocator), .smooth_scrolls = .init(allocator) };
     }
 
     /// A loop's frames on `clock`, the grid's origin its now.
@@ -330,6 +332,7 @@ pub const Frames = struct {
             }
             self.event_loop = null;
             self.animations.endPage();
+            self.smooth_scrolls.endPage();
         }
         self.timer_id = null;
         self.detachRenderingTask();
@@ -337,6 +340,7 @@ pub const Frames = struct {
         self.requests.deinit(self.allocator);
         self.changed.deinit(self.allocator);
         self.animations.deinit();
+        self.smooth_scrolls.deinit();
     }
 
     /// The loop ends (EventLoop.deinit, before its agent; its timers ended
@@ -351,7 +355,9 @@ pub const Frames = struct {
         self.requests.clearAndFree(self.allocator);
         self.changed.clearAndFree(self.allocator);
         self.animations.deinit();
+        self.smooth_scrolls.deinit();
         self.animations = dom_mod.animations.Registry.init(self.allocator);
+        self.smooth_scrolls = .init(self.allocator);
     }
 
     /// Every map goes, with its callbacks, and so do those that a frame in
@@ -591,6 +597,7 @@ pub const loop_hooks: update_the_rendering.Loop = .{
     .note_change = noteChange,
     .request_event_timing_dispatch = requestEventTimingDispatch,
     .animation_registry = animationRegistryOf,
+    .smooth_scrolls = smoothScrollsOf,
     .latest_refresh = latestRefreshOf,
     .script_from_file = scriptFromFile,
     .rendering_expected = renderingExpectedOf,
@@ -634,6 +641,12 @@ pub fn lastUpdateOf(document: *runtime.Instance) i64 {
 fn animationRegistryOf(realm: runtime.Context) ?*dom_mod.animations.Registry {
     const frames = framesOf(realm) orelse return null;
     return &frames.animations;
+}
+
+/// The smooth scrolls of `realm`'s tab (update_the_rendering's Loop).
+fn smoothScrollsOf(realm: runtime.Context) ?*dom_mod.smooth_scrolls.Registry {
+    const frames = framesOf(realm) orelse return null;
+    return &frames.smooth_scrolls;
 }
 
 /// The latest refresh moment at or before now on `realm`'s loop's grid, or the last rendering opportunity where that came later, among scripts.
@@ -1356,12 +1369,17 @@ fn updateTheRendering(frames: *Frames) void {
     // 9. The scroll steps (CSSOM View 13.2). Listeners run script: revalidate.
     for (documents.items) |document| {
         if (dispatchState(frames, &token) == null) break;
-        if (document.current()) dom_mod.scroll_events.runScrollSteps(document.document, frame);
+        if (!document.current()) continue;
+        // (A smooth scroll is where it is at this frame's time.)
+        dom_mod.smooth_scrolls.advance(document.document, frame);
+        dom_mod.scroll_events.runScrollSteps(document.document, frame);
     }
     // 10. Evaluate media queries and report changes (CSSOM View 4.2).
     for (documents.items) |document| {
         if (dispatchState(frames, &token) == null) break;
-        if (document.current()) dom_mod.style.reportMediaQueryChanges(document.document);
+        if (!document.current()) continue;
+        dom_mod.environment_images.update(document.document);
+        dom_mod.style.reportMediaQueryChanges(document.document);
     }
     // 11. Update animations and send events (Web Animations 4.4), passing
     // in frameTimestamp, for each document in turn: its timelines, pending
@@ -1842,6 +1860,8 @@ fn disposition(realm: runtime.Context) Disposition {
     if (!dom_mod.document_activity.fullyActive(document, runtime.SlabAllocator.generationOf(document))) return .deferred;
     if ((interfaces.Document.get_visibilityState(document) catch return .deferred) == ._hidden_) return .deferred;
     if (dom_mod.document_rendering.isBlocked(document)) return .deferred;
+    // (So has HTML's step 3: "doc's rendering is suppressed for view transitions".)
+    if (dom_mod.view_transitions.isHeld(document)) return .deferred;
     return .ready;
 }
 
@@ -1864,6 +1884,7 @@ pub fn windowDestroyed(realm: runtime.Context) void {
     // Its documents' queued animation events go undispatched, and its
     // animations stop keeping themselves alive.
     frames.animations.windowDestroyed(realm);
+    frames.smooth_scrolls.windowDestroyed(realm);
 }
 
 /// HTML "reactivate" step 2's share: `realm`'s window's animation frame
@@ -1905,6 +1926,8 @@ pub fn endPage(realm: runtime.Context) void {
     frames.requests.clearAndFree(frames.allocator);
     // The queued animation events are released, never dispatched.
     frames.animations.endPage();
+    // And the smooth scrolls, with the promises that wait for them.
+    frames.smooth_scrolls.endPage();
     // A turn in progress keeps its token, and finds its state emptied.
 }
 

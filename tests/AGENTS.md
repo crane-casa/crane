@@ -33,6 +33,8 @@ took more than ten seconds (test-verify runs a changed test fifteen times:
 [lesson](../docs/lessons/testing-a-deep-test-needs-little-stack-for-a-level-not-many-levels.md)),
 and every test that took more than a third of its limit ("near its limit":
 make it do less, or declare it slow, before a busy machine fails it),
+says of a test at its limit whether it **burns**, **starves** or **waits**, with
+every thread's stack (tools/test_launcher/standing.zig),
 and re-runs every test that did not pass alone:
 **FAIL** (fails alone), **ORDER-DEPENDENT** (passes alone, fails again after
 the tests that ran before it in its process - a bug, named with its batch and
@@ -228,7 +230,7 @@ by starving the test ([lesson](../docs/lessons/testing-starve-a-test-of-cpu-to-r
 or without any load, on any machine, with the loop held (`-Dheld-loop=500`,
 below): a wait of any length is then one turn (GitHub #1414, #1447).
 
-**src/ inline tests run too, and a check holds that** (lane core1, 2026-11-24). Every src/ module with test blocks is the root of a test executable (`src-<module>`, through `addSuiteRun`). `zig build check-src-tests`, part of `test`, fails on any src/ test block that no executable lists (tools/AGENTS.md). Test-verify takes a src/ file too (`-Dverify-files=src/html/structured_clone/transfer.zig`): every src/ root whose directory holds the file verifies its own tests of that file, and says so when the file belongs to another module there (`--verify-may-miss`).
+**src/ inline tests run too, and a check holds that** (lane core1, 2026-11-24). Every src/ module with test blocks is the root of a test executable (`src-<module>`, through `addSuiteRun`). `zig build check-src-tests`, part of `test`, fails on any src/ test block that no executable lists, and `lints` on a file with test blocks that no executable's root imports, which takes a second (tools/AGENTS.md). Test-verify takes a src/ file too (`-Dverify-files=src/html/structured_clone/transfer.zig`): the programs whose src/ root imports the file by its path, itself or through its own files, verify their tests of it, and one says so when it imports the file and has no test of it (`--verify-may-miss`).
 
 One file alone, for a quick red/green:
 `zig build test -Dspec=<dir> -Dtest-file=tests/<dir>/foo_test.zig -j2`. The value is the path from the repository's root; a value no suite of the step holds fails the step (GitHub #761: it used to pass, having run none of the file's tests).
@@ -424,6 +426,11 @@ not proof that it caused a crash seen only in sweeps. Claim it fixed with a same
 runner crashing k of N single-process runs of the list that preceded the crash, yours 0 of N, N at least 6.
 Otherwise it is unproven and stays open (2026-09-30: the WebSocket pump-token use-after-free was real, fixed,
 and not the sweep crash - main 1/6, the fixed tip 4/6).
+
+**WebDriver's own tests** (`tests/wpt/webdriver/tests/classic`, Python) **are run by the suite's runner, not by ours**: after a change in
+`src/webdriver`, `bash tmp/remote/crane-wdspec.sh [classic/<folder>...]` from your worktree, as one background command. It builds
+`crane-webdriver` of your tree, runs them (251 files, three minutes), runs what did not pass once more and lists each failure with its first
+line. By hand: [docs/wpt.md](../docs/wpt.md), "WebDriver's Own Tests, and the Reference Tests".
 
 **The trace of a runner or a crane built with `-Dstrip-programs` has no names** (the pool's builds leave the debug
 information out: the user, 2026-12-26; so does every Debug build but x86-64 Linux's, by default). Build the

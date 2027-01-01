@@ -204,8 +204,36 @@ fn machoSymbols(arena: Allocator, object: []const u8, named: *std.ArrayList(Name
 }
 
 fn elfSymbols(arena: Allocator, object: []const u8, named: *std.ArrayList(Named)) Error!void {
+    for (try elfTable(arena, object)) |entry| {
+        const symbol, const name = entry;
+        const binding = symbol.st_info >> 4;
+        if (binding == elf.STB_LOCAL) continue;
+        if (symbol.st_shndx == elf.SHN_UNDEF) {
+            try named.append(arena, .{ .name = name, .what = .used });
+            continue;
+        }
+        // What was private to the program and another of its parts uses comes
+        // out hidden and strong. A header's function that a library names
+        // as well stays weak, and what the program shows to all is in sight.
+        const hidden = symbol.st_other & 3 == @backingInt(elf.STV.HIDDEN);
+        try named.append(arena, .{ .name = name, .what = if (symbol.st_info & 15 == elf.STT_FUNC) .function else .data, .kept = !hidden or binding != elf.STB_GLOBAL });
+    }
+}
+
+/// The names of the functions that `object`, an ELF one, has a body of, those that it alone knows
+/// among them. They point into it.
+pub fn functionsOf(arena: Allocator, object: []const u8) Error![]const []const u8 {
+    if (!isElf(object)) return error.NotAnObject;
+    var names: std.ArrayList([]const u8) = .empty;
+    for (try elfTable(arena, object)) |entry| if (entry[0].st_info & 15 == elf.STT_FUNC and entry[0].st_shndx != elf.SHN_UNDEF) try names.append(arena, entry[1]);
+    return names.items;
+}
+
+/// The symbols of an ELF object that have a name, each with that.
+fn elfTable(arena: Allocator, object: []const u8) Error![]const struct { elf.Elf64_Sym, []const u8 } {
+    var table: std.ArrayList(struct { elf.Elf64_Sym, []const u8 }) = .empty;
     const head = std.mem.bytesToValue(elf.Elf64_Ehdr, object[0..@sizeOf(elf.Elf64_Ehdr)]);
-    if (head.e_shoff == 0) return;
+    if (head.e_shoff == 0) return &.{};
     const first = std.mem.bytesToValue(elf.Elf64_Shdr, (try part(object, head.e_shoff, @sizeOf(elf.Elf64_Shdr)))[0..@sizeOf(elf.Elf64_Shdr)]);
     // So many sections that their number does not fit: the first says it.
     const count: u64 = if (head.e_shnum == 0) first.sh_size else head.e_shnum;
@@ -216,21 +244,11 @@ fn elfSymbols(arena: Allocator, object: []const u8, named: *std.ArrayList(Named)
         const text = sections[section.sh_link];
         const strings = try part(object, text.sh_offset, text.sh_size);
         for (std.mem.bytesAsSlice(elf.Elf64_Sym, try part(object, section.sh_offset, section.sh_size))) |symbol| {
-            const binding = symbol.st_info >> 4;
-            if (binding == elf.STB_LOCAL) continue;
             const name = try textAt(strings, symbol.st_name);
-            if (name.len == 0) continue;
-            if (symbol.st_shndx == elf.SHN_UNDEF) {
-                try named.append(arena, .{ .name = name, .what = .used });
-                continue;
-            }
-            // What was private to the program and another of its parts uses comes
-            // out hidden and strong. A header's function that a library names
-            // as well stays weak, and what the program shows to all is in sight.
-            const hidden = symbol.st_other & 3 == @backingInt(elf.STV.HIDDEN);
-            try named.append(arena, .{ .name = name, .what = if (symbol.st_info & 15 == elf.STT_FUNC) .function else .data, .kept = !hidden or binding != elf.STB_GLOBAL });
+            if (name.len > 0) try table.append(arena, .{ symbol, name });
         }
     }
+    return table.items;
 }
 
 fn textAt(strings: []const u8, at: u32) error{NotAnObject}![]const u8 {

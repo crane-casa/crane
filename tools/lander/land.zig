@@ -114,8 +114,12 @@ pub const Lander = struct {
     pub fn step(self: *Lander, arena: Allocator) !Step {
         // Main is about to go back (behind.zig): what lands now would only have it begin again.
         if (self.moves_main and (try self.fileText(arena, "wayback.json")) != null) return .idle;
-        var state = (try self.read(arena, State, "round.json")) orelse return self.begin(arena);
+        var state = (try self.read(arena, State, "round.json")) orelse {
+            try self.keepWebTests(arena, try self.standsOn(arena));
+            return self.begin(arena);
+        };
         const base = try self.standsOn(arena);
+        try self.keepWebTests(arena, state.round.head());
         if (!std.mem.eql(u8, base, state.round.main)) {
             // It has landed, and the end of that was not written.
             if (self.moves_main and std.mem.eql(u8, base, state.round.head())) return self.finish(arena, state);
@@ -210,6 +214,25 @@ pub const Lander = struct {
         if (now != null and std.mem.eql(u8, now.?, commit)) return;
         // git goes over nobody's work there. Whoever asks again, asks for this too.
         if ((try tests.run(arena, &.{ "checkout", "-q", commit })) == null) return error.WebTestsNotCheckedOut;
+    }
+
+    /// The same at each step, for somebody else may have moved them: on January 1, 2027 each comparison of an older commit
+    /// left them there for as long as it ran, and every job of a round began with that commit's. It is told, so that whoever
+    /// does it is found; and where his work is in the way, that is told once, and the round goes on.
+    fn keepWebTests(self: *Lander, arena: Allocator, rev: []const u8) !void {
+        const tests = self.tests orelse return;
+        const commit = (try self.git.run(arena, &.{ "rev-parse", "--verify", "--quiet", try std.fmt.allocPrint(arena, "{s}:tests/wpt", .{rev}) })) orelse return;
+        const now = (try tests.commit(arena, "HEAD")) orelse return;
+        if (!std.mem.eql(u8, now, commit)) self.webTestsAt(arena, rev) catch |err| switch (err) {
+            error.WebTestsNotCheckedOut => {
+                if (try self.read(arena, []const u8, "web-tests.json")) |last| if (std.mem.eql(u8, last, now)) return;
+                try self.write(arena, "web-tests.json", now);
+                return self.tell(arena, .{ .at = self.now, .what = .note, .text = try std.fmt.allocPrint(arena, "the web tests stand at {s} and cannot go to {s}: somebody's work is in the way", .{ now[0..9], commit[0..9] }) });
+            },
+            else => return err,
+        };
+        if ((try self.fileText(arena, "web-tests.json")) != null) try self.remove(arena, "web-tests.json");
+        if (!std.mem.eql(u8, now, commit)) try self.tell(arena, .{ .at = self.now, .what = .note, .text = try std.fmt.allocPrint(arena, "the web tests stood at {s}, and are at {s} again", .{ now[0..9], commit[0..9] }) });
     }
 
     /// The integrator has to look, and is told so once.
@@ -358,7 +381,7 @@ pub const Lander = struct {
 
     fn joinOn(self: *Lander, arena: Allocator, state: State, candidates: []const join.Candidate, main: []const u8, at_most: usize) !Step {
         const checkout = try self.checkoutAt(arena, "round", main);
-        const joined = try join.join(arena, checkout, self.tests, main, try join.order(arena, self.git, candidates), at_most);
+        const joined = try join.join(arena, checkout, self.tests, main, try join.order(arena, self.git, main, candidates), at_most);
         for (joined.back) |b| switch (b.why) {
             .nothing_new => {},
             .conflict => {
@@ -546,7 +569,12 @@ pub const Lander = struct {
         const before = try here.run(arena, &.{ "rev-parse", "--verify", "--quiet", try std.fmt.allocPrint(arena, "{s}:tests/wpt", .{from}) });
         const after = try here.run(arena, &.{ "rev-parse", "--verify", "--quiet", try std.fmt.allocPrint(arena, "{s}:tests/wpt", .{head}) });
         if (after) |commit| if (before == null or !std.mem.eql(u8, before.?, commit)) if (self.tests) |tests| {
-            if ((try tests.run(arena, &.{ "push", "-q", s.tests_remote, try std.fmt.allocPrint(arena, "{s}:refs/heads/{s}", .{ commit, s.tests_branch }) })) == null) return error.WebTestsNotPushed;
+            if ((try tests.run(arena, &.{ "push", "-q", s.tests_remote, try std.fmt.allocPrint(arena, "{s}:refs/heads/{s}", .{ commit, s.tests_branch }) })) == null) {
+                // git does not take a branch back to a commit that is behind its tip, and need not: on January 1, 2027
+                // a green round stood still since a lane had pushed the web tests of its next change too.
+                if ((try tests.run(arena, &.{ "fetch", "-q", s.tests_remote, try std.fmt.allocPrint(arena, "refs/heads/{s}", .{s.tests_branch}) })) == null) return error.WebTestsNotPushed;
+                if (!try tests.isAncestor(arena, commit, "FETCH_HEAD")) return error.WebTestsNotPushed;
+            }
         };
         // Somebody may work there. git goes on over that, but for a file that the landing changes too.
         if ((try here.run(arena, &.{ "merge", "-q", "--ff-only", head })) == null) return error.MainNotMoved;
@@ -878,6 +906,13 @@ pub const Desk = struct {
     pub fn told(self: *Desk) ![]const u8 {
         var out: std.ArrayList(u8) = .empty;
         for (try self.lander.journal(self.arena)) |e| try out.print(self.arena, "{t}{s}{s}\n", .{ e.what, if (e.change.len > 0) " " else "", e.change });
+        return out.items;
+    }
+
+    /// What was said, with its words.
+    fn toldInFull(self: *Desk, arena: Allocator) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        for (try self.lander.journal(arena)) |e| try out.print(arena, "{t}: {s}\n", .{ e.what, e.text });
         return out.items;
     }
 
@@ -1582,6 +1617,99 @@ test "the web tests stand at the round's commit of them before its first job, an
     try d.work();
     try testing.expectEqualStrings("began\nback one\nround_red\n", try d.told());
     try testing.expectEqualStrings(before, (try tests.git.commit(arena, "HEAD")).?);
+}
+
+test "whoever moves the web tests while a round runs, or between two, finds them where the lander's jobs need them" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    const r = &d.world.repository;
+    const tests: change_times.Repository = try .init(arena, try std.fmt.allocPrint(arena, "{s}/tests", .{&tmp.sub_path}));
+    const mains = (try tests.git.commit(arena, "main")).?;
+    try r.do(&.{ "update-index", "--add", "--cacheinfo", try std.fmt.allocPrint(arena, "160000,{s},tests/wpt", .{mains}) });
+    _ = try r.commit("the web tests", 1_700_000_300);
+    try r.do(&.{ "push", "-q", d.settings.remote, "main" });
+    try join.World.write(arena, tests.git, "crane/other.html", "x");
+    const other = try tests.commit("another's", 1_700_000_400);
+    d.lander.tests = tests.git;
+    // Nothing waits, and a comparison of an older commit has put them elsewhere.
+    try testing.expectEqual(.idle, try d.lander.step(arena));
+    try testing.expectEqualStrings(mains, (try tests.git.commit(arena, "HEAD")).?);
+    const words = try std.fmt.allocPrint(arena, "note: the web tests stood at {s}, and are at {s} again\n", .{ other[0..9], mains[0..9] });
+    try testing.expectEqualStrings(words, try d.toldInFull(arena));
+    // In the middle of a round.
+    try d.handIn("one", "main", "src/a.zig", "1", 7);
+    try testing.expectEqual(.again, try d.lander.step(arena));
+    try tests.do(&.{ "checkout", "-q", other });
+    _ = try d.lander.step(arena);
+    try testing.expectEqualStrings(mains, (try tests.git.commit(arena, "HEAD")).?);
+    // Somebody's work there is his: the round goes on, and it is said once.
+    try tests.do(&.{ "checkout", "-q", other });
+    try join.World.write(arena, tests.git, "crane/other.html", "his work");
+    _ = try d.lander.step(arena);
+    _ = try d.lander.step(arena);
+    try testing.expectEqualStrings(other, (try tests.git.commit(arena, "HEAD")).?);
+    const text = try d.toldInFull(arena);
+    try testing.expectEqual(1, std.mem.count(u8, text, try std.fmt.allocPrint(arena, "the web tests stand at {s} and cannot go to {s}", .{ other[0..9], mains[0..9] })));
+}
+
+test "a round lands whose web tests the fork has already, behind newer ones, and not where the fork went another way" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    const r = &d.world.repository;
+    const tests: change_times.Repository = try .init(arena, try std.fmt.allocPrint(arena, "{s}/tests", .{&tmp.sub_path}));
+    const before = (try tests.git.commit(arena, "main")).?;
+    const fork = try std.fmt.allocPrint(arena, "{s}.fork", .{(try tests.git.run(arena, &.{ "rev-parse", "--show-toplevel" })).?});
+    try tests.do(&.{ "clone", "-q", "--bare", ".", fork });
+    try tests.do(&.{ "remote", "add", "fork", fork });
+    d.settings.tests_remote = "fork";
+    d.lander.tests = tests.git;
+    const at = struct {
+        fn at(a: Allocator, repository: *const change_times.Repository, commit: []const u8) !void {
+            try repository.do(&.{ "update-index", "--add", "--cacheinfo", try std.fmt.allocPrint(a, "160000,{s},tests/wpt", .{commit}) });
+        }
+    }.at;
+    try at(arena, r, before);
+    const from = try r.commit("the web tests", 1_700_000_300);
+    try r.do(&.{ "push", "-q", d.settings.remote, "main" });
+    // The round's, and one of a change that is still to come: somebody has pushed both.
+    try join.World.write(arena, tests.git, "crane/one.html", "1");
+    const one = try tests.commit("one", 1_700_000_400);
+    try join.World.write(arena, tests.git, "crane/two.html", "2");
+    const two = try tests.commit("two", 1_700_000_500);
+    try tests.do(&.{ "push", "-q", "fork", "main" });
+    // The checkout has not heard of the newer one.
+    try tests.do(&.{ "switch", "-q", "--detach", before });
+    try tests.do(&.{ "branch", "-q", "-D", "main" });
+    try r.do(&.{ "switch", "-q", "-c", "round" });
+    try at(arena, r, one);
+    const head = try r.commit("the round", 1_700_000_600);
+    try r.do(&.{ "switch", "-q", "main" });
+    try d.lander.moveMain(arena, from, head);
+    try testing.expectEqualStrings(head, (try r.git.commit(arena, "main")).?);
+    try testing.expectEqualStrings(one, (try tests.git.commit(arena, "HEAD")).?);
+    const there: Git = .{ .io = testing.io, .dir = fork };
+    try testing.expectEqualStrings(two, (try there.commit(arena, "main")).?);
+
+    // A commit beside the fork's: whoever has it is to bring the two together.
+    try tests.do(&.{ "switch", "-q", "-c", "beside", before });
+    try join.World.write(arena, tests.git, "crane/three.html", "3");
+    const beside = try tests.commit("three", 1_700_000_700);
+    try r.do(&.{ "switch", "-q", "round" });
+    try at(arena, r, beside);
+    const next = try r.commit("the next round", 1_700_000_800);
+    try r.do(&.{ "switch", "-q", "main" });
+    try testing.expectError(error.WebTestsNotPushed, d.lander.moveMain(arena, head, next));
+    try testing.expectEqualStrings(head, (try r.git.commit(arena, "main")).?);
 }
 
 test "a change whose commit of the web tests nobody has goes back before a round begins; one that the fork alone has is fetched" {

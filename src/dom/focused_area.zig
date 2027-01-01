@@ -24,7 +24,7 @@
 
 const std = @import("std");
 const process_start = @import("process_start.zig");
-const Hook = @import("hook.zig").Hook;
+const Known = @import("hook.zig").Known;
 const runtime = @import("runtime");
 
 /// A designated element and its generation when it was designated.
@@ -62,14 +62,16 @@ pub const Implementation = struct {
 };
 
 /// Process-wide, written once at start-up (process_start.zig).
-var implementation: Hook(?Implementation) = .init(null);
+var implementation: Known(Implementation) = .init(null);
 
 /// Called by Document's installHooks, once, at process start (process_start.zig).
-pub fn install(impl: Implementation) void {
-    var whole = impl;
-    // A pointer, since the tests below are linked without the style engine.
-    whole.moved = &@import("style/designations.zig").focused;
-    implementation.install(whole);
+pub fn install(comptime impl: Implementation) void {
+    implementation.install(comptime whole: {
+        var whole = impl;
+        // A pointer, since the tests below are linked without the style engine.
+        whole.moved = &@import("style/designations.zig").focused;
+        break :whole whole;
+    });
 }
 
 /// `document`'s focused area, or null for its viewport. With no Document
@@ -163,6 +165,8 @@ test "get and set forward to the installed implementation" {
     };
     const override = implementation.overrideForTest(.{ .get = &Fake.get, .set = &Fake.set });
     defer override.restore();
+    // It names an element of this test, which is gone when the same process runs it again.
+    defer Fake.stored = null;
     var document: runtime.Instance = undefined;
     set(&document, null);
     try std.testing.expect(get(&document) == null);

@@ -50,6 +50,7 @@ const callbacks = @import("callbacks");
 const event_timing = @import("event_timing.zig");
 const frame_timing = @import("frame_timing.zig");
 const long_tasks = @import("long_tasks.zig");
+const paint_timing = @import("paint_timing.zig");
 const trace = @import("trace.zig");
 
 const Instance = runtime.Instance;
@@ -73,6 +74,9 @@ pub const EntryType = enum {
     /// Event Timing's first input (the registry: availableFromTimeline true,
     /// maxBufferSize 1), a Window's alone.
     @"first-input",
+    /// Largest Contentful Paint (the registry: availableFromTimeline false,
+    /// maxBufferSize 150), a Window's alone.
+    @"largest-contentful-paint",
     /// Long Animation Frames (the registry: availableFromTimeline true,
     /// maxBufferSize 200), a Window's alone.
     @"long-animation-frame",
@@ -82,6 +86,9 @@ pub const EntryType = enum {
     mark,
     measure,
     navigation,
+    /// Paint Timing (the registry: availableFromTimeline true, maxBufferSize
+    /// 2), a Window's alone.
+    paint,
     resource,
 
     /// The registry's identifier.
@@ -106,16 +113,17 @@ pub const EntryType = enum {
         return switch (self) {
             .mark, .measure, .navigation, .resource => null,
             .@"long-animation-frame", .longtask => 200,
-            .event => 150,
+            .event, .@"largest-contentful-paint" => 150,
             .@"first-input" => 1,
+            .paint => 2,
         };
     }
 
     /// The registry's availableFromTimeline.
     pub fn availableFromTimeline(self: EntryType) bool {
         return switch (self) {
-            .mark, .measure, .navigation, .resource, .@"long-animation-frame", .event, .@"first-input" => true,
-            .longtask => false,
+            .mark, .measure, .navigation, .resource, .@"long-animation-frame", .event, .@"first-input", .paint => true,
+            .longtask, .@"largest-contentful-paint" => false,
         };
     }
 
@@ -131,7 +139,7 @@ pub const EntryType = enum {
             .mark, .measure, .resource => true,
             // Event Timing 2.1: "first-input" and "event" in
             // supportedEntryTypes "for Window contexts".
-            .navigation, .@"long-animation-frame", .longtask, .event, .@"first-input" => kind == .window,
+            .navigation, .@"long-animation-frame", .longtask, .event, .@"first-input", .paint, .@"largest-contentful-paint" => kind == .window,
         };
     }
 };
@@ -641,6 +649,15 @@ pub fn queueEntry(timeline: *Timeline, entry: *Instance) !void {
     queueObserverTask(timeline);
 }
 
+/// `entry` in the buffer of its type alone: it is of a paint that had been before the observers of it asked, and those that want what had been read it there.
+pub fn bufferEntry(timeline: *Timeline, entry: *Instance) !void {
+    const data = dataOf(entry) orelse return error.InvalidStateError;
+    if (data.id == 0) data.id = timeline.generateId();
+    data.navigation_id = timeline.most_recent_navigation_id;
+    const buffer = timeline.buffers.getPtr(data.entry_type);
+    if (!isBufferFull(buffer)) try buffer.entries.add(timeline.allocator, timeline.owner, entry);
+}
+
 /// What a page has marked or measured, for a client that records a trace: at the moments that the page has, which are its own.
 fn traceUserTiming(realm: runtime.Context, data: *const EntryData) void {
     const scope = realm.browser_scope orelse return;
@@ -748,11 +765,19 @@ pub fn filterBuffer(allocator: std.mem.Allocator, result: *std.ArrayListUnmanage
     sortChronologically(result.items[start..]);
 }
 
+/// Whether an entry of Paint Timing's may be among those that are asked for.
+fn asksForPaints(entry_name: ?[]const u8, entry_type: ?[]const u8) bool {
+    if (entry_type) |wanted| if (!std.mem.eql(u8, wanted, "paint")) return false;
+    const wanted = entry_name orelse return true;
+    return std.mem.eql(u8, wanted, "first-contentful-paint") or std.mem.eql(u8, wanted, "first-paint");
+}
+
 /// "filter buffer map by name and type" (5.4) over `timeline`'s buffers:
 /// OWNED (`allocator`).
 pub fn filterBufferMap(timeline: *Timeline, allocator: std.mem.Allocator, entry_name: ?[]const u8, entry_type: ?[]const u8) ![]*Instance {
     var result: std.ArrayListUnmanaged(*Instance) = .empty;
     errdefer result.deinit(allocator);
+    if (asksForPaints(entry_name, entry_type)) paint_timing.asked(timeline.owner.ctx);
     if (entry_type) |wanted| {
         // 4. The tuple of `type`: none for a type the map has no entry for.
         const t = EntryType.fromName(wanted) orelse return result.toOwnedSlice(allocator);
@@ -956,6 +981,8 @@ pub fn observe(timeline: *Timeline, observer: *Observer, request: ObserveRequest
         const types = supportedAmong(request.entry_types orelse &.{}, GlobalKind.of(timeline.owner.ctx));
         // 6.3. None left: abort.
         if (types.count() == 0) return;
+        if (types.contains(.paint)) paint_timing.asked(timeline.owner.ctx);
+        if (types.contains(.@"largest-contentful-paint")) paint_timing.askedLargest(timeline.owner.ctx, false);
         const options: Options = .{ .types = types };
         // 6.4-6.5. Replace the options list, or register.
         if (timeline.isRegistered(observer)) {
@@ -971,6 +998,8 @@ pub fn observe(timeline: *Timeline, observer: *Observer, request: ObserveRequest
     // 7.2. An unsupported type: abort.
     const t = EntryType.fromName(identifier) orelse return;
     if (!t.isSupported(GlobalKind.of(timeline.owner.ctx))) return;
+    if (t == .paint) paint_timing.asked(timeline.owner.ctx);
+    if (t == .@"largest-contentful-paint") paint_timing.askedLargest(timeline.owner.ctx, request.buffered);
     var single_types = std.EnumSet(EntryType).empty;
     single_types.insert(t);
     const options: Options = .{ .types = single_types, .single = t, .buffered = request.buffered, .duration_threshold = request.duration_threshold };
@@ -2344,8 +2373,10 @@ pub fn createLongAnimationFrame(realm: runtime.Context, frame: *const anyopaque)
     return impl.create(realm, frame);
 }
 
-/// The paint timing info of a long animation frame entry, or null.
+/// The paint timing info of a long animation frame entry or a paint entry, or null.
 pub fn paintTimesOf(entry: *Instance) ?PaintTimes {
+    // Paint Timing 5.3.3 and Largest Contentful Paint 3.1: the startTime of an entry of a paint is the "default paint timestamp" of its paint timing info, which has a rendering update end time alone.
+    if (dataOf(entry)) |data| if (data.entry_type == .paint or data.entry_type == .@"largest-contentful-paint") return .{ .paint_time = data.start_time, .presentation_time = null };
     const impl = hooks.read().long_animation_frames orelse return null;
     return impl.paint_timing_info(entry);
 }

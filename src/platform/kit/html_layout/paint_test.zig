@@ -34,10 +34,14 @@ const Painted = struct {
 
     fn mark(node: LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) !void {
         // (The canvas, a group and an outline are asked for of every box: here they would be a line too many for each.)
-        if (what.part != .box and what.part != .contents and what.part != .marker) return;
+        if (what.part != .box and what.part != .contents and what.part != .marker and what.part != .edge) return;
         try to.add(.fill_rect, .{
             .rect = .of(@floatCast(what.box.x), @floatCast(what.box.y), @floatCast(what.box.width), @floatCast(what.box.height)),
-            .paint = .of(.hex(@as(u24, @as(u8, @truncate(node.id))) << 16 | @as(u24, if (what.part == .contents) 1 else 0))),
+            .paint = .of(.hex(@as(u24, @as(u8, @truncate(node.id))) << 16 | @as(u24, switch (what.part) {
+                .contents => 1,
+                .edge => 3,
+                else => 0,
+            }))),
         });
         if (what.gap.width > 0) try to.add(.fill_rect, .{
             .rect = .of(@floatCast(what.gap.x), @floatCast(what.gap.y), @floatCast(what.gap.width), @floatCast(what.gap.height)),
@@ -85,10 +89,14 @@ const Painted = struct {
 
     /// What `node`'s mark is in, from the outermost on: the first word of each line above it that is further out.
     fn around(self: *Painted, node: u64, out: []u8) ![]const u8 {
+        return self.aroundMark(node, 0, out);
+    }
+
+    fn aroundMark(self: *Painted, node: u64, kind: u8, out: []u8) ![]const u8 {
         const said = try self.lines();
         defer testing.allocator.free(said);
         var buffer: [16]u8 = undefined;
-        const color = try std.fmt.bufPrint(&buffer, "#{x:0>2}0000", .{node});
+        const color = try std.fmt.bufPrint(&buffer, "#{x:0>2}00{x:0>2}", .{ node, kind });
         var open: [8][]const u8 = undefined;
         var it = std.mem.splitScalar(u8, said, '\n');
         while (it.next()) |line| {
@@ -249,6 +257,33 @@ test "what overflows a box that clips is under its clip, and what the box does n
     try testing.expectEqualStrings("", try p.around(outer, &buffer));
     try testing.expectEqualStrings("clip_rect", try p.around(held, &buffer));
     try testing.expectEqualStrings("", try p.around(free, &buffer));
+}
+
+test "the borders of a table that collapse are under the clip of what the table is in, and not of what is in the table" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    var clips = sized(test_tree.block(), 300, 300);
+    clips.overflow_x = .hidden;
+    clips.overflow_y = .hidden;
+    const outer = try tree.element(body, "div", clips);
+    var table = test_tree.block();
+    table.display = .{ .outer = .block, .inner = .table };
+    table.border_collapse = true;
+    var row = test_tree.block();
+    row.display = .{ .box = .internal, .internal = .table_row };
+    var cell = test_tree.block();
+    cell.display = .{ .box = .internal, .internal = .table_cell };
+    cell.border = @splat(2);
+    const its_cell = try tree.element(try tree.element(try tree.element(outer, "table", table), "tr", row), "td", cell);
+    const inner = try tree.element(its_cell, "div", sized(clips, 50, 10));
+    // (The last block of the table.)
+    const last = try tree.element(inner, "p", sized(test_tree.block(), 50, 50));
+    var buffer: [64]u8 = undefined;
+    try testing.expectEqualStrings("clip_rect", try p.around(its_cell, &buffer));
+    try testing.expectEqualStrings("clip_rect clip_rect", try p.around(last, &buffer));
+    try testing.expectEqualStrings("clip_rect", try p.aroundMark(its_cell, 3, &buffer));
 }
 
 test "what an inline box has behind a block in it is over what is in the block" {

@@ -7,6 +7,7 @@ const Builder = std.zig.llvm.Builder;
 const bitstream = @import("bitstream.zig");
 const split = @import("split.zig");
 const check = @import("check.zig");
+const Declared = @import("copied.zig").Declared;
 const testing = std.testing;
 const Allocator = std.mem.Allocator;
 
@@ -28,12 +29,34 @@ pub const Sample = struct {
     more: bool = false,
     /// How many types and lists of attributes the third function has for itself.
     types: u32 = 0,
+    /// Whether every function reads two constants of the file's own, a small and a large one, and
+    /// what the small one is.
+    known: ?i32 = null,
+    /// Whether a function writes the variable that the others read.
+    writes: bool = false,
+    /// Whether the fifth function alone names that variable.
+    alone: bool = false,
+    /// Whether the third function calls three others besides with an address: `sample.of_stack` with one of its
+    /// own stack, `sample.of_written` with the same, which does not say that it only reads there, and
+    /// `sample.of_state` with that of the variable. The first is called by way of `sample.on`.
+    hands: bool = false,
+    /// Whether each instruction of the eight says where in the source it is, and each body besides what a
+    /// variable of the source is.
+    lines: bool = false,
+    /// Whether each of them has the code of another function in it, that chooses and gives a number. With `lines` that has
+    /// a block of its own, which comes before those of the choice, and the number is what comes from there, as the
+    /// compiler writes it (plain_body.zig); and a constant is given in the same way.
+    has_others: bool = false,
     /// What the file says of its source.
     source: []const u8 = "sample",
+    /// Which machine the file is for: it says that of itself.
+    target: *const std.Target = &builtin.target,
 
     pub fn text(self: Sample, arena: Allocator) ![]const u8 {
-        var b: Builder = try .init(.{ .allocator = arena, .name = self.source, .target = &builtin.target });
+        var b: Builder = try .init(.{ .allocator = arena, .name = self.source, .target = self.target, .strip = !self.lines });
         const kind = try b.fnType(.i32, &.{.i32}, .normal);
+        const file = if (self.lines) try b.debugFile(try b.metadataString("sample.zig"), try b.metadataString("/src")) else undefined;
+        const unit = if (self.lines) try b.debugCompileUnit(file, try b.metadataString("zig"), null, try b.metadataTuple(&.{}), .{ .optimized = false }) else undefined;
         var functions: [8]Builder.Function.Index = undefined;
         for (&functions, 0..) |*f, i| {
             f.* = try b.addFunction(kind, switch (i) {
@@ -52,11 +75,39 @@ pub const Sample = struct {
         constant.ptrConst(&b).global.setLinkage(.private, &b);
         constant.setMutability(.constant, &b);
         constant.ptrConst(&b).global.setUnnamedAddr(.unnamed_addr, &b);
+        var known: [2]Builder.Variable.Index = undefined;
+        if (self.known) |value| {
+            var numbers: [2000]Builder.Constant = undefined;
+            for (&numbers, 0..) |*n, i| n.* = try b.intConst(.i32, 100_003 * i);
+            const table = try b.arrayType(numbers.len, .i32);
+            for (&known, [_]Builder.Type{ .i32, table }, [_]Builder.Constant{ try b.intConst(.i32, value), try b.arrayConst(table, &numbers) }, [_][]const u8{ "sample.known", "sample.table" }) |*variable, of, is, name| {
+                variable.* = try b.addVariable(try b.strtabString(name), of, .default);
+                try variable.setInitializer(is, &b);
+                variable.ptrConst(&b).global.setLinkage(.private, &b);
+                variable.setMutability(.constant, &b);
+                variable.ptrConst(&b).global.setUnnamedAddr(.unnamed_addr, &b);
+            }
+        }
+        const takes_address = try b.fnType(.i32, &.{.ptr}, .normal);
+        var takers: [4]Builder.Function.Index = undefined;
+        if (self.hands) for (&takers, [_][]const u8{ "sample.of_stack", "sample.on", "sample.of_written", "sample.of_state" }, 0..) |*f, name, i| {
+            f.* = try b.addFunction(takes_address, try b.strtabString(name), .default);
+            f.setLinkage(.internal, &b);
+            var only_reads = [_]Builder.Attribute.Index{try b.attr(.readonly)};
+            if (i != 2) f.setAttributes(try b.fnAttrs(&.{ .none, .none, try b.attrs(&only_reads) }), &b);
+        };
         for (functions, 0..) |f, i| {
-            var wip: Builder.WipFunction = try .init(&b, .{ .function = f, .strip = true });
+            var wip: Builder.WipFunction = try .init(&b, .{ .function = f, .strip = !self.lines });
             defer wip.deinit();
-            wip.cursor = .{ .block = try wip.block(0, "") };
+            wip.cursor = .{ .block = try wip.block(0, "Start") };
             var value = wip.arg(0);
+            const subprogram = if (self.lines) try b.debugSubprogram(file, try b.metadataString("f"), try b.metadataString("sample.f"), 1, 1, try b.debugSubroutineType(try b.metadataTuple(&.{})), .{ .di_flags = .{}, .sp_flags = .{ .Definition = true } }, unit) else undefined;
+            if (self.lines) {
+                f.setSubprogram(subprogram, &b);
+                wip.debug_location = .{ .location = .{ .line = 2, .column = 3, .scope = subprogram.toOptional(), .inlined_at = .none } };
+                const local = (try b.debugLocalVar(try b.metadataString("value"), file, subprogram, 2, try b.debugSignedType(try b.metadataString("i32"), 32))).toValue();
+                for (0..9) |_| _ = try wip.callIntrinsic(.normal, .none, .@"dbg.value", &.{}, &.{ (try wip.debugValue(value)).toValue(), local, (try b.debugExpression(&.{})).toValue() }, "");
+            }
             const callee = if (i == 5) elsewhere else functions[self.calls[i]];
             value = try wip.call(.normal, .default, .none, kind, callee.toValue(&b), &.{value}, "");
             if (i == 2 and self.more) {
@@ -74,14 +125,65 @@ pub const Sample = struct {
                     _ = try wip.call(.normal, .default, try b.fnAttrs(&.{ .none, .none, try b.attrs(&of_place) }), taker, takes.toValue(&b), &.{place}, "");
                 }
             }
+            if (i == 2 and self.hands) {
+                const place = try wip.alloca(.normal, try b.arrayType(2, .i32), .none, .default, .default, "");
+                const second = try wip.gep(.inbounds, .i32, place, &.{try b.intValue(.i64, 1)}, "");
+                _ = try wip.store(.normal, value, second, .default);
+                for (takers[1..], [_]Builder.Value{ second, second, state.toValue(&b) }) |f_of, address| value = try wip.bin(.xor, value, try wip.call(.normal, .default, .none, takes_address, f_of.toValue(&b), &.{address}, ""), "");
+            }
+            if (self.known != null) for (known) |variable| {
+                value = try wip.bin(.add, value, try wip.load(.normal, .i32, variable.toValue(&b), .default, ""), "");
+            };
+            // By a place in it, as the compiler writes that of a member.
+            if (i == @as(usize, if (self.alone) 4 else 1) and self.writes) _ = try wip.store(.normal, value, (try b.gepConst(.normal, .i32, state.toConst(&b), null, &.{try b.intConst(.i64, 0)})).toValue(), .default);
+            if (i == 2 and !self.alone) value = try wip.bin(.add, value, try wip.load(.normal, .i32, (try b.gepConst(.inbounds, .i32, state.toConst(&b), null, &.{try b.intConst(.i64, 0)})).toValue(), .default, ""), "");
             // A body of its own size for each.
-            for (0..1 + i * 3) |_| value = try wip.bin(.add, value, try wip.load(.normal, .i32, (if (i % 2 == 0) state else constant).toValue(&b), .default, ""), "");
-            const other = try wip.block(1, "");
+            for (0..1 + i * 3) |line| {
+                if (self.lines) wip.debug_location.location.line = @intCast(100 * line + 3);
+                value = try wip.bin(.add, value, try wip.load(.normal, .i32, (if (if (self.alone) i == 4 else i % 2 == 0) state else constant).toValue(&b), .default, ""), "");
+            }
+            if (self.has_others) for (0..2) |_| {
+                const after = if (self.lines) try wip.block(1, "Copied") else undefined;
+                const begins = wip.cursor.block;
+                const more = try wip.block(1, "More");
+                const both = try wip.block(2, "Both");
+                _ = try wip.brCond(try wip.icmp(.slt, value, try b.intValue(.i32, 77), ""), more, both, .none);
+                wip.cursor = .{ .block = more };
+                const twice = try wip.bin(.add, value, value, "");
+                _ = try wip.br(both);
+                wip.cursor = .{ .block = both };
+                const one_of = try wip.phi(.i32, "");
+                one_of.finish(&.{ value, twice }, &.{ begins, more }, &wip);
+                var gives = one_of.toValue();
+                var seven = try b.intValue(.i32, 7);
+                if (self.lines) {
+                    _ = try wip.br(after);
+                    wip.cursor = .{ .block = after };
+                    const given = try wip.phi(.i32, "");
+                    given.finish(&.{gives}, &.{both}, &wip);
+                    const constantly = try wip.phi(.i32, "");
+                    constantly.finish(&.{seven}, &.{both}, &wip);
+                    gives = given.toValue();
+                    seven = constantly.toValue();
+                }
+                value = try wip.bin(.xor, gives, try wip.load(.normal, .i32, state.toValue(&b), .default, ""), "");
+                value = try wip.bin(.mul, value, seven, "");
+            };
+            const other = try wip.block(1, "Done");
             _ = try wip.br(other);
             wip.cursor = .{ .block = other };
             _ = try wip.ret(value);
             try wip.finish();
         }
+        if (self.hands) for (takers, 0..) |f, i| {
+            var wip: Builder.WipFunction = try .init(&b, .{ .function = f, .strip = true });
+            defer wip.deinit();
+            wip.cursor = .{ .block = try wip.block(0, "") };
+            var value = if (i == 1) try wip.call(.normal, .default, .none, takes_address, takers[0].toValue(&b), &.{wip.arg(0)}, "") else try wip.load(.normal, .i32, wip.arg(0), .default, "");
+            for (0..30 + i) |_| value = try wip.bin(.add, value, value, "");
+            _ = try wip.ret(value);
+            try wip.finish();
+        };
         const jump = try b.addVariable(try b.strtabString("sample.jump"), .ptr, .default);
         try jump.setInitializer(try b.blockAddrConst(functions[6], @fromBackingInt(1)), &b);
         _ = try b.addAlias(try b.strtabString("second@name"), kind, .default, functions[self.second_name_of].toConst(&b));
@@ -93,10 +195,23 @@ pub fn bytesOf(b: *Builder, arena: Allocator) ![]const u8 {
     return std.mem.sliceAsBytes(try b.toBitcode(arena, .{ .name = "test", .version = .{ .major = 0, .minor = 17, .patch = 1 } }));
 }
 
+/// The machines that a release is made for. What the compiler writes says which one it is for, so the same bit of two of their files is of
+/// something else (GitHub #2550).
+pub const machines = [_][]const u8{ "x86_64-linux", "aarch64-linux", "aarch64-macos", "x86_64-macos" };
+
+pub fn machine(name: []const u8) !std.Target {
+    return std.zig.system.resolveTargetQuery(testing.io, try .parse(.{ .arch_os_abi = name }));
+}
+
 /// A file with nearly every kind of record that Zig writes for a program of Crane's: two
 /// functions that use them, with debug information.
 pub fn everything(arena: Allocator) ![]const u8 {
-    var b: Builder = try .init(.{ .allocator = arena, .name = "everything", .target = &builtin.target, .strip = false });
+    return everythingFor(arena, &builtin.target);
+}
+
+/// The same for another machine.
+pub fn everythingFor(arena: Allocator, target: *const std.Target) ![]const u8 {
+    var b: Builder = try .init(.{ .allocator = arena, .name = "everything", .target = target, .strip = false });
     var assembly: std.Io.Writer.Allocating = .init(arena);
     try assembly.writer.writeAll(".globl nothing_of_ours\n");
     try b.finishModuleAsm(&assembly);
@@ -133,7 +248,7 @@ pub fn everything(arena: Allocator) ![]const u8 {
     try table.setInitializer(try b.arrayConst(three, &.{ functions[0].toConst(&b), try b.gepConst(.inbounds, .i8, words.toConst(&b), null, &.{try b.intConst(.i64, 2)}), try b.nullConst(.ptr) }), &b);
     table.setMutability(.constant, &b);
     table.ptrConst(&b).global.setLinkage(.internal, &b);
-    table.setSection(try b.string(if (builtin.object_format == .macho) "__DATA,__kept" else ".kept"), &b);
+    table.setSection(try b.string(if (target.ofmt == .macho) "__DATA,__kept" else ".kept"), &b);
     const all = try b.addVariable(try b.strtabString("everything.all"), named, .default);
     try all.setInitializer(try b.structConst(named, &.{ try b.intConst(.i8, 3), try b.zeroInitConst(three), try b.structConst(pair, &.{ try b.undefConst(.i32), table.toConst(&b) }) }), &b);
     all.ptrConst(&b).global.setLinkage(.internal, &b);
@@ -173,7 +288,8 @@ pub fn everything(arena: Allocator) ![]const u8 {
     const version = try b.metadataTuple(&.{ try b.metadataConstant(try b.intConst(.i32, 2)), (try b.metadataString("Debug Info Version")).toMetadata(), try b.metadataConstant(try b.intConst(.i32, 3)) });
     try b.addNamedMetadata(try b.string("llvm.module.flags"), &.{version});
 
-    // One that was copied into both.
+    // One that was copied into another one, and with that into both. Of that other one no line is left.
+    const between = try b.debugSubprogram(file, try b.metadataString("between"), try b.metadataString("everything.between"), 95, 95, try b.debugSubroutineType(try b.metadataTuple(&.{int})), .{ .di_flags = .{}, .sp_flags = .{ .Definition = true } }, unit);
     const copied = try b.debugSubprogram(file, try b.metadataString("copied"), try b.metadataString("everything.copied"), 90, 90, try b.debugSubroutineType(try b.metadataTuple(&.{int})), .{ .di_flags = .{}, .sp_flags = .{ .Definition = true } }, unit);
     for (functions, 0..) |f, i| {
         const line: u32 = @intCast(10 * i + 1);
@@ -232,7 +348,7 @@ pub fn everything(arena: Allocator) ![]const u8 {
         wip.cursor = .{ .block = done };
         const last = try wip.phi(.i32, "");
         last.finish(&.{ chosen, lane }, &.{ round, again }, &wip);
-        wip.debug_location = .{ .location = .{ .line = 91, .column = 5, .scope = copied.toOptional(), .inlined_at = (try b.debugLocation(line + 7, 13, inner, null)).toOptional() } };
+        wip.debug_location = .{ .location = .{ .line = 91, .column = 5, .scope = copied.toOptional(), .inlined_at = (try b.debugLocation(96, 3, between, try b.debugLocation(line + 7, 13, inner, null))).toOptional() } };
         const both = try wip.insertValue(try b.poisonValue(pair), last.toValue(), &.{0}, "");
         _ = try wip.callAsm(.none, nothing_back, .{ .sideeffect = true }, try b.string("nop"), try b.string("~{memory}"), &.{}, "");
         const printed = try wip.call(.fast, .default, attributes, many, print.toValue(&b), &.{ words.toValue(&b), try wip.extractValue(both, &.{0}, ""), of_thread.toValue(&b) }, "");
@@ -320,6 +436,174 @@ test "each part has its share of the bodies and what they need, and the parts to
     try testing.expectEqual(@as(usize, 0), again.counts.made_visible);
 }
 
+test "what LLVM copies into its callers is in each part that names it, with its body and with what that names" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text = try (Sample{}).text(arena);
+    // The first function calls the second, that the third, and that a fourth, which is none of these.
+    const functions = [_]Declared{
+        .{ .file = &.{ "src", "sample1" }, .inside = &.{}, .name = "f" },
+        .{ .file = &.{ "src", "sample2" }, .inside = &.{}, .name = "f" },
+    };
+    const plain = try split.split(arena, text, 8);
+    const made = try split.splitToCopy(arena, text, 8, &functions);
+    try testing.expectEqual(@as(?check.Fault, null), try faultOf(text, made, made.to_copy));
+    // The parts of the first function and of the second have one of them or both beside their own.
+    var guests: usize = 0;
+    for (made.parts, plain.parts) |part, before| {
+        const more = try bodiesOf(part.text) - try bodiesOf(before.text);
+        guests += more;
+        if (more == 0) try testing.expectEqualSlices(u8, before.text, part.text);
+    }
+    try testing.expect(guests >= 2 and guests == made.counts.guests);
+    var without = made.counts;
+    without.guests = 0;
+    without.copied = plain.counts.copied;
+    try testing.expectEqual(plain.counts, without);
+    // LLVM's list for each has those that it has a body of, by their names in it.
+    var splitter: split.Splitter = try .init(arena, try bitstream.padded(arena, text), 8, .{ .functions = &functions });
+    var lines: usize = 0;
+    for (made.parts, 0..) |part, number| {
+        const again = try splitter.part(@intCast(number));
+        var list: std.Io.Writer.Allocating = .init(arena);
+        try splitter.writeToCopy(&list.writer);
+        for ([_][]const u8{ "sample1.f", "sample2.f" }) |name| {
+            const line = try std.fmt.allocPrint(arena, "{s},alwaysinline\n", .{name});
+            try testing.expectEqual(std.mem.indexOf(u8, part.text, name) != null, std.mem.indexOf(u8, list.written(), line) != null);
+        }
+        lines += std.mem.countScalar(u8, list.written(), '\n');
+        try testing.expectEqualSlices(u8, part.text, again.text);
+    }
+    try testing.expectEqual(2 + guests, lines);
+
+    // Who does not know of them finds more definitions than one, and who expects them finds none.
+    try testing.expect(try faultOf(text, made, &.{}) != null);
+    try testing.expectEqualStrings("one that is to be copied is there without its body or its value", (try faultOf(text, plain, made.to_copy)).?.what);
+    // Another function's body in the place of one is another body.
+    const other = [_]Declared{ functions[0], .{ .file = &.{ "src", "sample3" }, .inside = &.{}, .name = "f" } };
+    try testing.expect(try faultOf(text, try split.splitToCopy(arena, text, 8, &other), made.to_copy) != null);
+}
+
+/// What a file says of its variable `name`: how it is linked, and whether its value is there. Null
+/// when it does not name it.
+pub fn variableOf(arena: Allocator, text: []const u8, name: []const u8) !?struct { linkage: u64, has_value: bool, is_constant: bool } {
+    var stream: std.Io.Reader = .fixed(try arena.dupe(u8, text));
+    var reader: std.zig.llvm.BitcodeReader = .init(arena, .{ .reader = &stream });
+    try reader.checkMagic(split.magic);
+    var variables: std.ArrayList([]const u64) = .empty;
+    var names: []const u8 = "";
+    while (try reader.next()) |item| switch (item) {
+        .start_block => |b| if (b.id != split.block.module and b.id != split.block.names) try reader.skipBlock(b),
+        .end_block => {},
+        .record => |r| if (r.blob.len > 0) {
+            names = try arena.dupe(u8, r.blob);
+        } else if (r.id == split.module_code.variable) try variables.append(arena, try arena.dupe(u64, r.operands)),
+    };
+    for (variables.items) |v| if (std.mem.eql(u8, names[@intCast(v[0])..][0..@intCast(v[1])], name))
+        return .{ .linkage = v[split.variable_field.linkage], .has_value = v[split.variable_field.value] != 0, .is_constant = v[split.variable_field.constant] & 1 == 1 };
+    return null;
+}
+
+test "a part has the value of a small constant that another one defines, and of a large one the name alone" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text = try (Sample{ .known = 1_234_567, .writes = true }).text(arena);
+    const padded = try bitstream.padded(arena, text);
+    const names = [_][]const u8{ "sample.known", "sample.table" };
+    var parts: [4][]const u8 = undefined;
+    for ([_]usize{ 64, 0 }) |words| {
+        var splitter: split.Splitter = try .init(arena, padded, parts.len, .{ .constants = words });
+        var checker: check.Checker = .init(testing.allocator, padded, try splitter.namesOfAll(), splitter.alike);
+        defer checker.deinit();
+        checker.to_copy = splitter.lent;
+        var defines: [names.len]usize = @splat(0);
+        var borrows: [names.len]usize = @splat(0);
+        var only_names: [names.len]usize = @splat(0);
+        for (0..parts.len) |number| {
+            const part = try splitter.part(@intCast(number));
+            try testing.expectEqual(@as(?check.Fault, null), try checker.next(part));
+            if (words > 0) parts[number] = try arena.dupe(u8, part.text);
+            for (names, 0..) |name, i| {
+                const is = try variableOf(arena, part.text, name) orelse continue;
+                (if (!is.has_value) &only_names[i] else if (is.linkage == split.linkage.available_externally) &borrows[i] else &defines[i]).* += 1;
+            }
+        }
+        try testing.expectEqual(@as(?check.Fault, null), checker.end());
+        // Each is defined once, and one part or more has it from there.
+        try testing.expectEqual([_]usize{ 1, 1 }, defines);
+        try testing.expect(only_names[1] > 0 and borrows[1] == 0);
+        try testing.expectEqual(if (words > 0) only_names[1] else 0, borrows[0]);
+        try testing.expectEqual(borrows[0], splitter.counts.guest_values);
+    }
+    // Another value is another part for each that has it.
+    const changed = try bitstream.padded(arena, try (Sample{ .known = 7_654_321, .writes = true }).text(arena));
+    var splitter: split.Splitter = try .init(arena, changed, parts.len, .{ .constants = 64 });
+    for (parts, 0..) |part, number|
+        try testing.expectEqual(try variableOf(arena, part, names[0]) == null, std.mem.eql(u8, part, (try splitter.part(@intCast(number))).text));
+}
+
+test "a variable that nothing writes is a constant in every part, and one that a function writes is not" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_]bool{ false, true }) |writes| {
+        const text = try bitstream.padded(arena, try (Sample{ .state_linkage = .internal, .writes = writes }).text(arena));
+        var splitter: split.Splitter = try .init(arena, text, 4, .{ .constants = 64 });
+        // The second time around the splitter has it wrong.
+        for ([_]bool{ false, true }) |is_wrong| {
+            if (is_wrong) for (splitter.named.items, 0..) |*n, value| if (std.mem.eql(u8, splitter.nameOf(value), "sample.state")) {
+                n.unwritten = true;
+            };
+            var checker: check.Checker = .init(testing.allocator, text, try splitter.namesOfAll(), splitter.alike);
+            defer checker.deinit();
+            checker.to_copy = splitter.lent;
+            var constants: usize = 0;
+            var found: usize = 0;
+            for (0..4) |number| {
+                const part = try splitter.part(@intCast(number));
+                try testing.expectEqual(@as(?check.Fault, null), try checker.next(part));
+                const is = try variableOf(arena, part.text, "sample.state") orelse continue;
+                found += 1;
+                constants += @intFromBool(is.is_constant);
+                // Its value is there with it, or LLVM could do nothing with that.
+                if (!writes) try testing.expect(is.has_value);
+            }
+            try testing.expect(found > 1);
+            try testing.expectEqual(if (writes and !is_wrong) 0 else found, constants);
+            const fault = checker.end();
+            if (writes and is_wrong) try testing.expectEqualStrings("a variable that something may write is a constant", fault.?.what) else try testing.expectEqual(null, fault);
+        }
+    }
+}
+
+/// How many bodies a file has.
+fn bodiesOf(text: []const u8) !usize {
+    var stream: std.Io.Reader = .fixed(text);
+    var reader: std.zig.llvm.BitcodeReader = .init(testing.allocator, .{ .reader = &stream });
+    defer reader.deinit();
+    try reader.checkMagic(split.magic);
+    var bodies: usize = 0;
+    while (try reader.next()) |item| if (item == .start_block and item.start_block.id != split.block.module) {
+        bodies += @intFromBool(item.start_block.id == split.block.function);
+        try reader.skipBlock(item.start_block);
+    };
+    return bodies;
+}
+
+/// The first fault of `made` as the parts of `text`, for one who is told that the functions of
+/// `to_copy` are copied.
+fn faultOf(text: []const u8, made: split.Parts, to_copy: []const bool) !?check.Fault {
+    const padded = try bitstream.padded(testing.allocator, text);
+    defer testing.allocator.free(padded);
+    var checker: check.Checker = .init(testing.allocator, padded, made.names, made.alike);
+    defer checker.deinit();
+    checker.to_copy = to_copy;
+    for (made.parts) |part| if (try checker.next(part)) |fault| return fault;
+    return checker.end();
+}
+
 test "a file with every kind of record is its parts" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -367,7 +651,7 @@ test "the parts one after the other in the same memory are the same parts" {
     const text = try (Sample{}).text(arena);
     const all = try split.split(arena, text, 3);
     const padded = try bitstream.padded(arena, text);
-    var splitter: split.Splitter = try .init(arena, padded, 3);
+    var splitter: split.Splitter = try .init(arena, padded, 3, .{});
     splitter.out.gpa = testing.allocator;
     defer splitter.out.bytes.deinit(testing.allocator);
     var checker: check.Checker = .init(testing.allocator, padded, try splitter.namesOfAll(), splitter.alike);
@@ -532,12 +816,14 @@ fn expectFault(what: []const u8, file: []const u8, names: split.Parts, parts: []
 }
 
 /// A text of bitcode again, but for one number in one of its records.
-const Changed = struct {
+pub const Changed = struct {
     arena: Allocator,
     reader: bitstream.Reader,
     writer: bitstream.Writer,
     /// Which number, of all that are not said by an abbreviation.
     target: usize,
+    /// What it is then. Null: its lowest bit is another.
+    to: ?u64 = null,
     met: usize = 0,
     /// The block and the record of it, and which of its operands.
     at: ?struct { block: u64, code: u64, operand: usize } = null,
@@ -545,7 +831,7 @@ const Changed = struct {
     fields: std.ArrayList(u64) = .empty,
 
     /// Null when it has fewer numbers.
-    fn text(self: *Changed) !?[]const u8 {
+    pub fn text(self: *Changed) !?[]const u8 {
         try self.writer.raw(split.magic);
         self.reader.at = 32;
         while (self.reader.at + 64 <= self.reader.end()) try self.item(2, 0, null);
@@ -597,7 +883,7 @@ const Changed = struct {
                 const literal = if (id == 3) false else i < known.?.list.items[@intCast(id - 4)].len and known.?.list.items[@intCast(id - 4)][i] == .literal;
                 if (literal) continue;
                 if (self.met == self.target) {
-                    field.* ^= 1;
+                    field.* = self.to orelse field.* ^ 1;
                     self.at = .{ .block = block, .code = self.fields.items[0], .operand = i };
                 }
                 self.met += 1;
@@ -630,7 +916,7 @@ test "a part in which any one number is another is found" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    for ([_][]const u8{ try everything(arena), try (Sample{}).text(arena) }) |text| {
+    for ([_][]const u8{ try everything(arena), try (Sample{ .writes = true }).text(arena) }, 0..) |text, which| {
         const made = try split.split(arena, text, 2);
         for (0..made.parts.len) |of| {
             const padded = try bitstream.padded(arena, made.parts[of].text);
@@ -647,6 +933,8 @@ test "a part in which any one number is another is found" {
                 // Where the name of one without a name is means nothing.
                 const at = changed.at.?;
                 if (at.block == split.block.module and at.code == split.module_code.variable and at.operand == 1) continue;
+                // The first of the two has a variable that nothing writes: that it is a constant is true.
+                if (which == 0 and at.block == split.block.module and at.code == split.module_code.variable and at.operand == 1 + split.variable_field.constant) continue;
                 std.debug.print("not found: block {d}, record {d}, operand {d}\n", .{ at.block, at.code, at.operand });
                 return error.NothingFound;
             }
@@ -672,11 +960,44 @@ test "what the splitter does not know it refuses" {
     try expectRefused(error.TooManyParts, split.split(arena, text, 0));
     try expectRefused(error.Malformed, split.split(arena, text[0 .. text.len - 4], 2));
     try expectRefused(error.Malformed, split.split(arena, "BC\xC0\xDE\xff\xff\xff\xff\xff\xff\xff\xff", 2));
-    // Any one bit of the file another: an error or parts, never a crash.
-    var prng: std.Random.DefaultPrng = .init(1453);
-    for ([_][]const u8{ text, try everything(arena) }) |whole| for (0..400) |_| {
-        const damaged = try arena.dupe(u8, whole);
-        damaged[prng.random().uintLessThan(usize, damaged.len)] ^= @as(u8, 1) << prng.random().int(u3);
-        _ = split.split(arena, damaged, 2) catch continue;
-    };
+}
+
+test "a file with a bit or a number that is another is refused, or is divided, whichever machine it is for" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var damaged_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer damaged_state.deinit();
+    for (machines, 0..) |name, n| {
+        const target = try machine(name);
+        for ([_][]const u8{ try (Sample{ .target = &target }).text(arena), try everythingFor(arena, &target) }) |whole| {
+            var prng: std.Random.DefaultPrng = .init(1453);
+            // All of the first bits, which say how the rest is read: with one of them another the file seems to have no constants.
+            const all: usize = if (n == 0) 500 else 0;
+            for (0..all + 200) |i| {
+                _ = damaged_state.reset(.retain_capacity);
+                const damaged = try damaged_state.allocator().dupe(u8, whole);
+                const bit = if (i < all) i else prng.random().uintLessThan(usize, 8 * damaged.len);
+                damaged[bit / 8] ^= @as(u8, 1) << @intCast(bit % 8);
+                try divideAndCheck(damaged_state.allocator(), damaged);
+            }
+        }
+    }
+    // One that is larger than any that the file can have, and than the 32 bits that a number has in the parts.
+    const whole = try everything(arena);
+    var target: usize = 0;
+    while (true) : (target += 1) {
+        _ = damaged_state.reset(.retain_capacity);
+        const of_it = damaged_state.allocator();
+        var changed: Changed = .{ .arena = of_it, .reader = .{ .bytes = try bitstream.padded(of_it, whole) }, .writer = .{ .gpa = of_it }, .target = target, .to = if (target % 2 == 0) 1 << 32 else std.math.maxInt(u64) };
+        // (An abbreviation may have no room for it.)
+        try divideAndCheck(of_it, changed.text() catch continue orelse break);
+    }
+    try testing.expect(target > 200);
+}
+
+/// Divides the file, and compares the parts with it, as a build does. Each may refuse it.
+fn divideAndCheck(arena: Allocator, text: []const u8) !void {
+    const made = split.split(arena, text, 2) catch return;
+    _ = check.check(testing.allocator, text, made.names, made.alike, made.parts) catch return;
 }

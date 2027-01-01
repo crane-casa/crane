@@ -930,6 +930,8 @@ fn setInitialVisibilityStateFromHook(document: *runtime.Instance, state: @import
         .hidden => ._hidden_,
     };
     internal.hidden = state == .hidden;
+    // A navigable shows it from now on, and nothing is in it yet: what is seen of it first is waited for.
+    @import("dom").paint_timing.begins(document);
 }
 
 /// DOM "clone a single node" step 3.1, for a Document: "set copy's encoding,
@@ -1190,10 +1192,10 @@ pub fn get_documentElement(instance: *runtime.Instance) anyerror!?*runtime.Insta
     return documentElementOf(instance);
 }
 
-/// Getter for fragmentDirective
+/// URL Fragment Text Directives 3.9: an object without members, by which a page sees that text directives are known. ([SameObject] as `get_implementation`'s.)
 pub fn get_fragmentDirective(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    return error.NotImplemented;
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    return interfaces.FragmentDirective.init(internal.allocator, instance.ctx) catch return error.OutOfMemory;
 }
 
 // spec: "return true if this has a prerendering browsing context" (Prerendering Revamped 2.2): no page is loaded before its user asks for it.
@@ -4591,6 +4593,7 @@ fn lifecycleAbort(document: *runtime.Instance) void {
 }
 
 fn lifecycleAbortForNavigation(document: *runtime.Instance) void {
+    @import("dom").document_rendering.leave(document);
     abortDocument(document, true);
 }
 
@@ -6218,6 +6221,8 @@ fn updateVisibilityState(document: *runtime.Instance, state: enums.DocumentVisib
     // Step 6, W3C Geolocation §6.5 step 5: resume position requests suspended while
     // document's visibility state was "hidden".
     @import("html").geolocation.visibilityChanged(document);
+    // Gamepad, "Handling visibility change".
+    if (state == ._hidden_) @import("html").gamepads.hidden(document);
     // Step 7: "Fire an event named visibilitychange at document, with its
     // bubbles attribute initialized to true."
     fireEvent(document, document, "visibilitychange", true);
@@ -6588,6 +6593,7 @@ fn completeLoading(document: *runtime.Instance) void {
     const load_event_had_engine = load_event_realm.hasEngine();
     const load_event_generation = runtime.SlabAllocator.generationOf(document);
     if (getInternal(document)) |loading| loading.in_load_event = true;
+    const icons_have_worker = @import("html").icon_loading.hasWorker(document);
     @import("dom").svg_load_event.fireAll(document);
     // (Its listeners may have taken the document out of its navigable, as the window's may below.)
     if (!isShownByItsWindow(document)) return endLoadEvent(document, load_event_realm, load_event_had_engine, load_event_generation);
@@ -6669,7 +6675,7 @@ fn completeLoading(document: *runtime.Instance) void {
     // HTML §4.6.8.9: top-level icon selection (or default /favicon.ico for
     // HTTP(S) documents with no <link rel="icon">), after load and pageshow
     // (Chrome 157 LocalFrame::UpdateFaviconURL, Firefox 159, Safari 27.2).
-    if (container == null) @import("html").icon_loading.onDocumentLoaded(document);
+    if (container == null) @import("html").icon_loading.onDocumentLoaded(document, icons_have_worker);
     // A declarative refresh comes due `time` seconds after the completely
     // loaded time. Its wait starts in a task queued behind the container's
     // load event, so a refresh of no time never overtakes that event.
@@ -6795,9 +6801,11 @@ fn revealStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
     // 2. "Set document's has been revealed to true."
     internal.has_been_revealed = true;
     // 3. "Let transition be the result of resolving inbound cross-document
-    // view-transition for document": null - Crane has no cross-document
-    // view transitions (css-view-transitions-2 is not implemented), so
-    // step 5 never runs.
+    // view-transition for document."
+    const view_transitions = @import("dom").view_transitions;
+    const transition = view_transitions.resolveInbound(document) catch null;
+    // 5. "If transition is not null, then: Activate transition", once the event is over.
+    defer if (transition) |its| view_transitions.activateInbound(its);
     // 4. "Fire an event named pagereveal at document's relevant global
     // object, using PageRevealEvent with its viewTransition set to
     // transition." Chrome and Safari fire it (pagereveal/order-in-*: 1/1
@@ -6806,7 +6814,7 @@ fn revealStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
     const event = interfaces.PageRevealEvent.call_constructor(
         document.ctx,
         runtime.DOMString.initInterned("pagereveal"),
-        webidl.Opt(dictionaries.PageRevealEventInit).passed(.{ .base = .{}, .viewTransition = null }),
+        webidl.Opt(dictionaries.PageRevealEventInit).passed(.{ .base = .{}, .viewTransition = transition }),
     ) catch return;
     const generation = runtime.SlabAllocator.generationOf(event);
     _ = @import("dom").fire_event.dispatchTrusted(window, event) catch {};

@@ -123,7 +123,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 /// 4.12.5.1.9) and its transfer and transfer-receiving steps.
 pub fn installHooks() void {
     dom.image_sources.installOffscreenCanvas(usability, changed);
-    dom.image_bitmaps.installOffscreenCanvas(.{ .state = transferableState, .transfer = transferSteps, .receive = transferReceivingSteps, .direction = inheritedDirection });
+    dom.image_bitmaps.installOffscreenCanvas(.{ .state = transferableState, .transfer = transferSteps, .receive = transferReceivingSteps, .direction = inheritedDirection, .language = inheritedLanguage });
 }
 
 /// Something else is on the bitmap, or it has another size: the placeholder canvas element is to show that.
@@ -157,6 +157,11 @@ fn frameOf(instance: *runtime.Instance, allocator: std.mem.Allocator) ?*dom.imag
 fn inheritedDirection(instance: *runtime.Instance) CanvasHolder.Direction {
     const internal = getInternal(instance) orelse return .ltr;
     return internal.direction;
+}
+
+fn inheritedLanguage(instance: *runtime.Instance) []const u8 {
+    const internal = getInternal(instance) orelse return "";
+    return internal.language orelse "";
 }
 
 /// HTML "check the usability of the image argument" for an OffscreenCanvas:

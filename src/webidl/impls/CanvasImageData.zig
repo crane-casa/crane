@@ -68,7 +68,7 @@ pub fn call_getImageData(instance: *runtime.Instance, sx: i32, sy: i32, sw: i32,
     errdefer interfaces.ImageData.deinit(image_data);
     // 5-7. Its pixels: the bitmap's in the source rectangle, not multiplied by their alpha and in the ImageData's colour space; transparent black outside the
     //      bitmap.
-    const numbers = try Numbers.of(engine.currentRealm() orelse instance.ctx, image_data);
+    const numbers = try Numbers.of(instance.ctx, image_data);
     defer numbers.end();
     try bitmap.read(left, top, width, numbers.data, numbers.space);
     // 8. Return imageData.
@@ -83,7 +83,7 @@ pub fn call_getImageData(instance: *runtime.Instance, sx: i32, sy: i32, sw: i32,
 /// this's color space. 4. Initialize the image data of newImageData to
 /// transparent black. 5. Return newImageData."
 ///
-/// The ImageData is made in the current realm.
+/// The ImageData is made in this's relevant realm (`newImageData`).
 pub fn call_createImageData(instance: *runtime.Instance, sw: i32, sh: i32, settings: webidl.Opt(dictionaries.ImageDataSettings)) anyerror!*runtime.Instance {
     // Step 1.
     if (sw == 0 or sh == 0) return error.IndexSizeError;
@@ -118,11 +118,11 @@ fn contextColorSpace(instance: *runtime.Instance) enums.PredefinedColorSpace {
 }
 
 /// A new ImageData of `width` x `height` transparent black pixels, made in
-/// the current realm through ImageData's constructor steps - which run
+/// the realm of the context and not of the function that was called (Chrome,
+/// Firefox and Safari: webidl/current-realm.html), through ImageData's constructor steps - which run
 /// "initialize an ImageData object" and "initialize the image data" for it.
 fn newImageData(instance: *runtime.Instance, width: u32, height: u32, settings: dictionaries.ImageDataSettings) !*runtime.Instance {
-    const realm = engine.currentRealm() orelse instance.ctx;
-    return interfaces.ImageData.call_constructor(realm, .{ .unsigned_long_unsigned_long_ImageDataSettings = .{
+    return interfaces.ImageData.call_constructor(instance.ctx, .{ .unsigned_long_unsigned_long_ImageDataSettings = .{
         .sw = width,
         .sh = height,
         .settings = webidl.Opt(dictionaries.ImageDataSettings).passed(settings),

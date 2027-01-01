@@ -31,6 +31,7 @@ const runtime = @import("runtime");
 const platform = @import("platform");
 const hr_time = @import("hr_time");
 const Hook = @import("hook.zig").Hook;
+const Known = @import("hook.zig").Known;
 
 /// The per-document steps of "update the rendering", numbered as the spec
 /// numbers them. Steps 1-5 (collect the documents, order them, filter the
@@ -160,6 +161,8 @@ pub const Loop = struct {
     /// animation list, the documents' timelines and event queues), owned by
     /// that loop; null for a realm no Browser loop runs.
     animation_registry: ?*const fn (realm: runtime.Context) ?*animations.Registry = null,
+    /// The smooth scrolls of `realm`'s tab; null for a realm that no Browser loop runs.
+    smooth_scrolls: ?*const fn (realm: runtime.Context) ?*smooth_scrolls.Registry = null,
     /// The latest refresh moment at or before now (monotonic ns) on the
     /// refresh grid of `realm`'s event loop: a document timeline's time
     /// before its document's first rendering opportunity.
@@ -185,11 +188,19 @@ pub const Loop = struct {
 };
 
 const animations = @import("animations/registry.zig");
+const smooth_scrolls = @import("smooth_scrolls.zig");
 
 /// The animations of `realm`'s event loop (Loop.animation_registry).
 pub fn animationRegistry(realm: runtime.Context) ?*animations.Registry {
     const impl = loop.get() orelse return null;
     const get = impl.animation_registry orelse return null;
+    return get(realm);
+}
+
+/// The smooth scrolls of `realm`'s tab (Loop.smooth_scrolls).
+pub fn smoothScrolls(realm: runtime.Context) ?*smooth_scrolls.Registry {
+    const impl = loop.get() orelse return null;
+    const get = impl.smooth_scrolls orelse return null;
     return get(realm);
 }
 
@@ -230,12 +241,12 @@ const step_count = @typeInfo(Step).@"enum".field_names.len;
 const audits = builtin.mode == .debug;
 
 // process-wide: function pointers the browser layer installs once at process start (crane.Process), the same for every Browser and thread
-var loop: Hook(?Loop) = .init(null);
+var loop: Known(Loop) = .init(null);
 // process-wide: function pointers each step's owner installs once at process start (crane.Process); a frame's state is its event loop's and its documents', never this table's
 var steps: Hook([24]?DocumentStep) = .init(@splat(null));
 
 /// Called by the browser layer, once, at process start (process_start.zig).
-pub fn installLoop(impl: Loop) void {
+pub fn installLoop(comptime impl: Loop) void {
     loop.install(impl);
 }
 
@@ -374,7 +385,7 @@ fn observed(document: *runtime.Instance) bool {
 /// Whether somebody hears of a change of `document`'s boxes at a rendering
 /// opportunity and nowhere else: an element of it that remembers its size too.
 pub fn boxesAreWaitedFor(document: *runtime.Instance) bool {
-    return frameViewportsHeard(document) or style_engine.rememberedSizes(document) != null or @import("lazy_load_observer.zig").hasTargets(document) or @import("auto_sizes.zig").has(document) or observed(document) or animations.hasProgress(document) or @import("html").still_pointer.isOver(document);
+    return frameViewportsHeard(document) or style_engine.rememberedSizes(document) != null or @import("lazy_load_observer.zig").hasTargets(document) or @import("auto_sizes.zig").has(document) or @import("view_transitions.zig").isShown(document) or observed(document) or animations.hasProgress(document) or @import("html").still_pointer.isOver(document);
 }
 
 /// Whether something in a frame of `document`, or in a frame of one, hears of
@@ -392,12 +403,13 @@ fn heardInFrames(document: *runtime.Instance) HeardAround {
 
 /// Whether something in `document`, a frame's, hears of the size of its
 /// viewport at a rendering opportunity and nowhere else: its Window of
-/// `resize` (step 8), or what style_engine.viewportIsRead names (10 and
-/// 16.2.1).
+/// `resize` (step 8), what style_engine.viewportIsRead names (10 and
+/// 16.2.1), a view transition, which another size ends, or an image that
+/// chooses its file by it (environment_images).
 pub fn viewportIsHeard(document: *runtime.Instance) bool {
-    if (style_engine.viewportIsRead(document)) return true;
+    if (style_engine.viewportIsRead(document) or @import("view_transitions.zig").isShown(document) or @import("environment_images.zig").has(document)) return true;
     const window = (@import("interfaces").Document.get_defaultView(document) catch null) orelse return false;
-    return @import("event_listener_types.zig").hasListenersOfType(window, "resize");
+    return @import("window_globals.zig").hearsOfResize(window);
 }
 
 /// The viewport of `document` is a box of the page around it, and something
@@ -430,12 +442,22 @@ fn watchAroundFor(document: *runtime.Instance, heard: HeardAround) void {
     }
 }
 
+/// What somebody waited for in `document` has come: where nobody else waits, its next change is nobody's.
+pub fn waitsNoMore(document: *runtime.Instance) void {
+    if (!somebodyWaits(document)) refcount.watchRendering(document, false);
+}
+
 /// Whether somebody hears of a change of `document` at a rendering
 /// opportunity and nowhere else.
 fn somebodyWaits(document: *runtime.Instance) bool {
     // The lazy targets are read only of a live Document (its counts, which
     // the watch itself needs).
     if (refcount.documentCounts(document) == null) return false;
+    return paint_timing.waits(document) or othersWait(document);
+}
+
+/// `somebodyWaits`, but for the page's first content.
+fn othersWait(document: *runtime.Instance) bool {
     if (frame_viewers.any(document)) return true;
     return style_engine.declaresAnimations(document) or @import("focused_area.zig").get(document) != null or heardInFrames(document).box or boxesAreWaitedFor(document) or
         @import("scroll_events.zig").isScrolled(document) or @import("fragment_scroll.zig").isShort(document) or @import("html").scroll_snap.isSnapped(document) or
@@ -446,15 +468,28 @@ fn somebodyWaits(document: *runtime.Instance) bool {
 /// the task is over. The watch's (refcount.renderingWatchFired), and
 /// `changed`'s.
 pub fn noteChange(document: *runtime.Instance) void {
+    // A page with nothing on it yet, whose first content alone is waited for: it is watched on, and there is nothing to look at.
+    if (paint_timing.isBlank(document) and !othersWait(document)) return refcount.watchRendering(document, true);
     const impl = loop.get() orelse return;
     const note = impl.note_change orelse return impl.request_frame(document);
     note(document);
 }
 
 /// What `document` shows may have changed with no move of its tree version: a
-/// style sheet, a state that selectors read, an image's size. Noted as a
-/// mutation is, when the document is watched.
+/// style sheet, an image's size. Noted as a mutation is, when the document is
+/// watched.
 pub fn changed(document: *runtime.Instance) void {
+    paint_timing.looksOtherwise(document);
+    mayLookOtherwise(document);
+}
+
+/// `changed`, where it is a state that selectors read: the focus, or where the pointer is.
+pub fn stateChanged(document: *runtime.Instance) void {
+    paint_timing.stateMoved(document);
+    mayLookOtherwise(document);
+}
+
+fn mayLookOtherwise(document: *runtime.Instance) void {
     style_engine.resource_loading.stale(document);
     boxesMayMove(document);
 }
@@ -491,7 +526,9 @@ pub fn look(document: *runtime.Instance) Look {
     // The images and the fonts that its styles use, which only an update looks
     // for; what made that pending noted the change.
     if (style_engine.resource_loading.waits(document)) return .work;
-    var waits = false;
+    // Its first content may have come, which the step "mark paint timing" looks for (Paint Timing 5.3.2).
+    if (paint_timing.isDue(document, counts.version.tree)) return .work;
+    var waits = paint_timing.waits(document);
     if (style_engine.declaresAnimations(document)) {
         waits = true;
         if (style_engine.updateWaits(document)) return .work;
@@ -546,7 +583,7 @@ pub fn watch(document: *runtime.Instance) void {
     counts.boxes_asked = false;
     if (somebodyWaits(document)) counts.version.rendering_watch = true;
     if (@import("html").focus.containerOf(document) == null) return;
-    const heard: HeardAround = .{ .viewport = viewportIsHeard(document), .box = style_engine.declaresAnimations(document) or style_engine.resource_loading.waitsForBox(document) };
+    const heard: HeardAround = .{ .viewport = viewportIsHeard(document), .box = style_engine.declaresAnimations(document) or style_engine.resource_loading.waitsForBox(document) or paint_timing.waitsForFrame(document) };
     if (heard.viewport or heard.box) watchAroundFor(document, heard);
 }
 
@@ -604,6 +641,8 @@ pub fn forgetFrames(document: *runtime.Instance) void {
 ///    are looked at again, and their animations go with them
 ///    (animations.registry.sampleAgain).
 ///
+/// 6. Whether the first of the page's content is seen (dom.paint_timing `look`).
+///
 /// The steps may run script (a ready
 /// promise's `then` getter, an observer's callback): the list checks every
 /// document again before the next one.
@@ -640,6 +679,8 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
     // ResizeObservers intentionally to take programmatically sized elements into account").
     animations.sampleAgain(document);
     html.relevant_contents.settle(document);
+    // 6. Whether the page shows the first of its content now, which "mark paint timing" tells (step 21).
+    paint_timing.look(document);
 }
 
 /// The styles of `document`, brought up to date apart from its frames, and what
@@ -684,6 +725,7 @@ fn recalculateStyles(context: ?*anyopaque) void {
 }
 
 const style_engine = @import("style/engine.zig");
+const paint_timing = @import("paint_timing.zig");
 
 /// Run `step` for `document`, if its owner installed it. The loop's.
 pub fn run(step: Step, document: *runtime.Instance, frame: Frame) void {

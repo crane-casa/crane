@@ -315,7 +315,8 @@ fn writeLeftOut(w: *std.Io.Writer, lines: []const u8, results: ?[]const u8) std.
 
 /// Where the last crash report in `s` begins: a line Zig's panic or signal
 /// handler starts one with (`thread N panic: `, `Segmentation fault at
-/// address`, ...), or ThreadSanitizer's. The last one, since a process
+/// address`, ...), ThreadSanitizer's, or the launcher's of a test at its
+/// limit. The last one, since a process
 /// ends at its crash and earlier tests of its batch may print panics they
 /// expect.
 fn lastCrashStart(s: []const u8) ?usize {
@@ -331,6 +332,8 @@ fn lastCrashStart(s: []const u8) ?usize {
 
 fn startsCrash(line: []const u8) bool {
     if (std.mem.startsWith(u8, line, "WARNING: ThreadSanitizer:")) return true;
+    // No crash, but ended too, and what it did is said first (child.zig `timedOut`).
+    if (std.mem.startsWith(u8, line, "launcher: test timed out after ")) return true;
     var rest = line;
     // Zig names the thread first: "thread 136140834 panic: ...".
     if (std.mem.startsWith(u8, rest, "thread ")) {
@@ -502,8 +505,8 @@ test "a crash far above the end of the output: its first lines, a gap, then the 
     try testing.expect(std.mem.indexOf(u8, block, "f59();\n    ^\n") != null);
 }
 
-test "the crash that ends the output is the one shown: a signal, or a sanitizer's report" {
-    inline for (.{ "Segmentation fault at address 0x10", "Bus error at address 0x8", "Illegal instruction at address 0x4", "WARNING: ThreadSanitizer: data race (pid=1)" }) |first| {
+test "the crash that ends the output is the one shown: a signal, a sanitizer's report, or what the launcher says of a test at its limit" {
+    inline for (.{ "Segmentation fault at address 0x10", "Bus error at address 0x8", "Illegal instruction at address 0x4", "WARNING: ThreadSanitizer: data race (pid=1)", "launcher: test timed out after 300 s" }) |first| {
         var aw: std.Io.Writer.Allocating = .init(testing.allocator);
         defer aw.deinit();
         var output: [8192]u8 = undefined;

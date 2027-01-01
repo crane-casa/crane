@@ -65,18 +65,18 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
 
 ## How much memory a build takes
 
-Zig compiles a program as one unit, so the whole of Crane is in memory at once, and LLVM optimizes a release as a whole twice. Each of the three is a process of its own, and so is the machine code of each eighth of a release. LLVM's two optimizations hold the most, one after the other: 10 to 11 GB on Linux and 6 to 7 GB on macOS ([below](#a-release-in-five-steps)). What all processes of a build with `-j2` from an empty cache hold together at most, in GB of 1,000,000,000 bytes, measured on machines with 14 to 32 cores (December 2026):
+Zig compiles a program as one unit, so the whole of Crane is in memory at once. LLVM gets a release in parts, and optimizes what runs a second time at the link. Each of these steps has processes of its own, and the one at the link holds the most: 7 GB on Linux and 4.6 on macOS ([below](#a-release-in-five-steps)). What all processes of a build with `-j2` from an empty cache hold together at most, in GB of 1,000,000,000 bytes, measured on machines with 14 to 32 cores (December 2026):
 
 | Build | Linux x86_64 | Linux arm64 | macOS arm64 |
 | :--- | :--- | :--- | :--- |
 | `zig build crane` (Debug) | 4.9 GB | 5.0 GB | 2.7 GB |
 | `zig build crane -Dstrip-programs=false` | the same: it is the default there | 9.6 GB | 6.5 GB |
-| `zig build crane-release -Dstrip-programs` | 9.8 GB | 8.9 GB | 4.5 GB |
-| `zig build crane-release` | 11.5 GB | 11.1 GB | 6.9 GB |
+| `zig build crane-release -Dstrip-programs` | 5.8 GB | 5.7 GB | 3.9 GB |
+| `zig build crane-release` | 7.1 GB | 7.1 GB | 4.7 GB |
 
-The nightly makes its program for arm64 Linux on an x86_64 host, and that build holds 11.5 GB too.
+The nightly makes its program for arm64 Linux on an x86_64 host. Until December 2026 LLVM optimized all of a release at the link ([GitHub #2039](https://github.com/crane-casa/crane/issues/2039)): the last such one held 9.8 GB on Linux x86_64, 10.1 on Linux arm64 and 6.2 on macOS. `-Drelease-parts=1` makes one in that way still. It held 10.7 GB on Linux arm64, and 92.6 percent of the counts of the profile fitted it where 97.1 fitted the release in parts, because the profile was recorded of one in parts.
 
-`-Dstrip-programs` leaves out the debug information: the program does the same, and the trace of a crash has addresses in place of names ([below](#a-crash-of-a-stripped-program)). On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). None of them holds more than 12 GB, which is the aim ([docs/research/compile-redesign.md](research/compile-redesign.md)). A release on Linux is close to it, and holds more as Crane grows.
+`-Dstrip-programs` leaves out the debug information: the program does the same, and the trace of a crash has addresses in place of names ([below](#a-crash-of-a-stripped-program)). On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). None of them holds more than 12 GB, which is the aim ([docs/research/compile-redesign.md](research/compile-redesign.md)). What a release holds grows with what runs, and not with all of Crane.
 
 A release holds more as its counted profile ages: LLVM copies more functions into others where it knows less (GitHub #1841). The last row is of profiles that fit 97 % of the counts and more. LLVM's first optimization has no counts, and stays as it is.
 
@@ -149,28 +149,51 @@ A change of the build itself begins the programs from nothing, and on x86_64 one
 
 LLVM works three times on a release, each time in processes of its own, so that none holds more than one of them:
 
-1. **The analysis.** Zig's compiler works through Crane's code and writes a file of it for LLVM.
-2. **LLVM's first optimization** of that file (`tools/llvm_parts`, `optimized`). It copies the functions of `callconv(hot)` into each of their callers. The compiler can do that as well, and takes four times as long: it analyses each of 310,000 copies, and looks for the record of a new one among those of all others ([`tools/llvm_parts/copied.zig`](../tools/llvm_parts/copied.zig)).
-3. **The second one, of the program as a whole,** with the engine adapter's C++ and the counted profile ([releasing.md](releasing.md), "The counted profile"). It ends with the program in one file of LLVM's own code.
+1. **The analysis.** Zig's compiler works through Crane's code and writes a file of it for LLVM. The build divides that into sixteen parts: everything that runs while pages do what pages do is in the first, by the list of the counted profile ([releasing.md](releasing.md), "The counted profile"), with what that calls. The rest is spread over the others, the cold parts.
+2. **LLVM's first optimization** of each part in a process of its own (`tools/llvm_parts`, `optimized`). That of a cold part ends with its machine code. A part that is the same as in the last build is not made anew, but one changed line still changes all sixteen ([GitHub #2201](https://github.com/crane-casa/crane/issues/2201)). It copies the functions of `callconv(hot)` into each of their callers. The compiler can do that as well, and takes four times as long: it analyses each of 310,000 copies, and looks for the record of a new one among those of all others ([`tools/llvm_parts/copied.zig`](../tools/llvm_parts/copied.zig)).
+3. **The second one, of the first part** with the engine adapter's C++ and the counted profile ([releasing.md](releasing.md), "The counted profile"). It ends with one file of LLVM's own code.
 4. **The machine code** of that file, in eight parts, each by a process of its own, as many beside each other as the memory has room for.
 5. **The link,** which puts what runs together side by side.
 
-LLVM works in one thread in the second and the third step, and holds the most of the whole build there. On Linux it begins with one processor and gets the others when it works ([`tools/one_processor.zig`](../tools/one_processor.zig)). The memory allocator of Zig's published compiler has a room for each processor that a process may run on, and one thread alone would go round all of them and leave behind what it gave back: 0.9 GB of 9.5 in the second step on arm64, 0.6 of 8.6 in the third. The files that LLVM writes are the same.
+**What a division takes from LLVM it has to be given back,** or a release is slower. LLVM works out much from seeing every caller of a function and every place that touches a variable. So ([`tools/llvm_parts/split.zig`](../tools/llvm_parts/split.zig)):
+
+- A function of the first part that a cold part calls stays private to the first part, and the cold part calls a small function beside it that passes the call on, an *entrance*. Else LLVM hands over its arguments by the address, and who calls it has a guard of the stack to check even when it does not call. The same goes for the engine adapter's functions.
+- A small one the cold part has once more for itself, as private as the first, unless that would give another function of the first part a caller it does not have so far: LLVM copies a function that is called in one place into that place, and one that is called in two it often does not.
+- What a running function gives an address of its own stack to read comes to the first part, and so does what it calls itself, unless it is very large.
+- A variable that running code touches is in the first part with everything that names it.
+- Each part has the value of every constant that it names, whoever defines it.
+- A hook that hot code reads keeps one pointer to a constant table (`Known`, [`src/process/hook.zig`](../src/process/hook.zig)).
+- Functions of the same code are made one at the very end, when each has its own counts.
+
+A release without debug information is divided in the same way, and its functions have the same names: the profile was recorded of a program that has it. Without it the compiler writes the same code in fewer blocks, so a name comes from what a function does ([`plain_body.zig`](../tools/llvm_parts/plain_body.zig)) and a size is a number of instructions.
+
+LLVM works in one thread in the second and the third step. On Linux it begins with one processor and gets the others when it works ([`tools/one_processor.zig`](../tools/one_processor.zig)). The memory allocator of Zig's published compiler has a room for each processor that a process may run on, and one thread alone would go round all of them and leave behind what it gave back: 0.9 GB of 9.5 in the second step on arm64, 0.6 of 8.6 in the third. The files that LLVM writes are the same.
 
 The linker can do the third and the fourth as one step, and did: it held the whole program beside what its eight threads needed. The parts are those that it would make ([`tools/llvm_parts/cut.zig`](../tools/llvm_parts/cut.zig)), and LLVM is told the same of each, so nothing about the program changes. A test makes a small program both ways and compares the two files (`tests/release/counted_profile_test.zig`): it fails when a new version of LLVM divides a program in another way or has a new word for something. A program for macOS is divided by the places of its functions, so that they stand in the program as before; the linker made it in one part, because Mach-O objects cannot say all that the parts have to know of each other, and the tool says it for them.
 
 The library (`crane-lib-release`) and a counting console have no third and no fourth step: LLVM makes their machine code in the second.
 
-In billion instructions and GB for each process, with a counted profile that fits all of the program, December 2026:
+In billion instructions and GB for each process, with a counted profile that fits 97 percent of the counts, December 31, 2026. A release in one part is main's of that day, whose profile fitted 87 percent, so it is a little larger than it had to be:
 
 | | Linux x86_64 | Linux arm64 | macOS arm64 |
 | :--- | :--- | :--- | :--- |
-| the first two in one process, before | 9,895, 18.9 GB | 8,685, 18.2 GB | 6,667, 13.5 GB |
-| the analysis | 1,725, 3.9 GB | 1,510, 3.9 GB | 1,143, 3.8 GB |
-| LLVM's first optimization | 2,881, 10.3 GB | 2,678, 9.8 GB | 2,729, 5.7 GB |
-| the next two in one process, before | 5,259, 28.4 GB | 4,817, 39.2 GB | 4,524, 21.6 GB |
-| LLVM's second optimization | 1,511, 10.5 GB | 1,448, 10.6 GB | 1,464, 6.0 GB |
-| the machine code, in eight processes | 2,998, up to 2.4 GB each | 2,775, up to 3.5 GB each | 2,748, up to 2.0 GB each |
+| the analysis | 1,724, 4.3 GB | 1,523, 4.3 GB | 1,050, 4.2 GB |
+| LLVM's first optimization of the first part | 1,736, 6.0 GB | 1,632, 6.0 GB | 1,652, 3.8 GB |
+| the same of the fifteen others, with their machine code | 1,905, up to 0.8 GB each | 1,781, up to 1.5 GB each | 1,787, up to 1.0 GB each |
+| LLVM's second optimization, of the first part | 1,088, 7.1 GB | 1,021, 7.1 GB | 1,038, 4.6 GB |
+| the machine code of that, in eight processes | 2,122, up to 2.0 GB each | 1,928, up to 2.4 GB each | 1,915, up to 1.6 GB each |
+| in one part: the first optimization | 3,170, 9.3 GB | 2,941, 9.3 GB | 2,994, 6.1 GB |
+| in one part: the second | 1,880, 10.0 GB | 1,785, 10.1 GB | 1,773, 6.2 GB |
+| in one part: the machine code, in eight processes | 3,255, up to 2.6 GB each | 3,026, up to 3.4 GB each | 2,924, up to 2.2 GB each |
+
+The WebDriver browser is made in the same steps by `crane-webdriver-release` (GitHub #2475). As one compile (`crane-webdriver -Doptimize=ReleaseSafe`) nearly all of it was the work of one process, which nothing else could help. Whole builds from an empty cache, with debug information, January 1, 2027:
+
+| | the largest process | held at once | billion instructions | the wait, on a machine that did nothing else |
+| :--- | :--- | :--- | :--- | :--- |
+| Linux x86_64, `-j2`: one compile | 24.5 GB | 24.6 GB | 14,450 | |
+| the same in parts | 8.0 GB | 8.0 GB | 11,810 | |
+| Linux arm64, `-j6`: one compile | 36.7 GB | 36.8 GB | 12,968 | 22 minutes |
+| the same in parts | 8.1 GB | 14.4 GB | 10,304 | 13 minutes |
 
 ## Getting V8
 
@@ -212,6 +235,7 @@ A dynamically linked `crane` loads those libraries from the V8 directory it was 
 
 ```bash
 zig build crane -j2                  # the CLI at -Doptimize (zig-out/bin/crane)
+zig build check-crane-whole -j2      # that program's compile alone, as one piece and without LLVM: with -Doptimize=ReleaseSafe the errors that a build from source meets, in minutes
 zig build crane-release -j2          # the release CLI: ReleaseSafe, debug information kept (and crane.dSYM on macOS)
 zig build crane-release crane-smoke -j2  # and starts it as its users do: a page, evaluations as Puppeteer and an MCP client send them, Ctrl-C; one line, crane-smoke: PASS or FAIL
 zig build crane-release -j2 -Dcounted-profile=none  # without the count of how often each block of Crane runs: either side of a comparison of two builds (docs/releasing.md, "The counted profile")
@@ -221,13 +245,14 @@ zig build check-release-linkage -j2  # the release CLI loads only the system's l
 zig build crane-release -j2 -Dstrip-programs  # without debug information, for a machine that only runs it ("A crash of a stripped program", below)
 zig build crane-lib-release -j2      # libcrane.a + include/crane.h
 zig build crane-webdriver -j2        # the WebDriver browser (zig-out/bin/crane-webdriver)
+zig build crane-webdriver-release -j2 # the same as crane-release is built: optimized, in parts
 zig build test -j2                   # unit and integration tests, codegen-check, every boundary lint
 zig build wpt-runner -j2             # the production WPT runner (the same build as crane-release)
 ```
 
 ### What the shipped build checks
 
-The release crane, the production WPT runner and the embeddable library (`crane-lib-release`'s `libcrane.a`) are one configuration ([`tests/wpt_runner/build_mode.zig`](../tests/wpt_runner/build_mode.zig), `releaseRunner`; `releaseLibrary` for the library, which differs only in that no archive is optimized at link time): ReleaseSafe, so Crane's Zig keeps its safety checks, and Crane's own C++ (`v8_wrapper.cpp`) and the C libraries keep the C sanitizer's undefined-behaviour checks as traps. libcurl's own sources have none in any build (`libcurl_sanitize_c` in `src/platform/kit/curl/curl_build.zig` says why). Two things are checked in every other build and not in this one, each by a decision of the user's:
+The release crane, the production WPT runner, the WebDriver browser of `crane-webdriver-release` and the embeddable library (`crane-lib-release`'s `libcrane.a`) are one configuration ([`tests/wpt_runner/build_mode.zig`](../tests/wpt_runner/build_mode.zig), `releaseRunner`; `releaseLibrary` for the library, which differs only in that no archive is optimized at link time): ReleaseSafe, so Crane's Zig keeps its safety checks, and Crane's own C++ (`v8_wrapper.cpp`) and the C libraries keep the C sanitizer's undefined-behaviour checks as traps. libcurl's own sources have none in any build (`libcurl_sanitize_c` in `src/platform/kit/curl/curl_build.zig` says why). Two things are checked in every other build and not in this one, each by a decision of the user's:
 
 | Without checks | Where it says so | Decided |
 |---|---|---|
@@ -260,7 +285,7 @@ Any host reads the programs of all four targets, and an entry of another build i
 
 ### A crash of a stripped program
 
-`-Dstrip-programs` leaves the debug information out of `crane`, `crane-release`, `wpt-runner`, `wpt-runner-bug-finding`, `gc-bench`, `crane-webdriver` and `crane-lib`. A Debug build has none by default where LLVM makes its code ([above](#a-debug-build-in-parts)); `-Dstrip-programs=false` keeps it. Much of the compiler's work on them is that information, and a program that is only run has no use for it: a cold `crane-release` on Linux x86_64 takes 13.3 trillion instructions without it in place of 22.5, and 20 GB of memory in place of 44. What ships keeps it: with the option, `crane-lib-release` and a crane made for a channel (`-Dchannel`) are refused by name. A build with `-Dsanitize-thread` takes no notice of it, because the thread checker names what it finds.
+`-Dstrip-programs` leaves the debug information out of `crane`, `crane-release`, `wpt-runner`, `wpt-runner-bug-finding`, `gc-bench`, `crane-webdriver`, `crane-webdriver-release` and `crane-lib`. A Debug build has none by default where LLVM makes its code ([above](#a-debug-build-in-parts)); `-Dstrip-programs=false` keeps it. Much of the compiler's work on them is that information, and a program that is only run has no use for it: a cold `crane-release` on Linux x86_64 takes 13.3 trillion instructions without it in place of 22.5, and 20 GB of memory in place of 44. What ships keeps it: with the option, `crane-lib-release` and a crane made for a channel (`-Dchannel`) are refused by name. A build with `-Dsanitize-thread` takes no notice of it, because the thread checker names what it finds.
 
 The trace of a stripped program has addresses and no names. Build the same commit with `-Dstrip-programs=false` and run that: it names its frames.
 

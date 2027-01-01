@@ -336,11 +336,11 @@ pub fn laterEnd(text: []const u8, from: usize) ?struct { at: usize, updates: boo
         const braces = (bytes | @as(Bytes, @splat(0x20))) -% @as(Bytes, @splat('{')) <= @as(Bytes, @splat(2));
         const brackets = bytes -% @as(Bytes, @splat('\'')) <= @as(Bytes, @splat(2));
         const others = (bytes == @as(Bytes, @splat('"'))) | (bytes == @as(Bytes, @splat('/'))) | (bytes == @as(Bytes, @splat('@')));
-        // (The first name has a `c-` at its end, the second a `t-v` and the third a `p-t` in the middle: few other words have one of these.)
+        // (The first name has a `c-` at its end, the second a `t-v`, the third a `p-t` and the fourth an `n-t` in the middle: few other words have one of these.)
         const lower = bytes | @as(Bytes, @splat(0x20));
         const after = bytesAt(text, at + 2) | @as(Bytes, @splat(0x20));
         const names = (bytesAt(text, at + 1) == @as(Bytes, @splat('-'))) & ((lower == @as(Bytes, @splat('c'))) | (after == @as(Bytes, @splat('v'))) |
-            ((lower == @as(Bytes, @splat('p'))) & (after == @as(Bytes, @splat('t')))));
+            (((lower == @as(Bytes, @splat('p'))) | (lower == @as(Bytes, @splat('n')))) & (after == @as(Bytes, @splat('t')))));
         var found: u16 = @bitCast(braces | brackets | others | names);
         var next = at + 16;
         while (found != 0) {
@@ -352,6 +352,7 @@ pub fn laterEnd(text: []const u8, from: usize) ?struct { at: usize, updates: boo
                 'c', 'C', 't', 'T' => updates = updates or std.ascii.endsWithIgnoreCase(text[from .. i + 2], remembered_names[0]) or
                     i - from >= 6 and std.ascii.startsWithIgnoreCase(text[i - 6 ..], remembered_names[1]),
                 'p', 'P' => updates = updates or i - from >= 10 and std.ascii.startsWithIgnoreCase(text[i - 10 ..], snapping_name),
+                'n', 'N' => updates = updates or i - from >= 7 and std.ascii.startsWithIgnoreCase(text[i - 7 ..], trying_name),
                 '(', '[' => |bracket| {
                     if (depth == 64) return null;
                     if (bracket == '[') {
@@ -431,7 +432,7 @@ fn takesResource(before: []const u8) bool {
 ///
 /// - `animates`: one of transition-* or animation-*. It has the word "transition" or "animation" in it, in any case, or declares the shorthand of them all, `all`.
 /// - `remembers`: one of contain-intrinsic-*, or of content-visibility, that says `auto`. It has the word in it, in any case, and before the next `;` or `}` that
-///   keyword, or what may stand for it: a function, an escape, a comment.
+///   keyword, or what may stand for it: a function, an escape, a comment. Or one of position-try, or of position-try-fallbacks, whatever it says.
 /// - `scroll_sides`: `mayPutScrollSides`.
 /// - `snaps`: one of scroll-snap-type, or of what may be it, whatever it says.
 pub fn says(text: []const u8, open: Says) Says {
@@ -440,21 +441,23 @@ pub fn says(text: []const u8, open: Says) Says {
     var found: Says = .{ .scroll_sides = open.scroll_sides and mayPutScrollSides(text) };
     var left = open.of(.{ .animates = true, .remembers = true, .snaps = true });
     if (left.isNone()) return found;
-    // "animation" has its `ni` at 1, "transition" its `ns` at 3, "contain-intrinsic-" one at 13, "content-visibility" its `-v` at 7 and "scroll-snap-type" its `ll`
-    // at 4: few other words have these.
+    // "animation" has its `ni` at 1, "transition" its `ns` at 3, "contain-intrinsic-" one at 13, "content-visibility" its `-v` at 7, "scroll-snap-type" its `ll`
+    // at 4 and "position-try" its `ry` at 10: few other words have these.
     var at: usize = 0;
     while (at < text.len) : (at += 16) {
         const first = bytesAt(text, at) | @as(Bytes, @splat(0x20));
         const second = bytesAt(text, at + 1) | @as(Bytes, @splat(0x20));
         var pairs: u16 = @bitCast(((first == @as(Bytes, @splat('n'))) & ((second == @as(Bytes, @splat('i'))) | (second == @as(Bytes, @splat('s'))))) |
-            ((first == @as(Bytes, @splat('l'))) & (second == @as(Bytes, @splat('l')))) | ((first == @as(Bytes, @splat('-'))) & (second == @as(Bytes, @splat('v')))));
+            ((first == @as(Bytes, @splat('l'))) & (second == @as(Bytes, @splat('l')))) | ((first == @as(Bytes, @splat('-'))) & (second == @as(Bytes, @splat('v')))) |
+            ((first == @as(Bytes, @splat('r'))) & (second == @as(Bytes, @splat('y')))));
         while (pairs != 0) {
             const i = at + @ctz(pairs);
             pairs &= pairs - 1;
             const here: Says = .{
                 .animates = left.animates and ((i >= 1 and std.ascii.startsWithIgnoreCase(text[i - 1 ..], animation)) or
                     (i >= 3 and std.ascii.startsWithIgnoreCase(text[i - 3 ..], transition)) or (i >= 1 and declaresAll(text, i - 1))),
-                .remembers = left.remembers and (isAuto(text, i, 13, remembered_names[0]) or isAuto(text, i, 7, remembered_names[1])),
+                .remembers = left.remembers and (isAuto(text, i, 13, remembered_names[0]) or isAuto(text, i, 7, remembered_names[1]) or
+                    (i >= 10 and std.ascii.startsWithIgnoreCase(text[i - 10 ..], trying_name))),
                 .snaps = left.snaps and i >= 4 and std.ascii.startsWithIgnoreCase(text[i - 4 ..], snapping_name),
             };
             if (here.isNone()) continue;
@@ -468,6 +471,9 @@ pub fn says(text: []const u8, open: Says) Says {
 
 /// What the names begin with of the properties whose `auto` has a document look at an element at each update: of how large it was, and of whether anybody sees it.
 const remembered_names = [_][]const u8{ "contain-intrinsic-", "content-visibility" };
+
+/// What the names begin with of the properties that say where else a box may stand, of which an update notes the one that it does.
+const trying_name = "position-try";
 
 /// The property by which a layout may scroll (`Says.snaps`).
 const snapping_name = "scroll-snap-type";

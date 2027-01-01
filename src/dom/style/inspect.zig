@@ -261,8 +261,9 @@ fn originRank(o: css.cascade.Origin) u8 {
         .user => 1,
         .presentational_hint => 2,
         .author => 3,
-        .animation => 4,
-        .transition => 5,
-        .keyframe => 6,
+        .position_try => 4,
+        .animation => 5,
+        .transition => 6,
+        .keyframe => 7,
     };
 }

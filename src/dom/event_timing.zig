@@ -570,6 +570,7 @@ fn firstInput(timeline: *performance_timeline.Timeline, entry: *const Entry) voi
     queue(timeline, entry, .@"first-input") catch return;
     // 6.4.
     state.has_dispatched_input_event = true;
+    @import("paint_timing.zig").interacted(timeline.owner);
 }
 
 // ============================================================================

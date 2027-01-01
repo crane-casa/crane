@@ -20,6 +20,8 @@ pub const Content = struct {
     saved: std.ArrayList(State) = .empty,
     /// The clips that are open, as they were written: for `takeSoFar`.
     clips: std.ArrayList(Clip) = .empty,
+    /// Something in it is seen through a mask.
+    has_mask: bool = false,
 
     /// What a stream may use; the letter is how its names begin.
     pub const Kind = enum(u8) {
@@ -40,7 +42,7 @@ pub const Content = struct {
         }
     };
 
-    const Use = struct { kind: Kind, ref: Ref };
+    pub const Use = struct { kind: Kind, ref: Ref };
     const Clip = struct { start: usize, end: usize };
 
     const State = struct {
@@ -142,10 +144,14 @@ pub const Content = struct {
 
     /// `/Resources` and what it uses.
     pub fn resources(self: *const Content, out: *Text) Allocator.Error!void {
+        return resourcesOf(self.uses.keys(), out);
+    }
+
+    pub fn resourcesOf(uses: []const Use, out: *Text) Allocator.Error!void {
         try out.add("/Resources<<");
         for ([_]Kind{ .state, .object, .font, .pattern, .shading }) |kind| {
             var is_first = true;
-            for (self.uses.keys()) |own| {
+            for (uses) |own| {
                 if (own.kind != kind) continue;
                 if (is_first) try out.print("/{s}<<", .{kind.entry()});
                 is_first = false;
@@ -154,6 +160,13 @@ pub const Content = struct {
             if (!is_first) try out.add(">>");
         }
         try out.add(">>");
+    }
+
+    /// What `own` has comes next.
+    pub fn take(self: *Content, own: *const Content) Allocator.Error!void {
+        try self.text.add(own.text.bytes.items);
+        for (own.uses.keys()) |its| try self.uses.put(self.allocator, its, {});
+        self.has_mask = self.has_mask or own.has_mask;
     }
 
     /// All that is there leaves, whole, as if every clip had ended, and the stream begins anew without its clips: `reopen` opens them.
