@@ -1,14 +1,12 @@
 //! MCP tools about what is seen of a page: `take_screenshot`
 //! (screenshot.ts of chrome-devtools-mcp 1.17.0, Apache-2.0,
 //! THIRD_PARTY_NOTICES.md; GitHub #717), and those that Crane has no part for
-//! yet: `screencast_start`, `screencast_stop`, `performance_start_trace`,
-//! `performance_stop_trace` and `performance_analyze_insight`.
+//! yet: `screencast_start` and `screencast_stop`, which make a video's file.
 //!
 //! All are in the default `tools/list` with chrome-devtools-mcp v1.13.0's exact
 //! schemas (`schemas/tools.json`), so that clients find the whole tool surface
-//! but Chrome's own `lighthouse_audit`. A call of the last five is a clear MCP
-//! tool error, never `"Tool <name> not found"`. Crane never calls Google's CrUX
-//! API.
+//! but Chrome's own `lighthouse_audit`. A call of the last two is a clear MCP
+//! tool error, never `"Tool <name> not found"`.
 
 const std = @import("std");
 const registry = @import("../tools.zig");
@@ -20,9 +18,6 @@ const Page = session_mod.Page;
 const Response = @import("../response.zig").Response;
 
 pub const list = [_]Tool{
-    .{ .name = "performance_analyze_insight", .page_tool = true, .blocked_by_dialog = false, .run = performanceAnalyzeInsight },
-    .{ .name = "performance_start_trace", .page_tool = true, .blocked_by_dialog = true, .files = &.{.{ .name = "filePath" }}, .run = performanceStartTrace },
-    .{ .name = "performance_stop_trace", .page_tool = true, .blocked_by_dialog = true, .files = &.{.{ .name = "filePath" }}, .run = performanceStopTrace },
     .{ .name = "screencast_start", .page_tool = true, .blocked_by_dialog = true, .files = &.{.{ .name = "filePath" }}, .run = screencastStart },
     .{ .name = "screencast_stop", .page_tool = true, .blocked_by_dialog = true, .run = screencastStop },
     .{ .name = "take_screenshot", .page_tool = true, .blocked_by_dialog = true, .files = &.{.{ .name = "filePath" }}, .run = takeScreenshot },
@@ -211,19 +206,4 @@ fn screencastStart(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, respon
 fn screencastStop(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
     _ = .{ args, page, response };
     return ctx.fail("screencast_stop is not supported by Crane's MCP server: Crane is headless and has no renderer to record screencasts.", .{});
-}
-
-fn performanceStartTrace(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
-    _ = .{ args, page, response };
-    return ctx.fail("performance_start_trace is not supported by Crane's MCP server: Crane is headless and has no renderer to record performance traces.", .{});
-}
-
-fn performanceStopTrace(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
-    _ = .{ args, page, response };
-    return ctx.fail("performance_stop_trace is not supported by Crane's MCP server: Crane is headless and has no renderer to record performance traces.", .{});
-}
-
-fn performanceAnalyzeInsight(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
-    _ = .{ args, page, response };
-    return ctx.fail("performance_analyze_insight is not supported by Crane's MCP server: Crane is headless and has no renderer to record or analyze performance traces.", .{});
 }

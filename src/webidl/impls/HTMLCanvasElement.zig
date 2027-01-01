@@ -119,6 +119,7 @@ fn showFrame(instance: *runtime.Instance, frame: *Bitmap) void {
     internal.size = .{ frame.width, frame.height };
     if (before[0] != frame.width) reflection.set(u32, instance, .{ .name = "width", .default = 300 }, frame.width) catch {};
     if (before[1] != frame.height) reflection.set(u32, instance, .{ .name = "height", .default = 150 }, frame.height) catch {};
+    looksOtherwise(instance);
 }
 
 /// The width and height content attributes' numeric values: the rules for
@@ -148,7 +149,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 /// source.
 pub fn installHooks() void {
     dom.attribute_change_steps.install("canvas", InternalState.node_steps.attribute_changed.?);
-    dom.image_sources.installCanvasElement(canvasUsability, outputBitmapOf, shownSize, showFrame);
+    dom.image_sources.installCanvasElement(canvasUsability, paintedBitmapOf, shownSize, showFrame);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -175,6 +176,7 @@ fn attributeChangeSteps(element: *runtime.Instance, _: Stepped, _: ?[]const u8, 
 fn canvasUsability(instance: *runtime.Instance) dom.image_sources.Usability {
     const width, const height = sizeOf(instance);
     if (width == 0 or height == 0) return .invalid_state;
+    tellWhoSees(instance);
     return .{ .good = bitmapOf(instance) };
 }
 
@@ -183,6 +185,28 @@ fn outputBitmapOf(instance: *runtime.Instance) ?*dom.image_sources.OutputBitmap 
     const internal = internalOf(instance) orelse return null;
     if (internal.shown != null or internal.mode != .@"2d") return null;
     return dom.image_sources.outputBitmap(internal.context() orelse return null);
+}
+
+/// `outputBitmapOf`, for who paints the page.
+fn paintedBitmapOf(instance: *runtime.Instance) ?*dom.image_sources.OutputBitmap {
+    tellWhoSees(instance);
+    return outputBitmapOf(instance);
+}
+
+/// Where somebody sees the tab (dom.frame_viewers), the context's bitmap says from here on when something is drawn on it. (Its context holds the element.)
+fn tellWhoSees(instance: *runtime.Instance) void {
+    const document = documentOf(instance) orelse return;
+    if (!dom.frame_viewers.any(document)) return;
+    const bitmap = outputBitmapOf(instance) orelse return;
+    if (bitmap.shown_by == null) bitmap.shown_by = .{ .context = instance, .changed = looksOtherwise };
+}
+
+fn looksOtherwise(context: *anyopaque) void {
+    dom.frame_viewers.looksOtherwise(documentOf(@ptrCast(@alignCast(context))) orelse return);
+}
+
+fn documentOf(instance: *runtime.Instance) ?*runtime.Instance {
+    return interfaces.Node.get_ownerDocument(instance) catch null;
 }
 
 /// This canvas element's bitmap: its context's output bitmap ("they are shared"), or with no context transparent black of the size that its attributes say, which
@@ -285,6 +309,7 @@ pub fn call_getContext(instance: *runtime.Instance, contextId: runtime.DOMString
         };
         internal.context_kept.made(context);
         internal.mode = asked;
+        tellWhoSees(instance);
         break :made context;
     };
     try internalOf(instance).?.context_kept.handOut(instance, context, context_slot);

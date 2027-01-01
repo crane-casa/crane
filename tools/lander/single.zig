@@ -11,6 +11,11 @@
 //! drawn is in `single/open.json` of the lander's state until all have an answer; it may be
 //! ended and started at any time.
 //!
+//! In the evening the checks that measure go to the night's commit in one step (behind.zig), or they
+//! would not be there in time. The landings of speed in it that were to be measured by themselves are
+//! `Owed`: `lander run` measures them behind the nightly, the oldest first, from a quarter past four until
+//! eight in the morning. What is over its bar is told, and nothing is taken out.
+//!
 //! What it finds was on main without anybody knowing. The integrator is told, and an issue
 //! follows; nothing is taken out. Two such losses on two Sundays running, and each landing
 //! is measured by itself from then on (`single/always.json`, which `behind.zig` reads).
@@ -65,25 +70,12 @@ pub fn step(l: *Lander, arena: Allocator, o: Options) !Step {
     // A landing that lost something in two measurements is one.
     var losses: std.AutoArrayHashMapUnmanaged(usize, void) = .empty;
     for (l.checks) |*c| if (c.apart) {
-        var alone = c.*;
-        alone.name = try std.fmt.allocPrint(arena, "single-{s}", .{c.name});
-        alone.when = .always;
         for (open.drawn, 0..) |*one, i| {
-            const round: round_.Round = .{ .main = one.base, .members = (&one.member)[0..1] };
-            const what: land.Entry.What, const text = switch (try round_.judgeBy(&d, &round, &.{&alone})) {
-                .wait => {
-                    waits = true;
-                    break;
-                },
-                .green => .{ .alone, try std.fmt.allocPrint(arena, "{s}: nothing over its bar", .{c.name}) },
-                .stuck => |why| .{ .stuck, why },
-                .red => |red| red: {
-                    try losses.put(arena, i, {});
-                    var lines: std.ArrayList([]const u8) = .empty;
-                    for (red.out) |out| try lines.appendSlice(arena, out.failure.lines);
-                    break :red .{ .hidden_loss, try std.fmt.allocPrint(arena, "{s} against {s}: {s}", .{ c.name, one.base[0..9], try std.mem.join(arena, "; ", lines.items) }) };
-                },
+            const what, const text = (try measured(arena, &d, c, one.base, &one.member)) orelse {
+                waits = true;
+                break;
             };
+            if (what == .hidden_loss) try losses.put(arena, i, {});
             const key = try std.fmt.allocPrint(arena, "{s} {s}", .{ c.name, one.member.merge });
             for (told.items) |t| {
                 if (std.mem.eql(u8, t, key)) break;
@@ -106,6 +98,86 @@ pub fn step(l: *Lander, arena: Allocator, o: Options) !Step {
     try l.remove(arena, open_path);
     try round_.clean(&d);
     return .done;
+}
+
+/// A landing that a check measured together with others for the night's sake, and owes its own measurement.
+const Owed = struct { check: []const u8, base: []const u8, member: join.Member, began: bool = false };
+
+const owed_path = "single/owed.json";
+/// Behind the nightly, and before the day's work.
+const owed_from = 4 * 60 + 15;
+const owed_until = 8 * 60;
+
+/// `check` measures these landings, a part of main's history on `base`, in one step.
+pub fn owe(l: *Lander, arena: Allocator, check: []const u8, range: *const round_.Round) !void {
+    if (range.members.len < 2) return;
+    var owed: std.ArrayList(Owed) = .empty;
+    try owed.appendSlice(arena, (try l.read(arena, []const Owed, owed_path)) orelse &.{});
+    for (range.members, 0..) |m, i| {
+        if (std.mem.startsWith(u8, m.change, "take-out-") or !isOfTheBrowser(m.paths)) continue;
+        if (!try always(l, arena) and !try behind.isOfSpeed(l, arena, m)) continue;
+        const is_there = for (owed.items) |o| {
+            if (std.mem.eql(u8, o.check, check) and std.mem.eql(u8, o.member.merge, m.merge)) break true;
+        } else false;
+        if (!is_there) try owed.append(arena, .{ .check = check, .base = if (i == 0) range.main else range.members[i - 1].merge, .member = m });
+    }
+    try l.write(arena, owed_path, owed.items);
+}
+
+fn isTheirTime(now: i64) bool {
+    const minute = behind.minuteOfDay(now);
+    return minute >= owed_from and minute < owed_until;
+}
+
+/// Whether `check` has landings to measure by themselves now. Its own pair waits then: both take the same folders on one machine.
+pub fn goesFirst(l: *Lander, arena: Allocator, check: []const u8) !bool {
+    for ((try l.read(arena, []const Owed, owed_path)) orelse return false) |o| {
+        if (std.mem.eql(u8, o.check, check) and (o.began or isTheirTime(l.now))) return true;
+    }
+    return false;
+}
+
+/// Looks at what the checks owe, one landing of each at a time. `runs` says whether a check's own pair runs.
+pub fn stepOwed(l: *Lander, arena: Allocator, context: anytype, runs: fn (@TypeOf(context), []const u8) bool) !void {
+    var owed: std.ArrayList(Owed) = .empty;
+    try owed.appendSlice(arena, (try l.read(arena, []const Owed, owed_path)) orelse return);
+    if (owed.items.len == 0) return;
+    const d = try l.desk(arena);
+    for (l.checks) |*c| if (c.apart) {
+        while (true) {
+            const i = for (owed.items, 0..) |o, i| {
+                if (std.mem.eql(u8, o.check, c.name)) break i;
+            } else break;
+            const o = &owed.items[i];
+            if (!o.began) {
+                if (!isTheirTime(l.now) or runs(context, c.name) or !try l.mayMeasure(arena)) break;
+                o.began = true;
+                try l.write(arena, owed_path, owed.items);
+            }
+            const what, const text = (try measured(arena, &d, c, o.base, &o.member)) orelse break;
+            try l.tell(arena, .{ .at = l.now, .what = what, .change = o.member.change, .commit = o.member.merge, .text = text });
+            _ = owed.orderedRemove(i);
+            try l.write(arena, owed_path, owed.items);
+        }
+    };
+}
+
+/// What a check says of one landing against the commit before it, or null as long as it runs.
+fn measured(arena: Allocator, d: *const round_.Desk, c: *const Check, base: []const u8, member: *const join.Member) !?struct { land.Entry.What, []const u8 } {
+    var alone = c.*;
+    alone.name = try std.fmt.allocPrint(arena, "single-{s}", .{c.name});
+    alone.when = .always;
+    const round: round_.Round = .{ .main = base, .members = @as(*const [1]join.Member, member) };
+    return switch (try round_.judgeBy(d, &round, &.{&alone})) {
+        .wait => null,
+        .green => .{ .alone, try std.fmt.allocPrint(arena, "{s}: nothing over its bar", .{c.name}) },
+        .stuck => |why| .{ .stuck, why },
+        .red => |red| red: {
+            var lines: std.ArrayList([]const u8) = .empty;
+            for (red.out) |out| try lines.appendSlice(arena, out.failure.lines);
+            break :red .{ .hidden_loss, try std.fmt.allocPrint(arena, "{s} against {s}: {s}", .{ c.name, base[0..9], try std.mem.join(arena, "; ", lines.items) }) };
+        },
+    };
 }
 
 /// There when the shared measurement hid too much.

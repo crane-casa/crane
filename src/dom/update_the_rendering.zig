@@ -25,6 +25,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const frame_viewers = @import("frame_viewers.zig");
 const refcount = @import("refcount.zig");
 const runtime = @import("runtime");
 const platform = @import("platform");
@@ -311,7 +312,8 @@ pub fn requestEventTimingDispatch(document: *runtime.Instance) void {
 // (LocalFrameViewLayoutContext, Document::scheduleRenderingUpdate).
 //
 // Crane reads styles and boxes only when somebody asks for them and draws
-// nothing, so nobody hears of a change but those above. While one of them
+// nothing, so nobody hears of a change but those above - and a client that has the
+// tab's screencast (frame_viewers.zig), for which every change is one. While one of them
 // waits, the document is WATCHED (refcount `DocumentCounts.version`): the next
 // change of what is in it is noted, once, and looked at when the task that
 // made it is over and its microtasks have run (`look`). Whoever waits is asked
@@ -435,6 +437,7 @@ fn somebodyWaits(document: *runtime.Instance) bool {
     // The lazy targets are read only of a live Document (its counts, which
     // the watch itself needs).
     if (refcount.documentCounts(document) == null) return false;
+    if (frame_viewers.any(document)) return true;
     return style_engine.declaresAnimations(document) or @import("focused_area.zig").get(document) != null or heardInFrames(document).box or boxesAreWaitedFor(document) or
         @import("scroll_events.zig").isScrolled(document) or @import("fragment_scroll.zig").isShort(document) or @import("html").scroll_snap.isSnapped(document) or
         style_engine.resource_loading.waitsForLines(document);
@@ -484,6 +487,8 @@ pub const Look = enum {
 /// needed to know, there is work.
 pub fn look(document: *runtime.Instance) Look {
     const counts = refcount.documentCounts(document) orelse return .nobody;
+    // Somebody sees the page: what changed is to be seen, for all that is known here.
+    if (frame_viewers.any(document)) return .work;
     // The images and the fonts that its styles use, which only an update looks
     // for; what made that pending noted the change.
     if (style_engine.resource_loading.waits(document)) return .work;

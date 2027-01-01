@@ -71,6 +71,8 @@ pub const Implementation = struct {
     /// make it with the Window), or null: none made yet, or torn down. A
     /// read: it never makes one. BORROWED: the Window's, for the call.
     location: *const fn (window: *runtime.Instance) ?*runtime.Instance,
+    /// The navigable that `window`'s Location navigates, for the one it has made or will make (`setNavigableOfWindow`).
+    set_navigable: ?*const fn (window: *runtime.Instance, callback: NavigateCallback, context: ?*anyopaque) void = null,
     /// CSSOM View "perform a scroll" of `window`'s viewport to the scroll
     /// position (`x`, `y`): what "scroll to the beginning of the document"
     /// (HTML's scroll to the fragment and process scroll behavior) does
@@ -246,6 +248,14 @@ pub fn locationWindow(location_object: *runtime.Instance) ?*runtime.Instance {
 pub fn setLocationWindow(location_object: *runtime.Instance, window: *runtime.Instance) void {
     const location_steps = hooks.read().location orelse return;
     location_steps.set_window(location_object, window);
+}
+
+/// `window`'s Location navigates a navigable (`setLocationNavigable`): the one that it has, or that it makes for the script that asks for it
+/// first. None is made for this.
+pub fn setNavigableOfWindow(window: *runtime.Instance, callback: NavigateCallback, context: ?*anyopaque) void {
+    const impl = hooks.read().window orelse return;
+    const step = impl.set_navigable orelse return;
+    step(window, callback, context);
 }
 
 /// Make `location` navigate a navigable: its href setter, assign() and

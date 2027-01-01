@@ -713,7 +713,23 @@ pub const Layout = struct {
             // `revision`).
             if (doc.reports.items.len != 0 or doc.reports_overflowed) return 0;
         }
-        return if (self.would_pass) 0 else @intCast(1 + doc.boxes_epoch % std.math.maxInt(u32));
+        if (self.would_pass) return 0;
+        // (As `ensure` finds it: the next read needs no revision.)
+        if (!clean) self.markClean(doc, src, document);
+        return numberOf(doc);
+    }
+
+    fn numberOf(doc: *const DocumentLayout) u32 {
+        return @intCast(1 + doc.boxes_epoch % std.math.maxInt(u32));
+    }
+
+    /// Protocol 6.9 layoutStands: nothing was reported of `document` since its layout was found current, which has this number. A question about its boxes
+    /// (`release`).
+    pub fn stands(self: *Layout, document: LayoutNode, number: u32) bool {
+        const doc = self.documents.get(document.id) orelse return false;
+        if (!doc.clean or doc.in_pass or self.asking or doc.reports.items.len != 0 or doc.reports_overflowed or numberOf(doc) != number) return false;
+        doc.asked = true;
+        return true;
     }
 
     /// `document`'s layout, made empty if it has none yet; null when it
@@ -1067,6 +1083,8 @@ pub const Layout = struct {
         if (ranOutOfMemory(src, document)) return;
         self.verifications += 1;
         if (doc.tree.strayPlace()) |name| std.debug.panic("html_layout: the place of a box that is gone is kept in {s}", .{name});
+        // (Such a box would be taken for one that somebody lays out: by the next pass, for the positioned boxes and for what is around it.)
+        for (doc.tree.boxes.items) |*box| if (!box.flags.free and box.flags.needs_layout and box.flags.laid_out) std.debug.panic("html_layout: node {d} is to be laid out still, after all has been", .{box.node.id});
         var message: [512]u8 = undefined;
         var at: verify.At = .{};
         if (verify.differsAt(&doc.tree, &whole.tree, &message, &at)) |difference| {
@@ -1780,6 +1798,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn currentLayout(browser: *BrowserPlatform, document: LayoutNode) u32 {
             return layoutOf(browser).currentNumber(document);
+        }
+
+        pub fn layoutStands(browser: *BrowserPlatform, document: LayoutNode, number: u32) bool {
+            return layoutOf(browser).stands(document, number);
         }
 
         pub fn contentBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.ContentBox {

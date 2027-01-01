@@ -115,6 +115,7 @@ pub const scroll_events = @import("scroll_events.zig");
 pub const scroll_promises = @import("scroll_promises.zig");
 /// HTML 8.1.7.3 steps 20–21: Long Animation Frames rendering time and Paint Timing.
 pub const frame_timing = @import("frame_timing.zig");
+pub const frame_viewers = @import("frame_viewers.zig");
 pub const script_timing = @import("script_timing.zig");
 pub const long_tasks = @import("long_tasks.zig");
 /// Web Animations: the timing model, its objects' models, and update animations and send events (lane rendering2).

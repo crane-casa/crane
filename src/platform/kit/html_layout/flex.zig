@@ -240,7 +240,8 @@ pub fn layOutAfter(ctx: *block.Context, index: Index) Allocator.Error!void {
     while (at != box_tree.none) : (at = ctx.tree.get(at).parent) {
         const box = ctx.tree.get(at);
         box.flags.needs_layout = true;
-        if (box.out_of_flow.isPositioned()) if (ctx.fresh) |fresh| try fresh.marks(at);
+        // (No box asks how large a positioned one in it is. What is around that may have been laid out for this pass, and nobody would lay it out again.)
+        if (box.out_of_flow.isPositioned()) return if (ctx.fresh) |fresh| fresh.marks(at);
         if (at == ctx.known.box) return;
     }
 }

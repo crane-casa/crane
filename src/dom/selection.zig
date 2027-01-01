@@ -185,6 +185,7 @@ pub fn scheduleTextControlSelectionchange(element: *runtime.Instance, flag: Sele
         return step(selection);
     }
 
+    @import("frame_viewers.zig").looksOtherwise(document);
     if ((flag(element) orelse return).*) return; // Scheduling step 1.
     if (element.ctx.getOptionalEventLoop() == null) return;
     const allocator = element.ctx.allocator;

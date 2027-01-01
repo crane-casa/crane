@@ -403,10 +403,15 @@ fn createJavaScriptModuleScriptFrom(env: *const Environment, source: []const u8,
     const referrer = try script.referencing().toHostDefined(env.allocator);
     defer env.allocator.free(referrer);
     const defined: engine.ModuleHostDefined = .{ .module = script, .referrer = referrer };
+    const trace = @import("dom").trace;
+    const traced: ?i64 = if (trace.onIn(env.realm(), .compile_module) != null) trace.nowNs() else null;
     const result = if (parse) |its|
         try engine.parseStreamedModule(env.realm(), source, its.stream, base_url, defined)
     else
         try engine.parseModule(env.realm(), source, start, base_url, defined);
+    if (traced) |from| if (trace.onIn(env.realm(), .compile_module)) |recorder| {
+        recorder.span(.{ .compile_module = .{ .url = base_url, .line = start.line, .column = start.column } }, from, trace.nowNs());
+    };
     switch (result) {
         .record => |record| script.record = record,
         .parse_error => |parse_error| script.parse_error = parse_error,
