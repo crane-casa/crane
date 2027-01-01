@@ -41,7 +41,7 @@ const read = "<!doctype html><style>@page{margin:1in}body{margin:0}main{display:
 fn dot(comptime color: []const u8) events.Page {
     return .{ "/" ++ color ++ ".svg", "<svg xmlns='http://www.w3.org/2000/svg' width='30' height='30'><rect width='30' height='30' fill='" ++ color ++ "'/></svg>", "Content-Type: image/svg+xml\r\n" };
 }
-const pages = [_]events.Page{ dot("red"), dot("blue"), dot("lime"), .{ "/page", markup, "" }, .{ "/report", reported, "" }, .{ "/letter", letter, "" }, .{ "/cover", cover, "" }, .{ "/beside", beside, "" }, .{ "/named", named, "" }, .{ "/paper", paper_only, "" }, .{ "/read", read, "" } };
+const pages = [_]events.Page{ dot("red"), dot("blue"), dot("lime"), .{ "/page", markup, "" }, .{ "/report", reported, "" }, .{ "/letter", letter, "" }, .{ "/cover", cover, "" }, .{ "/beside", beside, "" }, .{ "/named", named, "" }, .{ "/paper", paper_only, "" }, .{ "/read", read, "" }, .{ "/closed", "<!doctype html><details>inside</details>", "" } };
 
 fn start(fx: *events.Fixture) !Tab {
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
@@ -460,4 +460,19 @@ test "a page that is more than a print may have is refused, whatever it is that 
             try testing.expect(count(pdf, "/Type/Page/") >= 1);
         }
     }
+}
+
+test "a closed details element without a summary has its line on paper, with the triangle before it" {
+    var fx: events.Fixture = .{};
+    const page = try start(&fx);
+    defer fx.stop();
+    try page.go("/closed");
+    const pdf = try file(page, .{});
+    defer testing.allocator.free(pdf);
+    var texts: Texts = try .of(pdf);
+    defer texts.deinit();
+    try testing.expectEqualStrings("Details\n", texts.pages[0]);
+    // Three corners.
+    try testing.expectEqual(1, count(texts.streams[0], " m\n"));
+    try testing.expectEqual(2, count(texts.streams[0], " l\n"));
 }
