@@ -9892,6 +9892,8 @@ fn createBrowsingContextAndDocument(container: *runtime.Instance, integration: *
     const use_opaque_origin = creation_flags.origin;
     integration.setNextSandboxingFlags(creation_flags);
     defer integration.setNextSandboxingFlags(.empty);
+    // (Who asks for the content document goes by what is noted of it: GitHub #2572.)
+    if (use_opaque_origin) if (integration.window_proxy) |*proxy| proxy.setDocumentOrigin(Origin.createOpaque());
 
     // The Browser's navigation observer hears of the child navigable before
     // its initial about:blank document commits (CDP frameAttached).
