@@ -242,6 +242,9 @@ pub const Choice = struct {
     one_for_alike: bool = true,
     /// Whether what one part alone uses stays private to it, as it is in the file.
     keeps_private: bool = false,
+    /// Whether a part says how long an array is that another part defines. Without that it is declared as C declares one
+    /// whose length another file knows, `[0 x T]`, and another length changes no part but the one that has it.
+    lengths: bool = true,
     /// How many instructions a private function of the first part may have for each other part that calls
     /// it to have one of its own (`Splitter.copies`).
     copies: usize = 0,
@@ -267,7 +270,7 @@ pub const Choice = struct {
     /// stands in more than one part is made again in each of them after a change, so little does. `functions`: those that the
     /// source says LLVM has to copy. Two that nothing tells apart are one, for a program that no profile is recorded of.
     pub fn ofKept(functions: []const copied.Declared) Choice {
-        return .{ .functions = functions, .small = most_that_is_lent_to_kept, .constants = 512, .keeps_private = true };
+        return .{ .functions = functions, .small = most_that_is_lent_to_kept, .constants = 512, .keeps_private = true, .lengths = false };
     }
 
     /// How a release goes to LLVM. In one part too, where nobody says what runs, all that is private
@@ -601,6 +604,9 @@ pub const Splitter = struct {
     living: []const bool = &.{},
     /// `Choice.one_for_alike`.
     one_for_alike: bool = true,
+    /// `Choice.lengths`, and what each type is an array of, `nowhere` for any other.
+    lengths: bool = true,
+    arrays_of: std.ArrayList(u32) = .empty,
     /// The variables and aliases, by their names: so a part has them, and the functions, whatever
     /// the order was in which the compiler made them.
     order: []u32 = &.{},
@@ -681,6 +687,7 @@ pub const Splitter = struct {
             .of_metadata = none,
             .of_attachments = none,
             .one_for_alike = choice.one_for_alike,
+            .lengths = choice.lengths,
         };
         const length = text.len - bitstream.padding;
         if (!std.mem.startsWith(u8, text[0..length], magic) or length % 4 != 0) return error.Malformed;
@@ -746,7 +753,8 @@ pub const Splitter = struct {
 
     fn readyForParts(self: *Splitter) Error!void {
         self.mine = .{};
-        try self.mine.types.init(self.arena, self.types.at.items.len);
+        // The second half: an array of each, without a length (`withoutLength`).
+        try self.mine.types.init(self.arena, 2 * self.types.at.items.len);
         try self.mine.groups.init(self.arena, self.groups.at.items.len);
         try self.mine.lists.init(self.arena, self.lists.at.items.len);
         try self.mine.globals.init(self.arena, self.named.items.len);
@@ -991,6 +999,7 @@ pub const Splitter = struct {
             }
             try self.types.at.append(self.arena, name orelse at);
             name = null;
+            try self.arrays_of.append(self.arena, if (of == code.array) std.math.cast(u32, (try self.again(&self.types, at))[2]) orelse return error.Malformed else nowhere);
             try self.kinds.append(self.arena, switch (of) {
                 code.nothing => .{ .kind = .nothing },
                 code.metadata => .{ .kind = .metadata },
@@ -1867,6 +1876,7 @@ pub const Splitter = struct {
                 self.reader.at = n.at;
                 try self.abbreviations.read(&self.reader, self.reader.bits(self.module.width), self.arena, &self.entry);
                 const values = self.entry.items[1..];
+                if (try self.withoutLength(@intCast(id), values[type_field])) |array| values[type_field] = array;
                 try self.one(.type, &values[type_field]);
                 if (n.kind == .function) try self.one(.attributes, &values[function_field.attributes]);
                 if (self.hasAttachment(@intCast(id))) {
@@ -1881,8 +1891,20 @@ pub const Splitter = struct {
         if (numbers == &self.mine.globals and self.named.items[@intCast(id)].kind == .function and self.isGuest(@intCast(id))) try self.guests.append(self.arena, @intCast(id));
     }
 
+    /// The type of variable `id` in a part that only declares it, where no part says the length of another's array
+    /// (`Choice.lengths`): a number past those of the file's types, by what it is an array of. Null: `of`, the file's.
+    pub fn withoutLength(self: *const Splitter, id: u32, of: u64) Error!?u64 {
+        const n = self.named.items[id];
+        if (self.lengths or n.kind != .variable or n.part == self.number or n.part == nowhere or n.part == everywhere or self.isGuest(id)) return null;
+        const element = self.arrays_of.items[@intCast((try self.firstOf(.{ .kind = .type, .id = of })).id)];
+        if (element == nowhere) return null;
+        return self.types.at.items.len + (try self.firstOf(.{ .kind = .type, .id = element })).id;
+    }
+
     /// What is in the parts for an entry of a table.
     fn firstOf(self: *const Splitter, r: Reference) Error!Reference {
+        const types = self.types.at.items.len;
+        if (r.kind == .type and !self.lengths and r.id >= types and r.id < 2 * types) return r;
         const firsts = switch (r.kind) {
             .type => self.alike.types,
             .group => self.alike.groups,
@@ -1926,6 +1948,11 @@ pub const Splitter = struct {
 
     /// The same for a type. A name of its own stands before it.
     pub fn readType(self: *Splitter, id: u64) Error!void {
+        const types = self.types.at.items.len;
+        if (id >= types) {
+            self.entry.clearRetainingCapacity();
+            return self.entry.appendSlice(self.arena, &.{ records.type_code.array, 0, id - types });
+        }
         try self.read(&self.types, id);
         if (self.entry.items[0] == records.type_code.structure_name) try self.types.abbreviations.read(&self.reader, self.reader.bits(self.types.in.?.width), self.arena, &self.entry);
     }
@@ -2254,6 +2281,7 @@ pub const Splitter = struct {
         try self.text.appendSlice(self.arena, name);
         try self.text.appendSlice(self.arena, self.endOfName(id));
         values[1] = self.text.items.len - values[0];
+        if (try self.withoutLength(id, values[type_field])) |array| values[type_field] = array;
         try to.one(.type, &values[type_field]);
         // What no other part uses stays as it is.
         const alone = n.private and if (n.part == self.number) !self.isVisible(id) or self.isEntered(id) else self.isCopied(id);
