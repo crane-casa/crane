@@ -31,7 +31,12 @@ pub fn ownerSelect(option: *Instance) ?*Instance {
 }
 
 pub fn isListbox(select: *Instance) bool {
-    return associated.hasAttribute(select, "multiple") or (interfaces.HTMLSelectElement.get_size(select) catch 0) > 1;
+    return dom.selector_matching.selectKindOf(dom.element_data.of(select) orelse return false) == .list_box;
+}
+
+/// A select of many choices whose options are in a popup, whatever its `appearance` is (GitHub #2446). Chrome 160 has it so; in Firefox 162 and Safari 27.3 it is a list box of one row.
+pub fn isPopupOfMany(select: *Instance) bool {
+    return dom.selector_matching.isPopupOfMany(dom.element_data.of(select) orelse return false);
 }
 
 pub fn baseAppearance(select: *Instance) bool {
@@ -42,6 +47,7 @@ pub fn baseAppearance(select: *Instance) bool {
 }
 
 pub fn baseOptions(select: *Instance) bool {
+    if (isPopupOfMany(select)) return true;
     if (!baseAppearance(select)) return false;
     if (isListbox(select)) return true;
     const picker_hold = (dom.style.computedStyle(select, "picker") catch null) orelse return false;
@@ -203,7 +209,10 @@ fn pick(select: *Instance, option: *Instance, toggles: bool) void {
     if (associated.isDisabled(select) or options.isDisabled(option)) return;
     dom.form_controls.pickOption(select, option, toggles) catch return;
     // HTML 4.10.7 "pick an option" step 6 (and, in a `multiple` list box,
-    // the toggle paragraph): send select update notifications.
+    // the toggle paragraph): send select update notifications. In a popup of
+    // many choices, which stays, they come before the click or the keyup
+    // (Chrome 160).
+    if (isPopupOfMany(select)) return tellOfChange(select);
     sendSelectUpdateNotifications(select);
     // Step 7: a drop-down box with base appearance hides its picker.
     if (!isListbox(select)) popover.hidePicker(select, true) catch {};
@@ -266,8 +275,10 @@ pub fn keyDown(target: *Instance, key: []const u8, shortcut: bool) bool {
     if (!isControlTarget(target, select) or !baseOptions(select)) return false;
     if (associated.isDisabled(select)) return true;
     const option = optionOfTarget(target);
+    const of_many = isPopupOfMany(select);
     if (!isListbox(select) and !dom.form_controls.pickerOpen(select)) {
-        if (std.mem.startsWith(u8, key, "Arrow") or (!shortcut and (keyIs(key, " ") or
+        // (An arrow opens none of many choices, and is the page's, which scrolls: Chrome 160.)
+        if (!of_many and std.mem.startsWith(u8, key, "Arrow") or (!shortcut and (keyIs(key, " ") or
             (keyIs(key, "Enter") and enterOpensPicker(@import("platform").identity.navigator_platform.slice())))))
         {
             show(select) catch {};
@@ -289,7 +300,7 @@ pub fn keyDown(target: *Instance, key: []const u8, shortcut: bool) bool {
         // option whose selectedness is true ... be unselected"
         // (customizable-select-listbox-keyboard-behavior.optional.html,
         // Chrome 157 4/4). In a drop-down they pick it.
-        if (option) |selected| pick(select, selected, isListbox(select));
+        if (option) |selected| pick(select, selected, of_many or isListbox(select));
         return true;
     }
     const direction = arrowDirection(select, key);
@@ -385,6 +396,8 @@ pub fn typeAhead(target: *Instance, typed: []const u8) bool {
     options.collect(select, select.ctx.allocator, &list) catch return true;
     if (list.items.len == 0) return true;
     const closed = !base or (!isListbox(select) and !dom.form_controls.pickerOpen(select));
+    // (No letter takes an option of many that nobody sees.)
+    if (closed and isPopupOfMany(select)) return true;
     var current: ?usize = if (closed) dom.form_controls.selectedIndex(select) catch null else null;
     if (!closed) {
         const focused = optionOfTarget(target);

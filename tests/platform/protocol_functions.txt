@@ -204,6 +204,7 @@ platformPermissionState
 pollEventLoopPort
 pollWebSocketHandshake
 preferredLanguages
+primaryScreen
 printConsoleMessage
 printDocument
 printList

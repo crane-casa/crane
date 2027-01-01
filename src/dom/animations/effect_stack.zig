@@ -745,7 +745,43 @@ pub const Commit = struct {
         self.customs.appendAssumeCapacity(.{ .frame = 0, .name = name, .value = null });
     }
 
-    fn capture(self: *Commit, composited: *const Composited, composited_customs: *const Customs) Allocator.Error!void {
+    /// Step 4: "the set of physical longhand properties that are a target property for at least one animation effect associated
+    /// with animation whose effect target is target", whether it is in effect or not (GitHub #1910), and its custom properties.
+    fn targetAll(self: *Commit, base: *const ComputedStyle) Allocator.Error!void {
+        const effect = self.animation.effectModel() orelse return;
+        for (effect.keyframes.frames.items) |frame| for (frame.properties.items) |property| {
+            const known = css.properties.lookup(property.name) orelse {
+                if (!std.mem.startsWith(u8, property.name, "--")) continue;
+                const name = try css.custom_properties.Text.create(self.allocator, property.name);
+                defer name.release();
+                try self.targetCustom(name);
+                continue;
+            };
+            const longhands: []const Longhand = switch (known) {
+                .longhand => |*l| l[0..1],
+                .shorthand => |s| s.longhands(),
+            };
+            for (longhands) |l| if (interpolation.animationType(l) != .not_animatable) try self.targeted.put(self.allocator, base.physical(l), {});
+        };
+    }
+
+    /// Step 5.4 for the target properties that no effect of the stack says anything of: the underlying value, that of `base`.
+    pub fn finish(self: *Commit, base: *const ComputedStyle) Allocator.Error!void {
+        try self.targetAll(base);
+        for (self.targeted.keys()) |l| {
+            const slot = try self.values.getOrPut(self.allocator, l);
+            if (slot.found_existing) continue;
+            slot.value_ptr.* = base.get(l);
+            slot.value_ptr.retain();
+        }
+        for (self.customs.items) |*custom| if (custom.value == null) if (base.customValue(custom.name.bytes)) |value| {
+            value.retain();
+            custom.value = value;
+        };
+    }
+
+    fn capture(self: *Commit, base: *const ComputedStyle, composited: *const Composited, composited_customs: *const Customs) Allocator.Error!void {
+        try self.targetAll(base);
         for (self.customs.items) |*custom| {
             const i = customIndex(composited_customs, custom.name.bytes) orelse continue;
             const value = composited_customs.items[i].value;
@@ -757,7 +793,7 @@ pub const Commit = struct {
         for (self.targeted.keys()) |l| {
             const v = composited.get(l) orelse continue;
             v.retain();
-            const final = interpolation.clampFinal(l, v);
+            const final = try interpolation.clampFinal(self.allocator, l, v);
             const slot = self.values.getOrPut(self.allocator, l) catch |err| {
                 final.release();
                 return err;
@@ -869,7 +905,7 @@ pub fn animatedBlock(allocator: Allocator, element: *runtime.Instance, effects: 
     // that a CSS animation of the same element has now.
     if (level == .transitions) dropUnderCssAnimations(allocator, effects, pseudo, base, &composited, &customs);
     if (registry_mod.of(element.ctx)) |registry| if (registry.commit) |commit| {
-        if (commit.target == element and pseudo == null) try commit.capture(&composited, &customs);
+        if (commit.target == element and pseudo == null) try commit.capture(base, &composited, &customs);
     };
     return try blockOf(allocator, &composited, &customs);
 }
@@ -1050,7 +1086,7 @@ pub fn moved(allocator: Allocator, element: *runtime.Instance, base: *const Comp
         }
         for (composited.keys(), composited.values()) |l, v| {
             v.retain();
-            try style.set(l, interpolation.clampFinal(l, v));
+            try style.set(l, try interpolation.clampFinal(allocator, l, v));
         }
     }
     kept.at = component(element, null);
@@ -1145,7 +1181,7 @@ fn blockOf(allocator: Allocator, composited: *Composited, customs: *const Custom
     }
     for (composited.keys(), composited.values()) |l, *v| {
         v.retain();
-        const final = interpolation.clampFinal(l, v.*);
+        const final = try interpolation.clampFinal(allocator, l, v.*);
         block.entries.appendAssumeCapacity(.{ .typed = .{ .longhand = l, .value = .{ .value = final }, .important = false } });
     }
     return block;

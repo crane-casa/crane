@@ -307,12 +307,11 @@ fn show(element: *Instance, throws: bool, source: ?*Instance, picker: bool) anye
         restore = topmost(state, null) == null;
         // Step 15.10: set element's popover close watcher to the result of
         // establishing a close watcher given element's relevant global
-        // object. The anonymous select picker keeps its own Escape handling
-        // (forms/select_picker.zig keyDown): it is no element's popover.
-        if (!picker) establishCloseWatcher(element);
+        // object. A select's popover is one too, and Escape closes it.
+        establishCloseWatcher(element, picker);
     }
     // A show that fails from here (out of memory) leaves no watcher behind.
-    errdefer if (!picker) destroyCloseWatcher(element);
+    errdefer destroyCloseWatcher(element, picker);
     pin.keepPreviousFocus(document, focus.designatedAreaOf(document));
     // Position 4 §3.3 "add an element to the top layer" step 2: strip any
     // pending removal for this element before appending the new active entry.
@@ -424,12 +423,12 @@ fn hideImpl(element: *Instance, restore: bool, events: bool, throws: bool, sourc
     if (restore and focus_inside) if (pin.previous_focus.get()) |previous| focus.focusingSteps(previous, null, .other);
     // Step 21: if element's popover close watcher is not null, destroy it
     // and set it to null.
-    if (!picker) destroyCloseWatcher(element);
+    destroyCloseWatcher(element, picker);
 }
 
-fn destroyCloseWatcher(element: *Instance) void {
+fn destroyCloseWatcher(element: *Instance, picker: bool) void {
     const window = close_watchers.relevantWindow(element) orelse return;
-    close_watchers.destroy(window, .popover, element);
+    close_watchers.destroy(window, if (picker) .picker else .popover, element);
 }
 
 /// Show step 15.10's close watcher, given the element: "cancelAction being
@@ -440,6 +439,16 @@ const close_watcher_actions: close_watchers.Actions = .{
     .close = &closeWatcherClose,
     .enabled = &closeWatcherEnabled,
 };
+
+const picker_close_watcher_actions: close_watchers.Actions = .{
+    .cancel = &closeWatcherCancel,
+    .close = &pickerWatcherClose,
+    .enabled = &closeWatcherEnabled,
+};
+
+fn pickerWatcherClose(select: *Instance) void {
+    hidePicker(select, true) catch {};
+}
 
 fn closeWatcherCancel(_: *Instance, _: bool) bool {
     return true;
@@ -453,9 +462,9 @@ fn closeWatcherEnabled(_: *Instance) bool {
     return true;
 }
 
-fn establishCloseWatcher(element: *Instance) void {
+fn establishCloseWatcher(element: *Instance, picker: bool) void {
     const window = close_watchers.relevantWindow(element) orelse return;
-    close_watchers.establish(window, .popover, element, &close_watcher_actions) catch |err| {
+    close_watchers.establish(window, if (picker) .picker else .popover, element, if (picker) &picker_close_watcher_actions else &close_watcher_actions) catch |err| {
         std.log.scoped(.popover).warn("popover close watcher not established: {}", .{err});
     };
 }

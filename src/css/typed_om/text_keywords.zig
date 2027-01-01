@@ -42,6 +42,9 @@ pub fn classify(allocator: Allocator, longhand: properties.Longhand, canonical: 
         .font_language_override,
         .text_emphasis_style,
         .color_scheme,
+        // One name, one type (GitHub #2455): Chrome 159 and Firefox 162 of the name, Safari 27.3 too of the type.
+        .container_name,
+        .container_type,
         .page, // Q86's named fifth custom-name exception; singleton only.
         => {},
         else => return null,

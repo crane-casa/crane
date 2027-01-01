@@ -64,6 +64,9 @@ pub const Moves = struct {
     /// of its own: nothing here and no extent stands, and the next read begins
     /// anew (Layout.frameOf).
     stale: bool = false,
+    /// A pass is running: what is asked now is not kept, for the box may have another size when that is through (a box is placed by where its anchor is seen
+    /// while others are to be laid out still; anchors.zig).
+    in_pass: bool = false,
 
     pub fn deinit(self: *Moves, allocator: Allocator) void {
         self.kept.deinit(allocator);
@@ -119,6 +122,7 @@ pub const Moves = struct {
     }
 
     fn keep(self: *Moves, index: Index, both: platform.BoxTransforms) void {
+        if (self.in_pass) return;
         const allocator = self.allocator orelse return;
         self.kept.put(allocator, index, both) catch {};
     }

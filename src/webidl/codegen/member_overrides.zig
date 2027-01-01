@@ -23,6 +23,9 @@ pub const Override = struct {
     reason: []const u8,
 };
 
+const mouse_event_fractions = "CSSOM View redefines the four as double, and Pointer Events 4 (3.3.12.2) says for which events that is; webref's pointerevents.idl keeps long, " ++
+    "so specs/supplementary/mouse-event-fractions.idl restates them";
+
 const editing_exec_command = "The editing spec (https://w3c.github.io/editing/docs/execCommand/#execcommand()) declares " ++
     "execCommand's value as (TrustedHTML or DOMString), so a TrustedHTML reaches Trusted Types' check for the " ++
     "insertHTML command as itself; webref's html.idl keeps optional DOMString, so " ++
@@ -68,6 +71,10 @@ const offsets_of_nothing = "Scroll-driven Animations 1 3.3.2 says of both 'Null 
     "Chrome and Firefox answer null, so specs/supplementary/timeline-ranges.idl states them as nullable";
 
 pub const table = [_]Override{
+    .{ .interface = "MouseEvent", .member = "screenX", .file = "mouse-event-fractions.idl", .reason = mouse_event_fractions },
+    .{ .interface = "MouseEvent", .member = "screenY", .file = "mouse-event-fractions.idl", .reason = mouse_event_fractions },
+    .{ .interface = "MouseEvent", .member = "clientX", .file = "mouse-event-fractions.idl", .reason = mouse_event_fractions },
+    .{ .interface = "MouseEvent", .member = "clientY", .file = "mouse-event-fractions.idl", .reason = mouse_event_fractions },
     .{ .interface = "console", .member = "table", .file = "console-webcompat.idl", .reason = console_table_any },
     .{ .interface = "ViewTimeline", .member = "startOffset", .file = "timeline-ranges.idl", .reason = offsets_of_nothing },
     .{ .interface = "ViewTimeline", .member = "endOffset", .file = "timeline-ranges.idl", .reason = offsets_of_nothing },

@@ -105,6 +105,13 @@ pub const Pseudo = enum(u4) {
     /// The markers of a ::before and an ::after that are list items.
     before_marker = 7,
     after_marker = 8,
+    /// A drop-down select's ::picker(select), which holds all that is in the select but its button (HTML 15.5.16).
+    picker = 9,
+    /// CSS Forms 1 4.3 and 4.1, of an option and of a select that the page draws (`appearance: base-select`).
+    checkmark = 10,
+    picker_icon = 11,
+    /// No pseudo-element: the text that such a select shows in its button by itself (`taken`).
+    label = 12,
 
     pub fn isMarker(self: Pseudo) bool {
         return self.itemOf() != null;
@@ -116,7 +123,7 @@ pub const Pseudo = enum(u4) {
             .marker => .none,
             .before_marker => .before,
             .after_marker => .after,
-            .none, .before, .after, .backdrop, .first_letter, .details_content => null,
+            .none, .before, .after, .backdrop, .first_letter, .details_content, .picker, .checkmark, .picker_icon, .label => null,
         };
     }
 
@@ -125,7 +132,7 @@ pub const Pseudo = enum(u4) {
             .none => .marker,
             .before => .before_marker,
             .after => .after_marker,
-            .marker, .backdrop, .first_letter, .details_content, .before_marker, .after_marker => null,
+            .marker, .backdrop, .first_letter, .details_content, .before_marker, .after_marker, .picker, .checkmark, .picker_icon, .label => null,
         };
     }
 };
@@ -618,6 +625,35 @@ fn settleTexts(self: *Source, document: *Instance, ends: bool) bool {
     };
 }
 
+/// What of `anchors` the element knows, and its style does not.
+fn treesOfAnchors(resolved: Resolved, grids: std.mem.Allocator, anchors: *platform.LayoutAnchors) std.mem.Allocator.Error!void {
+    anchors.implicit = implicitAnchorOf(resolved);
+    var around: std.ArrayList(platform.LayoutAnchors.Name) = .empty;
+    var wanted = anchors.default_name.tree;
+    for (0..anchors.question_count + 1) |i| {
+        if (i > 0) wanted = anchors.questionsOf()[i - 1].name.tree;
+        while (wanted != 0) {
+            const is_known = for (around.items) |step| {
+                if (step.tree == wanted) break true;
+            } else false;
+            if (is_known) break;
+            const outer = style_engine.scopeAround(resolved.node, wanted);
+            try around.append(grids, .{ .tree = wanted, .name = outer });
+            wanted = outer;
+        }
+    }
+    anchors.around = around.items.ptr;
+    anchors.around_count = @intCast(around.items.len);
+}
+
+/// CSS Anchor Positioning 1 2.4.1: a pseudo-element's "is its originating element"; that of a popover is what has shown it (HTML 6.12.1, "show popover").
+fn implicitAnchorOf(resolved: Resolved) LayoutNode {
+    if (resolved.pseudo != .none) return idOf(resolved.node, .none);
+    const layer = (top_layer.ofDocument(documentOf(resolved.nodeBase() orelse return .none) orelse return .none, false) catch null) orelse return .none;
+    const entry = layer.find(resolved.node) orelse return .none;
+    return idOf(entry.source.get() orelse return .none, .none);
+}
+
 /// The elements of the document's top layer, the lowest first (protocol 6.9
 /// LayoutSource.topLayer), those that wait to leave it among them (CSS Position 4
 /// 3.3): they are rendered there while their `overlay` is auto. One that is in
@@ -631,10 +667,10 @@ fn topLayer(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
         const node = entry.node() orelse continue;
         if (!entry.isTopLayerMember()) continue;
         const again = for (entries[i + 1 ..]) |later| {
-            if (later.isTopLayerMember() and later.node() == node) break true;
+            if (later.isTopLayerMember() and later.node() == node and later.picker == entry.picker) break true;
         } else false;
         if (again) continue;
-        if (count < capacity) out[count] = idOf(node, .none);
+        if (count < capacity) out[count] = idOf(node, if (entry.picker) .picker else .none);
         count += 1;
     }
     return count;
@@ -1152,14 +1188,18 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
         } else |_| noteOutOfMemory(source);
         if (pseudos.backdrop) list.add(idOf(node, .backdrop));
         if (pseudos.marker) list.add(idOf(node, .marker));
+        if (pseudos.checkmark) list.add(idOf(node, .checkmark));
         if (pseudos.before) list.add(idOf(node, .before));
         if (hasContentStyle(node, base)) list.add(idOf(node, .details_content));
+        if (pseudos.label) list.add(idOf(node, .label));
+        if (hasPicker(source, id, node, base)) list.add(idOf(node, .picker));
         switch (listOf(node, base)) {
             .children_of => |parent| list.childNodes(parent),
             .assigned_to => |slot| for (slot.assigned_nodes.items) |ref| if (ref.get()) |assigned| if (a11y.instance(assigned)) |n| list.add(idOf(n, .none)),
             .nothing => {},
         }
         if (pseudos.after) list.add(idOf(node, .after));
+        if (pseudos.picker_icon) list.add(idOf(node, .picker_icon));
     } else if (base.node_type == NodeBase.DOCUMENT_FRAGMENT_NODE or (base.node_type == NodeBase.DOCUMENT_NODE and style_engine.documentHasBoxes(node))) {
         // (A document that nobody sees, as its frame has no box, has none to lay
         // out: `windowInputs`.)
@@ -1230,6 +1270,10 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
         .backdrop => return .backdrop,
         .first_letter => return .first_letter,
         .details_content => return .details_content,
+        .picker => return .picker,
+        .checkmark => return .checkmark,
+        .picker_icon => return .picker_icon,
+        .label => return .label,
         .none => {},
     }
     const base = resolved.nodeBase() orelse return .none;
@@ -1250,7 +1294,7 @@ pub fn skipsContents(element: *Instance, node: *const NodeBase, computed: *const
     const data = element_data.ofNode(node) orelse return false;
     if (data.name.namespace == .svg) return data.name.is(.svg, "svg");
     // (The options of a list box have boxes, and what is in one is its label's.)
-    if (data.name.is(.html, "select")) return selector_matching.selectKindOf(data) != .list_box and read.keyword(.appearance) != .base_select;
+    if (data.name.is(.html, "select")) return selector_matching.selectKindOf(data) != .list_box and read.keyword(.appearance) != .base_select and !(selector_matching.isPopupOfMany(data) and html_pseudo_classes.matches(element, .open));
     if (data.name.is(.html, "option")) return isRow(node);
     if (data.name.is(.html, "object")) return !embedded_rendering.representsNestedContent(element);
     inline for (.{ "video", "audio", "canvas", "iframe", "embed", "textarea", "meter", "progress" }) |replaced| if (data.name.is(.html, replaced)) return true;
@@ -1277,8 +1321,9 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
             noteAttributesRead(resolved);
             return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse alternativeText(resolved.node) orelse rowLabel(source, resolved) orelse optionLabels(source, resolved));
         },
-        .backdrop, .first_letter, .details_content => return .empty,
-        .before, .after, .marker, .before_marker, .after_marker => {},
+        .backdrop, .first_letter, .details_content, .picker => return .empty,
+        .label => return platform.Str.from(taken(source, resolved)),
+        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon => {},
     }
     return platform.Str.from(generatedText(source, id, resolved) catch {
         noteOutOfMemory(source);
@@ -1404,6 +1449,7 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
     const value = read.get(.content);
     dropping.all(&source.scratch);
     if (value == .content) {
+        if (resolved.pseudo == .checkmark or resolved.pseudo == .picker_icon) return partText(source, value.content);
         if (generated_text.isCounted(value)) return countedText(source, id, resolved.node);
         const content = value.content;
         const items = if (content.alternate) |alternate| content.items[0..alternate] else content.items;
@@ -1428,6 +1474,22 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
             return source.scratch.items;
         },
     }
+}
+
+/// What is in the ::checkmark of an option and in the ::picker-icon of a select. The one counter that the user agent's sheet has there says no number: its style is a symbol, and nothing is counted for it.
+/// TODO: a counter of the page's in one, which is 0 here.
+fn partText(source: *Source, content: *const css.style_values.Content) std.mem.Allocator.Error![]const u8 {
+    for (if (content.alternate) |alternate| content.items[0..alternate] else content.items) |item| switch (item.kind) {
+        .text => try source.scratch.appendSlice(source.allocator, item.text),
+        .counter => {
+            const symbols = [_][2][]const u8{ .{ "disclosure-open)", "\u{25BE}" }, .{ "disclosure-closed)", "\u{25B8}" }, .{ "disc)", "\u{2022}" }, .{ "circle)", "\u{25E6}" }, .{ "square)", "\u{25AA}" } };
+            try source.scratch.appendSlice(source.allocator, for (symbols) |symbol| {
+                if (std.mem.endsWith(u8, item.text, symbol[0])) break symbol[1];
+            } else "0");
+        },
+        else => {},
+    };
+    return source.scratch.items;
 }
 
 /// Whether something is written or drawn for a ::marker of the style `computed`, but for a picture.
@@ -1589,6 +1651,28 @@ fn alternativeText(node: *Instance) ?[]const u8 {
     return a11y.attribute(node, "alt") orelse "";
 }
 
+/// What a select that the page draws says in its button: the label of the option that is taken.
+fn taken(source: *Source, resolved: Resolved) []const u8 {
+    const select = resolved.nodeBase() orelse return "";
+    dropping.all(&source.scratch);
+    labelsRead(select);
+    option_list.writeTaken(select, source.allocator, &source.scratch) catch {
+        noteOutOfMemory(source);
+        return "";
+    };
+    return source.scratch.items;
+}
+
+/// Another option of `select` is taken than was: what its button says is told anew, where that is the select's own text.
+pub fn takenChanged(option: *Instance) void {
+    const select = option_list.selectAround(bridge.getNodeBase(option) orelse return) orelse return;
+    const state = element_style.existingOfNode(select) orelse return;
+    const cached = if (state.cached) |*cached| cached else return;
+    if (cached.style.flags.in_base_appearance) return changed(select.registeredInstance() orelse return, .tree);
+    // (The words of a popup of many choices are of what its box is wide by: `optionLabels`.)
+    if (selector_matching.isPopupOfMany(element_data.ofElement(select))) changed(select.registeredInstance() orelse return, .attribute);
+}
+
 /// What the row of an option or of a group shows in a list box (HTML 15.5.16); null for any other node.
 fn rowLabel(source: *Source, resolved: Resolved) ?[]const u8 {
     const node = resolved.nodeBase() orelse return null;
@@ -1618,6 +1702,11 @@ fn optionLabels(source: *Source, resolved: Resolved) []const u8 {
     dropping.all(&source.scratch);
     labelsRead(select);
     option_list.writeLabels(select, markOf, source.allocator, &source.scratch) catch {
+        noteOutOfMemory(source);
+        return "";
+    };
+    // (And how many are taken, which the button of a popup of many choices says.)
+    if (selector_matching.isPopupOfMany(element_data.ofElement(select))) option_list.writeCount(select, platform.LayoutLabel.count, source.allocator, &source.scratch) catch {
         noteOutOfMemory(source);
         return "";
     };
@@ -1651,6 +1740,10 @@ pub fn pseudoName(pseudo: Pseudo) []const u8 {
         .backdrop => "backdrop",
         .first_letter => "first-letter",
         .details_content => "details-content",
+        .picker => "picker",
+        .checkmark => "checkmark",
+        .picker_icon => "picker-icon",
+        .label => "",
         .before_marker => "before::marker",
         .after_marker => "after::marker",
         .none => "",
@@ -1741,6 +1834,10 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         noteOutOfMemory(source);
         return false;
     };
+    if (out.anchors) |anchors| treesOfAnchors(resolved, source.grids.allocator(), @constCast(anchors)) catch {
+        noteOutOfMemory(source);
+        return false;
+    };
     if (out.emphasis != .none) if (resolved.nodeBase()) |node| {
         if (emphasisIsUnder(held.style, node)) out.emphasis = .under;
     };
@@ -1763,7 +1860,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     };
     dropping.all(&source.pictures);
     switch (resolved.pseudo) {
-        .before, .after, .marker, .before_marker, .after_marker => picturesIn(source, id, resolved, held.style) catch {
+        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon => picturesIn(source, id, resolved, held.style) catch {
             noteOutOfMemory(source);
             return false;
         },
@@ -1784,7 +1881,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
             };
             out.list_style_none = picture == null;
         },
-        .backdrop, .first_letter, .details_content => {},
+        .backdrop, .first_letter, .details_content, .picker, .label => {},
     }
     if (zoom_of_it != 1) for (source.pictures.items) |*picture| {
         picture.size.width *= @floatCast(zoom_of_it);
@@ -2184,7 +2281,7 @@ fn textLook(context: ?*anyopaque, id: LayoutNode, out: *platform.TextLook) callc
     defer arena.deinit();
     // (What stands right in a details element is in its ::details-content.)
     const pseudo: Pseudo = if (base.node_type != NodeBase.ELEMENT_NODE and hasContentStyle(element, bridge.getNodeBase(element) orelse base)) .details_content else resolved.pseudo;
-    const is_seen = box_paint.textLook(source, picturing, arena.allocator(), element, if (pseudo == .none) null else pseudoName(pseudo), out) catch return false;
+    const is_seen = box_paint.textLook(source, picturing, arena.allocator(), element, if (pseudo == .none or pseudo == .label) null else pseudoName(pseudo), out) catch return false;
     if (is_seen) zoomLook(out, @import("zoom.zig").used(element));
     const chosen = if (base.node_type == NodeBase.ELEMENT_NODE and resolved.pseudo == .none) @import("caret_paint.zig").selectedIn(element) else null;
     if (is_seen and (base.node_type != NodeBase.ELEMENT_NODE or chosen != null)) {
@@ -2716,7 +2813,7 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
                 if (state.pseudo.items.len != 0 or (state.cached orelse return true).generated != element_style.Generated{}) changed(element, .inherited);
                 return state.layout.own or source.stateOf(id, element, held.style).bits() != state.layout.state;
             }
-            inline for (.{ "before", "after", "marker", "backdrop" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
+            inline for (.{ "before", "after", "marker", "backdrop", "checkmark", "picker-icon" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
                 const pseudo = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
             };
@@ -2728,6 +2825,8 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
             }
             // (Its layout asks of ::details-content where it asks of the element.)
             if (resolved.nodeBase()) |base| if (hasContentStyle(element, base)) return true;
+            // (And of a ::picker(select) that is shown.)
+            if (source.stateOf(id, element, held.style).picker_open) return true;
             return mayDiffer(state, held.style) or source.stateOf(id, element, held.style).bits() != state.layout.state;
         },
         else => |pseudo| {
@@ -2782,8 +2881,8 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
     const node = bridge.getNodeBase(element) orelse return .{};
     const data = element_data.ofNode(node) orelse return .{};
     var out: ElementState = .{ .line_if_empty = lineIfEmpty(source, element, node, data) };
-    if (std.mem.eql(u8, data.localName(), "select") and (Read{ .style = computed }).keyword(.appearance) == .base_select) {
-        out.base_select = true;
+    if (std.mem.eql(u8, data.localName(), "select") and ((Read{ .style = computed }).keyword(.appearance) == .base_select or selector_matching.isPopupOfMany(data))) {
+        out.base_select = (Read{ .style = computed }).keyword(.appearance) == .base_select;
         out.picker_open = html_pseudo_classes.matches(element, .open) or style_engine.pickerLeaves(element);
     } else if (details_contents.isDetails(node)) {
         out.details = true;
@@ -2800,6 +2899,18 @@ fn hasContentStyle(element: *Instance, node: *const NodeBase) bool {
     if (!details_contents.isDetails(node)) return false;
     const state = element_style.existingOf(element) orelse return false;
     return (state.cached orelse return false).generated.details_content;
+}
+
+/// Whether `node` is a select whose options are shown in a picker that the page draws (`LayoutStyle.picker_open`).
+fn hasPicker(source: *Source, id: LayoutNode, element: *Instance, node: *const NodeBase) bool {
+    const data = element_data.ofNode(node) orelse return false;
+    if (!data.name.is(.html, "select")) return false;
+    const held = (source.heldStyleOf(id, element) catch {
+        noteOutOfMemory(source);
+        return false;
+    }) orelse return false;
+    defer held.release();
+    return source.stateOf(id, element, held.style).picker_open;
 }
 
 /// Whether which letters a text of this style shows goes by its language (CSS Text 4 2.1.1).
@@ -3456,7 +3567,8 @@ pub const layout_longhands = [_]Longhand{
     .text_autospace,          .white_space_trim,          .wrap_inside,               .zoom,
     .grid_lanes_direction,    .grid_lanes_pack,           .fit_tolerance,             .column_rule_style,
     .row_rule_style,          .font_synthesis_small_caps, .font_variant_emoji,        .ruby_overhang,
-    .overflow_anchor,
+    .overflow_anchor,         .anchor_name,               .anchor_scope,              .position_anchor,
+    .position_area,           .position_try_fallbacks,    .position_try_order,
 } ++ longhands_of_own_fonts ++ snapping_longhands;
 
 /// Where a scroll container comes to rest (`noteSnapped`): it is snapped anew behind a layout, and so a change of one of these asks for one.
@@ -3734,6 +3846,13 @@ const rare_groups = blk: {
     break :blk out;
 };
 
+/// Those that hold what `anchorsOf` reads.
+const anchor_groups = blk: {
+    var out: css.computed_style.Held = .empty;
+    for ([_]Longhand{ .anchor_name, .anchor_scope, .position_anchor, .position_area, .position_try_fallbacks, .position_try_order }) |l| out.set(css.computed_style.groups.location[@backingInt(l)].group);
+    break :blk out;
+};
+
 fn groupsOf(comptime longhands: []const Longhand) []const LayoutGroup {
     comptime {
         @setEvalBranchQuota(100_000);
@@ -3917,8 +4036,21 @@ fn mostLines(max_lines: Value) u32 {
 ///
 /// Its calculations' steps go after what `calculations` has, and are `out`'s
 /// until that changes.
-pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
+pub fn fill(style_values: *const ComputedStyle, given: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
     const computed: Read = .{ .style = style_values };
+    // What an absolutely positioned box asks of its anchors (CSS Anchor Positioning 1 3.2.1, 5.1.1).
+    var questions: std.ArrayList(platform.LayoutAnchors.Question) = .empty;
+    var calculations = given;
+    calculations.questions = switch (computed.keyword(.position)) {
+        .absolute, .fixed => &questions,
+        else => null,
+    };
+    try fillIn(computed, calculations, out);
+    if (questions.items.len != 0 or computed.hasOwnIn(anchor_groups)) try anchorsOf(computed, given.grids, questions.items, out);
+}
+
+/// All but what is of anchors.
+fn fillIn(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
     out.display = displayOf(computed.display());
     if (out.display.inner == .flex) try flexContainer(computed, calculations, out);
     if (out.display.inner == .grid) try gridContainer(computed, calculations, out);
@@ -3949,8 +4081,8 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         out.height = try calculations.size(computed.get(.height));
         out.min_width = try calculations.size(computed.get(.min_width));
         out.min_height = try calculations.size(computed.get(.min_height));
-        out.max_width = try calculations.size(computed.get(.max_width));
-        out.max_height = try calculations.size(computed.get(.max_height));
+        out.max_width = try calculations.sizeOr(computed.get(.max_width), .{ .kind = .none });
+        out.max_height = try calculations.sizeOr(computed.get(.max_height), .{ .kind = .none });
         // (Across its lines a box is as high as what is in it at the least and at the most, so that no room is a part of `fit-content()`: CSS Sizing 3 5.1.)
         const across = if (computed.keyword(.writing_mode) == .horizontal_tb) [_]*LayoutLength{ &out.height, &out.min_height, &out.max_height } else [_]*LayoutLength{ &out.width, &out.min_width, &out.max_width };
         for (across) |length| if (length.says_room) {
@@ -3959,7 +4091,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     }
     const sides = [4][3]Longhand{ .{ .margin_top, .padding_top, .top }, .{ .margin_right, .padding_right, .right }, .{ .margin_bottom, .padding_bottom, .bottom }, .{ .margin_left, .padding_left, .left } };
     if (computed.hasOwn(.margin_top)) inline for (sides, 0..) |side, i| {
-        out.margin[i] = try calculations.size(computed.get(side[0]));
+        out.margin[i] = try calculations.sizeOr(computed.get(side[0]), .fixed(0));
         out.padding[i] = try calculations.size(computed.get(side[1]));
         out.inset[i] = try calculations.size(computed.get(side[2]));
     };
@@ -4442,6 +4574,7 @@ fn alignment(value: Value) platform.LayoutAlign {
         },
         .safe = own.modifier == .safe,
         .unsafe = own.modifier == .unsafe,
+        .by_anchor = own.position == .anchor_center,
     };
 }
 
@@ -4841,7 +4974,85 @@ fn lineOf(value: Value, edge: []const u8) platform.LayoutPlacement.Line {
     };
 }
 
-/// The number that a name of a line has (platform.LayoutGrid): its hash.
+/// `anchor-name`, `anchor-scope` and `position-anchor` (CSS Anchor Positioning 1 2), with `questions`, for a style that says one of them.
+fn anchorsOf(computed: Read, grids: std.mem.Allocator, questions: []const platform.LayoutAnchors.Question, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    var anchors: platform.LayoutAnchors = .{ .questions = questions.ptr, .question_count = @intCast(questions.len) };
+    const names = try anchorNames(grids, computed.get(.anchor_name));
+    anchors.names = names.ptr;
+    anchors.name_count = @intCast(names.len);
+    const scope = computed.get(.anchor_scope);
+    const scopes = try anchorNames(grids, scope);
+    anchors.scopes = scopes.ptr;
+    anchors.scope_count = @intCast(scopes.len);
+    if (out.position == .absolute or out.position == .fixed) switch (computed.get(.position_anchor)) {
+        .keyword => |keyword| anchors.default = switch (keyword) {
+            // "If position-area is none, behaves as none. Otherwise, behaves as auto."
+            .normal => if (isNone(computed.get(.position_area))) .none else .auto,
+            .auto => .auto,
+            .match_parent => .match_parent,
+            else => .none,
+        },
+        .text => |its| {
+            anchors.default = .named;
+            anchors.default_name = .{ .name = nameOf(its.bytes, "") };
+        },
+        .scoped_name => |its| {
+            anchors.default = .named;
+            anchors.default_name = .{ .name = nameOf(its.name.bytes, ""), .tree = its.scope.serial };
+        },
+        else => {},
+    };
+    if (computed.get(.position_area) == .position_area and anchors.default != .none) {
+        const area = computed.get(.position_area).position_area;
+        anchors.area = .of(area.first.name(), area.second.name());
+    }
+    if (computed.get(.position_try_fallbacks) == .try_fallbacks and (out.position == .absolute or out.position == .fixed)) {
+        var options: std.ArrayList(platform.LayoutAnchors.Option) = .empty;
+        for (computed.get(.position_try_fallbacks).try_fallbacks.list.options) |option| switch (option) {
+            .area => |area| try options.append(grids, .{ .area = .of(area.computed().first.name(), area.computed().second.name()) }),
+            .named => |named| {
+                // TODO(GitHub #2406): the declarations of an `@position-try` rule (6.4), which the cascade has to add to the element's (6.5.2).
+                if (named.name != null) continue;
+                var its: platform.LayoutAnchors.Option = .{ .tactic_count = named.count };
+                for (named.tactics[0..named.count], its.tactics[0..named.count]) |tactic, *to| to.* = switch (tactic) {
+                    inline else => |one| @field(platform.LayoutAnchors.Tactic, @tagName(one)),
+                };
+                try options.append(grids, its);
+            },
+        };
+        anchors.options = options.items.ptr;
+        anchors.option_count = @intCast(options.items.len);
+        anchors.order = switch (computed.keyword(.position_try_order)) {
+            .most_width => .most_width,
+            .most_height => .most_height,
+            .most_block_size => .most_block_size,
+            .most_inline_size => .most_inline_size,
+            else => .normal,
+        };
+    }
+    if (std.meta.eql(anchors, .{ .options = anchors.options, .names = anchors.names, .scopes = anchors.scopes, .questions = anchors.questions })) return;
+    const kept = try grids.create(platform.LayoutAnchors);
+    kept.* = anchors;
+    out.anchors = kept;
+}
+
+/// The names of a list as they are written, and the number of each.
+fn anchorNames(grids: std.mem.Allocator, value: Value) std.mem.Allocator.Error![]const platform.LayoutAnchors.Name {
+    const said, const tree: u64 = switch (value) {
+        .text => |its| .{ its.bytes, 0 },
+        .scoped_name => |its| .{ its.name.bytes, its.scope.serial },
+        // (`anchor-scope: all`.)
+        .keyword => |keyword| if (keyword == .all) .{ "all", 0 } else return &.{},
+        else => return &.{},
+    };
+    var out: std.ArrayList(platform.LayoutAnchors.Name) = .empty;
+    // (A comma in a name is written with a backslash before it, and no space behind it is without one.)
+    var each = std.mem.splitSequence(u8, said, ", ");
+    while (each.next()) |one| try out.append(grids, .{ .name = if (std.mem.eql(u8, one, "all")) 0 else nameOf(one, ""), .tree = tree });
+    return out.items;
+}
+
+/// The number that a name of a line or of an anchor has (platform.LayoutGrid, platform.LayoutAnchors): its hash.
 fn nameOf(line_name: []const u8, edge: []const u8) u64 {
     var hasher = std.hash.Wyhash.init(0x67726964);
     hasher.update(line_name);
@@ -4878,8 +5089,17 @@ pub const Calculations = struct {
     grids: std.mem.Allocator,
     /// How many times as large each length is used (`zoomOf`). A percentage is of something that is as large already.
     zoom: f64 = 1,
+    /// Where what its lengths ask of anchors goes; null for a box that has none (`fill`).
+    questions: ?*std.ArrayList(platform.LayoutAnchors.Question) = null,
 
     const Error = std.mem.Allocator.Error;
+
+    /// `size` of a value that is `initial` where it is "invalid at computed-value time": an `anchor()` or an `anchor-size()` that no box can answer, with
+    /// nothing said for that.
+    fn sizeOr(self: Calculations, value: Value, initial: LayoutLength) Error!LayoutLength {
+        const out = try self.size(value);
+        return if (value == .calculation and out.kind == .auto) initial else out;
+    }
 
     /// A computed size, margin, padding, inset or other <length-percentage>.
     fn size(self: Calculations, value: Value) Error!LayoutLength {
@@ -4916,9 +5136,9 @@ pub const Calculations = struct {
     fn calculated(self: Calculations, root: *const css.math_values.Node) Error!LayoutLength {
         var list: calculation.List = .begin(self.steps, self.allocator);
         var has_percent = false;
-        write(&list, root, self.zoom, &has_percent) catch |err| switch (err) {
+        self.write(&list, root, &has_percent) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            // It has something that no style and no size says (an anchor), or
+            // It has something that no style and no size says (an anchor of a box that has none), or
             // more than any page writes: as `auto`.
             error.Unknown, error.TooDeep => {
                 dropping.from(&self.steps, list.start);
@@ -4926,7 +5146,7 @@ pub const Calculations = struct {
             },
         };
         const made = list.made();
-        if (made.len == 1 or !has_percent) {
+        if (made.len == 1 and made[0].kind == .value or !has_percent) {
             const sum: platform.LayoutStep = if (made.len == 1) made[0] else .{ .px = calculation.evaluate(made, 0) };
             dropping.from(&self.steps, list.start);
             // CSS Values 4 10.9.2: "Any operation with at least one NaN argument
@@ -4944,7 +5164,8 @@ pub const Calculations = struct {
     }
 
     /// The steps of `node`, whose lengths are px by now.
-    fn write(list: *calculation.List, node: *const css.math_values.Node, zoom: f64, has_percent: *bool) (calculation.List.Error || error{Unknown})!void {
+    fn write(self: Calculations, list: *calculation.List, node: *const css.math_values.Node, has_percent: *bool) (calculation.List.Error || error{Unknown})!void {
+        const zoom = self.zoom;
         switch (node.tag) {
             .numeric => switch (node.numeric.unit) {
                 .percent => {
@@ -4957,11 +5178,11 @@ pub const Calculations = struct {
                 else => return error.Unknown,
             },
             .negate, .invert => {
-                try write(list, node.children[0], zoom, has_percent);
+                try self.write(list, node.children[0], has_percent);
                 try if (node.tag == .negate) list.negate() else list.invert();
             },
             .sum, .product, .min, .max => for (node.children, 0..) |child, i| {
-                try write(list, child, zoom, has_percent);
+                try self.write(list, child, has_percent);
                 if (i > 0) try switch (node.tag) {
                     .sum => list.add(),
                     .product => list.multiply(),
@@ -4970,20 +5191,49 @@ pub const Calculations = struct {
                 };
             },
             .clamp => {
-                for (node.children) |child| try write(list, child, zoom, has_percent);
+                for (node.children) |child| try self.write(list, child, has_percent);
                 try list.clamp();
             },
             .function => {
                 const options: calculation.Options = .{ .rounding = node.rounding, .degrees = node.children[0].typ.is(.angle), .no_clamp = node.no_clamp };
                 for (node.children, 0..) |child, i| {
-                    try write(list, child, zoom, has_percent);
+                    try self.write(list, child, has_percent);
                     // hypot() takes any number, two at a time.
                     if (node.function_kind == .hypot and (i > 0 or node.children.len == 1)) try list.call(.hypot, options, @min(2, node.children.len));
                 }
                 if (node.function_kind != .hypot) try list.call(node.function_kind, options, @intCast(node.children.len));
             },
-            .random, .symbol, .anchor, .sibling_index, .sibling_count => return error.Unknown,
+            .anchor => {
+                const asks = &node.anchor;
+                const instead: ?*const css.math_values.Node = if (asks.fallback) node.children[node.children.len - 1] else null;
+                // "If any of these conditions are false, the anchor() function computes to its specified fallback value": it is no absolutely positioned box's.
+                if (instead) |its| try self.write(list, its, has_percent);
+                const questions = self.questions orelse return if (instead == null) error.Unknown;
+                var question: platform.LayoutAnchors.Question = .{ .what = if (asks.side) |side| switch (side) {
+                    .start, .end, .center => .part,
+                    inline else => |its| @field(platform.LayoutAnchors.Question.What, @tagName(its)),
+                } else if (asks.size) .size else .part };
+                question.part = if (asks.side) |side| (switch (side) {
+                    .end => 1,
+                    .center => 0.5,
+                    else => 0,
+                }) else if (asks.percentage) partOf(node.children[0]) orelse return error.Unknown else 0;
+                if (asks.name.len != 0) {
+                    const written = try css.serialize.serializeIdentifier(self.grids, asks.name);
+                    question.name = .{ .name = nameOf(written, ""), .tree = asks.tree };
+                }
+                try questions.append(self.grids, question);
+                // (Nothing knows what it comes to but the layout, as what a percentage does.)
+                has_percent.* = true;
+                try list.ask(questions.items.len - 1, instead != null);
+            },
+            .random, .symbol, .sibling_index, .sibling_count => return error.Unknown,
         }
+    }
+
+    /// The percentage `node`, a number of 1 at the most and of 0 at the least for what lies in the anchor; null for one that is not known.
+    fn partOf(node: *const css.math_values.Node) ?f64 {
+        return if (node.tag == .numeric and node.numeric.unit == .percent) node.numeric.value / 100 else null;
     }
 };
 

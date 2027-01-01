@@ -220,7 +220,7 @@ const Holder = union(enum) {
 };
 
 fn serverOf(session: *targets.Session) *Server {
-    return @ptrCast(@alignCast(session.server));
+    return @ptrCast(@alignCast(session.server.?));
 }
 
 /// Where the requests are that `session`, the browser target's, holds: with every context, or, in a page's

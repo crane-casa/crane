@@ -1998,7 +1998,8 @@ const Flex = struct {
             if (!box.out_of_flow.isPositioned()) continue;
             var item = self.describe(child);
             item.place = .start;
-            self.alignItem(box.style, &item);
+            // (By its own style: which of its fallbacks it takes is found after this, anchors.zig.)
+            self.alignItem(tree.nodeStyle(child), &item);
             const from_start = axes.main_far == axes.main_start_far;
             const main: Place = switch (self.justification().position) {
                 .center, .space_around, .space_evenly => .middle,

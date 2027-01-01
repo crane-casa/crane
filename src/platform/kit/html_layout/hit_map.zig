@@ -181,13 +181,26 @@ pub const Map = struct {
             const own = self.points.items[index];
             const stuck = plane.stuck(tree);
             const now = tree.flowOrigin(index);
-            if (@abs(own.x + stuck.x - now.x) > hair or @abs(own.y + stuck.y - now.y) > hair or !std.meta.eql(plane.turn, now.turn)) return false;
+            const least = leastOf(tree, index);
+            if (@abs(own.x + stuck.x - now.x) > least or @abs(own.y + stuck.y - now.y) > least or !std.meta.eql(plane.turn, now.turn)) return false;
         }
         return true;
     }
 
     /// Less than this is what places leave that are added up in another order.
     const hair = 1.0 / 1024.0;
+
+    /// The same for box `index`. (Numbers of 2^51 px are half a pixel apart, and some box that it is in may be so far from where it is: GitHub #2463.)
+    fn leastOf(tree: *const Tree, index: Index) f64 {
+        var far: f64 = 0;
+        var at = index;
+        while (at != box_tree.none) : (at = tree.get(at).parent) {
+            const box = tree.get(at);
+            const by = tree.offsetOf(at);
+            far = @max(far, @abs(box.x), @abs(box.y), @abs(by.x), @abs(by.y));
+        }
+        return @max(hair, far * 64 * std.math.floatEps(f64));
+    }
 
     /// Nothing of a table's row is painted for a point to be on, nor of a group of them or a column: the cells are what is there, and the table (Chrome,
     /// Firefox). What is no part of a table has a cell of nobody around it, which stands for the row's element.
@@ -406,7 +419,7 @@ const Maker = struct {
         const tree = self.tree;
         const box = tree.get(index);
         var at = flow;
-        const sticks = box.style.position == .sticky or box.out_of_flow.isPositioned() and box.out_of_flow != .absolute;
+        const sticks = box.style.position == .sticky or box.out_of_flow.isPositioned() and (box.out_of_flow != .absolute or self.tree.anchors.anchored.contains(index));
         if (box.flags.offset and !(sticks and self.asksWhatSticks())) {
             const by = tree.offsetOf(index);
             at = .{ .x = at.x + by.x, .y = at.y + by.y };
@@ -448,7 +461,7 @@ const Maker = struct {
 
     /// Whether how far something sticks is asked with each question. (Where a writing mode is turned in another a move is another one in each: the map is made anew then, root.zig `stick`.)
     fn asksWhatSticks(self: *const Maker) bool {
-        return self.tree.sticky.count() != 0 and !self.tree.has_turned;
+        return self.tree.isStuck() and !self.tree.has_turned;
     }
 
     fn planeOf(self: *Maker, index: Index, turn: *const Turn, around: u32, sticks: bool) Allocator.Error!u32 {

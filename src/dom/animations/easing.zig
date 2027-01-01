@@ -82,6 +82,19 @@ pub fn parse(allocator: Allocator, text: []const u8) Allocator.Error!?Easing {
         value.unref();
         return null;
     }
+    return try own(allocator, value);
+}
+
+/// The easing that `value`, a style's, is: to the last digit, which its text has not (GitHub #1908).
+pub fn ofValue(allocator: Allocator, value: *CssEasing) Allocator.Error!Easing {
+    if (value.kind == .keyword and std.mem.eql(u8, value.keyword, "linear")) return .{};
+    value.ref();
+    errdefer value.unref();
+    return own(allocator, value);
+}
+
+/// `value`, whose reference it takes unless it fails, ready to evaluate.
+fn own(allocator: Allocator, value: *CssEasing) Allocator.Error!Easing {
     // A keyword stays as written; the rest compute (calc() resolved, linear()
     // canonicalized) for evaluation, as the browsers do at computed time.
     const computed = try value.compute(allocator, .{});
