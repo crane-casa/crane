@@ -153,6 +153,7 @@ A change waited ten hours for a landing after it was proven. A program lands now
 
 **A lane** hands in with `lander prove` (AGENTS.md, "A change") and is through. It does not merge main because something landed, waits for no slot and asks nobody. It proves one branch at a time in a checkout, and refuses a second one while the first runs. `lander wait <branch>`, as one background command, ends when the change is on main (0) or has gone back (1), and says why.
 
+- A proof of which one job failed is not done again from the start: the same command at the same commit keeps what passed and asks for what failed alone. A test that has an issue already, and passed each time that it ran alone right behind its failure, ends no proof; the change's paper names it. One that fails alone too does.
 - A change goes back alone: with what failed, the file that does not compile, or the change that it conflicts with. Repair it on the branch, commit, `lander prove` again. The others in its round go on without it.
 - What it is built on lands first: the paper that `prove` writes names it, and the change waits for that by itself.
 - A change that is on main can still be taken out, by a revert that lands first in the next round. Its issue is open again then. To bring it back: merge main into the branch, `git revert` the commit that took it out (without that the merge brings nothing, for main has the change's commits), repair it, prove it.
