@@ -897,6 +897,50 @@ test "the next round begins before the checks behind main do, and these ask once
     try testing.expect(n <= 3);
 }
 
+test "the round is looked at again after every few checks behind main, and each of these gets its turn" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    var many: [9]Check = undefined;
+    many[0] = Trial.table[0];
+    for (many[1..], 0..) |*c, i| c.* = .{ .name = try std.fmt.allocPrint(arena, "behind-{d}", .{i}), .command = "x", .stands = .behind, .within = 3, .minutes = 9 };
+    d.lander.checks = &many;
+    _ = try step(&d.lander, arena);
+    try d.handIn("one", "main", "src/a.zig", "1", 7);
+    try d.work();
+    d.fake.started.clearRetainingCapacity();
+    d.fake.slow = many_names: {
+        var names: [8][]const u8 = undefined;
+        for (many[1..], &names) |c, *n| n.* = c.name;
+        break :many_names try arena.dupe([]const u8, &names);
+    };
+    var said: Io.Writer.Allocating = .init(arena);
+    // The first turn begins some of them, and comes again without a pause.
+    try testing.expectEqual(.again, try turn(&d.lander, arena, &said.writer, true));
+    try testing.expect(d.fake.started.items.len > 0 and d.fake.started.items.len < 8);
+    // A change that came meanwhile has its round before the last of them has begun.
+    try d.handIn("two", "main", "src/b.zig", "2", 8);
+    var turns: usize = 0;
+    while (try turn(&d.lander, arena, &said.writer, true) == .again) : (turns += 1) try testing.expect(turns < 20);
+    var at: ?usize = null;
+    for (d.fake.started.items, 0..) |a_, i| if (std.mem.eql(u8, a_.name, "tests")) {
+        at = at orelse i;
+    };
+    try testing.expect(at.? < 8);
+    // And all of them have had theirs, once.
+    for (many[1..]) |c| {
+        var n: usize = 0;
+        for (d.fake.started.items) |a_| n += @intFromBool(std.mem.eql(u8, a_.name, c.name));
+        try testing.expectEqual(1, n);
+    }
+    try testing.expectEqualStrings("", said.written());
+}
+
 test "a landing of text alone asks nothing behind main" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
