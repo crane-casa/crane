@@ -80,7 +80,7 @@ pub const Highlights = struct {
     fn addSelection(self: *Highlights, document: *Instance) Allocator.Error!void {
         const selection = (interfaces.Document.call_getSelection(document) catch return) orelse return;
         // (As its user has it: from one shadow tree into another too, for which a page is shown their hosts.)
-        const bounds = range_boundaries.of(selections.rangeOf(selection) orelse return) orelse return;
+        const bounds = selections.boundsOf(selection) orelse return;
         if (bounds.start_container == bounds.end_container and bounds.start_offset == bounds.end_offset) return;
         const layer: u32 = @intCast(self.layers.items.len);
         try self.layers.append(self.allocator, .{ .name = "selection", .is_selection = true });
