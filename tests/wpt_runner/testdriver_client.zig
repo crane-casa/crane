@@ -1027,9 +1027,20 @@ pub const Client = struct {
         return self.noneOf(&answer);
     }
 
+    /// SetStorageAccess: its parameters are those of the command (Storage Access API 8.1).
+    fn setStorageAccess(self: *Client, params: std.json.Value) Outcome {
+        var body: std.json.ObjectMap = .empty;
+        defer body.deinit(self.allocator);
+        for ([_][]const u8{ "origin", "embedding_origin", "blocked" }) |name| body.put(self.allocator, name, member(params, name) orelse .null) catch return self.failWords("out of memory", .{});
+        var answer = self.send(.set_storage_access, "", "", .{ .object = body });
+        defer answer.deinit(self.allocator);
+        return self.noneOf(&answer);
+    }
+
     /// SetPermissionAction: {descriptor, state} of its permission_params.
     fn setPermission(self: *Client, params: std.json.Value) Outcome {
         const permission = member(params, "permission_params") orelse return self.failWords("permission_params is missing", .{});
+        if (member(permission, "storage_access")) |access| return self.setStorageAccess(access);
         var body: std.json.ObjectMap = .empty;
         defer body.deinit(self.allocator);
         body.put(self.allocator, "descriptor", member(permission, "descriptor") orelse .null) catch return self.failWords("out of memory", .{});

@@ -58,6 +58,8 @@ const runs = [_]Run{
     .{ .option = "--global-privacy-control", .args = &.{ "--dump-dom", "--global-privacy-control" }, .path = "/says", .prints = "\"asks\"" },
     .{ .option = "--enable-automation", .args = &.{ "--dump-dom", "--enable-automation" }, .path = "/says", .prints = "\"automated\"" },
     .{ .option = "--enable-test-utils", .args = &.{ "--dump-dom", "--enable-test-utils" }, .path = "/says", .prints = "\"has TestUtils\"" },
+    .{ .option = "--third-party-cookies", .args = &.{ "--dump-dom", "--third-party-cookies=block", "--wait-selector=#said" }, .path = "/around-another-site", .prints = "has its cookies: false" },
+    .{ .option = "--third-party-cookies", .args = &.{ "--dump-dom", "--third-party-cookies=allow", "--wait-selector=#said" }, .path = "/around-another-site", .prints = "has its cookies: true" },
     .{ .option = "--no-system-fonts", .args = &.{ "--screenshot=*.png", "--window-size=80,60", "--no-system-fonts" }, .needs_pictures = true },
 };
 
@@ -126,6 +128,11 @@ const pages = [_]md1_site.Route{
     .{ .path = "/hangs", .hang = true },
     .{ .path = "/late", .body = "<!doctype html><title>x</title><script>setTimeout(() => document.body.append(Object.assign(document.createElement('p'), { id: 'late' })), 50)</script>" },
     .{ .path = "/is-not-there", .status = 404, .body = "<!doctype html><title>x</title><p>none</p>" },
+    .{ .path = "/around-another-site", .body =
+    \\<!doctype html><title>x</title><body><script>onmessage = (e) => document.body.append(Object.assign(document.createElement('p'), { id: 'said', textContent: e.data }));
+    \\document.body.append(Object.assign(document.createElement('iframe'), { src: 'http://' + (location.hostname === 'localhost' ? '127.0.0.1' : 'localhost') + ':' + location.port + '/of-another-site' }))</script>
+    },
+    .{ .path = "/of-another-site", .body = "<!doctype html><title>x</title><script>document.hasStorageAccess().then((has) => parent.postMessage('has its cookies: ' + has, '*'))</script>" },
     .{ .path = "/says", .body =
     \\<!doctype html><title>x</title><body><script>document.body.textContent = JSON.stringify([innerWidth, innerHeight, navigator.userAgent, navigator.globalPrivacyControl ? 'asks' : 'asks nothing', navigator.webdriver ? 'automated' : 'by hand', typeof TestUtils === 'undefined' ? 'has none' : 'has TestUtils'])</script>
     },

@@ -491,3 +491,22 @@ test "the generated text of a component's host, of what is in its slot and of it
     _ = try h.call("Emulation.setDeviceMetricsOverride", "{\"width\":1000,\"height\":800,\"deviceScaleFactor\":1,\"mobile\":false}");
     try testing.expectEqualStrings(wide, (try Reader.shown(&h)).out.items);
 }
+
+test "an a without href that hears that it is pressed is a link (GitHub #2574)" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    // Chrome 160's tree. HTML-AAM has a `generic` for each of them (docs/deviations.md).
+    const page = head ++ "<p><a id=click>a</a> <a id=mousedown>b</a> <a id=mouseup>c</a> <a onclick=''>d</a> <a id=keydown>e</a> <a id=pointerdown>f</a> <a tabindex=0>g</a> <a name=n>h</a> <span id=span>i</span> <a href=x>j</a>" ++
+        "<svg><a id=drawn><text>k</text></a></svg></p><script>for (const t of ['click', 'mousedown', 'mouseup', 'keydown', 'pointerdown']) document.getElementById(t).addEventListener(t, () => {});" ++
+        "span.onclick = drawn.onclick = () => {}; const f = () => {}; globalThis.hears = (e, is) => e[is ? 'addEventListener' : 'removeEventListener']('click', f);</script>";
+    var names = try (try Reader.of(&h, page)).names(h.arena());
+    try testing.expectEqualStrings("\"a\",\"b\",\"c\",\"d\",\"j\",\"k\"", try std.mem.join(h.arena(), ",", names));
+    // With its listener the role comes and goes.
+    _ = try h.call("Runtime.evaluate", "{\"expression\":\"hears(document.querySelector('[name]'), true)\"}");
+    names = try (try Reader.shown(&h)).names(h.arena());
+    try testing.expectEqualStrings("\"a\",\"b\",\"c\",\"d\",\"h\",\"j\",\"k\"", try std.mem.join(h.arena(), ",", names));
+    _ = try h.call("Runtime.evaluate", "{\"expression\":\"hears(document.querySelector('[name]'), false)\"}");
+    names = try (try Reader.shown(&h)).names(h.arena());
+    try testing.expectEqualStrings("\"a\",\"b\",\"c\",\"d\",\"j\",\"k\"", try std.mem.join(h.arena(), ",", names));
+}

@@ -20,15 +20,18 @@ pub const right = 1;
 pub const bottom = 2;
 pub const left = 3;
 
-/// The used value against `basis` of a <length-percentage>, one of `style`'s;
+/// The used value against `basis` of a <length-percentage>, one of `style`'s, one
+/// with a percentage in whole 64ths of a px (`platform.wholeLayoutSum`);
 /// null for `auto`, `none` and the sizing keywords, and for a percentage whose
 /// basis is indefinite (null).
 pub fn resolve(style: *const LayoutStyle, length: LayoutLength, basis: ?f64) ?f64 {
     if (length.kind != .length) return null;
     if (!length.has_percent) return length.px;
     const b = basis orelse return null;
-    if (length.step_count != 0) return calculated(style, length, b);
-    return bounded(length.px + length.percent * b / 100);
+    if (length.step_count != 0) return platform.wholeLayoutSum(calculated(style, length, b), 0, 0);
+    // (All of what it is in, and nothing beside: as large as that is, which its text may have made.)
+    if (length.percent == 100 and length.px == 0) return b;
+    return platform.wholeLayoutSum(length.px, length.percent, b);
 }
 
 /// `resolve` of a calculation. CSS Values 4 10.9.2 and 10.12: NaN is "censored

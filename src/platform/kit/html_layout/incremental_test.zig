@@ -5719,6 +5719,7 @@ const Painting = struct {
             },
             .group_end => {},
             .has_outline => return @intFromBool(node.id % 5 == 0),
+            .reach => {},
             .link => try to.add(.link, .{ .rect = box, .target = try to.textOf("#x") }),
             // (Its colour says whose it is.)
             else => try to.add(.fill_rect, .{ .rect = box, .paint = .of(.hex(@intCast(node.id % (1 << 24)))) }),
@@ -5933,6 +5934,8 @@ test "pages of random rounds that were painted, and laid out in another way than
     try fuzzRoundWith(0xe32ac20af9b7b982, 47, .{ .paints = true, .changes = 3, .compares = .all });
     // Half of a border of a table in a header is on the sheet behind the header's.
     try fuzzRoundWith(0x6ca7a9ee0b7783f7, 51, .{ .paints = true, .changes = 3, .compares = .all });
+    // A `<wbr>` in the top layer, which has no box of its own there, was painted without what moves the box around it.
+    try fuzzRoundWith(0xf17432363d6206bf, 24, .{ .paints = true, .changes = 3, .compares = .all });
     // And those of a table around one that is painted several times are there once.
     try fuzzRoundWith(0x8ce26ee50c22fc1b, 37, .{ .paints = true, .changes = 3, .compares = .all });
     // What is in a drawing that is a size container had the size of that in the window.

@@ -26,6 +26,9 @@ pub const Route = struct {
     echo_referrer: bool = false,
     /// Milliseconds to wait before answering, so that requests overlap.
     delay_ms: u32 = 0,
+    /// Milliseconds after which a request is counted: one that was long on
+    /// its way, as they are on a loaded host. It is answered then.
+    on_its_way_ms: u32 = 0,
     /// Count each request when it arrives, then answer it only once the
     /// test calls `Server.release` for the route - or `Server.stop`, which
     /// answers every held request, so that a test that never releases
@@ -166,6 +169,7 @@ pub const Server = struct {
         var writer = stream.writer(std.testing.io, &output);
         for (self.routes, 0..) |route, i| {
             if (!std.mem.eql(u8, route.path, path)) continue;
+            if (route.on_its_way_ms > 0) std.Io.sleep(std.testing.io, .fromMilliseconds(route.on_its_way_ms), .awake) catch {};
             const n = self.counts[i].fetchAdd(1, .acq_rel);
             defer _ = self.answers[i].fetchAdd(1, .acq_rel);
             if (route.delay_ms > 0) std.Io.sleep(std.testing.io, .fromMilliseconds(route.delay_ms), .awake) catch {};

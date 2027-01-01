@@ -235,12 +235,14 @@ pub const CookieCommand = union(enum) {
     delete_named: []const u8,
     /// The parameters of the request.
     add: std.json.Value,
+    /// Set Storage Access (Storage Access API 8.1), whose setting the store has. The parameters of the request.
+    set_access: std.json.Value,
 
     /// Whether the store may be another one behind it.
     pub fn changes(self: CookieCommand) bool {
         return switch (self) {
             .get_all, .get_named => false,
-            .delete_all, .delete_named, .add => true,
+            .delete_all, .delete_named, .add, .set_access => true,
         };
     }
 };
@@ -251,6 +253,7 @@ pub const CookieCommand = union(enum) {
 pub const CookieScope = struct {
     url: []const u8,
     partition: ?struct { top_level_site: []const u8, has_cross_site_ancestor: bool } = null,
+    is_top: bool = true,
 
     fn key(self: *const CookieScope) ?cookiestore.PartitionKey {
         const its = self.partition orelse return null;
@@ -273,6 +276,7 @@ fn scopeOf(remote: *RemoteEnd, arena: std.mem.Allocator) union(enum) { scope: st
     if (if (global) |its| dom.global_settings.cookiePartitionOf(its) catch null else null) |partition| {
         scope.partition = .{ .top_level_site = arena.dupe(u8, partition.top_level_site) catch return .{ .failure = out_of_memory }, .has_cross_site_ancestor = partition.has_cross_site_ancestor };
     }
+    scope.is_top = context.parent == null;
     return .{ .scope = .{ scope, context } };
 }
 
@@ -304,7 +308,7 @@ pub fn cookiesIn(arena: std.mem.Allocator, in: ?*cookiestore.CookieJar, command:
     const jar = in orelse return switch (command) {
         .get_all => .{ .success = "[]" },
         .get_named => none,
-        .delete_all, .delete_named => .{ .success = "null" },
+        .delete_all, .delete_named, .set_access => .{ .success = "null" },
         .add => |parameters| switch (NewCookie.of(parameters)) {
             .cookie => .{ .failure = no_cookies_here },
             .failure => |failure| .{ .failure = failure },
@@ -314,6 +318,7 @@ pub fn cookiesIn(arena: std.mem.Allocator, in: ?*cookiestore.CookieJar, command:
         .get_all, .delete_all => null,
         .get_named, .delete_named => |its| its,
         .add => |parameters| return addCookie(arena, jar, parameters, scope),
+        .set_access => |parameters| return setAccess(arena, jar, parameters, scope),
     };
     // 14.4 and 14.5 step 3: delete cookies, of that name alone where there is one.
     if (command == .delete_all or command == .delete_named) {
@@ -330,6 +335,32 @@ pub fn cookiesIn(arena: std.mem.Allocator, in: ?*cookiestore.CookieJar, command:
     var out: std.Io.Writer.Allocating = .init(arena);
     writeCookies(&out.writer, found.items, command == .get_named) catch return error.OutOfMemory;
     return .{ .success = out.written() };
+}
+
+/// Storage Access API 8.1, "Set Storage Access": whether what is below the page's site has the cookies of its own.
+fn setAccess(arena: std.mem.Allocator, jar: *cookiestore.CookieJar, parameters: std.json.Value, scope: *const CookieScope) std.mem.Allocator.Error!remote_end.Answer {
+    const object = switch (parameters) {
+        .object => |its| its,
+        else => return .{ .failure = invalid("the parameters are not an object") },
+    };
+    // 1, 2.
+    const access: cookiestore.CookieAccess = switch (object.get("blocked") orelse .null) {
+        .bool => |is_blocked| if (is_blocked) .block else .allow,
+        else => return .{ .failure = invalid("blocked is not a boolean") },
+    };
+    // 3, 4.
+    const named = switch (object.get("origin") orelse .null) {
+        .string => |text| text,
+        else => return .{ .failure = invalid("origin is not a string") },
+    };
+    const domain: ?[]const u8 = if (std.mem.eql(u8, named, "*")) null else try cookiestore.siteDomain(arena, (cookiestore.RequestUrl.of(named) orelse return .{ .failure = invalid("origin is no URL of a site") }).host);
+    // 5.
+    if (!scope.is_top) return .{ .failure = .{ .code = .unsupported_operation, .message = "the current browsing context is not at the top" } };
+    // 6-10. (A page without a site has nobody below it whose cookies go by it.)
+    const top = (scope.partition orelse return .{ .success = "null" }).top_level_site;
+    if (domain != null and (cookiestore.sameSite(arena, top, named) catch return error.OutOfMemory)) return .{ .failure = .{ .code = .unsupported_operation, .message = "the origin is of the page's own site" } };
+    try jar.control(top, domain, access);
+    return .{ .success = "null" };
 }
 
 const no_cookies_here: Failure = .{ .code = .invalid_cookie_domain, .message = "the document has no cookies" };

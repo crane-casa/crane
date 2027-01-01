@@ -123,6 +123,9 @@ pub const Feature = enum {
     local_network,
     loopback_network,
 
+    /// Storage Access API 5: default allowlist `*`.
+    storage_access,
+
     // HTML 7.1.4's "cross-origin-isolated" feature: a policy-controlled
     // feature whose default allowlist is 'self', which a window's
     // cross-origin isolated capability requires its document to be allowed
@@ -171,6 +174,7 @@ pub const Feature = enum {
             .otp_credentials => "otp-credentials",
             .publickey_credentials_get => "publickey-credentials-get",
             .publickey_credentials_create => "publickey-credentials-create",
+            .storage_access => "storage-access",
             .sync_xhr => "sync-xhr",
             .unload => "unload",
             .web_share => "web-share",
@@ -229,6 +233,7 @@ pub const Feature = enum {
 
             // Features that default to * (most permissive)
             .autoplay,
+            .storage_access,
             .deferred_fetch_minimal,
             .picture_in_picture,
             .document_domain,

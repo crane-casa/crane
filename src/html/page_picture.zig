@@ -76,8 +76,8 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
     return seen(document, .{ .area = area }, allocator);
 }
 
-/// The picture of `element` of `document` alone, which is captured in a view transition (protocol 6.9 `elementList`): its border box begins at 0, 0. It is kept while the page goes on, and what it needs of
-/// that goes into `held`.
+/// The picture of `element` of `document` alone, which is captured in a view transition (protocol 6.9 `elementList`): its border box begins at 0, 0. Of the document itself it is all of its page, in the
+/// coordinates of its window. It is kept while the page goes on, and what it needs of that goes into `held`.
 pub fn ofElement(document: *runtime.Instance, element: *runtime.Instance, held: *dom.box_paint.Held, allocator: Allocator) (Allocator.Error || platform.Error || error{ TooLarge, BadList })!?Picture {
     return seen(document, .{ .element = .{ .node = element, .held = held } }, allocator);
 }
@@ -277,6 +277,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
     if (asked != .element) source.pictures_made +%= 1;
     // (A page in a page's picture is the outer one's: its own element asks for it.)
     if (source.picturing != null) return null;
+    if (asked == .area) if (dom.view_transitions.heldPage(document)) |held| return .{ try ofHeld(document, held, asked, browser, allocator), .{}, .{ .keep = allocator, .has_backgrounds = false } };
     const id = dom.layout_source.nodeId(document);
     var keep: std.heap.ArenaAllocator = .init(allocator);
     errdefer keep.deinit();
@@ -345,6 +346,19 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
     };
     const list = try to.finish(.{ .x = @floatCast(size.width), .y = @floatCast(size.height) });
     return .{ .{ .list = list, .keep = keep, .canvas = if (asked == .paper) null else picturing.canvas }, printed, marks };
+}
+
+/// The picture of a page that stands still (`view_transitions.heldPage`): what was seen of it last, whatever it is by now.
+fn ofHeld(document: *runtime.Instance, held: *const dom.view_transitions.HeldPage, asked: Asked, browser: *platform.BrowserPlatform, allocator: Allocator) (Allocator.Error || platform.Error || error{ TooLarge, BadList })!Picture {
+    var keep: std.heap.ArenaAllocator = .init(allocator);
+    errdefer keep.deinit();
+    var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host, .browser = browser, .documentIn = &focus.contentDocumentOf, .document = document };
+    defer picturing.deinit();
+    var to = builderFor(document, asked, allocator);
+    defer to.deinit();
+    try held.draw(&picturing, keep.allocator(), &to);
+    const list = try to.finish(.{ .x = @floatCast(asked.area.width), .y = @floatCast(asked.area.height) });
+    return .{ .list = list, .keep = keep, .canvas = held.its.canvas };
 }
 
 /// Whether a window shows `document` and a renderer lays it out, which it has done then, with the styles of all its boxes: they have a reader of their own, and those of a picture

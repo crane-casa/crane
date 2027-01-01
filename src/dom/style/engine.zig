@@ -3476,7 +3476,7 @@ const LayerTree = struct {
     }
 };
 
-fn isQuirks(document: *runtime.Instance) bool {
+pub fn isQuirks(document: *runtime.Instance) bool {
     return document_internals.getMode(document) == .quirks;
 }
 
@@ -4968,9 +4968,21 @@ pub const WalkedStyles = struct {
     }
 
     noinline fn make(cached: *element_style.Cached) TextFacts {
-        const facts: TextFacts = .of(cached.style);
+        const facts = TextFacts.of(cached.style).generating(cached.generated.before, cached.generated.after);
         if (cached.text == text_facts.Code.unknown) cached.text = .of(facts);
         return facts;
+    }
+
+    /// The style of the pseudo-element `name` of `node`, whose own stands (`textFacts`), BORROWED until the next read. Null when it has none that stands: then the walk begins
+    /// again, prepared.
+    pub fn pseudo(self: WalkedStyles, node: *const NodeBase, name: []const u8) ?*const ComputedStyle {
+        const slot: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) +% self.delta);
+        const state = slot.* orelse return null;
+        const own = if (state.cached) |*c| c else return null;
+        const cached = &(state.pseudoCached(name) orelse return null).cached;
+        // (One that has an effect may be another by now, with no input of the document's moved.)
+        if (cached.invalidated or cached.@"volatile" or cached.animations != 0 or cached.parent_serial != own.serial or !cached.key.eql(own.key)) return null;
+        return cached.style;
     }
 };
 
@@ -7763,7 +7775,7 @@ fn checkReaderHit(hit: ReaderHit, r: *const TreeStyleReader, own: *const element
 /// - `inherit` of a non-inherited value (`explicit`: the style's
 ///   child_explicit_inheritance; Blink ChildHasExplicitInheritance);
 /// - its display, which blockifies a flex or grid container's children
-///   (css.cascade.blockifiesChildren; Blink kDescendantAffecting on a
+///   (`Flags.holds`; Blink kDescendantAffecting on a
 ///   BlockifiesChildren change) and takes a display: none subtree out of
 ///   rendering;
 /// - a query container's (container-type, container-name): its
@@ -7947,7 +7959,7 @@ fn isQueryContainer(style: *const ComputedStyle) bool {
 /// stale. A pseudo-element's style inherits from its originating element's
 /// (`state.cached`, already current). H-R3-ENGINE-KEY.
 fn pseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, p: []const u8, animation_reader: *animations.effect_stack.Reader, generation: *?u64) ResolveError!*const element_style.Cached {
-    if (view_transition_tree.around(p)) |outer| {
+    if (view_transition_tree.around(element, p)) |outer| {
         // CSS View Transitions 1 3.2: one that is in another "inherits from" that, as an element from the one around it.
         const name = try outer.allocName(res.allocator);
         defer res.allocator.free(name);
@@ -8708,7 +8720,7 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     // Which custom properties an effect's keyframes read, its cascade does not say
     // (GitHub #1043).
     const effects = animationComponent(res, element, pseudo) != 0;
-    if (effects and base.custom_reads != .all) (try ComputedStyle.writable(&base)).custom_reads = .all;
+    if (effects and base.custom_reads != .all and !animations.effect_stack.readNothing(element, pseudo)) (try ComputedStyle.writable(&base)).custom_reads = .all;
     // H-R3-ENGINE-RESOLVE.
     if (effects) {
         const stack = animations.effect_stack.effectsOf(element, pseudo) orelse &.{};
@@ -9319,7 +9331,24 @@ fn sizeOf(res: *Resolution, container: *runtime.Instance) ?*container_sizes.Reco
 /// above every important declaration but the user agent's (CSS Transitions 2 4.2;
 /// Blink's active_interpolations_for_transitions beside those for animations).
 fn resolveAnimated(res: *Resolution, element: *runtime.Instance, effects: []const animations.effect_stack.Link, pseudo: ?[]const u8, ctx: css.cascade.Context, base: *const ComputedStyle) Error!?*ComputedStyle {
-    if (pseudo == null) animations.effect_stack.keep(element, base, hasImportant(res, base));
+    if (pseudo == null and !isOnPaper(res)) {
+        animations.effect_stack.keep(element, base, hasImportant(res, base));
+        if (try animations.effect_stack.ownStyle(res.allocator, element, base)) |style| {
+            if (builtin.mode == .debug) {
+                const aside: @import("../work_counts.zig").Aside = .begin();
+                defer aside.end();
+                const full = (try cascadeAnimated(res, element, effects, pseudo, ctx, base)) orelse invariant.fail(@src(), "a transition gives a value, and the cascade has none of it");
+                defer full.destroy();
+                checkMoved(style, full);
+            }
+            return style;
+        }
+    }
+    return cascadeAnimated(res, element, effects, pseudo, ctx, base);
+}
+
+/// `resolveAnimated` by a cascade with the effects' values in it.
+fn cascadeAnimated(res: *Resolution, element: *runtime.Instance, effects: []const animations.effect_stack.Link, pseudo: ?[]const u8, ctx: css.cascade.Context, base: *const ComputedStyle) Error!?*ComputedStyle {
     var above: AboveCascade = .{ .ctx = ctx, .matched = res.matched.items, .inherits = &res.parent_non_inherited };
     const cascader: animations.effect_stack.Cascader = .{ .context = &above, .cascadeAbove = AboveCascade.run };
     var animation_block = try animations.effect_stack.animatedBlock(res.allocator, element, effects, pseudo, base, cascader, .animations);

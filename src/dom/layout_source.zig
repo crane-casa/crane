@@ -1424,24 +1424,30 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
 }
 
 /// What is in a part of the tree of a transition (CSS View Transitions 1 3.2): a group for each captured element in ::view-transition, in that its image pair, and in that the old and the new image, as
-/// far as it has them.
+/// far as it has them; behind the image pair what the groups are in that are in this one (Level 2 3.3).
 fn transitionChildren(list: *Collector, resolved: Resolved, base: *const NodeBase) void {
     switch (resolved.pseudo) {
         .view_transition => {
             const tree = view_transitions.shown(documentOfRoot(base) orelse return) orelse return;
-            for (0..tree.captured().len) |index| list.add((TransitionPart.of(tree, index, .group) orelse return).idOn(resolved.node));
+            transitionGroups(list, tree, null, resolved.node);
         },
         .transition_part => {
             const one = resolved.part.captured(resolved.node) orelse return;
             const parts: []const view_transitions.Part = switch (resolved.part.part) {
-                .group => &.{.image_pair},
+                .group => &.{ .image_pair, .group_children },
                 .image_pair => &.{ .old, .new },
                 .old, .new => &.{},
+                .group_children => return transitionGroups(list, view_transitions.shown(documentOfRoot(base) orelse return) orelse return, resolved.part.index, resolved.node),
             };
             for (parts) |part| if (one.has(part)) list.add(resolved.part.other(part).idOn(resolved.node));
         },
         else => {},
     }
+}
+
+/// The groups that are in those of the captured element at `group`, or in none.
+fn transitionGroups(list: *Collector, tree: view_transitions.Shown, group: ?usize, root: *Instance) void {
+    for (tree.captured(), 0..) |*one, index| if (one.group == group) list.add((TransitionPart.of(tree, index, .group) orelse return).idOn(root));
 }
 
 /// What the flat tree has under an element: a host's shadow tree, a slot's
@@ -2255,6 +2261,12 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.details_own = now.details_own;
         out.line_break_ideographic = now.line_break_ideographic;
         out.size_container = source.isContainer(resolved.node, held.style);
+        // A box to tick that has the browser's look has no border and no padding, whatever the page says of them (Chrome 160, Firefox 162 and Safari 27.3; GitHub #2571). By
+        // CSS UI 4 7.2 it "is laid out like a regular replaced element" (docs/deviations.md).
+        if (!out.appearance_none and isTicked(resolved.node)) {
+            out.padding = @splat(.fixed(0));
+            out.border = @splat(0);
+        }
         if (out.appearance_none and isTicked(resolved.node)) {
             // (A rule makes them for few of the boxes that a page draws in another way.)
             const pseudos = source.generatedPseudos(id, resolved.node) catch blk: {
@@ -3893,8 +3905,13 @@ fn combine(hash: u64, value: u64) u64 {
 fn parentOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
     const resolved = sourceOf(context).resolveRead(id) orelse return .none;
     if (resolved.pseudo == .transition_part) return switch (resolved.part.part) {
-        .group => idOf(resolved.node, .view_transition),
-        .image_pair => resolved.part.other(.group).idOn(resolved.node),
+        .group => around: {
+            const document = documentOfRoot(bridge.getNodeBase(resolved.node) orelse return .none) orelse return .none;
+            const tree = view_transitions.shown(document) orelse return .none;
+            const group = tree.captured()[resolved.part.index].group orelse break :around idOf(resolved.node, .view_transition);
+            break :around (TransitionPart.of(tree, group, .group_children) orelse return .none).idOn(resolved.node);
+        },
+        .image_pair, .group_children => resolved.part.other(.group).idOn(resolved.node),
         .old, .new => resolved.part.other(.image_pair).idOn(resolved.node),
     };
     if (resolved.pseudo != .none) return idOf(resolved.node, .none);

@@ -343,6 +343,8 @@ pub const ScopeSettings = struct {
     storage_top_level_nonce: ?u128 = null,
     origin_nonce: ?u128 = null,
     has_cross_site_ancestor: bool = false,
+    /// The creator's "has storage access" (Storage Access API 3.1): of a dedicated worker.
+    has_storage_access: bool = false,
 };
 
 /// The settings for a global scope created in the realm whose runtime
@@ -366,6 +368,7 @@ pub fn scopeSettings(ctx: runtime.Context) ?ScopeSettings {
         .storage_top_level_nonce = wctx.storage_top_level_nonce,
         .origin_nonce = wctx.origin_nonce,
         .has_cross_site_ancestor = wctx.has_cross_site_ancestor,
+        .has_storage_access = wctx.has_storage_access,
     };
 }
 
@@ -846,6 +849,8 @@ pub const WorkerHost = struct {
     storage_top_level_nonce: ?u128 = null,
     origin_nonce: ?u128 = null,
     has_cross_site_ancestor: bool = false,
+    /// The creator's "has storage access" (Storage Access API 3.1): of a dedicated worker.
+    has_storage_access: bool = false,
 
     /// A dedicated worker's copy of its owner's tab's user agent override,
     /// taken as it was made (html_core.window.host_overrides.
@@ -1060,6 +1065,7 @@ pub const WorkerHost = struct {
         self.origin_nonce = start.origin_nonce;
         start.storage_top_level_site = null;
         self.has_cross_site_ancestor = start.has_cross_site_ancestor;
+        self.has_storage_access = start.has_storage_access;
         self.user_agent_override = start.user_agent_override;
         start.user_agent_override = .{};
         // "Obtain a worker/worklet agent" step 3: a dedicated worker's agent
@@ -3916,6 +3922,7 @@ pub fn creatorStoragePartition(allocator: Allocator, realm: runtime.Context, scr
     return .{
         .top_level_site = try allocator.dupe(u8, key.top_level_site),
         .has_cross_site_ancestor = key.has_cross_site_ancestor or is_data,
+        .has_storage_access = !is_data and @import("dom").global_settings.hasStorageAccessOf(global),
         .top_level_nonce = key.top_level_nonce,
         // HTML worker settings: data: creates a fresh opaque origin; a
         // blob: worker inherits the creator's captured opaque identity.
@@ -3924,7 +3931,7 @@ pub fn creatorStoragePartition(allocator: Allocator, realm: runtime.Context, scr
 }
 
 /// `creatorStoragePartition`'s answer: its text the caller's.
-pub const StoragePartition = struct { top_level_site: ?[]u8, has_cross_site_ancestor: bool, top_level_nonce: ?u128 = null, origin_nonce: ?u128 = null };
+pub const StoragePartition = struct { top_level_site: ?[]u8, has_cross_site_ancestor: bool, has_storage_access: bool = false, top_level_nonce: ?u128 = null, origin_nonce: ?u128 = null };
 
 fn creatorCookieJar(realm: runtime.Context) ?*CookieJar {
     const record = realm.getRealm() orelse return null;
@@ -5158,6 +5165,8 @@ const ThreadHost = struct {
         storage_top_level_nonce: ?u128 = null,
         origin_nonce: ?u128 = null,
         has_cross_site_ancestor: bool = false,
+        /// The creator's "has storage access" (Storage Access API 3.1): of a dedicated worker.
+        has_storage_access: bool = false,
         /// The worker's reserved client, until its realm adopts it.
         service_worker_client: ?*anyopaque,
         /// The worker's script request, until `fetchScript` hands it to its
@@ -5296,6 +5305,7 @@ const ThreadHost = struct {
                 .storage_top_level_nonce = storage_partition.top_level_nonce,
                 .origin_nonce = storage_partition.origin_nonce,
                 .has_cross_site_ancestor = storage_partition.has_cross_site_ancestor,
+                .has_storage_access = storage_partition.has_storage_access,
                 .service_worker_client = start.service_worker_client,
                 .request = start.request,
                 .csp_relay = start.csp_relay,

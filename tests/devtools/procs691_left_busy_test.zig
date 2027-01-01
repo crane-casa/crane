@@ -28,6 +28,7 @@ const pages = [_]events.Page{
         "addEventListener('pagehide', () => navigator.sendBeacon('/left'))</script>", "" },
     .{ "/plain", "<!doctype html><title>plain</title>" ++ script ++ "<script>addEventListener('pagehide', () => navigator.sendBeacon('/left'))</script><iframe></iframe>", "" },
     .{ "/next", "<!doctype html><title>next</title>", "" },
+    .{ "/stands", "<!doctype html><title>stands</title>" ++ script ++ "<script>held(); navigator.sendBeacon('/finished')</script>", "" },
     .{ "/form", "<!doctype html><title>form</title><form method=post action=/posted></form>", "" },
     .{ "/posted", "<!doctype html><title>posted</title>", events.asked_again },
     .{ "/worker.js", "setInterval(() => fetch('/tick'), 5)", "" },
@@ -64,6 +65,25 @@ fn processes(fx: *events.Fixture) usize {
     if (!fx.server.postTask(Ask.Task, .{ .ask = &ask })) return 0;
     ask.is_over.waitUncancelable(testing.io);
     return ask.found;
+}
+
+/// How many navigations the server looks after.
+fn navigations(fx: *events.Fixture) usize {
+    const Ask = struct {
+        found: *usize,
+        is_over: *std.Io.Event,
+
+        pub fn run(ask: *const @This(), server: *devtools.Server) void {
+            for (server.page_watches.items) |w| if (w.kind == .navigation) {
+                ask.found.* += 1;
+            };
+            ask.is_over.set(testing.io);
+        }
+    };
+    var found: usize = 0;
+    var is_over: std.Io.Event = .unset;
+    if (fx.server.postTask(Ask, .{ .found = &found, .is_over = &is_over })) is_over.waitUncancelable(testing.io);
+    return found;
 }
 
 /// Until no more than `count` processes have a page.
@@ -212,6 +232,33 @@ test "a page whose script never ends is left when its time is over, and ends" {
     };
 }
 
+test "a navigation is over as its page comes, though that one never rests, and has no say in the time that it has for the next" {
+    for (events.forms) |own_processes| {
+        errdefer std.debug.print("processes: {}\n", .{own_processes});
+        var fx: events.Fixture = .{ .own_processes = own_processes, .close_wait_ms = patience };
+        try fx.start(.{}, &pages);
+        defer fx.stop();
+        defer fx.site.letGo();
+        const tab = Tab.first(&fx);
+        _ = try tab.ok("Page.enable", .{});
+        const all = processes(&fx);
+        fx.site.hold("/held");
+        _ = try tab.tell("Page.navigate", .{ .url = try tab.format("{s}/stands", .{fx.origin}) });
+        // Its script has stood since the page came.
+        if (!fx.site.awaitAsked("/held")) return error.NeverStood;
+        try testing.expectEqual(0, navigations(&fx));
+        if (own_processes) {
+            limit(&fx, .{ .busy_ms = 1 });
+            try tab.goOn("/next");
+            limit(&fx, .{});
+            try tab.expect("next", "document.title");
+        }
+        fx.site.letGo();
+        if (!fx.site.awaitAsked("/finished")) return error.Stopped;
+        try awaitProcesses(&fx, all);
+    }
+}
+
 test "a tab has one page at most that was left and goes on, however many were" {
     if (comptime !has_processes) return error.SkipZigTest;
     var fx: events.Fixture = .{ .own_processes = true, .close_wait_ms = 1, .renderer_limit = 32 };
@@ -235,7 +282,7 @@ test "a tab has one page at most that was left and goes on, however many were" {
 }
 
 /// Stands before the first page's process, and has the browser hear late that the page's thread has come to a reload: with the page's request for it, which is on its
-/// way by then, and behind that nothing for a while. The page hears nothing either between the reload and its request, but for the answers that it waits for.
+/// way by then, and behind that nothing for a while. The page hears nothing either between the reload and its request. But its questions go through, and the answers that it waits for.
 const Gate = struct {
     /// The system's number of that process.
     process: i64 = 0,
@@ -346,6 +393,11 @@ const Gate = struct {
             if (kept.items.len == 0 and !(self.holds.load(.acquire) and isPassed(arena.allocator(), all))) {
                 if (!write(self.browser, all)) return;
                 _ = arena.reset(.retain_capacity);
+                continue;
+            }
+            // (Its thread waits for the answer to a question, and would never come to the request.)
+            if (headerOf(all).call != 0) {
+                if (!write(self.browser, all)) return;
                 continue;
             }
             kept.append(arena.allocator(), all) catch return;
