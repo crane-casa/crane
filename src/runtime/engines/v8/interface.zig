@@ -2864,7 +2864,7 @@ pub fn V8Interface(comptime Interface: type) type {
     const has_css_property_attributes = comptime @hasDecl(Interface, "css_property_attributes");
 
     // Which of codegen's tables this interface has. Each of its members asks a dozen of them, most interfaces have one or two, and the
-    // compiler makes a function for every question: it is not asked where there is no table (GitHub #960).
+    // compiler makes a function for every question: it is not asked where there is no table (GitHub #2616).
     const has = struct {
         // hasdecl: codegen writes each of these pub into the interfaces that have such a member (codegen/writer.zig).
         const byte_string_arguments = @hasDecl(Interface, "byte_string_arguments");
