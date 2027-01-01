@@ -207,7 +207,7 @@ const everything =
     \\  cookies() { document.cookie = 'a=1'; document.cookie = 'b=2; max-age=100'; return document.cookie },
     \\  async store() { return (await cookieStore.getAll()).length },
     \\  local() { for (let i = 0; i < 5; i++) localStorage.setItem('k' + i, 'v'.repeat(i * 100)); localStorage.removeItem('k1'); return localStorage.length },
-    \\  session() { sessionStorage.x = 1 },
+    \\  session() { for (let i = 0; i < 5; i++) sessionStorage.setItem('s' + i, 'v'.repeat(i * 100)); sessionStorage.removeItem('s1'); if (Math.random() < 0.2) sessionStorage.clear(); return sessionStorage.length },
     \\  database() { const open = indexedDB.open('d', 2); open.onupgradeneeded = () => { const store = open.result.createObjectStore('s', { keyPath: 'id' }); store.createIndex('i', 'n') };
     \\    open.onsuccess = () => { const t = open.result.transaction('s', 'readwrite'), s = t.objectStore('s'); for (let i = 0; i < 5; i++) s.put({ id: i, n: i % 2, blob: new Blob(['x' + i]) }); s.index('i').getAll(1);
     \\      t.oncomplete = () => { const c = open.result.transaction('s').objectStore('s').openCursor(); c.onsuccess = () => c.result ? c.result.continue() : open.result.close() } } },

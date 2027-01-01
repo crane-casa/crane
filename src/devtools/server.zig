@@ -521,7 +521,7 @@ pub const Server = struct {
     /// stand from now on, whenever the process gets to it.
     fn openFirstTab(self: *Server, context: *targets.Context, window: Options.Window) !void {
         const tab = host_bridge.reserveTabId();
-        try browser_target.makeTab(self, context, window.url, false, false, tab, browser_target.newWindow(self, context));
+        try browser_target.makeTab(self, context, window.url, false, false, tab, browser_target.newWindow(self, context), null);
         self.addTab(context, tab, null, false, true, false, .{});
     }
 
@@ -3704,6 +3704,7 @@ pub const Server = struct {
                 t.crash_tab = kept.*;
                 kept.entries = &.{};
                 kept.history = null;
+                kept.session_storage = null;
             };
             // Ended because a client asked for something else than its page: nobody is told of a
             // crash, and the client gets what it asked for (below).
@@ -4107,11 +4108,15 @@ pub const Server = struct {
         target.pending = pending;
         // The history the browser kept goes to the new tab (B3).
         var history: ?host_bridge.Browser.SavedHistory = null;
+        // And what it had in its session storage (GitHub #2558).
+        var areas: ?*@import("storage").SessionAreas = null;
         var window = browser_target.newWindow(self, context);
         if (target.crash_tab) |*kept| {
             if (kept.window) |its| window = .{ .x = its.rect.x, .y = its.rect.y, .width = its.rect.width, .height = its.rect.height, .state = its.state };
             history = kept.history;
             kept.history = null;
+            areas = kept.session_storage;
+            kept.session_storage = null;
             browser_side.CrashKeep.freeTab(self.allocator, kept.*);
         }
         target.crash_tab = null;
@@ -4156,9 +4161,9 @@ pub const Server = struct {
         // tab. With no history kept, a reload loads the crashed tab's URL
         // anew, held before its fetch until the revive lets it go.
         const made = if (history) |h|
-            browser_target.reviveTab(self, context, h, if (reload) .afresh else .kept, target.tab, window)
+            browser_target.reviveTab(self, context, h, if (reload) .afresh else .kept, target.tab, window, areas)
         else
-            browser_target.makeTab(self, context, if (reload) target.url else null, false, reload, target.tab, window);
+            browser_target.makeTab(self, context, if (reload) target.url else null, false, reload, target.tab, window, areas);
         made catch {
             // Its renderer went again: the tab is crashed once more, and
             // what was queued waits for the next reload.
