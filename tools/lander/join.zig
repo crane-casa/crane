@@ -57,7 +57,6 @@ pub const Joined = struct {
 /// The order in which they are taken: what takes a change out first, then the urgent,
 /// then who waits the longest. A change that stands on another one's commits comes behind it.
 pub fn order(arena: Allocator, git: Git, main: []const u8, candidates: []const Candidate) ![]const Candidate {
-    _ = main;
     const sorted = try arena.dupe(Candidate, candidates);
     std.mem.sort(Candidate, sorted, {}, struct {
         fn before(_: void, a: Candidate, b: Candidate) bool {
@@ -65,32 +64,74 @@ pub fn order(arena: Allocator, git: Git, main: []const u8, candidates: []const C
             return a.handed_in < b.handed_in;
         }
     }.before);
+    // stands[i * n + k]: the i-th stands on the k-th.
+    const n = sorted.len;
+    const stands = try arena.alloc(bool, n * n);
+    @memset(stands, false);
+    for (sorted, 0..) |a, i| for (sorted[i + 1 ..], i + 1..) |b, k| switch (try between(arena, git, main, a, b)) {
+        .neither => {},
+        .second_on_first => stands[k * n + i] = true,
+        .first_on_second => stands[i * n + k] = true,
+    };
     var out: std.ArrayList(Candidate) = .empty;
-    const taken = try arena.alloc(bool, sorted.len);
+    const taken = try arena.alloc(bool, n);
     @memset(taken, false);
-    for (sorted, 0..) |c, i| {
+    for (0..n) |i| {
         if (taken[i]) continue;
-        // The lowest first: each of them has those before it among its ancestors.
+        // All that it stands on, the lowest first.
         var below: std.ArrayList(usize) = .empty;
-        for (sorted, 0..) |other, k| {
-            if (k == i or taken[k] or std.mem.eql(u8, other.commit, c.commit)) continue;
-            if (try git.isAncestor(arena, other.commit, c.commit)) try below.append(arena, k);
-        }
+        try below.append(arena, i);
+        var at: usize = 0;
+        while (at < below.items.len) : (at += 1) for (0..n) |k| {
+            if (!taken[k] and stands[below.items[at] * n + k] and std.mem.findScalar(usize, below.items, k) == null) try below.append(arena, k);
+        };
         while (below.items.len > 0) {
-            const lowest = for (below.items, 0..) |k, at| {
-                const stands = for (below.items) |other| {
-                    if (other != k and !std.mem.eql(u8, sorted[other].commit, sorted[k].commit) and try git.isAncestor(arena, sorted[other].commit, sorted[k].commit)) break true;
+            // (Two that each stand on an older commit of the other have no lowest: then it is the one that waits longest.)
+            const lowest = for (below.items, 0..) |k, place| {
+                const has_lower = for (below.items) |other| {
+                    if (stands[k * n + other]) break true;
                 } else false;
-                if (!stands) break at;
-            } else unreachable;
+                if (!has_lower) break place;
+            } else std.mem.indexOfMin(usize, below.items);
             const k = below.orderedRemove(lowest);
             taken[k] = true;
             try out.append(arena, sorted[k]);
         }
-        taken[i] = true;
-        try out.append(arena, c);
     }
     return out.items;
+}
+
+const Relation = enum { neither, first_on_second, second_on_first };
+
+/// Whether one of two changes stands on the other: on its commit, or on an older one of it, which main has not. On January 1, 2027
+/// a change had gone back and came again with a repair behind one that stood on what it was before, and a commit in the middle
+/// of a round did not compile; a search for a guilty one ended there.
+fn between(arena: Allocator, git: Git, main: []const u8, a: Candidate, b: Candidate) !Relation {
+    const shared = (try git.run(arena, &.{ "merge-base", a.commit, b.commit })) orelse return .neither;
+    if (std.mem.eql(u8, a.commit, b.commit) or try git.isAncestor(arena, shared, main)) return .neither;
+    if (std.mem.eql(u8, shared, a.commit)) return .second_on_first;
+    if (std.mem.eql(u8, shared, b.commit)) return .first_on_second;
+    // Whoever merged it has it beside his own commits.
+    const is_as = try isOwn(arena, git, main, a, shared);
+    const is_bs = try isOwn(arena, git, main, b, shared);
+    if (is_as != is_bs) return if (is_as) .second_on_first else .first_on_second;
+    // One went on from the other: whose it was says the name by which it was handed in before.
+    if (try wasHandedIn(arena, git, main, a, b.commit)) return .second_on_first;
+    if (try wasHandedIn(arena, git, main, b, a.commit)) return .first_on_second;
+    return .neither;
+}
+
+fn isOwn(arena: Allocator, git: Git, main: []const u8, c: Candidate, commit: []const u8) !bool {
+    for (try lines(arena, git, &.{ "rev-list", "--first-parent", c.commit, try std.mem.concat(arena, u8, &.{ "^", main }) })) |l| if (std.mem.eql(u8, l, commit)) return true;
+    return false;
+}
+
+/// Whether `commit` stands on what `c` was when it was handed in before.
+fn wasHandedIn(arena: Allocator, git: Git, main: []const u8, c: Candidate, commit: []const u8) !bool {
+    const log = (try git.run(arena, &.{ "reflog", "show", "--format=%H", try std.mem.concat(arena, u8, &.{ "refs/heads/ready/", c.change }), "--" })) orelse return false;
+    var it = std.mem.tokenizeScalar(u8, log, '\n');
+    while (it.next()) |before| if (try git.isAncestor(arena, before, commit) and !try git.isAncestor(arena, before, main)) return true;
+    return false;
 }
 
 /// Joins `candidates`, which `order` has put in order, on `main` in the checkout that `git`
