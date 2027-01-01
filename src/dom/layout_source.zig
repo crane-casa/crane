@@ -2004,6 +2004,8 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     // any other has no box yet.
     if (builtin.mode == .debug and resolved.pseudo == .none) invariant.assert(state != null, @src());
     if (resolved.pseudo == .backdrop) out.top_layer = true;
+    // A document element that is fullscreen stays where it is, as its style does (css/cascade.zig `adjust`): all else is in it.
+    if (resolved.pseudo == .none and out.top_layer and isDocumentElement(resolved.node)) out.top_layer = false;
     if (resolved.pseudo.itemOf()) |item| {
         // The marker of an inline list item is in its line wherever it is said to be (3.5).
         const of_item = if (item == .none) null else source.readStyleOf(resolved.node, pseudoName(item)) catch {
@@ -2238,7 +2240,8 @@ fn containAtomic(values: *const ComputedStyle, element: *Instance, out: *LayoutS
     out.layout_containment = containment.layout;
 }
 
-fn isDocumentElement(element: *Instance) bool {
+/// Whether `element` is the one that is right in its document.
+pub fn isDocumentElement(element: *Instance) bool {
     const base = bridge.getNodeBase(element) orelse return false;
     const parent = base.parent_node orelse return false;
     return parent.node_type == NodeBase.DOCUMENT_NODE;
@@ -2889,7 +2892,7 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     defer held.release();
     const now = source.stateOf(id, element, held.style);
     // A filter of the document element holds nothing, and that of any other one what is in it (`Effects.of`).
-    if (Effects.isFiltered(held.style) and isDocumentElement(element)) return 0;
+    if ((Effects.isFiltered(held.style) or held.style.keyword(.overlay) == .auto) and isDocumentElement(element)) return 0;
     // (Nor has one that is laid out by more than its style: `OwnBox`, `hasNoContents`, `skipsNothing`, `containAtomic`, `rememberedSize`, `noteSnapped`.)
     // (How large the lengths of a zoomed one are, what it is in says too: `zoomOf`.)
     if (held.style.flags.zoomed or saysLogical(held.style) or isEmphasizedByLanguage(held.style) or OwnBox.of(element).isAnother(element, held.style) or held.style.display().box == .contents or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style) or source.isSnapped(id, held.style)) return 0;
