@@ -167,6 +167,16 @@ fn hasContents(tree: *const Tree, index: Index) bool {
     return false;
 }
 
+/// Whether a cell, or a flex or a grid container, is around table `index`.
+pub fn isInContainer(tree: *const Tree, index: Index) bool {
+    var up = tree.get(index).parent;
+    while (up != box_tree.none) : (up = tree.get(up).parent) {
+        const around = tree.get(up);
+        if (around.part() == .cell or around.isItemContainer()) return true;
+    }
+    return false;
+}
+
 /// Whether the container of table `index` measured it at another width than it has now, as its item.
 fn isMeasuredElsewhere(tree: *const Tree, index: Index) bool {
     const item = tree.itemOf(index) orelse return false;
@@ -557,8 +567,11 @@ const Table = struct {
     }
 
     /// Of the content box; the captions need `caption` for theirs, with their margins.
-    fn limits(self: *const Table, caption: f64) block.Intrinsic {
-        const grid = self.columns.limits(self.isByPercent());
+    fn limits(self: *const Table, caption: f64) Allocator.Error!block.Intrinsic {
+        const has_percent = for (self.columns.list) |*column| {
+            if (column.percent != null) break true;
+        } else false;
+        const grid = self.columns.limits(has_percent and try self.isByPercent());
         const least = self.besideFrame(caption);
         // (A table in fixed mode whose width is a percentage is as wide as it can be where what it is in is as wide as it.)
         const most = if (self.columns.fixed and self.style.width.has_percent) table_columns.as_wide_as_can_be else grid.max;
@@ -573,17 +586,16 @@ const Table = struct {
 
     /// Whether the largest width of the table makes the percentages of its columns true: not where a cell, or a flex or a grid container around it
     /// asks for that ("in order to avoid cyclic percentages", Blink's TableNode::AllowColumnPercentages; Gecko's IntrinsicISizes has the same).
-    fn isByPercent(self: *const Table) bool {
+    fn isByPercent(self: *const Table) Allocator.Error!bool {
         if (self.style.width.kind == .max_content) return false;
         const tree = self.ctx.tree;
-        var up = tree.get(self.index).parent;
+        const up = tree.get(self.index).parent;
         // (An item has one answer, for its container and for itself: it is kept, `box_tree.Item`. So has a turned box.)
         if (self.ctx.known.box == self.index and (up == box_tree.none or !tree.get(up).isItemContainer()) and tree.get(self.index).html_role != .turned) return true;
-        while (up != box_tree.none) : (up = tree.get(up).parent) {
-            const around = tree.get(up);
-            if (around.part() == .cell or around.isItemContainer()) return false;
-        }
-        return true;
+        const is_inside = isInContainer(tree, self.index);
+        // (Should that change it is asked again: incremental.zig `markPercentTables`.)
+        try tree.percent_tables.put(self.ctx.allocator, self.index, is_inside);
+        return !is_inside;
     }
 
     /// The columns share the content box, which is `width` with those that are hidden, and each has its place without them.

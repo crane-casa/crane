@@ -718,6 +718,11 @@ pub const Layout = struct {
         return self.pass(doc, src, document, source.revision(src, document));
     }
 
+    /// Protocol 6.9 noteFallbacks (anchors.zig `Known.note`).
+    pub fn noteFallbacks(self: *Layout, document: LayoutNode) void {
+        if (self.documents.get(document.id)) |doc| doc.tree.anchors.note();
+    }
+
     /// Protocol 6.9 currentLayout: the number of the kept layout of `document`,
     /// or of the last one before it that had other boxes (`DocumentLayout.
     /// boxes_epoch`), if `ensure` would answer with it - its own tests, and never
@@ -1895,6 +1900,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn currentLayout(browser: *BrowserPlatform, document: LayoutNode) u32 {
             return layoutOf(browser).currentNumber(document);
+        }
+
+        pub fn noteFallbacks(browser: *BrowserPlatform, document: LayoutNode) void {
+            layoutOf(browser).noteFallbacks(document);
         }
 
         pub fn layoutStands(browser: *BrowserPlatform, document: LayoutNode, number: u32) bool {

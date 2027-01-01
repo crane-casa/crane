@@ -3225,9 +3225,21 @@ pub fn evenly(width: f64) Intrinsic {
 fn widthsAs(ctx: *Context, known: Known) Allocator.Error!Intrinsic {
     const before = ctx.known;
     ctx.known = known;
-    const widths = if (grid.isByRoom(ctx.tree.get(known.box), 0)) try grid.intrinsic(ctx, known.box) else try intrinsicContent(ctx, known.box);
+    const widths = if (grid.isByRoom(ctx.tree.get(known.box), 0))
+        try grid.intrinsic(ctx, known.box)
+    else if (isOfItsRoom(ctx, known.box))
+        try turned.widths(ctx, known.box, null)
+    else
+        try intrinsicContent(ctx, known.box);
     ctx.known = before;
     return widths;
+}
+
+/// Whether box `index`, which is laid out now, has other widths for that than for who is around it: in its own layout a width in percent is one, and a table whose lines go down is no
+/// narrower than its rows, where it is as wide as its ratio makes it for a container that asks how wide its contents are. What is remembered is the answer for that one.
+fn isOfItsRoom(ctx: *const Context, index: Index) bool {
+    const style = ctx.tree.get(index).style;
+    return style.aspect_ratio > 0 and style.width.has_percent and ctx.known.around[0] != null and crossesLines(style) and holdsTable(ctx.tree, index) and !style_mod.holdsWidth(style);
 }
 
 /// The height of the content box of `index` where that is definite before

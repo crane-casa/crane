@@ -38,6 +38,8 @@ pub const WorkerRegistry = struct {
     /// The number of the last subtree walk (`markSubtreeLocked`). Under
     /// `mutex`.
     walk: u64 = 0,
+    /// How long a terminated worker has for coming out of its script before the process ends without it (`joinThoseThatEnd`). A test makes it shorter.
+    stuck_after_ms: u64 = 2000,
     /// What tabs of other processes were given while a worker of theirs may
     /// still wait to be made here (`giveAhead`), the newest of each. Under
     /// `mutex`.
@@ -420,27 +422,39 @@ pub const WorkerRegistry = struct {
         }
     }
 
-    /// How long a terminated worker has for its end before the process ends without it.
-    const stuck_after_ms: u64 = 2000;
-
     /// `joinAll` for a process that ends behind it: but for the workers that do not end. V8 takes every
     /// check for a request to stop out of some loops (GitHub #1613), and such a worker ends with the
-    /// process alone, as in Chrome, Firefox and Safari.
+    /// process alone, as in Chrome, Firefox and Safari. So does one that waits in its end for a worker of its own that is such.
+    ///
+    /// The limit is the script's and nothing else's: a worker that is out of it has its realm and its agent taken apart, which
+    /// always ends, and the requests that it wants sent whatever becomes of it are the page's only then (GitHub #1636). On a busy
+    /// machine that took more than the two seconds that both had together, and the requests were lost (GitHub #2488).
     pub fn joinThoseThatEnd(self: *WorkerRegistry) void {
-        const until_ns = platform.monotonicNow().ns + stuck_after_ms * std.time.ns_per_ms;
-        while (self.someRun()) {
-            if (platform.monotonicNow().ns >= until_ns) return log.warn("a worker's script cannot be stopped: the browser ends without it", .{});
+        const until_ns = platform.monotonicNow().ns + self.stuck_after_ms * std.time.ns_per_ms;
+        while (true) {
+            switch (self.whoRuns()) {
+                .nobody => return self.joinAll(),
+                .in_script => if (platform.monotonicNow().ns >= until_ns) return log.warn("a worker's script cannot be stopped: the browser ends without it", .{}),
+                .on_its_way_out => {},
+            }
             platform.sleepThread(std.time.ns_per_ms);
         }
-        self.joinAll();
     }
 
-    /// Whether a worker has not come to its end.
-    fn someRun(self: *WorkerRegistry) bool {
+    /// Of the workers that have not come to their end: whether one does by itself. `in_script`: each is in its script, or waits for one that is.
+    fn whoRuns(self: *WorkerRegistry) enum { nobody, in_script, on_its_way_out } {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        for (self.links.items) |link| if (link.hasThread() and !link.hasEnded()) return true;
-        return false;
+        self.walk +%= 1;
+        var some_in_script = false;
+        for (self.links.items) |link| {
+            if (!link.runs() or link.is_out_of_script.load(.acquire)) continue;
+            some_in_script = true;
+            var above: ?*WorkerLink = link;
+            while (above) |one| : (above = self.ownerLinkLocked(one)) one.registry_walk = self.walk;
+        }
+        for (self.links.items) |link| if (link.runs() and link.registry_walk != self.walk) return .on_its_way_out;
+        return if (some_in_script) .in_script else .nobody;
     }
 
     /// An outer worker's end: terminate the workers whose owner's loop posts
