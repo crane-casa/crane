@@ -1001,11 +1001,19 @@ pub fn isSingleLineContainer(node: *Instance) !bool {
 // Editing hosts and editability
 // ============================================================================
 
+/// Debug builds: how many elements were asked whether they are an editor's, for a test to count.
+fn countLooks(node: *Instance, looks: usize) void {
+    if (@import("builtin").mode != .debug) return;
+    const base = dom.instance_bridge.getNodeBase(node) orelse return;
+    dom.tree_ordered_map.noteEditorLooks((base.documentBase() orelse return).registeredInstance() orelse return, looks);
+}
+
 /// HTML "editing host": an HTML element whose contenteditable is in the
 /// true or plaintext-only state, or an HTML element child of a document
 /// whose design mode is on.
 pub fn isEditingHost(node: *Instance) !bool {
     if (!try isHtmlElement(node)) return false;
+    countLooks(node, 1);
     var state = try interfaces.HTMLElement.get_contentEditable(node);
     defer state.deinit(node.ctx.allocator);
     const value = state.asSlice();
