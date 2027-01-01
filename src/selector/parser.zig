@@ -2200,6 +2200,7 @@ pub const Parser = struct {
             .ident => blk: {
                 stream.advance();
                 if (knownPseudoElement(token.value, &plain_pseudo_elements)) |known| break :blk known;
+                if (self.user_agent) if (knownPseudoElement(token.value, &internal_pseudo_elements)) |known| break :blk known;
                 // Appendix B: "All other pseudo-elements whose names begin
                 // with "-webkit-" ... and that are not functional notations
                 // must be treated as valid at parse time."
@@ -2275,6 +2276,9 @@ pub const Parser = struct {
         "checkmark",       "picker-icon", "column",     "scroll-marker",        "scroll-marker-group",
         "view-transition",
     };
+
+    /// Those of a user agent style sheet alone: the line that a details element without a summary shows in its place.
+    const internal_pseudo_elements = [_][]const u8{"-internal-legend"};
 
     const functional_pseudo_elements = [_][]const u8{
         "slotted",             "part",                  "highlight",

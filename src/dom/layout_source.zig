@@ -113,6 +113,9 @@ pub const Pseudo = enum(u4) {
     picker_icon = 11,
     /// No pseudo-element: the text that such a select shows in its button by itself (`taken`).
     label = 12,
+    /// A pseudo-element of the user agent's sheet alone, `-internal-legend`: what a details element without a summary shows in its place (HTML 4.11.1), and the marker of that.
+    legend = 13,
+    legend_marker = 14,
 
     pub fn isMarker(self: Pseudo) bool {
         return self.itemOf() != null;
@@ -124,7 +127,8 @@ pub const Pseudo = enum(u4) {
             .marker => .none,
             .before_marker => .before,
             .after_marker => .after,
-            .none, .before, .after, .backdrop, .first_letter, .details_content, .picker, .checkmark, .picker_icon, .label => null,
+            .legend_marker => .legend,
+            .none, .before, .after, .backdrop, .first_letter, .details_content, .picker, .checkmark, .picker_icon, .label, .legend => null,
         };
     }
 
@@ -133,7 +137,8 @@ pub const Pseudo = enum(u4) {
             .none => .marker,
             .before => .before_marker,
             .after => .after_marker,
-            .marker, .backdrop, .first_letter, .details_content, .before_marker, .after_marker, .picker, .checkmark, .picker_icon, .label => null,
+            .legend => .legend_marker,
+            .marker, .backdrop, .first_letter, .details_content, .before_marker, .after_marker, .picker, .checkmark, .picker_icon, .label, .legend_marker => null,
         };
     }
 };
@@ -399,7 +404,7 @@ pub const Source = struct {
     pub fn styleAnywhere(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
         if (pseudo) |pseudo_name| {
             if (self.letters.count() != 0 and std.mem.eql(u8, pseudo_name, pseudoName(.first_letter))) return self.styleOfLetter(element);
-            for ([_]Pseudo{ .before_marker, .after_marker }) |nested| if (std.mem.eql(u8, pseudo_name, pseudoName(nested))) return self.styleOfNested(element, nested);
+            for ([_]Pseudo{ .before_marker, .after_marker, .legend_marker }) |nested| if (std.mem.eql(u8, pseudo_name, pseudoName(nested))) return self.styleOfNested(element, nested);
         }
         const reader = self.passReader() orelse {
             return style_engine.computedStyle(element, pseudo);
@@ -413,7 +418,7 @@ pub const Source = struct {
         return held_style.hold(element.ctx, (try reader.walkStyle(element)) orelse return null);
     }
 
-    /// The style of the marker of a ::before or an ::after, which inherits from that.
+    /// The style of the marker of a ::before, an ::after or a legend, which inherits from that.
     noinline fn styleOfNested(self: *Source, element: *Instance, marker: Pseudo) style_engine.Error!?style_engine.HeldStyle {
         const above = (try self.styleAnywhere(element, pseudoName(marker.itemOf().?))) orelse return null;
         defer above.release();
@@ -1226,6 +1231,7 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
         if (pseudos.marker) list.add(idOf(node, .marker));
         if (pseudos.checkmark) list.add(idOf(node, .checkmark));
         if (pseudos.before) list.add(idOf(node, .before));
+        if (pseudos.legend) list.add(idOf(node, .legend));
         if (hasContentStyle(node, base)) list.add(idOf(node, .details_content));
         if (pseudos.label) list.add(idOf(node, .label));
         if (hasPicker(source, id, node, base)) list.add(idOf(node, .picker));
@@ -1302,7 +1308,7 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
     switch (resolved.pseudo) {
         .before => return .before,
         .after => return .after,
-        .marker, .before_marker, .after_marker => return .marker,
+        .marker, .before_marker, .after_marker, .legend_marker => return .marker,
         .backdrop => return .backdrop,
         .first_letter => return .first_letter,
         .details_content => return .details_content,
@@ -1310,6 +1316,7 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
         .checkmark => return .checkmark,
         .picker_icon => return .picker_icon,
         .label => return .label,
+        .legend => return .legend,
         .none => {},
     }
     const base = resolved.nodeBase() orelse return .none;
@@ -1359,7 +1366,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
         },
         .backdrop, .first_letter, .details_content, .picker => return .empty,
         .label => return platform.Str.from(taken(source, resolved)),
-        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon => {},
+        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon, .legend, .legend_marker => {},
     }
     return platform.Str.from(generatedText(source, id, resolved) catch {
         noteOutOfMemory(source);
@@ -1836,6 +1843,8 @@ pub fn pseudoName(pseudo: Pseudo) []const u8 {
         .checkmark => "checkmark",
         .picker_icon => "picker-icon",
         .label => "",
+        .legend => "-internal-legend",
+        .legend_marker => "-internal-legend::marker",
         .before_marker => "before::marker",
         .after_marker => "after::marker",
         .none => "",
@@ -1967,7 +1976,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     };
     dropping.all(&source.pictures);
     switch (resolved.pseudo) {
-        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon => picturesIn(source, id, resolved, held.style) catch {
+        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon, .legend, .legend_marker => picturesIn(source, id, resolved, held.style) catch {
             noteOutOfMemory(source);
             return false;
         },
@@ -2952,7 +2961,7 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
                 if (state.pseudo.items.len != 0 or (state.cached orelse return true).generated != element_style.Generated{}) changed(element, .inherited);
                 return state.layout.own or source.stateOf(id, element, held.style).bits() != state.layout.state;
             }
-            inline for (.{ "before", "after", "marker", "backdrop", "checkmark", "picker-icon" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
+            inline for (.{ "before", "after", "marker", "backdrop", "checkmark", "picker-icon", "-internal-legend" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
                 const pseudo = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
             };

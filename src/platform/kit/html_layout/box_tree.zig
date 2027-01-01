@@ -2357,7 +2357,7 @@ pub const Tree = struct {
     pub fn textOn(self: *const Tree, index: Index) ?Index {
         return switch (self.get(index).node_kind) {
             .text => index,
-            .before, .after, .marker, .checkmark, .picker_icon => self.textIn(index),
+            .before, .after, .marker, .checkmark, .picker_icon, .legend => self.textIn(index),
             else => null,
         };
     }
@@ -3971,7 +3971,7 @@ pub const Builder = struct {
     pub noinline fn write(self: *Builder, index: Index) Allocator.Error!void {
         const tree = self.tree;
         const its = tree.get(index);
-        if (its.style.display.list_item and (its.node_kind == .before or its.node_kind == .after)) try self.markerIn(tree.insideOf(index), its.node);
+        if (its.style.display.list_item and (its.node_kind == .before or its.node_kind == .after or its.node_kind == .legend)) try self.markerIn(tree.insideOf(index), its.node);
         const content = self.reader.text(tree.get(index).node);
         return self.writeIn(tree.insideOf(index), content, style_mod.picturesOf(tree.nodeStyle(index)));
     }
@@ -4195,7 +4195,7 @@ pub const Builder = struct {
     }
 
     /// A details element's children (HTML 15.5.5), in the two slots of its shadow tree: its first summary child - a line for "its own
-    /// legend", which the user agent provides where there is none - and the rest in a block of its own, whose contents a closed
+    /// legend" where there is none, by the source's word (`LayoutNodeKind.legend`) or an empty one - and the rest in a block of its own, whose contents a closed
     /// one skips as `content-visibility: hidden` does. `run` is what comes before that block from here on; that block's contents and
     /// what comes after it are the two runs that it interrupts.
     ///
@@ -4206,10 +4206,15 @@ pub const Builder = struct {
         var holder: LayoutNode = .none;
         const children = if (style.details_own) try self.withoutHolder(run.children, &holder) else run.children;
         const parts = try self.reader.scratch.alloc(LayoutNode, children.len);
-        // ::marker and ::before stand first, ::after last (LayoutSource.children).
+        // ::marker and ::before stand first, and the legend behind them; ::after last (LayoutSource.children).
+        var has_legend = false;
         var first: usize = 0;
         while (first < children.len) : (first += 1) switch (self.reader.kind(children[first])) {
             .backdrop, .marker, .before => parts[first] = children[first],
+            .legend => {
+                parts[first] = children[first];
+                has_legend = true;
+            },
             else => break,
         };
         const last = if (children.len > first and self.reader.kind(children[children.len - 1]) == .after) children.len - 1 else children.len;
@@ -4230,7 +4235,7 @@ pub const Builder = struct {
         try outer.ensureUnusedCapacity(self.reader.scratch, 2);
         // The last to end holds the style.
         outer.appendAssumeCapacity(.{ .parent = run.parent, .style = style, .children = children[last..], .holds = run.holds });
-        outer.appendAssumeCapacity(.{ .parent = run.parent, .style = style, .children = if (skipped) &.{} else contents, .contents = .to_enter, .legend = summary == null, .holder = holder });
+        outer.appendAssumeCapacity(.{ .parent = run.parent, .style = style, .children = if (skipped) &.{} else contents, .contents = .to_enter, .legend = summary == null and !has_legend, .holder = holder });
         run.holds = false;
         run.children = parts[0..first];
     }
@@ -4417,7 +4422,7 @@ pub const Builder = struct {
                 const index = try self.append(holder, .{ .node = child, .node_kind = .text, .kind = .text, .style = own_style });
                 try self.tree.by_node.put(self.allocator, child.id, index);
             },
-            .element, .backdrop, .before, .after, .marker, .checkmark, .picker_icon => |kind| {
+            .element, .backdrop, .before, .after, .marker, .checkmark, .picker_icon, .legend => |kind| {
                 if (self.depth >= max_depth) {
                     self.noBox(child);
                     return .passed;
