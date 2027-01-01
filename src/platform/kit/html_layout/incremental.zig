@@ -1499,6 +1499,9 @@ const Pass = struct {
                     .as_before => {},
                     .came_or_went => {
                         if (self.ranOutOfMemory()) return;
+                        // An element around it that is hidden now takes it along, once its own report is read: nothing counts in one, so a text
+                        // with a counter is none already (GitHub #2581).
+                        if (try self.isUndecided(index)) return;
                         std.debug.panic("html_layout: styleChanged answered unchanged for a pseudo-element whose text came or went", .{});
                     },
                     .other => std.debug.panic("html_layout: styleChanged answered unchanged for a pseudo-element whose text changed", .{}),

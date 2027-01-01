@@ -40,6 +40,7 @@ In the middle of a script:
 |---|---|
 | `document.cookie` | nothing while the last answer is true, which the browser says, nor behind a line that the page has set before with another value (GitHub #2099): the page's process applies no rule for cookies, it repeats what the browser made of that line. Else a call (Firefox and Safari have the cookies and the rules in the page's process, Chrome's asks behind each write) |
 | `localStorage` | one call for the whole area at its first use; the writes when the task ends, or ahead of whatever another page or a client hears before that; others' writes as messages |
+| `sessionStorage` | nothing waits: each write is a message of its own, before the script goes on, so the tab's next page has the last write of one whose process has gone; that next page waits once for each area, at its first use |
 | synchronous XHR, `importScripts`, `alert()` | the page waits for the browser's messages |
 | `window.open()` | a popup that can reach its opener is made in the same process |
 | permissions | one call for a site at its first question, then the browser's word of each change |

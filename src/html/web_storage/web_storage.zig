@@ -43,7 +43,6 @@
 //! - Storage Standard: https://storage.spec.whatwg.org/
 
 const std = @import("std");
-const invariant = @import("invariant");
 const storage_standard = @import("storage");
 
 /// Error types for Storage operations
@@ -567,73 +566,5 @@ pub fn getSessionStorage(
     return storage;
 }
 
-/// Storage "legacy-clone a traversable storage shed", steps 1.1-1.3: the
-/// opener's top-level traversable's session storage shed, `source`, copied
-/// into `target`, the NEW traversable's - empty: made for its tab before it
-/// has script or storage proxies.
-///
-/// Every shelf is copied under its own storage key - origin, top-level site,
-/// ancestor bit - so a document of the popup reads a copy only where its own
-/// key is equal: under the opener's top-level site, a same-site popup has
-/// the opener's data, and an origin framed under another top-level site
-/// starts empty (webstorage/sessionStorage-basic-partitioned.sub.html, all
-/// three browsers 1/1; Chromium's SessionStorageNamespace clone copies every
-/// area by its StorageKey alike). Nothing is published until every
-/// allocation succeeds; no storage event is generated. The copied shed owns
-/// every string independently.
-pub fn cloneSessionStorage(source: *const storage_standard.StorageShed, target: *storage_standard.StorageShed) std.mem.Allocator.Error!void {
-    invariant.assert(source != target, @src());
-    const allocator = target.allocator;
-    // HTML's caller supplies an empty new traversable. Reusing a named
-    // popup never enters this algorithm or replaces a live shed.
-    invariant.assert(target.shelves.count() == 0, @src());
-
-    var copy = storage_standard.StorageShed.init(allocator, .session);
-    errdefer copy.deinit();
-    try copy.shelves.ensureTotalCapacity(source.shelves.count());
-    var source_shelves = source.shelves.iterator();
-    while (source_shelves.next()) |entry| {
-        const bucket = entry.value_ptr.getDefaultBucket() orelse continue;
-        const bottle = bucket.getBottle(.sessionStorage) orelse continue;
-        var key = try entry.key_ptr.clone(allocator);
-        errdefer key.deinit();
-        var shelf = try cloneSessionShelf(allocator, bottle);
-        errdefer shelf.deinit();
-        copy.shelves.putAssumeCapacityNoClobber(key, shelf);
-    }
-
-    // Nothing failed: the copy is the new traversable's. Its shelves stay in
-    // their own allocation.
-    target.deinit();
-    target.* = copy;
-}
-
-fn cloneSessionShelf(allocator: std.mem.Allocator, source: *const storage_standard.StorageBottle) std.mem.Allocator.Error!storage_standard.StorageShelf {
-    // Construct the new session shelf with scoped cleanup at each ownership
-    // transfer. The legacy generic shelf constructors lack these errdefers.
-    var shelf: storage_standard.StorageShelf = .{ .allocator = allocator, .bucket_map = std.StringHashMap(storage_standard.StorageBucket).init(allocator) };
-    errdefer shelf.deinit();
-    var bucket: storage_standard.StorageBucket = .{
-        .allocator = allocator,
-        .bottle_map = std.AutoHashMap(storage_standard.StorageIdentifier, storage_standard.StorageBottle).init(allocator),
-        .storage_type = .session,
-        .mode = .best_effort,
-    };
-    errdefer bucket.deinit();
-    var bottle = storage_standard.StorageBottle.init(allocator, source.quota);
-    errdefer bottle.deinit();
-    try bottle.map.ensureTotalCapacity(source.map.count());
-    var entries = source.map.iterator();
-    while (entries.next()) |entry| {
-        const key = try allocator.dupe(u8, entry.key_ptr.*);
-        errdefer allocator.free(key);
-        const value = try allocator.dupe(u8, entry.value_ptr.*);
-        bottle.map.putAssumeCapacityNoClobber(key, value);
-    }
-    // Reserve the two remaining containers before either takes ownership.
-    try bucket.bottle_map.ensureUnusedCapacity(1);
-    try shelf.bucket_map.ensureUnusedCapacity(1);
-    bucket.bottle_map.putAssumeCapacityNoClobber(.sessionStorage, bottle);
-    shelf.bucket_map.putAssumeCapacityNoClobber("default", bucket);
-    return shelf;
-}
+/// Storage "legacy-clone a traversable storage shed": what a tab that a page opens begins with.
+pub const cloneSessionStorage = storage_standard.cloneSessionStorage;

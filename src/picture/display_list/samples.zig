@@ -16,7 +16,7 @@ pub const Sample = struct {
     build: *const fn (*Builder) Error!void,
     pixels: []const Pixel,
 
-    pub fn make(self: *const Sample, allocator: std.mem.Allocator) Error!Owned {
+    pub fn make(self: *const Sample, allocator: std.mem.Allocator) (Error || error{BadList})!Owned {
         var b: Builder = .init(allocator);
         defer b.deinit();
         try self.build(&b);

@@ -22758,20 +22758,23 @@ void v8_PropertyCallbackInfo_ReturnList(const PropertyCallbackInfo<Value>* info,
     }
     const uint32_t count = static_cast<uint32_t>(length);
     LocalVector<Value> items(isolate, count);
+    // Their place, read and looked at once. Else the program asks for each item whether it is null, for V8 is called in between.
+    Local<Value>* const own = items.data();
+    if (own == nullptr) return info->GetReturnValue().Set(Array::New(isolate, 0));
     const TracedReference<Value>* places[64];
     uint32_t room = 8;
     for (uint32_t at = 0; at < count;) {
         const uint32_t asked = std::min(count - at, room);
         const uint32_t named = wrappers ? wrappers(info, at, places, asked) : 0;
-        for (uint32_t i = 0; i < named; i++) items[at + i] = places[i]->Get(isolate);
+        for (uint32_t i = 0; i < named; i++) own[at + i] = places[i]->Get(isolate);
         at += named;
         room = named == asked ? std::min<uint32_t>(2 * asked, 64) : 1;
         if (named != 0) continue;
         Local<Value> item;
         if (!list->Get(context, at).ToLocal(&item)) return;
-        items[at++] = item;
+        own[at++] = item;
     }
-    info->GetReturnValue().Set(Array::New(isolate, items.data(), count));
+    info->GetReturnValue().Set(Array::New(isolate, own, count));
 }
 
 // PropertyCallbackInfo - set return value to undefined

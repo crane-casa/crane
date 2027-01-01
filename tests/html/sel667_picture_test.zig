@@ -346,6 +346,21 @@ test "a page's picture has what is seen of each box, where it is and in its orde
     try helpers.onFreshThread(everyPage);
 }
 
+fn writtenTwice() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    // The list is written once more when the highlight has asked how large the container is.
+    const markup = "<style>#around { container-type: inline-size; width: 200px } p { margin: 0; font: 40px/40px monospace } ::highlight(own) { background: #00ff00; text-decoration-thickness: 1cqw }</style>" ++
+        "<img style='display: block; width: 40px; height: 40px' src='data:image/bmp;base64,Qk1OAAAAAAAAADYAAAAoAAAABAAAAAIAAAABABgAAAAAABgAAAATCwAAEwsAAAAAAAAAAAAAAIAAAIAAAIAAAIAAAIAAAIAAAIAAAIAA'><div id=around><p>&nbsp;&nbsp;&nbsp;&nbsp;</p></div>";
+    const script = "const text = document.querySelector('p').firstChild; CSS.highlights.set('own', new Highlight(new StaticRange({ startContainer: text, startOffset: 1, endContainer: text, endOffset: 3 })))";
+    const page = try helpers.Page.open();
+    defer page.close();
+    try testing.expectEqual(0, try wrongPixels(page, markup, script, &.{ .{ 20, 20, 0x008000 }, .{ 10, 60, 0xFFFFFF }, .{ 36, 60, 0x00FF00 } }));
+}
+
+test "a picture that is written anew, for a highlight that asks how large a container is, has its images" {
+    try helpers.onFreshThread(writtenTwice);
+}
+
 fn letters() !void {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const page = try helpers.Page.open();

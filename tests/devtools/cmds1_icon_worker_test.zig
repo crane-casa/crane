@@ -12,8 +12,11 @@ const pages = [_]events.Page{
     .{ "/page", "<!doctype html><title>page</title><script>" ++ busy ++ "onload = () => navigator.serviceWorker.register('/worker.js');" ++
         "const heard = () => new Promise((done) => { navigator.serviceWorker.onmessage = ({ data }) => done(data); navigator.serviceWorker.controller.postMessage(0); });</script>", "" },
     .{ "/worker.js", "const heard = []; onactivate = (e) => e.waitUntil(clients.claim()); onmessage = (e) => e.source.postMessage(heard.join(' '));" ++
-        "onfetch = (e) => { heard.push(new URL(e.request.url).pathname); };", js },
+        "onfetch = (e) => { const path = new URL(e.request.url).pathname; if (path == '/who') e.respondWith(new Response('worker')); else heard.push(path); };", js },
     .{ "/data", "data", "" },
+    .{ "/long", "<!doctype html><title>long</title><script>const heard = () => new Promise((done) => { navigator.serviceWorker.onmessage = ({ data }) => done(data); navigator.serviceWorker.controller.postMessage(0); });" ++
+        "onload = () => { navigator.serviceWorker.register('/worker.js'); const asked = new XMLHttpRequest(); do { asked.open('GET', '/who', false); asked.send(); } while (asked.responseText != 'worker'); };</script>", "" },
+    .{ "/who", "server", "" },
     .{ "/icon.png", "", "Content-Type: image/png\r\n" },
 };
 
@@ -35,5 +38,21 @@ test "a service worker that came after a page's load hears of no icon of that lo
         _ = try page.hears("Network.requestWillBeSent", later, &.{.{ .path = "params.request.url", .equals = try page.format("{s}/icon.png", .{fx.origin}) }});
         try page.expect("data", "fetch('/data').then((r) => r.text())");
         try page.expect("/data /icon.png /data", "heard()");
+    }
+}
+
+test "nor does one that has the page while its load event is still being heard" {
+    for (events.forms) |in_processes| {
+        var fx: events.Fixture = .{ .own_processes = in_processes };
+        try fx.start(.{}, &pages);
+        defer fx.stop();
+        const page: Tab = .first(&fx);
+        _ = try page.ok("Network.enable", .{});
+        const from = fx.rec.log.items.len;
+        // The listener ends when the worker has answered it: the worker has the page then, and the load is not over.
+        try page.go("/long");
+        _ = try page.hears("Network.requestWillBeSent", from, &.{.{ .path = "params.request.url", .equals = try page.format("{s}/favicon.ico", .{fx.origin}) }});
+        try page.expect("data", "fetch('/data').then((r) => r.text())");
+        try page.expect("/data", "heard()");
     }
 }

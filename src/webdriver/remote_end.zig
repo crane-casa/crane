@@ -103,6 +103,8 @@ pub const Command = enum {
     release_actions,
     // Permissions B.1.1
     set_permission,
+    // Reporting 7.1
+    generate_test_report,
     // WebAuthn 11.3-11.10
     add_virtual_authenticator,
     remove_virtual_authenticator,
@@ -409,6 +411,7 @@ pub const RemoteEnd = struct {
             .perform_actions => interaction.ActionsRun.start(self, .perform, null, request, completion),
             .release_actions => interaction.ActionsRun.start(self, .release, null, request, completion),
             .set_permission => state_commands.setPermission(self, request.parameters, completion),
+            .generate_test_report => state_commands.generateTestReport(self, request.parameters, completion),
             .cookie_scope => state_commands.cookieScope(self, completion),
             .permission_key => state_commands.permissionKey(self, request.parameters, completion),
             .permission_heard => state_commands.permissionHeard(self, request.id, completion),
