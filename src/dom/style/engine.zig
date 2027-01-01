@@ -5091,6 +5091,12 @@ pub const TreeStyleReader = struct {
     /// recalculation that the first one to resolve a style begins, one for all
     /// of them, which the pass ends (GitHub #847).
     recalculation: ?*?script_timing.StyleWork = null,
+    /// The style recalculation of the styles that a walk makes one after another (`walkStyle`, `walkChild`): begun at the first, and ended where
+    /// the walk comes to a style that stands, or with the scope. Each was one by itself, whose two reads of the clock and what goes with them
+    /// were 15 % of an `innerText` that makes every style of a page (GitHub #2528). What the walk does between two of them is counted with them.
+    series: ?script_timing.StyleWork = null,
+    /// The read is of an element of such a walk whose style is not there.
+    in_series: bool = false,
     /// What it reads is gone by to count: the texts, which note what a layout's pass had made so (`GeneratedText.gone_by`).
     counts: ?*generated_text.GeneratedText = null,
     /// The reads that found the prepared inputs moved and prepared again
@@ -5110,6 +5116,7 @@ pub const TreeStyleReader = struct {
     }
 
     pub fn deinit(self: *TreeStyleReader) void {
+        self.endSeries();
         self.filter.deinit();
         self.lineage.deinit(self.allocator);
         invariant.assert(!self.lists_out, @src());
@@ -5241,6 +5248,7 @@ pub const TreeStyleReader = struct {
     /// another style or leaves another lineage (`checkReaderHit`).
     pub fn walkStyle(self: *TreeStyleReader, element: *runtime.Instance) Error!?*const ComputedStyle {
         if (self.directHit(element)) |hit| {
+            self.endSeries();
             if (builtin.mode != .debug) {
                 try hit.commit(self);
                 return hit.entry.style;
@@ -5257,7 +5265,20 @@ pub const TreeStyleReader = struct {
         // counts (rare: the full read's answer is the pointer read's, only
         // slower - the pointer read is its shortcut, checked equal in Debug
         // builds by checkReaderHit).
+        return self.readInSeries(element);
+    }
+
+    /// The full read of an element of a walk, whose pointer read failed: what it makes is of the walk's series.
+    fn readInSeries(self: *TreeStyleReader, element: *runtime.Instance) Error!?*const ComputedStyle {
+        self.in_series = true;
+        defer self.in_series = false;
         return sizedStyle(element, null, &self.filter, self, readStyle(element, null, &self.filter, self, true));
+    }
+
+    fn endSeries(self: *TreeStyleReader) callconv(hot) void {
+        if (self.series == null) return;
+        script_timing.endStyleOrLayoutWork(self.series);
+        self.series = null;
     }
 
     /// The style of the pseudo-element `name` (none of a select's picker, nor a highlight) of `element`, whose own the reader was asked for
@@ -5304,6 +5325,7 @@ pub const TreeStyleReader = struct {
     pub fn walkChild(self: *TreeStyleReader, element: *runtime.Instance, node: *NodeBase, parent: *NodeBase, k: usize) Error!?*const ComputedStyle {
         switch (self.directChildRead(element, node, parent, k)) {
             .hit => |hit| {
+                self.endSeries();
                 if (builtin.mode != .debug) {
                     try hit.commit(self);
                     return hit.entry.style;
@@ -5319,7 +5341,7 @@ pub const TreeStyleReader = struct {
             // pointer read would make the same check and fail it again (three
             // checks an element of a restyle walk). The full read, without
             // them.
-            .missed => return sizedStyle(element, null, &self.filter, self, readStyle(element, null, &self.filter, self, true)),
+            .missed => return self.readInSeries(element),
             .unchecked => return self.walkStyle(element),
         }
     }
@@ -5529,6 +5551,7 @@ pub const ReadScope = struct {
 
     pub fn close(self: ReadScope) void {
         if (self.rare) |rare| {
+            if (rare.tree_reader) |r| r.endSeries();
             rare.tree_reads -= 1;
             if (rare.tree_reads == 0) rare.tree_reader = null;
             rare.has_cache.close();
@@ -6603,9 +6626,9 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
 }
 
 /// A read of `document` makes a style: a style recalculation of its begins, unless one did (Long Animation Frames 3.2.3). `own`: the read's.
-fn beginForced(document: *runtime.Instance, reader: ?*const TreeStyleReader, own: *?script_timing.StyleWork) void {
+fn beginForced(document: *runtime.Instance, reader: ?*TreeStyleReader, own: *?script_timing.StyleWork) void {
     if (if (reader) |r| r.in_update else false) return;
-    const begun = (if (reader) |r| r.recalculation else null) orelse own;
+    const begun = if (reader) |r| (r.recalculation orelse if (r.in_series) &r.series else own) else own;
     if (begun.* != null) return;
     begun.* = script_timing.beginForcedStyleRecalculation(document);
     if (builtin.mode == .debug) if (begun.* != null) if (hooks.engineOf(document)) |engine| if (engine.rare) |rare| {
