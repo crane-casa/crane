@@ -8935,7 +8935,7 @@ fn counterStyleIn(active: *const Active, sheets: []const ActiveSheet, name: []co
 }
 
 /// The serial of the tree around the one whose serial is `scope` in the document of `element`: 0 for the document's own, and where there is none such any more.
-pub fn treeAround(element: *runtime.Instance, scope: u64) u64 {
+pub fn scopeAround(element: *runtime.Instance, scope: u64) u64 {
     const node = instance_bridge.getNodeBase(element) orelse return 0;
     // (Most are said by the tree that the element is in, or by that which it is the host of.)
     const own = treeRoot(node);

@@ -637,7 +637,7 @@ fn treesOfAnchors(resolved: Resolved, grids: std.mem.Allocator, anchors: *platfo
                 if (step.tree == wanted) break true;
             } else false;
             if (is_known) break;
-            const outer = style_engine.treeAround(resolved.node, wanted);
+            const outer = style_engine.scopeAround(resolved.node, wanted);
             try around.append(grids, .{ .tree = wanted, .name = outer });
             wanted = outer;
         }
