@@ -3456,6 +3456,7 @@ pub fn selectForText(set: *Set, style: *const css.computed_style.ComputedStyle, 
 /// Q63: value writes change rendered glyphs without a DOM mutation. The
 /// common no-font-interest path is O(1), allocates nothing and never fetches.
 pub fn controlValueChanged(element: *runtime.Instance, has_style_state: bool) void {
+    @import("../layout_source.zig").shownTextChanged(element);
     // A control's first selection is already pending through insertion or
     // style changes. Its owner remembers the first ElementStyle creation;
     // that state survives cache drops. The false path needs no lookup.

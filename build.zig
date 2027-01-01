@@ -832,6 +832,8 @@ fn addSuiteRuntimeInputs(b: *std.Build, run: *std.Build.Step.Run, launch: *const
     if (std.mem.startsWith(u8, suite_name, "wpt_runner-")) {
         run.addFileInput(b.path("tests/wpt_0_1_worklist.txt"));
         run.addFileInput(b.path("tests/wpt_guard.txt"));
+        run.addFileInput(b.path("tests/wpt_reference_guard.txt"));
+        run.addFileInput(b.path("tests/wpt_reference_gone.txt"));
         run.addFileInput(b.path("tools/wpt_subset.py"));
         run.addFileInput(b.path("tools/wpt_build_differences.txt"));
         run.addFileInput(b.path("tools/wpt_handle_leaks_baseline.txt"));
@@ -7789,6 +7791,7 @@ pub fn build(b: *std.Build) void {
             "tests/wpt_runner/build_compare.zig",
             "tests/wpt_runner/handle_gate.zig",
             "tests/wpt_runner/guard_list.zig",
+            "tests/wpt_runner/reference_list.zig",
             // Imported by several of the runner's modules: its own suite, so
             // that test-verify can take it (finishTestVerify).
             "tests/wpt_runner/test_harness.zig",
@@ -7981,6 +7984,22 @@ pub fn build(b: *std.Build) void {
     run_guard_list.addPassthruArgs();
     const guard_list_step = b.step("wpt-guard", "Write tests/wpt_guard.txt, the web tests that pass whole and are not in the worklist, from three runs (use -- --run=<dir> --run=<dir> --run=<dir> --commit=<sha> --date=<date>)");
     guard_list_step.dependOn(&run_guard_list.step);
+    // The reference tests that pass, tests/wpt_reference_guard.txt, from the results of three
+    // runs (tests/wpt_runner/reference_list.zig, GitHub #2442).
+    const reference_list_exe = b.addExecutable(.{
+        .name = "wpt_reference_guard",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/wpt_runner/reference_list.zig"),
+            .target = target,
+            .optimize = .ReleaseSafe,
+            .imports = &.{.{ .name = "host", .module = testing_graph.host }},
+        }),
+    });
+    const run_reference_list = b.addRunArtifact(reference_list_exe);
+    run_reference_list.setCwd(b.path("."));
+    run_reference_list.addPassthruArgs();
+    const reference_list_step = b.step("wpt-reference-guard", "Write tests/wpt_reference_guard.txt, the reference tests that pass, from three runs (use -- --run=<results> --run=<results> --run=<results> --commit=<sha> --date=<date>)");
+    reference_list_step.dependOn(&run_reference_list.step);
     // The A/B runner (tests/wpt_runner/ab.zig, lane tool1-ab): one committed
     // tool every lane runs for its targeted and full WPT A/B - base and tip
     // runners from frozen dirs, the worklist subset, the bug-finding run,

@@ -110,12 +110,17 @@ pub fn shape(longhand: Longhand, value: Value) Shape {
         },
         .image_keyword => |keyword| if (keyword == .border_area_text) .unsupported else .{ .keyword = keyword.name() },
         .image_repeat => |repeat| if (repeat.x == repeat.y or (!repeat.border and ((repeat.x == .repeat and repeat.y == .no_repeat) or (repeat.x == .no_repeat and repeat.y == .repeat)))) .{ .canonical_keyword = value } else .unsupported,
-        .image_size => |size| if (size.axes[0].isKeyword(.auto) and size.axes[1].isKeyword(.auto)) .{ .keyword = "auto" } else .unsupported, // Q62: numeric/auto serializes as two components in both shippers.
         .image_quad => |quad| blk: {
             if (quad.fill) break :blk .unsupported;
             for (quad.sides[1..]) |side| if (!side.eql(quad.sides[0])) break :blk .unsupported;
             break :blk shape(longhand, quad.sides[0]);
         },
+        // One size is that, for the other is `auto`, as in the three browsers (GitHub #2455).
+        .image_size => |size| if (size.axes[1].isKeyword(.auto)) shape(longhand, size.axes[0]) else .unsupported,
+        .motion_rotation => |rotation| if (rotation.mode == null) switch (rotation.angle) {
+            .literal => |angle| .{ .numeric = angle },
+            .calculation => |expression| if (ParsedReader.supports(expression.root)) .{ .calculation = expression } else .unsupported,
+        } else if (rotation.mode.? == .reverse and rotation.angle == .literal and rotation.angle.literal.value == 0) .{ .keyword = "reverse" } else .unsupported,
         .image_resolution => |resolution| blk: {
             if (resolution == .initial) break :blk .{ .numeric = .{ .value = 1, .unit = .dppx } };
             const descriptor = resolution.owned;

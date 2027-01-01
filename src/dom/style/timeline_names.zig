@@ -142,12 +142,15 @@ const Place = struct {
         return switch (pseudo) {
             .none => 0,
             .marker => 1,
+            .checkmark => 2,
             .before => 2,
             .before_marker => 3,
             .first_letter => 4,
             .details_content => 5,
+            .picker, .label => 5,
             .after => 6,
             .after_marker => 7,
+            .picker_icon => 7,
             .backdrop => 8,
         };
     }

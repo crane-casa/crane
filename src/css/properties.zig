@@ -2797,7 +2797,7 @@ pub fn parseLonghand(options: ParseOptions, l: Longhand, stream: *Stream) Alloca
         .font_variant => return @import("font_variants.zig").parse(options, l, stream),
         .font_size_adjust => return @import("font_size_adjust.zig").parse(options, stream),
         .font_size => {
-            if (takeKeyword(stream, &.{ .xx_small, .x_small, .small, .medium, .large, .x_large, .xx_large, .xxx_large, .larger, .smaller })) |k| return Value.kw(k);
+            if (takeKeyword(stream, &.{ .xx_small, .x_small, .small, .medium, .large, .x_large, .xx_large, .xxx_large, .larger, .smaller, .math })) |k| return Value.kw(k);
             return lengthPercentage(options, stream, .{ .negative = false, .quirky = def.quirky_length });
         },
         .font_weight => {

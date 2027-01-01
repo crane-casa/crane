@@ -128,3 +128,6 @@ sweep-6ecb45d80d linux-1 linux-x86_64 16 fonts=b3e810bdbbd35817
 sweep-3f6f0450f1 linux-1 linux-x86_64 16 fonts=b3e810bdbbd35817
 sweep-0b597145a1 linux-1 linux-x86_64 16 fonts=b3e810bdbbd35817
 sweep-73d74b25a3 linux-1 linux-x86_64 16 fonts=b3e810bdbbd35817
+sweep-040579e03f linux-1 linux-x86_64 16 fonts=b3e810bdbbd35817
+sweep-4f51260b54 linux-1 linux-x86_64 16 fonts=b3e810bdbbd35817
+sweep-6a05c54edf linux-1 linux-x86_64 16 fonts=b3e810bdbbd35817

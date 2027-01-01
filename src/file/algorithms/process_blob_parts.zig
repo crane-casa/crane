@@ -70,9 +70,22 @@ pub fn processBlobPartsToData(
 
     if (!has_file) {
         if (parts.len == 1 and parts[0] == .blob) return BlobData.initPart(allocator, parts[0].blob, 0, parts[0].blob.storage.memory.bytes.len, mime_type);
-        const bytes = try processBlobParts(allocator, parts, options);
-        errdefer allocator.free(bytes);
-        return BlobData.initTaking(allocator, bytes, mime_type);
+        // (How long a text is with its line endings converted is known once they are.)
+        if (options.endings == .native) for (parts) |part| if (part == .string) {
+            const bytes = try processBlobParts(allocator, parts, options);
+            errdefer allocator.free(bytes);
+            return BlobData.initTaking(allocator, bytes, mime_type);
+        };
+        var total: usize = 0;
+        for (parts) |part| total = std.math.add(usize, total, memoryOf(part).len) catch return error.OutOfMemory;
+        const made = try BlobData.make(allocator, total, mime_type, .normalized);
+        var rest = made.bytes;
+        for (parts) |part| {
+            const bytes = memoryOf(part);
+            @memcpy(rest[0..bytes.len], bytes);
+            rest = rest[bytes.len..];
+        }
+        return made.data;
     }
 
     var out_parts: std.ArrayListUnmanaged(Part) = .empty;
@@ -161,6 +174,14 @@ pub fn processBlobPartsToData(
         allocator.free(owned);
     }
     return BlobData.initParts(allocator, owned, total_size, mime_type);
+}
+
+/// The bytes of a part that is in memory.
+fn memoryOf(part: BlobPart) []const u8 {
+    return switch (part) {
+        .blob => |blob| blob.storage.memory.bytes,
+        .buffer, .string => |bytes| bytes,
+    };
 }
 
 /// Process blob parts algorithm per W3C File API spec §3.1 (in-memory parts).

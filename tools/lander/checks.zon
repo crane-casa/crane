@@ -44,7 +44,7 @@
     .{
         .name = "tools",
         .command = "zig build test-tools -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line",
-        .when = .{ .paths = .{ "tools/**", "tests/wpt_runner/**", "build.zig", "build.zig.zon", "src/**_build*.zig", "src/runtime/engines/*/build/**" } },
+        .when = .{ .paths = .{ "tools/**", "tests/wpt_runner/**", "tests/wpt_*.txt", "build.zig", "build.zig.zon", "src/**_build*.zig", "src/runtime/engines/*/build/**" } },
         .minutes = 60,
     },
     .{ .name = "tools-of-all", .command = "zig build test-tools -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .stands = .behind, .within = 3, .minutes = 60 },
@@ -53,6 +53,16 @@
     .{ .name = "worklist", .program = "worklist", .when = .{ .paths = .{ "tests/wpt", "tests/wpt_0_1_*.txt", "tools/wpt_subset.py" } }, .minutes = 10 },
 
     .{ .name = "web", .program = "web", .retry_program = "web-file", .stands = .behind, .within = 3, .minutes = 240 },
+    // The reference tests that pass, tests/wpt_reference_guard.txt (GitHub #2442): two pages are drawn, and the pictures compared.
+    .{
+        .name = "reference",
+        .program = "reference",
+        .retry_program = "reference-file",
+        .stands = .behind,
+        .within = 5,
+        .when = .{ .paths = .{ "src/**", "build.zig", "build.zig.zon", "tests/wpt", "tests/wpt_reference_guard.txt" } },
+        .minutes = 180,
+    },
     .{
         .name = "release-mac",
         .command = "zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dcpu=apple_m1 --summary line && said=$(./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>') && echo \"$said\" && [ \"$said\" = '<html><head></head><body>42</body></html>' ]",
@@ -88,7 +98,8 @@
         .within = 5,
         .minutes = 60,
     },
-    .{ .name = "threads", .command = "zig build test-verify -Dverify-files={tests} -Dsanitize-thread -j6 --summary line", .when = .tests, .stands = .behind, .within = 5, .minutes = 180 },
+    // Every program that a changed test is in, made anew with the checker: over eighteen landings of a day that took three hours.
+    .{ .name = "threads", .command = "zig build test-verify -Dverify-files={tests} -Dsanitize-thread -j6 --summary line", .when = .tests, .stands = .behind, .within = 5, .minutes = 300 },
     .{ .name = "threads-mac", .command = "zig build test-verify -Dverify-files={tests} -Dsanitize-thread -j6 --summary line", .when = .tests_of_macos, .system = .macos, .stands = .behind, .within = 5, .minutes = 180 },
     .{ .name = "tests-arm", .command = "zig build test -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j8 --summary line", .retry = "zig build crane-check lints -j4 --summary line", .system = .linuxarm, .stands = .behind, .within = 5, .minutes = 120 },
     // Crane with every page in its one process, as iOS and a program that it is built into have it (GitHub #2149).

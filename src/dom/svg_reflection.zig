@@ -283,12 +283,15 @@ pub const LengthAttribute = struct {
     attribute: []const u8,
     initial: values.Length = .{},
     direction: lengths.Direction,
+    /// "A negative value [...] is invalid and must be ignored" (SVG 2 7.4 to 7.8, the sizes and the radii).
+    no_negative: bool = false,
 };
 
 /// The attribute's length, the initial value when absent or invalid.
 pub fn length(element: *runtime.Instance, descriptor: *const LengthAttribute, which: Which) values.Length {
     const t = text(element, descriptor.attribute, which) orelse return descriptor.initial;
-    return values.parseLength(t) orelse descriptor.initial;
+    const value = values.parseLength(t) orelse return descriptor.initial;
+    return if (descriptor.no_negative and value.value < 0) descriptor.initial else value;
 }
 
 /// Reserialize the attribute with `value` (4.3.5: an SVGLength's
@@ -422,6 +425,10 @@ pub const fe_turbulence = struct {
 fn len(attribute: []const u8, direction: lengths.Direction, initial: values.Length) LengthAttribute {
     return .{ .attribute = attribute, .direction = direction, .initial = initial };
 }
+/// One of the geometry properties that have no negative value.
+fn size(attribute: []const u8, direction: lengths.Direction, initial: values.Length) LengthAttribute {
+    return .{ .attribute = attribute, .direction = direction, .initial = initial, .no_negative = true };
+}
 const zero: values.Length = .{};
 fn percent(value: f32) values.Length {
     return .{ .value = value, .unit = .percentage };
@@ -440,15 +447,15 @@ fn percent(value: f32) values.Length {
 pub const lengths_of = struct {
     pub const x = len("x", .horizontal, zero);
     pub const y = len("y", .vertical, zero);
-    pub const width = len("width", .horizontal, zero);
-    pub const height = len("height", .vertical, zero);
-    pub const svg_width = len("width", .horizontal, percent(100));
-    pub const svg_height = len("height", .vertical, percent(100));
-    pub const rx = len("rx", .horizontal, zero);
-    pub const ry = len("ry", .vertical, zero);
+    pub const width = size("width", .horizontal, zero);
+    pub const height = size("height", .vertical, zero);
+    pub const svg_width = size("width", .horizontal, percent(100));
+    pub const svg_height = size("height", .vertical, percent(100));
+    pub const rx = size("rx", .horizontal, zero);
+    pub const ry = size("ry", .vertical, zero);
     pub const cx = len("cx", .horizontal, zero);
     pub const cy = len("cy", .vertical, zero);
-    pub const r = len("r", .other, zero);
+    pub const r = size("r", .other, zero);
     pub const x1 = len("x1", .horizontal, zero);
     pub const y1 = len("y1", .vertical, zero);
     pub const x2 = len("x2", .horizontal, zero);

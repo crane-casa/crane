@@ -39,6 +39,27 @@ const kinds = [_]Kind{
         \\globalThis.make = (n) => { for (let i = 0; i < n; i++) (i % 2 ? document.createElement('x-own') : new XOwn()).nodeType; };
         ,
     },
+    .{
+        .name = "documents",
+        .make =
+        \\const text = '<ul>' + '<li>one <b>and</b> more</li>'.repeat(100) + '</ul>';
+        \\globalThis.make = (n) => { for (let i = 0; i < n; i++) new DOMParser().parseFromString(text, 'text/html').body.childNodes.length; };
+        ,
+    },
+    .{
+        .name = "documents by createHTMLDocument()",
+        .make =
+        \\const text = '<ul>' + '<li>one <b>and</b> more</li>'.repeat(100) + '</ul>';
+        \\globalThis.make = (n) => { for (let i = 0; i < n; i++) { const d = document.implementation.createHTMLDocument('t'); d.body.innerHTML = text; d.querySelectorAll('b').length; } };
+        ,
+    },
+    .{
+        .name = "the contents of templates",
+        .make =
+        \\const text = '<ul>' + '<li>one <b>and</b> more</li>'.repeat(100) + '</ul>';
+        \\globalThis.make = (n) => { for (let i = 0; i < n; i++) { const t = document.createElement('template'); t.innerHTML = text; t.content.childNodes.length; } };
+        ,
+    },
 };
 
 /// A page whose young generation has grown to its most, and tasks of it that make 1 MB of nodes each.
@@ -199,6 +220,15 @@ test "node650: copies of a tree that a page makes and drops in its tasks bring a
     try h.onFreshThread(struct {
         fn run() !void {
             try droppedInTasks(kinds[2]);
+        }
+    }.run);
+}
+
+test "rows1: documents that a page parses or makes, reads and drops in its tasks bring a young collection for every 4 MB of them, and so do the contents of templates (GitHub #2423)" {
+    if (!try wrappersAreYoung()) return error.SkipZigTest;
+    try h.onFreshThread(struct {
+        fn run() !void {
+            inline for (kinds[5..]) |kind| try droppedInTasks(kind);
         }
     }.run);
 }

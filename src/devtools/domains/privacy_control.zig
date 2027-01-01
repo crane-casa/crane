@@ -20,13 +20,13 @@ const B = protocol.Browser;
 
 /// Devtools thread.
 pub fn get(session: *targets.Session) B.getGlobalPrivacyControl.Result {
-    const server: *Server = @ptrCast(@alignCast(session.server));
+    const server: *Server = @ptrCast(@alignCast(session.server.?));
     return .{ .gpc = server.options.context_config.global_privacy_control };
 }
 
 /// Devtools thread.
 pub fn set(session: *targets.Session, params: B.setGlobalPrivacyControl.Params) B.setGlobalPrivacyControl.Result {
-    const server: *Server = @ptrCast(@alignCast(session.server));
+    const server: *Server = @ptrCast(@alignCast(session.server.?));
     server.options.context_config.global_privacy_control = params.gpc;
     for (server.contexts.items) |context| {
         if (!context.disposed) say(context.side, params.gpc);

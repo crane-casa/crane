@@ -23,6 +23,9 @@ pub const Easing = struct {
     terms: std.ArrayList(Number) = .empty,
     stops: std.ArrayList(Stop) = .empty,
     expanded: bool = false,
+    /// It was written `step-start` or `step-end`, which are keywords for a style's map (Typed OM 1 5.5) and `steps(1, start)` and
+    /// `steps(1)` everywhere else.
+    is_step_word: bool = false,
 
     const Kind = enum { keyword, cubic, steps, linear };
     const Stop = struct { output: usize, first: ?usize = null, second: ?usize = null };
@@ -144,6 +147,7 @@ pub const Easing = struct {
                 errdefer self.unref();
                 _ = try self.append(Number.scalar(1));
                 self.jump = if (tokens.nameEql(token.value, "step-start")) .start else .end;
+                self.is_step_word = true;
                 return self;
             }
             return error.Invalid;

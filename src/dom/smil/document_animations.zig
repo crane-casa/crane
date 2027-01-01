@@ -2280,7 +2280,7 @@ fn foldProperty(allocator: Allocator, element: *runtime.Instance, target_name: [
         applied = true;
     }
     if (!applied) return false;
-    const final = css_values.finish(longhand, ops.retain(current.?));
+    const final = try css_values.finish(allocator, longhand, ops.retain(current.?));
     defer final.release();
     const assignment: css.properties.Assignment = .{ .longhand = longhand, .value = .{ .value = final } };
     _ = block.setValidatedProperty(property, &.{assignment}) catch |err| switch (err) {

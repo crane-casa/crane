@@ -262,6 +262,7 @@ pub const image_source_selection = @import("image_source_selection.zig");
 /// link element's and the speculative HTML parser's.
 pub const link_types = @import("link_types.zig");
 pub const link_hints = @import("link_hints.zig");
+pub const link_preload = @import("link_preload.zig");
 
 /// Parser script execution callback and context for V8 integration.
 /// Provides the bridge between tree builder's script callback and V8 execution.

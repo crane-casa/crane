@@ -167,7 +167,9 @@ on a recorded baseline, and the old platform code is kept, re-exported where cal
   tmp/plans/lane-platform0-handoff.md.
 
 **Tests**: tests/platform/protocol_conformance_test.zig - each built-in platform binds and every
-operation type-checks; the signature comparison the conformance block uses is a function returning
+operation type-checks, and the protocol has the operations that
+tests/platform/protocol_functions.txt names and no other, so one that is added has a line there, in its
+place; the signature comparison the conformance block uses is a function returning
 whether two fn types match, unit-tested on a matching, a mistyped and a missing operation (a compile
 error cannot be a test's expected outcome); `-Dplatform-without=camera` makes
 `platform.capabilities.camera == .unsupported`. The lint's std.testing blocks: each key family, each

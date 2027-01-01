@@ -1,0 +1,20 @@
+// Crane supplementary IDL - not in webref.
+// The coordinates of a MouseEvent as CSSOM View, "Extensions to the MouseEvent Interface", redefines
+// them: double. Webref keeps the long of Pointer Events 4, whose text (3.1, and 3.3.12.2 "Event
+// coordinates") has them as double for a PointerEvent, but for click, auxclick and contextmenu. What is
+// whole for which event is its constructor's to say (src/dom/event_construction.zig
+// `setMouseCoordinates`). GitHub #2465.
+
+partial interface MouseEvent {
+  readonly attribute double screenX;
+  readonly attribute double screenY;
+  readonly attribute double clientX;
+  readonly attribute double clientY;
+};
+
+partial dictionary MouseEventInit {
+  double screenX = 0.0;
+  double screenY = 0.0;
+  double clientX = 0.0;
+  double clientY = 0.0;
+};

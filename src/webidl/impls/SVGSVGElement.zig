@@ -94,6 +94,14 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 pub fn installHooks() void {
     States.installSweep();
     smil.installSvgElement(.{ .timeline_of = &timelineOf, .is_svg = &isSvg });
+    for ([_][]const u8{ "width", "height", "viewBox" }) |attribute| {
+        @import("dom").attribute_change_steps.installForAttribute("http://www.w3.org/2000/svg", attribute, .{ .change = &sizeChanged });
+    }
+}
+
+/// The attribute change steps of what says how large a drawing is, for the object that shows it.
+fn sizeChanged(element: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, namespace: ?[]const u8) void {
+    if (namespace == null and element.stateAs(State) != null) @import("dom").layout_source.drawingsSizeChanged(element);
 }
 
 /// SVG 2 struct.html 5.13.2: x reflects the x attribute, an SVGAnimatedLength (SVG 2 types.html

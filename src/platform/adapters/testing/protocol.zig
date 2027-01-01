@@ -1058,6 +1058,7 @@ pub const protocol = struct {
     pub const releasePickedFile = releaseUserFile;
     pub const userFile = openUserFile;
     pub const userDirectory = openUserDirectory;
+    pub const primaryScreen = headless.primaryScreen;
     pub fn screenInfo(browser: *platform.BrowserPlatform) platform.ScreenInfo {
         return State.of(browser).extra.screen orelse headless.screenInfo(browser);
     }

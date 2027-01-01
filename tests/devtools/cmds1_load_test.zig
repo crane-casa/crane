@@ -106,6 +106,17 @@ test "a client reads what the browser loads for it, a piece at a time" {
     try expectText(page, "", try resource(page, "/none"));
 }
 
+test "a client reads what the browser loads for it where each page has a process of its own, which has no server" {
+    var fx: events.Fixture = .{ .own_processes = true };
+    try fx.start(.{}, &pages);
+    defer fx.stop();
+    const page: Tab = .first(&fx);
+    try page.go("/page");
+    try expectText(page, "text", try resource(page, "/text"));
+    try page.refused(read, .{ .handle = "1" }, -32602, "Invalid stream handle");
+    try page.refused(close, .{ .handle = "no" }, -32602, "Invalid stream handle");
+}
+
 test "the browser loads for a client as the frame asks, and the page hears nothing of it" {
     var fx: events.Fixture = .{};
     try fx.start(.{}, &pages);

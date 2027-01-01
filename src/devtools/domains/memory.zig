@@ -117,7 +117,7 @@ fn simulatePressureNotification(session: *Session, arena: std.mem.Allocator, com
         return dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.invalid_params), message, null);
     };
     // 2. Every Browser the remote end serves, on its own thread.
-    const server: *Server = @ptrCast(@alignCast(session.server));
+    const server: *Server = @ptrCast(@alignCast(session.server.?));
     for (server.contexts.items) |context| {
         if (context.disposed) continue;
         if (context.side.remote != null) {

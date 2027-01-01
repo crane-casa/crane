@@ -15,8 +15,4 @@ perf.add('json.parse', {
   ops: 5,
   run(n) { let k = 0; for (let i = 0; i < n; i++) k += JSON.parse(text).length; this.sink = k; },
 });
-perf.add('json.stringify', {
-  ops: 5,
-  run(n) { let k = 0; for (let i = 0; i < n; i++) k += JSON.stringify(records).length; this.sink = k; },
-});
 </script>

@@ -883,6 +883,11 @@ pub fn parseFont(allocator: Allocator, text: []const u8, source: ?StyleSource, i
     const default_style = try css.cascade.cascade(.{ .allocator = allocator, .parent = null }, &.{.{ .block = &default_block, .source = .{ .origin = .author } }});
     defer default_style.destroy();
     is_relative.* = isRelative(&block);
+    // (Of a canvas in a document without a window, and of none, Firefox 162 takes `math` for `medium`, as where an element has no parent; Safari 27.3 for the 10px of the font that a context begins
+    // with. Chrome 160 knows no font there. WPT canvas.2d.disconnected-font-size-math has Firefox's.)
+    if (is_relative.*) if (block.get(.font_size)) |size| if (size.value.value.isKeyword(.math) and !isInWindow(source)) {
+        _ = try block.setProperty(options, "font-size", "medium", "");
+    };
     const held = if (is_relative.*) StyleSource.held(source) else null;
     defer if (held) |of_source| of_source.end();
     const root_size = if (held != null) source.?.steps.root_font_size(source.?.element) else 16;
@@ -900,6 +905,12 @@ pub fn parseFont(allocator: Allocator, text: []const u8, source: ?StyleSource, i
     return try out.toOwnedSlice(allocator);
 }
 
+fn isInWindow(source: ?StyleSource) bool {
+    const own = source orelse return false;
+    const document = (interfaces.Node.get_ownerDocument(own.element) catch null) orelse return false;
+    return (interfaces.Document.get_defaultView(document) catch null) != null;
+}
+
 /// The size of the font of the root element of the document that `element` is in: a `rem`.
 fn rootFontSize(element: *runtime.Instance) f64 {
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return 16;
@@ -915,7 +926,7 @@ fn isRelative(block: *const Block) bool {
     const size = block.get(.font_size) orelse return false;
     const stands = switch (size.value.value) {
         .length => |length| length.toPixels() != null,
-        .keyword => |keyword| keyword != .larger and keyword != .smaller,
+        .keyword => |keyword| keyword != .larger and keyword != .smaller and keyword != .math,
         else => false,
     };
     const weight = block.get(.font_weight) orelse return !stands;
