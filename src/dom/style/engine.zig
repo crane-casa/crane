@@ -976,6 +976,8 @@ pub const StyleEngine = struct {
         language_laid_out: bool = false,
         /// It was asked of the end of a source line, which no style says (layout_source.zig `isTextIdeographic`).
         line_ends_by_language: bool = false,
+        /// Its layout has a control that is as large as what it shows (layout_source.zig `fitsControls`).
+        fits_controls: bool = false,
         /// A box of it was laid out to skip its contents (layout_source.skipsAnything).
         skips_laid_out: bool = false,
         /// The figures of the fonts that lengths in ex, cap and ch were made of,
