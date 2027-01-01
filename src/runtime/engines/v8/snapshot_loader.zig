@@ -344,6 +344,11 @@ pub fn icuDefaultLocale(tag: *LocaleTag) [*:0]const u8 {
 /// Calling v8_Platform_Initialize() directly without setting flags first
 /// will cause snapshot loading to fail with "rehashability" assertion errors.
 pub fn initializePlatformForSnapshots() void {
+    // No worker threads. `--predictable` leaves a part of each young collection to them, beside this thread, which goes through the roots (V8 16.0.141.32
+    // src/heap/scavenger.cc, ScavengerCollector::CollectGarbage): where the two overlapped some objects came into the snapshot elsewhere, in 79 of 30,000 runs
+    // on Linux, and in 76 of 1,200 first runs of a new program on a Mac. Without workers in none of as many (GitHub #2621).
+    // Nothing where the host made no platform before V8 starts (v8_Platform_InitializeBeforeThreadCreation); the generator and the tests' runner do.
+    ffi.v8_Platform_HoldWorkers(true);
     switch (ffi.v8_Platform_Start(SNAPSHOT_V8_FLAGS)) {
         .started_now, .already_started => {},
         .started_with_other_flags => std.log.err("V8 started with the flags '{s}' before this start asked for '{s}': V8 freezes its flags when it starts, so these are not in effect", .{ std.mem.span(ffi.v8_Platform_StartFlags() orelse ""), SNAPSHOT_V8_FLAGS }),
