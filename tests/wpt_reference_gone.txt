@@ -1,2 +1,3 @@
 # Reference tests that were in tests/wpt_reference_guard.txt and are not: the address, a tab, why.
 # Written by wpt_reference_guard (tests/wpt_runner/reference_list.zig), from the reasons that --gone gives it.
+/mathml/presentation-markup/operators/mo-lspace-rspace-2.html	it has the spaces of an older operator dictionary for `*`; by Appendix B of MathML Core they are others, and Chrome 160, Firefox 162 and Safari 27.3 fail it too (GitHub #2435)
