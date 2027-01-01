@@ -874,6 +874,17 @@ test "a suite of the build's own is launched for the spec of its name or its dir
     try testing.expect(!launched(.{ .name = "tools-html", .root = "tools/html5/html" }, null, "html"));
 }
 
+test "the parts of a page's picture are launched with the html tests, and with no other directory's" {
+    for ([_]Suite{
+        .{ .name = "src-raster", .root = "src/picture/raster/root.zig" },
+        .{ .name = "src-box_picture", .root = "src/picture/box/root.zig" },
+    }) |suite| {
+        for ([_][]const u8{ "html", "all" }) |spec| try testing.expect(launched(suite, null, spec));
+        try testing.expect(launched(suite, null, null));
+        for ([_][]const u8{ "infra", "dom", "css", "browser" }) |spec| try testing.expect(!launched(suite, null, spec));
+    }
+}
+
 test "testFileProblem frees what it made when an allocation fails" {
     try testing.checkAllAllocationFailures(testing.allocator, struct {
         fn run(allocator: std.mem.Allocator) !void {
