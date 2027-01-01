@@ -20,17 +20,19 @@
 //!
 //! ## Choices the specification leaves open (see the tests)
 //!
-//! - A media feature the environment holds no fact for (scan, nav-controls,
-//!   ...) evaluates to unknown - never an invented answer. So does a feature
+//! - A media feature the environment holds no fact for (nav-controls, ...)
+//!   evaluates to unknown - never an invented answer. So does a feature
 //!   name nobody defined (section 3.2).
 //! - "Negative values" of a range feature that is "false in the negative
-//!   range" (width, height, resolution, color, ...) are valid and parsed
-//!   (section 2.4.3); only aspect-ratio (whose <ratio> cannot be negative)
-//!   and -webkit-device-pixel-ratio reject them, as unknown.
+//!   range" (width, height, color, ...) are valid and parsed (section 2.4.3);
+//!   aspect-ratio (whose <ratio> cannot be negative), -webkit-device-pixel-ratio
+//!   and resolution reject them, as unknown. The text has resolution among the
+//!   former, and Values 4 7.4 has no negative <resolution> anywhere: so it is in
+//!   Chrome, Firefox and Safari (docs/deviations.md; GitHub #1916).
 //! - `min-`/`max-` before a discrete feature's name is an unknown feature
 //!   name (section 2.4.4); `min-`/`max-` before a range feature in the
-//!   boolean form `(min-width)` is a syntax error ("invalid and a syntax
-//!   error", same section), which makes the whole query `not all`.
+//!   boolean form `(min-width)` is no <media-feature> ("invalid and a syntax
+//!   error", same section), and so a <general-enclosed>, which is unknown.
 
 const std = @import("std");
 const invariant = @import("invariant");
@@ -45,7 +47,7 @@ const Token = tokenizer.Token;
 // ============================================================================
 
 /// What a media query is evaluated against: the facts a headless engine can
-/// state. Everything else a media feature could ask (scan, nav-controls, ...)
+/// state. Everything else a media feature could ask (nav-controls, ...)
 /// has no fact here and is unknown (module doc).
 pub const MediaValues = struct {
     /// The media type the document is displayed on (section 2.3).
@@ -230,6 +232,7 @@ pub const FeatureId = enum {
     update,
     overflow_block,
     overflow_inline,
+    scan,
     grid,
     webkit_device_pixel_ratio,
 
@@ -282,6 +285,7 @@ pub const FeatureId = enum {
             .update,
             .overflow_block,
             .overflow_inline,
+            .scan,
             => .keyword,
             .grid => .flag,
         };
@@ -520,6 +524,16 @@ fn compare(id: FeatureId, op: Op, value: *const Value, values: *const MediaValue
             .integer, .flag => plain.number = .{ .value = @floor(plain.number.value + 0.5), .is_integer = true },
             else => {},
         };
+        // What is under a range's beginning is that (CSS Values 4 10.12): there is no negative <ratio> and no negative <resolution>.
+        switch (plain) {
+            .number => |*number| if (id.category() == .ratio) {
+                number.value = @max(0, number.value);
+            },
+            .dimension => |*dimension| if (id.category() == .resolution) {
+                dimension.value = @max(0, dimension.value);
+            },
+            else => {},
+        }
         return compare(id, op, &plain, values);
     }
     switch (id.category()) {
@@ -556,7 +570,7 @@ fn compare(id: FeatureId, op: Op, value: *const Value, values: *const MediaValue
             // <resolution> | infinite (section 5.1): "infinite must be treated
             // as larger than any possible <resolution>".
             const v: f64 = switch (value.*) {
-                .dimension => |d| resolutionToDppx(d.value, d.unit) orelse return .u,
+                .dimension => |d| if (d.value < 0) return .u else resolutionToDppx(d.value, d.unit) orelse return .u,
                 .ident => |i| if (std.mem.eql(u8, i, "infinite")) std.math.inf(f64) else return .u,
                 else => return .u,
             };
@@ -715,6 +729,9 @@ fn keywordFact(id: FeatureId, values: *const MediaValues) []const u8 {
         .update => if (values.media_type == .print) "none" else "fast",
         .overflow_block => if (values.media_type == .print) "paged" else "scroll",
         .overflow_inline => if (values.media_type == .print) "none" else "scroll",
+        // "For devices that have no notion of interlaced or progressive", as Crane's screens, neither matches and the feature alone does not (4.5): Chrome 159, Firefox 162 and
+        // Safari 27.3 say so of every screen.
+        .scan => "none",
         else => invariant.fail(@src(), "only keyword features reach this"),
     };
 }
@@ -761,6 +778,7 @@ fn keywordValues(id: FeatureId) []const []const u8 {
         .update => &.{ "none", "slow", "fast" },
         .overflow_block => &.{ "none", "scroll", "paged" },
         .overflow_inline => &.{ "none", "scroll" },
+        .scan => &.{ "interlace", "progressive" },
         else => invariant.fail(@src(), "only keyword features reach this"),
     };
 }
@@ -848,8 +866,8 @@ fn resolutionToDppx(value: f64, unit: []const u8) ?f64 {
 // Parsing (sections 3, 3.2; CSSOM 4.1)
 // ============================================================================
 
-/// `SyntaxError` is a hard error inside a term (`(min-width)`, section
-/// 2.4.4): the whole query is `not all`, with no <general-enclosed> fallback.
+/// `SyntaxError` is a hard error inside a term (one that is nested too deep):
+/// the whole query is `not all`, with no <general-enclosed> fallback.
 const Error = error{ OutOfMemory, SyntaxError };
 
 /// How deeply parentheses may nest. Deeper is a syntax error (a query is
@@ -895,10 +913,11 @@ const feature_table = [_]struct { []const u8, FeatureId }{
     .{ "update", .update },
     .{ "overflow-block", .overflow_block },
     .{ "overflow-inline", .overflow_inline },
+    .{ "scan", .scan },
     .{ "grid", .grid },
     .{ "-webkit-device-pixel-ratio", .webkit_device_pixel_ratio },
     // Range features MQ5 defines that the environment has no fact for:
-    // known only so that `(min-...)` in the boolean form is a syntax error.
+    // known only so that `(min-...)` in the boolean form is no feature.
     .{ "horizontal-viewport-segments", .unanswered_range },
     .{ "vertical-viewport-segments", .unanswered_range },
 };
@@ -1148,8 +1167,7 @@ const Parser = struct {
     /// <media-in-parens> = ( <media-condition> ) | ( <media-feature> ) | <general-enclosed>
     /// "The <general-enclosed> branch must only be chosen if the input does
     /// not match either of the preceding branches." Null when the term does
-    /// not exist or is a syntax error (a `(min-width)` in the boolean form,
-    /// a bad token).
+    /// not exist or is a syntax error (a bad token).
     fn parseInParens(p: *const Parser, i: *usize, end: usize, depth: u32) Error!?Condition {
         if (i.* >= end) return null;
         const open = i.*;
@@ -1239,9 +1257,10 @@ const Parser = struct {
             if (j == end) {
                 // Section 2.4.4: "Attempting to evaluate a min/max prefixed
                 // media feature in a boolean context is invalid and a syntax
-                // error."
+                // error": no feature, and what is around it goes on without it
+                // (GitHub #1916; Chrome 159, Firefox 162 and Safari 27.3).
                 const named = try p.featureName(first);
-                if (named.resolved.id != .unknown and named.resolved.prefix != .none) return error.SyntaxError;
+                if (named.resolved.id != .unknown and named.resolved.prefix != .none) return .none;
                 return .{ .feature = .{ .id = named.resolved.id, .name = named.text, .form = .boolean } };
             }
             if (p.tt(j) == .colon) {
@@ -1972,11 +1991,10 @@ test "a math function is rounded where a feature wants a whole number (CSS Value
     try expectF("not (color >= 1.4)");
 }
 
-test "negative values: width, height, resolution are false in the negative range (section 2.4.3)" {
-    // The three examples of the specification: a green background.
+test "negative values: width, height, color are false in the negative range (section 2.4.3)" {
+    // Two of the three examples of the specification: a green background.
     try expectT("not (width <= -100px)");
     try expectT("(height > -100px)");
-    try expectT("not (resolution: -300dpi)");
     try expectT("(width > -200px)");
     try expectF("(width <= -100px)");
     try expectF("(width < -100px)");
@@ -1987,8 +2005,14 @@ test "negative values: width, height, resolution are false in the negative range
     try expectT("(color > -1)");
     try expectF("(color: -8)");
     try expectT("(monochrome > -1)");
-    try expectT("(resolution > -1dppx)");
-    try expectF("(resolution <= -1dppx)");
+    // There is no negative <resolution> (Values 4 7.4): unknown; and what is calculated is 0 then.
+    for ([_][]const u8{ "(resolution: -300dpi)", "(resolution > -1dppx)", "(min-resolution: -3dpi)" }) |text| {
+        try expectF(text);
+        var not: [64]u8 = undefined;
+        try expectF(try std.fmt.bufPrint(&not, "not {s}", .{text}));
+    }
+    try expectT("(resolution > calc(-1 * 1dppx))");
+    try expectT("(resolution > -0dppx)");
     try expectT("(device-width >= -5px)");
 }
 
@@ -2020,6 +2044,9 @@ test "aspect-ratio and device-aspect-ratio (sections 4.3, A)" {
     try expectF("(aspect-ratio: 5px)");
     try expectF("(aspect-ratio: wide)");
     try expectF("not (aspect-ratio: -1/2)");
+    try expectF("not (aspect-ratio > -1)");
+    try expectT("(aspect-ratio > calc(-1))");
+    try expectT("not (aspect-ratio < calc(-1))");
     try expectF("not (aspect-ratio: 1/2/3)");
     // Boolean context.
     try expectT("(aspect-ratio)");
@@ -2340,9 +2367,9 @@ test "how the page is shown: display-mode (4.9), update (5.4), overflow-block an
 
 test "features the environment has no fact for are unknown (section 3.2)" {
     for ([_][]const u8{
-        "scan",                "environment-blending",         "nav-controls",               "video-color-gamut",
-        "video-dynamic-range", "horizontal-viewport-segments", "vertical-viewport-segments", "ua-color-scheme",
-        "device-posture",      "made-up-feature",
+        "environment-blending", "nav-controls",                 "video-color-gamut",
+        "video-dynamic-range",  "horizontal-viewport-segments", "vertical-viewport-segments",
+        "ua-color-scheme",      "device-posture",               "made-up-feature",
     }) |name| {
         var buf: [96]u8 = undefined;
         // Boolean form: unknown, so false and its negation false.
@@ -2358,47 +2385,47 @@ test "features the environment has no fact for are unknown (section 3.2)" {
         const negated_valued = try std.fmt.bufPrint(&buf4, "not ({s}: hover)", .{name});
         try expectF(negated_valued);
     }
-    try expectSerialized("(scan: progressive)", "(scan: progressive)");
+    try expectSerialized("(nav-controls: back)", "(nav-controls: back)");
     // ... but Kleene logic lets a known term decide.
-    try expectT("(scan) or (color)");
-    try expectF("(scan) and (color)");
+    try expectT("(nav-controls) or (color)");
+    try expectF("(nav-controls) and (color)");
 }
 
 test "three-valued logic (section 3.1)" {
     // not (unknown) is unknown, which is false at the top.
-    try expectF("(scan)");
-    try expectF("not (scan)");
-    try expectF("not (not (scan))");
+    try expectF("(nav-controls)");
+    try expectF("not (nav-controls)");
+    try expectF("not (not (nav-controls))");
     // unknown or true is true; unknown and false is false.
-    try expectT("(width) or (scan)");
-    try expectT("(scan) or (width)");
-    try expectF("(scan) or (width < 1px)");
-    try expectF("(scan) and (width)");
-    try expectF("(scan) and (width < 1px)");
-    try expectF("(width < 1px) and (scan)");
-    try expectF("(width < 1px) or (scan)");
+    try expectT("(width) or (nav-controls)");
+    try expectT("(nav-controls) or (width)");
+    try expectF("(nav-controls) or (width < 1px)");
+    try expectF("(nav-controls) and (width)");
+    try expectF("(nav-controls) and (width < 1px)");
+    try expectF("(width < 1px) and (nav-controls)");
+    try expectF("(width < 1px) or (nav-controls)");
     // Negation of the Kleene results.
-    try expectT("not ((scan) and (width < 1px))"); // not false
-    try expectF("not ((scan) or (width))"); // not true
-    try expectF("not ((scan) or (width < 1px))"); // not unknown
-    try expectF("not ((scan) and (width))"); // not unknown
+    try expectT("not ((nav-controls) and (width < 1px))"); // not false
+    try expectF("not ((nav-controls) or (width))"); // not true
+    try expectF("not ((nav-controls) or (width < 1px))"); // not unknown
+    try expectF("not ((nav-controls) and (width))"); // not unknown
     try expectT("not ((width < 1px) or (height < 1px))");
     // Nested conditions.
     try expectT("not (not (width))");
-    try expectT("((width) and (height)) or (scan)");
-    try expectT("(scan) or ((width) and (height))");
-    try expectF("(scan) and ((width) and (height))");
+    try expectT("((width) and (height)) or (nav-controls)");
+    try expectT("(nav-controls) or ((width) and (height))");
+    try expectF("(nav-controls) and ((width) and (height))");
     try expectT("(not (width < 1px))");
     try expectT("(not (width < 1px)) and (height)");
     try expectT("(width) and (height) and (color)");
     try expectF("(width) and (height) and (width < 1px)");
     try expectT("(width < 1px) or (height < 1px) or (color)");
-    try expectF("(width < 1px) or (height < 1px) or (scan)");
+    try expectF("(width < 1px) or (height < 1px) or (nav-controls)");
     // The media type and an unknown condition: type decides when false.
-    try expectF("screen and (scan)");
-    try expectF("not screen and (scan)"); // not unknown
-    try expectT("not print and (scan)"); // not (false and unknown)
-    try expectF("print and (scan)");
+    try expectF("screen and (nav-controls)");
+    try expectF("not screen and (nav-controls)"); // not unknown
+    try expectT("not print and (nav-controls)"); // not (false and unknown)
+    try expectF("print and (nav-controls)");
     // General enclosed: unknown.
     try expectF("foo(bar)");
     try expectF("not foo(bar)");
@@ -2452,14 +2479,15 @@ test "whitespace around keywords and function tokens (section 3)" {
 }
 
 test "min- and max- prefixes (section 2.4.4)" {
-    // Boolean form with a prefix on a range feature is a syntax error: the
-    // whole query becomes `not all`.
-    try expectSerialized("(min-width)", "not all");
-    try expectSerialized("(max-height)", "not all");
-    try expectSerialized("(min-width) or (width)", "not all");
-    try expectF("(min-width) or (width)");
-    try expectSerialized("(-webkit-min-device-pixel-ratio)", "not all");
-    // ... an unknown feature name is not (it might be a future range feature).
+    // Boolean form with a prefix on a range feature is no feature, and unknown; what is beside it counts.
+    try expectSerialized("(min-width)", "(min-width)");
+    try expectSerialized("( MAX-Height )", "( MAX-Height )");
+    try expectF("(min-width)");
+    try expectF("not (min-width)");
+    try expectT("(min-width) or (width)");
+    try expectF("(min-width) and (width)");
+    try expectSerialized("(-webkit-min-device-pixel-ratio)", "(-webkit-min-device-pixel-ratio)");
+    // ... as an unknown feature name is (it might be a future range feature).
     try expectT("(min-foo) or (width)");
     // Discrete features take no prefix: an unknown feature name.
     try expectF("(min-grid: 1)");
@@ -2625,11 +2653,10 @@ test "error recovery: a bad query becomes not all (section 3.2)" {
     try expectT("(color) , "); // the empty entry after the comma is `not all`
 }
 
-test "a syntax error inside a group invalidates the whole query" {
-    try expectSerialized("((min-width)) or (width)", "not all");
-    try expectSerialized("not ((max-height))", "not all");
-    try expectSerialized("(width) and ((min-color) or (color))", "not all");
-    // Not a syntax error: an unknown name stays unknown.
+test "what is no feature inside a group is unknown there" {
+    try expectT("((min-width)) or (width)");
+    try expectF("not ((max-height))");
+    try expectT("(width) and ((min-color) or (color))");
     try expectT("((min-foo)) or (width)");
 }
 
