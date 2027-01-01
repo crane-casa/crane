@@ -569,11 +569,13 @@ pub fn wrapInstanceAsV8Object(
             // docfast1; Document's binding, `installNamedShadows`): a parsed
             // or a script-made document may have named elements before its
             // first wrap. The length first: every wrap passes here.
-            if (interface_name.len >= "Document".len and std.mem.endsWith(u8, interface_name, "Document") and isDocumentInterface(interface_name)) {
+            const is_document = interface_name.len >= "Document".len and std.mem.endsWith(u8, interface_name, "Document") and isDocumentInterface(interface_name);
+            if (is_document) {
                 @import("interface_bindings.zig").Document.installNamedShadows(instance, held) catch |err| {
                     log.warn("a document's wrapper has not every named property shadow: {s}", .{@errorName(err)});
                 };
-            } else if (instance.vtable.kept_answer != null) {
+            }
+            if (instance.vtable.kept_answer != null) {
                 // Its attribute is read from the wrapper itself: that is done to each of them.
                 if (!in_world) @import("kept_answers.zig").keep(entry, isolate, context, instance, held);
             } else if (own_interface and !in_world and !added_members and !proxied) {
@@ -582,8 +584,8 @@ pub fn wrapInstanceAsV8Object(
                 if (instance.vtable.counted != null) {
                     @import("plain_node_wrap.zig").learn(cache, instance, registered.index, isolate, context);
                 } else @import("plain_object_wrap.zig").learn(cache, instance, registered.index, isolate, context);
-            } else if (own_interface and in_world and !added_members and instance.vtable.counted != null) {
-                // An isolated world's too, of a node.
+            } else if (own_interface and in_world and !added_members and instance.vtable.counted != null and !is_document) {
+                // An isolated world's too, of a node; not of a document, whose names the short way does not ask for there.
                 @import("world_node_wrap.zig").learn(cache, instance, registered.index, isolate, context);
             }
             return held;
