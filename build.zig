@@ -5,6 +5,8 @@ const runner_build_mode = @import("tests/wpt_runner/build_mode.zig");
 /// Which tests/<dir>/ directories hold tests no suite runs, std-only and
 /// pinned by `zig build test` (`checkEveryTestDirectoryIsASuite`).
 const test_suites = @import("tools/test_suites.zig");
+const test_filter = @import("tools/test_launcher/filter.zig");
+const written_tests = @import("tools/test_launcher/written.zig");
 /// A Debug program that LLVM gets in parts, each in a process of its own (`compileInParts`).
 const ModuleGraph = @import("tools/module_graph.zig").ModuleGraph;
 const program_in_parts = @import("tools/llvm_parts/program_in_parts.zig");
@@ -542,15 +544,18 @@ const TestLaunch = struct {
     /// pattern matches its whole name, `*` any run of characters;
     /// tools/test_launcher/filter.zig). It changes no compile: every test
     /// executable is the one the build's cache already holds, and a suite
-    /// that has no matching test runs nothing and passes. A step in which no
-    /// suite has one fails (`checkTestFilters`).
+    /// that has no matching test runs nothing and passes - or is not made
+    /// at all, where the names of its files say that it has none
+    /// (`unmadeSuites`). A step in which no suite has one fails
+    /// (`checkTestFilters`).
     filters: []const []const u8 = &.{},
     /// Under -Dtest-filter, what each suite's run says that the patterns took
     /// there.
     filter_notes: *std.ArrayList(FilterNote),
 };
 
-const FilterNote = struct { run: *std.Build.Step.Run, suite: []const u8, note: std.Build.LazyPath };
+/// `files`: the directory with all files that a test of the suite's program can be in, null where that is not known.
+const FilterNote = struct { run: *std.Build.Step.Run, suite: []const u8, note: std.Build.LazyPath, files: ?[]const u8 };
 
 /// The global variables of src/ which the runner of a test executable compares
 /// before and after each test (`useCraneTestRunner`, tools/runner_globals.zig):
@@ -814,7 +819,10 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
         .run = run,
         .suite = name,
         .note = run.addPrefixedOutputFileArg("--filter-note=", "filter-note.txt"),
+        .files = filesOfTests(b, test_exe, groups),
     }) catch @panic("OOM");
+    // What the files say is what -Dtest-filter goes by: each run of a whole suite holds it against the program.
+    if (launch.filters.len == 0) if (filesOfTests(b, test_exe, groups)) |dir| run.addArg(b.fmt("--files={s}", .{dir}));
     // Relative to the repository root, where tests open their fixtures. A
     // variant's results, and a filtered run's, beside the suite's own, never
     // over them:
@@ -834,6 +842,16 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     // A fresh seed every run must run every time.
     if (std.mem.eql(u8, launch.seed, "random")) run.has_side_effects = true;
     return run;
+}
+
+/// The directory of `test_exe`'s root file: a module reaches no file outside it, and the tests of a program are those of its root module. Null
+/// for a root that the build makes, and for an executable that holds several suites: its names have another beginning.
+fn filesOfTests(b: *std.Build, test_exe: *std.Build.Step.Compile, groups: []const SuiteGroup) ?[]const u8 {
+    if (groups.len != 0) return null;
+    return switch (test_exe.root_module.root_source_file orelse return null) {
+        .src_path => |path| if (path.owner == b) std.fs.path.dirname(path.sub_path) else null,
+        else => null,
+    };
 }
 
 /// Whether `name` (or any joined member in `groups`, under -Dtest-binaries=engine)
@@ -2494,6 +2512,76 @@ fn suiteOf(b: *std.Build, step: *std.Build.Step, program: *std.Build.Step.Compil
     return .{ .name = std.mem.cutPrefix(u8, step.name, "test ") orelse step.name, .root = root };
 }
 
+/// Under -Dtest-filter, for each suite whether its program can have no test that a pattern matches: then nobody makes it. A test's name begins
+/// with the path of its file (tools/test_launcher/filter.zig), so for a pattern that begins with one, as `mutation_test*` does, the names of
+/// the files tell it. For `*removes*` they are read, and each change of one is another configuration then.
+fn unmadeSuites(b: *std.Build, launch: *const TestLaunch) []const bool {
+    const notes = launch.filter_notes.items;
+    const unmade = b.allocator.alloc(bool, notes.len) catch @panic("OOM");
+    var known: std.StringHashMapUnmanaged(bool) = .empty;
+    for (notes, unmade) |note, *out| {
+        const dir = note.files orelse {
+            out.* = false;
+            continue;
+        };
+        const gop = known.getOrPut(b.allocator, dir) catch @panic("OOM");
+        if (!gop.found_existing) gop.value_ptr.* = !canHaveTest(b, launch, dir);
+        out.* = gop.value_ptr.*;
+    }
+    return unmade;
+}
+
+/// Whether the name of a test in some file of the directory `dir` can match a pattern of -Dtest-filter.
+fn canHaveTest(b: *std.Build, launch: *const TestLaunch, dir: []const u8) bool {
+    const io = b.graph.io;
+    var root = b.root.root_dir.handle.openDir(io, dir, .{ .iterate = true }) catch return true;
+    defer root.close(io);
+    // (Another file in any of them may be another answer.)
+    launch.inputs.directory(b, dir);
+    var walker = root.walk(b.allocator) catch @panic("OOM");
+    defer walker.deinit();
+    while (walker.next(io) catch return true) |entry| switch (entry.kind) {
+        .directory => launch.inputs.directory(b, b.fmt("{s}/{s}", .{ dir, entry.path })),
+        .file, .sym_link => {
+            const stem = std.mem.cutSuffix(u8, entry.path, ".zig") orelse continue;
+            const begin = b.fmt("{s}.", .{stem});
+            std.mem.replaceScalar(u8, begin, std.fs.path.sep, '.');
+            var said: ?written_tests.Said = null;
+            for (launch.filters) |pattern| {
+                if (!test_filter.canBegin(pattern, begin)) continue;
+                if (!std.mem.startsWith(u8, pattern, "*")) return true;
+                if (said == null) {
+                    launch.inputs.file(b, b.fmt("{s}/{s}", .{ dir, entry.path }));
+                    said = written_tests.Said.of(b.allocator, root.readFileAlloc(io, entry.path, b.allocator, .unlimited) catch return true) catch @panic("OOM");
+                }
+                if (said.?.mayMatch(b.allocator, pattern, begin) catch @panic("OOM")) return true;
+            }
+        },
+        else => {},
+    };
+    return false;
+}
+
+/// Takes the runs of the suites that are `unmade` out of every step that has them: with its run a program is asked for by nobody.
+fn leaveOut(b: *std.Build, launch: *const TestLaunch, unmade: []const bool) void {
+    if (std.mem.indexOfScalar(bool, unmade, true) == null) return;
+    var runs: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    for (launch.filter_notes.items, unmade) |note, out| if (out) runs.put(b.allocator, &note.run.step, {}) catch @panic("OOM");
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        var d: usize = 0;
+        while (d < step.dependencies.items.len) if (runs.contains(step.dependencies.items[d])) {
+            _ = step.dependencies.orderedRemove(d);
+        } else {
+            d += 1;
+        };
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+    }
+}
+
 /// Under -Dtest-filter, each step that runs suites ends with an error when no
 /// test of any of them matches (tools/test_launcher/filter_check.zig; GitHub
 /// #1796): it ran nothing, which a green run does not say.
@@ -2510,6 +2598,7 @@ fn checkTestFilters(b: *std.Build, launch: *const TestLaunch) void {
     });
     // The suites below each step, and of each suite a step that has it.
     const notes = launch.filter_notes.items;
+    const unmade = unmadeSuites(b, launch);
     const tops = b.top_level_steps.values();
     const below = b.allocator.alloc([]bool, tops.len) catch @panic("OOM");
     const step_of = b.allocator.alloc(?[]const u8, notes.len) catch @panic("OOM");
@@ -2551,13 +2640,14 @@ fn checkTestFilters(b: *std.Build, launch: *const TestLaunch) void {
         check.setName(b.fmt("some test of {s} matches -Dtest-filter", .{top.step.name}));
         check.addArg(b.fmt("--step={s}", .{top.step.name}));
         for (launch.filters) |pattern| check.addArg(b.fmt("--filter={s}", .{pattern}));
-        for (notes, has, step_of) |note, is_below, other| if (is_below) check.addFileArg(note.note) else if (other) |step| check.addArg(b.fmt("--elsewhere={s}={s}", .{ note.suite, step }));
+        for (notes, has, step_of, unmade) |note, is_below, other, out| if (is_below and out) check.addArg(b.fmt("--unmade={s}", .{note.suite})) else if (is_below) check.addFileArg(note.note) else if (other) |step| check.addArg(b.fmt("--elsewhere={s}={s}", .{ note.suite, step }));
         // It looks for the files that the patterns may mean.
         check.setCwd(b.path("."));
         check.has_side_effects = true;
         saysAsItEnds(check);
         top.step.dependOn(&check.step);
     }
+    leaveOut(b, launch, unmade);
 }
 
 /// The impls' shared helpers, each a module of its own beside the impls
@@ -9149,8 +9239,8 @@ pub fn build(b: *std.Build) void {
         &.{ engine_flag, "-Dsanitize-thread" },
         &.{ engine_flag, "-Dverify-base=HEAD" },
         &.{ engine_flag, kit_build.system_library_flag },
-        // And what brings steps of its own: the checks of a filter, the compilers that stay.
-        &.{ engine_flag, "-Dtest-filter=basic_parser*", "-Dstay" },
+        // And what brings steps of its own: the checks of a filter, the compilers that stay. (The second pattern has the files read: no test is called so.)
+        &.{ engine_flag, "-Dtest-filter=basic_parser*", "-Dtest-filter=*no such test*", "-Dstay" },
     }) |flags| {
         const sub_build = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "check-configure-environment", "--cache-poison=disallowed" });
         sub_build.setName(b.fmt("configure this build with --cache-poison=disallowed {s}", .{std.mem.join(b.allocator, " ", flags) catch @panic("OOM")}));
