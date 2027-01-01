@@ -968,8 +968,10 @@ const Flex = struct {
     /// is the viewport's (Chrome and Firefox). (Nor has one with `contain: size` in Chrome,
     /// whatever `contain-intrinsic-size` says that its contents take; it is held by that
     /// here, as the text says and Firefox does.)
+    /// Nor has an item of a `-webkit-box` (Chrome 159, Firefox 162 and Safari 27.3; docs/deviations.md; GitHub #2494).
     fn hasAutomaticMinimum(self: *const Flex, box: *const Box) bool {
         const style = box.style;
+        if (self.ctx.tree.get(self.index).style.is_webkit_box) return false;
         if (self.axes.across) return style.min_width.kind == .auto and !style_mod.scrolls(style.overflow_x);
         return style.min_height.kind == .auto and !style_mod.scrolls(style.overflow_y);
     }
