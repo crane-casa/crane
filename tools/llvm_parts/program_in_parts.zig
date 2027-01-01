@@ -19,6 +19,7 @@ const Run = Build.Step.Run;
 const LazyPath = Build.LazyPath;
 const ModuleGraph = @import("../module_graph.zig").ModuleGraph;
 const GivenOnce = @import("given_once.zig").GivenOnce;
+const processor = @import("processor.zig");
 const Allocator = std.mem.Allocator;
 
 /// Whether LLVM makes the machine code of `program`, a Debug one.
@@ -291,7 +292,13 @@ pub const Programs = struct {
             llvm.addDirectoryArg2(.zig_exe, .{ .make_absolute = true });
             llvm.addArg("build-obj");
             var flags = std.mem.tokenizeScalar(u8, flagsOf(b.allocator, root), '\t');
-            while (flags.next()) |flag| llvm.addArg(flag);
+            while (flags.next()) |flag| {
+                llvm.addArg(flag);
+                if (!std.mem.eql(u8, flag, "-mcpu")) continue;
+                // By its one name (processor.zig): the object is kept under these arguments.
+                _ = flags.next();
+                llvm.addArg(processor.nameOf(b.allocator, &root.resolved_target.?.result) catch @panic("OOM"));
+            }
             llvm.addArg("-fno-sanitize-c");
             if (linked.c) llvm.addArg("-lc");
             if (program.pie) |wanted| llvm.addArg(if (wanted) "-fPIE" else "-fno-PIE");

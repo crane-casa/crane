@@ -909,6 +909,7 @@ test {
     _ = @import("archive.zig");
     _ = @import("aliases.zig");
     _ = @import("sums.zig");
+    _ = @import("processor.zig");
     _ = @import("known.zig");
     _ = copied;
     _ = what_runs;
