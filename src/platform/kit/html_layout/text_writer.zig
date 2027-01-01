@@ -332,8 +332,10 @@ pub const Writer = struct {
     /// Takes the letters out of `all` that nobody sees yet (`TextLook.waits`).
     noinline fn leaveOut(all: *std.ArrayList(Placed), face: *const text_metrics.Face, style: *const platform.LayoutStyle, waits: []const platform.TextWait) void {
         var kept: usize = 0;
+        // (A syllable, or a letter with marks, may be several shapes: the first says what it is, and the others go with that one.)
+        var character: u21 = 0;
         for (all.items) |letter| {
-            const character = letter.character;
+            if (letter.character != 0) character = letter.character;
             const its = placeAmong(style, .of(face, character));
             const is_waited = for (waits) |*wait| {
                 if (character >= wait.first and character <= wait.last and its >= wait.before) break true;
