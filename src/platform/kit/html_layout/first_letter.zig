@@ -6,8 +6,10 @@
 
 const std = @import("std");
 const box_tree = @import("box_tree.zig");
+const letters = @import("letters.zig");
 const platform = @import("platform");
 const ruby = @import("ruby.zig");
+const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
 const turn_mod = @import("turn.zig");
 
@@ -22,14 +24,28 @@ const none = box_tree.none;
 /// The part of its text that a box shows, and the next box of the same text.
 pub const Cut = struct { from: u32, to: u32, next: Index = none };
 
+/// How a letter stands on its line that is as high as several (`initial-letter`, CSS Inline 3 7): its box is an inline block that is as large as what is seen of it, and makes the line no higher, and the
+/// lines behind that go around it as around a float (`Breaker.placeInitial`).
+pub const Initial = struct {
+    /// How far the side of its content box where the lines begin is before the baseline of its line, if that is at the top of the letter's first one.
+    from_line: f64,
+    /// So much lower than that is its line: those of the lines beside it that it stands above (7.6.1).
+    raise: f64,
+    /// The lines that go down with it, and whether that is more than one.
+    sunk: f64,
+    is_sunken: bool,
+};
+
 /// The first letter of block container `index`, whose style says that it looks otherwise, has its box.
 pub fn arrange(b: *Builder, index: Index) Allocator.Error!void {
     const tree = b.tree;
     const block = tree.get(index).*;
     if (block.node_kind != .element or block.replaced != .no or block.isItemContainer() or block.first_child == none) return;
     var at = block.first_child;
+    var is_preceded = false;
     const text, const place = found: while (at != none) {
         const box = tree.get(at);
+        if (box.node_kind == .marker and box.out_of_flow == .no) is_preceded = true;
         // (Of a ruby the base is read, over which its annotation is: Chrome 160 and Firefox 162.)
         if (tree.has_rubies and box.kind == .atomic_inline) if (ruby.baseOf(tree, at)) |base| if (tree.get(base).first_child != none) {
             at = tree.get(base).first_child;
@@ -63,6 +79,11 @@ pub fn arrange(b: *Builder, index: Index) Allocator.Error!void {
     value.writing_mode = .horizontal_tb;
     value.space = was.style.space;
     const whole = box_tree.textOf(tree, b.reader, text).len;
+    // "If initial-letter is applied to an inline-level box that is [...] preceded by other inline-level content, its used value is normal", and "cannot apply to any element whose float is not none or
+    // position is not static, because these values cause its display to compute to block" (7.3).
+    const is_initial = value.initial_size != 0 and !is_preceded and value.float == .none and value.position != .absolute and value.position != .fixed and (place[0] == 0 or was.style.white_space_collapse == .collapse);
+    if (is_initial) value.display = .{ .outer = .inline_, .inner = .flow_root };
+    var initial: ?[2]Index = null;
     const Part = struct { usize, usize, bool };
     const parts = [_]Part{ .{ 0, place[0], false }, .{ place[0], place[1], true }, .{ place[1], whole, false } };
     // (The first of them is the box that there was, so that its node has a box whatever is asked of it.)
@@ -79,7 +100,7 @@ pub fn arrange(b: *Builder, index: Index) Allocator.Error!void {
             var holder = parent;
             if (is_letter) {
                 const kind, const out_of_flow = Builder.kindOf(style, .no, .other, true);
-                holder = try b.append(parent, .{ .node = node, .node_kind = .first_letter, .kind = if (kind == .atomic_inline) .inline_box else kind, .style = style, .out_of_flow = out_of_flow });
+                holder = try b.append(parent, .{ .node = node, .node_kind = .first_letter, .kind = if (kind == .atomic_inline and !is_initial) .inline_box else kind, .style = style, .out_of_flow = out_of_flow });
                 try tree.by_node.put(b.allocator, node.id, holder);
             }
             var own = text;
@@ -94,10 +115,86 @@ pub fn arrange(b: *Builder, index: Index) Allocator.Error!void {
                 tree.text_cuts.getPtr(before).?.next = own;
             }
             try tree.text_cuts.put(b.allocator, own, .{ .from = @intCast(from), .to = @intCast(to) });
+            if (is_letter and is_initial) initial = .{ holder, own };
             before = own;
         }
     }
     try b.fixupLevel(parent);
+    if (initial) |boxes| try fit(b, boxes[0], boxes[1]);
+}
+
+/// Initial letter `index` with `text` in it has its size (CSS Inline 3 7.5), and with that all of its style: nothing of what it is depends on where it stands.
+///
+/// (So has it Chrome 160, whose box is what is seen of the letter on the other sides too: beside an "x" it begins at the top of that. In Safari 27.3 it is as wide as the letter's advance; Firefox 162 has
+/// no such letters. The alignment points are the capitals' height and the alphabetic baseline, as in the two: nobody has `initial-letter-align`.)
+noinline fn fit(b: *Builder, index: Index, text: Index) Allocator.Error!void {
+    const tree = b.tree;
+    var around = tree.get(index).parent;
+    while (tree.get(around).kind == .inline_box) around = tree.get(around).parent;
+    const font = tree.fontOf(around);
+    const line = style_mod.lineHeight(tree.get(around).style, font);
+    const was = tree.get(index).style;
+    var value = was.*;
+    const size: f64 = value.initial_size;
+    const sink: f64 = if (value.initial_sink == 0) @floor(size) else @floatFromInt(value.initial_sink);
+    // 7.5.3: "For an N-line drop initial in a Western script, the cap-height of the letter needs to be (N - 1) times the line-height, plus the cap-height of the surrounding text." The line height is
+    // that "of the containing block".
+    const high = (size - 1) * line + font.capHeight();
+    const own_high = text_metrics.Font.of(&value).capHeight();
+    if (own_high > 0) value.font_size = @min(value.font_size * high / own_high, platform.max_layout_length);
+    const own: text_metrics.Font = .of(&value);
+    // 7.5.5: "its content box is sized to fit both: the specified sink [...], the glyph outlines of all the glyphs it contains".
+    const text_shown = box_tree.shownIn(tree, b.reader, text, &value);
+    const shown = try b.reader.scratch.dupe(u8, text_shown.shownFor(0, text_shown.own.len));
+    const measured = letters.ink(&value, shown);
+    // (The layout knows the outlines of the built-in fonts alone. Of a line that goes down they are asked as they lie along it.)
+    var along = value;
+    along.letters = .along_lines;
+    const ink = if (value.fonts != null or isOfOthers(shown)) b.reader.lettersInk(&along, shown) orelse measured.ink else measured.ink;
+    const has_ink = ink.width > 0 and value.letters != .upright;
+    const at_left = if (has_ink) ink.x else 0;
+    const width = if (has_ink) ink.width else measured.width;
+    var over = high;
+    var under: f64 = 0;
+    var from_line: f64 = undefined;
+    if (value.letters == .along_lines) {
+        // "However, if its block-start padding and border are both zero, then its block-start content edge instead coincides with its over alignment point exactly".
+        const top = value.padding[style_mod.top];
+        if (value.border[style_mod.top] != 0 or top.px != 0 or top.has_percent) over = @max(over, -ink.y);
+        under = @max(0, ink.y + ink.height);
+        from_line = if (tree.has_turned and tree.spaceOf(around).overIsLast()) under else font.capHeight() + over - high;
+        value.line_height = .{ .kind = .length, .value = @max(0, 2 * over - own.ascent() + own.descent()) };
+    } else {
+        // (On lines that go by the middle of the letters, it is in the middle of its lines.)
+        over = own.ascent() + own.descent();
+        from_line = (over - (size - 1) * line) / 2;
+        value.line_height = .{ .kind = .length, .value = over };
+    }
+    value.box_sizing = .content_box;
+    value.width = .fixed(width);
+    value.height = .fixed(over + under);
+    // 7.6.2: "its margin box is kerned (negatively inset) by [...] the distance between its glyph bounding box and its start side bearing".
+    value.text_indent = .fixed(if (value.direction == .rtl) at_left + width - measured.width else -at_left);
+    value.indent_hangs = false;
+    value.indents_each = false;
+    value.text_align = .start;
+    value.text_align_last = .auto;
+    value.text_wrap_mode = .nowrap;
+    value.vertical_align = .{};
+    const style = try tree.styles.intern(b.allocator, &value);
+    for ([_]Index{ index, text }) |one| {
+        tree.styles.retain(style);
+        tree.styles.release(b.allocator, tree.get(one).style);
+        tree.get(one).style = style;
+    }
+    tree.styles.release(b.allocator, style);
+    try tree.initials.put(b.allocator, index, .{ .from_line = from_line, .raise = @max(0, size - sink) * line, .sunk = sink * line, .is_sunken = sink > 1 });
+}
+
+/// Whether a letter in `text` may be past the tables of the built-in fonts.
+fn isOfOthers(text: []const u8) bool {
+    for (text) |byte| if (byte >= 0xD6) return true;
+    return false;
 }
 
 /// Whether what is in `box` is on the first line of the block that it is in, and a box beside that is not asked; null where the line begins with it, or in it, and nobody else's letter is there.

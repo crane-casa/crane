@@ -370,7 +370,12 @@ pub const TestTree = struct {
     fn letterStyleOf(context: ?*anyopaque, of_block: LayoutNode, _: LayoutNode, out: *LayoutStyle) callconv(.c) LayoutNode {
         const n = of(context).nodeOf(of_block) orelse return .none;
         out.* = if (n.letter) |own| own.* else if (n.style.first_letter != .as_it_is) box_tree.anonymousStyle(&n.style) else return .none;
-        if (n.letter == null) out.font_size *= 2;
+        if (n.letter == null) {
+            out.font_size *= 2;
+            // (What the style of the block says of it is its letter's here, for `initial-letter` is none of the block's.)
+            out.initial_size = n.style.initial_size;
+            out.initial_sink = n.style.initial_sink;
+        }
         return .{ .id = of_block.id | letter_node };
     }
 

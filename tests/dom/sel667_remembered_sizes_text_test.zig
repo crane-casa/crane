@@ -1,12 +1,12 @@
 //! Whether a sheet's text may have an element remember how large it was, `contain-intrinsic-size: auto …` (GitHub #1397), or skip its contents while nobody sees it,
-//! `content-visibility: auto` (GitHub #1396): asked of every sheet that comes to a document, so that one that says nothing of either costs no more than the look.
+//! `content-visibility: auto` (GitHub #1396), or say where else a box may stand, `position-try-fallbacks` (GitHub #2410): asked of every sheet that comes to a document, so that one that says nothing of either costs no more than the look.
 const std = @import("std");
 const testing = std.testing;
 const css = @import("dom").style.css;
 const SheetRecord = @import("dom").style.SheetRecord;
 const sheet_says = @import("dom").style.sheet_says;
 
-test "a text with a contain-intrinsic-* or a content-visibility that says auto, or may, has a size remembered; one with a length alone does not" {
+test "a text with a contain-intrinsic-* or a content-visibility that says auto, or may, or with a position-try, has something remembered; one with a length alone does not" {
     for ([_]struct { bool, []const u8 }{
         .{ false, "" },
         .{ false, "a{color:red;overflow:auto;contain:size;inset:0;content:\"insert\"}" },
@@ -26,6 +26,9 @@ test "a text with a contain-intrinsic-* or a content-visibility that says auto, 
         .{ true, "a{content-visibility:hidden}b{content-visibility:auto}" },
         .{ false, "a{content-visibility:hidden;overflow:auto;visibility:visible}" },
         .{ false, "a{visibility:var(--v);backface-visibility:auto}" },
+        .{ true, "position-try-fallbacks:flip-block" },
+        .{ true, "a{color:red;Position-TRY : most-width --a}" },
+        .{ false, "a{position:absolute;position-area:top;position-anchor:--try;content:\"try\"}" },
     }) |row| {
         errdefer std.debug.print("{s}\n", .{row[1]});
         try testing.expectEqual(row[0], css.block_text.says(row[1], .{ .remembers = true }).remembers);
@@ -47,6 +50,9 @@ test "a rule whose declarations stay in the sheet's text says of a size remember
         .{ true, "content-visibility:auto" },
         .{ true, "color:red;margin:0 1px;CONTENT-Visibility :\tAUTO;top:0" },
         .{ false, "content-visibility:hidden;margin:auto" },
+        .{ true, "position-try-fallbacks:flip-block" },
+        .{ true, "color:red;margin:0 1px;POSITION-Try : most-width --a;top:0" },
+        .{ false, "position:absolute;position-area:top;position-anchor:--try" },
         .{ false, "backface-visibility:hidden;margin:auto;border-vertical:auto" },
         .{ false, "contain-intrinsic-size:5px;margin:auto" },
         .{ false, "color:red;background-color:blue;contain:strict" },

@@ -1,6 +1,7 @@
 //! `chrome://newtab/` and `chrome://new-tab-page/`, the address of a new tab, give an empty page at that address, which is what a new tab
 //! shows in Crane (GitHub #2027): to a client, the MCP server and the command line, as in Chrome. No page of the web goes there. Any other
-//! `chrome:` address is another program's, as `mailto:` is (GitHub #1926).
+//! page of that scheme is one that the browser has not: a client gets its error page, as in Chrome for a name that it has no page for. Lighthouse
+//! leaves a page for `chrome://terms` and waits for the load event of whatever stands there (GitHub #2460).
 //!
 //! No specification has the scheme. Firefox's own address is `about:newtab`; Safari has none.
 
@@ -58,13 +59,21 @@ test "a client goes to the address of a new tab, back, and there again" {
     try tab.expect("chrome://newtab/", "new Promise(there => { const look = () => location.href != 'about:blank' ? there(location.href) : setTimeout(look, 1); look() })");
 }
 
-test "every other address of that scheme is another program's, and so is one that nobody has" {
+test "a page of the browser's own that it has not ends at an error page, and an address that nobody has nowhere" {
     var fx: events.Fixture = .{};
     try fx.start(.{}, &pages);
     defer fx.stop();
     const page: Tab = .first(&fx);
     try page.go("/page");
-    for ([_][]const u8{ "chrome://version/", "chrome://newtab/more", "chrome://newtabs/", "chrome:newtab", "chrome://settings/", "nothing://here/", "nothing://newtab/" }) |address| {
+    for ([_][]const u8{ "chrome://terms", "chrome://version/", "chrome://newtab/more", "chrome://newtabs/" }) |address| {
+        errdefer std.debug.print("{s}\n", .{address});
+        const from = fx.rec.log.items.len;
+        try testing.expectEqualStrings("net::ERR_INVALID_URL", cdp.stringAt(try page.ok("Page.navigate", .{ .url = address }), "errorText") orelse "no error");
+        _ = try page.hears("Page.loadEventFired", from, &.{});
+        try page.expect("chrome-error://chromewebdata/", "location.href");
+    }
+    try page.go("/page");
+    for ([_][]const u8{ "chrome:newtab", "nothing://here/", "nothing://newtab/" }) |address| {
         errdefer std.debug.print("{s}\n", .{address});
         try testing.expectEqualStrings("net::ERR_ABORTED", cdp.stringAt(try page.ok("Page.navigate", .{ .url = address }), "errorText") orelse "no error");
         try page.expect("/page", "location.pathname");

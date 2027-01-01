@@ -56,7 +56,7 @@ test "a plain selector's text is CSSOM's, and what is not plain is the parser's"
         .{ "\ta , b\n,c ", "a, b, c", "& a, & b, & c" },
         .{ "*", "*", "& *" },
         .{ "*.a > *", ".a > *", "& .a > *" },
-        .{ "h1#-x.a_b.C:First-Child", "h1#-x.a_b.C:First-Child", "& h1#-x.a_b.C:First-Child" },
+        .{ "h1#-x.a_b.C:first-child", "h1#-x.a_b.C:first-child", "& h1#-x.a_b.C:first-child" },
         .{ ":root{", ":root", "& :root" },
         .{ ".css-1x2y3z:focus-visible .Button-root { top: 0 }", ".css-1x2y3z:focus-visible .Button-root", "& .css-1x2y3z:focus-visible .Button-root" },
         // A name with escapes: CSSOM writes the ones it needs, in its own way.
@@ -100,7 +100,7 @@ test "a plain selector's text is CSSOM's, and what is not plain is the parser's"
         plain.check(testing.allocator, row[0], true, &nested.list, nested.room.text);
     }
 
-    for ([_][]const u8{ "", " ", "{", ".", "a.", ".a,", ",.a", ".a,,b", "> a", "a >", "a > > b", "A", "aB", "a|b", "*|*", ":is(a", "a:not(.b", ":not()", ":is( )", ":not(a b", ":not(,a)", ":not(a,)", ":not(> a)", ":not(&)", ":not(a{)", ":not(a::before)", ":where(:after)", ":not(.a))", ":NOT(a)", "::not(a)", ".not(a)", ":not (a)", ":not(a)b", ":nth-child(2)", ":has(a)", ":lang(en)", ":is(:not(:where(a)))", ":host()", ":host(a b)", ":host(a,b)", ":host(a>b)", ":host(::before)", ":host(:not(a))", ":host(a", "::host(a)", ":HOST(a)", ":host-context(a)", ":slotted(a)", "::slotted()", "::slotted(a b)", "::slotted(a,b)", "::slotted(::before)", "::slotted(:is(a))", "::slotted(a)::before", "::slotted(a):hover", "::slotted(a) b", ":not(::slotted(a))", ":is(:not(:host(a)))", "::part(a)", "::before a", "::before:hover", "::before::after", "a:after b", ":::before", ": :before", "[a", "[]", "[1]", "[A]", "[a|b]", "[*|a]", "[|a]", "[a=]", "[a=1]", "[a=b c]", "[a='b]", "[a='\\62']", "[a='b\n']", "[a='\"']", "[a=b x]", "[a=b i i]", "[a=b i=]", "[a~b]", "[a~ =b]", "[a]b", "[a]*", "a b)", ".1", "#1", ".-1", ".--a", "--x:hover", "-", "a*", "**", ".a*", "&", ".a &", ".\\e9", ".a\\\n", ".a\\", ".\\-", ".\\-1", ".-\\31", ".a\\:\u{e9}", ".\\0", "\\61", ":ho\\ver", "::be\\fore", "[a\\:b]", ".\u{e9}", "a/**/b", "a;b", "a}", "a\"b\"", "50%", "a -1" }) |text| {
+    for ([_][]const u8{ "", " ", "{", ".", "a.", ".a,", ",.a", ".a,,b", "> a", "a >", "a > > b", "A", "a:First-Child", ":BEFORE", "::Before", "aB", "a|b", "*|*", ":is(a", "a:not(.b", ":not()", ":is( )", ":not(a b", ":not(,a)", ":not(a,)", ":not(> a)", ":not(&)", ":not(a{)", ":not(a::before)", ":where(:after)", ":not(.a))", ":NOT(a)", "::not(a)", ".not(a)", ":not (a)", ":not(a)b", ":nth-child(2)", ":has(a)", ":lang(en)", ":is(:not(:where(a)))", ":host()", ":host(a b)", ":host(a,b)", ":host(a>b)", ":host(::before)", ":host(:not(a))", ":host(a", "::host(a)", ":HOST(a)", ":host-context(a)", ":slotted(a)", "::slotted()", "::slotted(a b)", "::slotted(a,b)", "::slotted(::before)", "::slotted(:is(a))", "::slotted(a)::before", "::slotted(a):hover", "::slotted(a) b", ":not(::slotted(a))", ":is(:not(:host(a)))", "::part(a)", "::before a", "::before:hover", "::before::after", "a:after b", ":::before", ": :before", "[a", "[]", "[1]", "[A]", "[a|b]", "[*|a]", "[|a]", "[a=]", "[a=1]", "[a=b c]", "[a='b]", "[a='\\62']", "[a='b\n']", "[a='\"']", "[a=b x]", "[a=b i i]", "[a=b i=]", "[a~b]", "[a~ =b]", "[a]b", "[a]*", "a b)", ".1", "#1", ".-1", ".--a", "--x:hover", "-", "a*", "**", ".a*", "&", ".a &", ".\\e9", ".a\\\n", ".a\\", ".\\-", ".\\-1", ".-\\31", ".a\\:\u{e9}", ".\\0", "\\61", ":ho\\ver", "::be\\fore", "[a\\:b]", ".\u{e9}", "a/**/b", "a;b", "a}", "a\"b\"", "50%", "a -1" }) |text| {
         errdefer std.debug.print("{s}\n", .{text});
         try testing.expect(plain.Counts.of(text, false) == null);
     }
@@ -112,7 +112,7 @@ test "a plain selector's text is CSSOM's, and what is not plain is the parser's"
         for (read.room.simples) |*simple| if (simple.* == .Universal) return error.NotWritten;
     }
     // Names that are no pseudo-class and no pseudo-element: they show when it is written.
-    for ([_][]const u8{ ":nope", "a::nope", "a::hover", ":BEFORE", "::Before", ":-internal-list-box", ":-webkit-nope", "::-webkit-" }) |text| try testing.expectError(error.NoSelector, Read.of(text, false));
+    for ([_][]const u8{ ":nope", "a::nope", "a::hover", ":-internal-list-box", ":-webkit-nope", "::-webkit-" }) |text| try testing.expectError(error.NoSelector, Read.of(text, false));
 }
 
 test "whatever the text, a plain selector is what the parser reads" {

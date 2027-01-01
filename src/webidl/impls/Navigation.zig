@@ -2419,7 +2419,7 @@ fn restoreScrollPositionData(window: *runtime.Instance, entry: *const joint_hist
     const now = dom.window_globals.scrolls(window);
     if (now.user != record.scrolls.user or (!asked and now.script != record.scrolls.script)) return;
     const position = entry.scroll_position orelse return;
-    dom.window_globals.performScroll(window, position[0], position[1], .nobody);
+    dom.window_globals.performScroll(window, position[0], position[1], .nobody, .instant);
 }
 
 /// HTML "potentially process scroll behavior" given the event `record`.

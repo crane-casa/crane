@@ -136,6 +136,8 @@ pub const Writer = struct {
                 try self.write(browser, named, .{ .expected_display_time = @divFloor(record.start_ns, std.time.ns_per_us), .frame_sequence = e.number, .snapshot = encoder.encode(text, e.file), .source_id = 1 });
             },
             .navigation_start => |e| try self.write(page, named, .{ .data = .{ .documentLoaderURL = e.url, .isLoadingMainFrame = e.is_main, .isOutermostMainFrame = e.is_main, .navigationId = names.navigation(e.navigation) }, .frame = names.frame(e.frame) }),
+            .first_paint, .first_contentful_paint => |e| try self.write(page, named, .{ .data = .{ .navigationId = names.navigation(e.navigation) }, .frame = names.frame(e.frame) }),
+            .largest_contentful_paint => |e| try self.write(page, named, .{ .data = .{ .candidateIndex = e.index, .isMainFrame = e.is_main, .isOutermostMainFrame = e.is_main, .navigationId = names.navigation(e.navigation), .nodeId = e.node, .nodeName = e.name, .size = e.size, .type = if (e.is_picture) "image" else "text" }, .frame = names.frame(e.frame) }),
             .load_moment => |e| try self.write(page, categories.momentNamed(e.what), .{ .frame = names.frame(e.frame) }),
             .frame_started_loading => |e| try self.write(page, named, .{ .frame = names.frame(e.frame) }),
             .commit_load => |e| try self.write(page, named, .{ .data = .{ .frame = names.frame(e.frame), .isMainFrame = e.frame == e.page, .isOutermostMainFrame = e.frame == e.page, .name = e.name, .page = names.page(e.page), .url = e.url } }),

@@ -210,10 +210,11 @@ fn withDistances(arena: Allocator, os: std.Target.Os.Tag) ![]const u8 {
         if (i < 5) f.setLinkage(.internal, &b);
     }
     var texts: [2]std.zig.llvm.Builder.Variable.Index = undefined;
-    for (&texts, [_][]const u8{ "text.one", "text.two" }) |*text, name| {
+    // The second is one that another file uses too: a part of the program that LLVM made apart.
+    for (&texts, [_][]const u8{ "text.one", "text.two" }, 0..) |*text, name, i| {
         text.* = try b.addVariable(try b.strtabString(name), .i32, .default);
         try text.setInitializer(try b.intConst(.i32, name.len), &b);
-        text.ptrConst(&b).global.setLinkage(.internal, &b);
+        if (i == 0) text.ptrConst(&b).global.setLinkage(.internal, &b) else text.ptrConst(&b).global.setVisibility(.hidden, &b);
         text.setMutability(.constant, &b);
     }
     const row = try b.arrayType(texts.len, .i32);
@@ -302,7 +303,7 @@ test "a Mach-O program's functions stand in the parts as they stood in it, and e
     }
 }
 
-test "a Mach-O program's parts know the values of its private constants, and an ELF program's are the linker's" {
+test "a Mach-O program's parts know the values of its own constants, and an ELF program's are the linker's" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

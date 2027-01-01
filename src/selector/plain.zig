@@ -411,6 +411,8 @@ inline fn listAt(comptime of: enum { rule, argument, compound }, source: []const
                         else => {},
                     };
                     if (length == 0) return null;
+                    // (The parser writes the name of a pseudo-class or of a pseudo-element in lower case.)
+                    if (source[at] == ':') for (source[from..][0..length]) |c| if (std.ascii.isUpper(c)) return null;
                     // "Pseudo-elements cannot be represented by the matches-any pseudo-class", nor by the others (Selectors 4 4.2).
                     if (of != .rule and (doubled or isOldElement(source[from..][0..length]))) return null;
                     if (doubled or (source[at] == ':' and isOldElement(source[from..][0..length]))) {

@@ -330,7 +330,7 @@ const RendererProcess = struct {
         var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena_state.deinit();
         switch (try ipc.wire.decode(message.bytes, arena_state.allocator(), messages.ToPage)) {
-            .create_tab => |t| try MakeTab.post(self, t.tab, t.url, t.background, t.hold, t.window, t.restores),
+            .create_tab => |t| try MakeTab.post(self, t.tab, t.url, t.background, t.hold, t.window, t.restores, t.has_session_storage),
             .close_tab => |t| switch (t.at) {
                 .in_order => browser_target.CloseTabTask.post(side, t.tab),
                 .task_boundary => browser_target.CloseTabTask.postAt(side, t.tab, .task_boundary, t.prompt_unload),
@@ -366,6 +366,7 @@ const RendererProcess = struct {
             },
             .closing => |line| if (self.sessions.get(line)) |session| {
                 session.closing.store(true, .release);
+                session.gives_up.store(true, .release);
                 // The page's thread may stand in a request that it holds.
                 fetch_interception.release(side, session, .blocking);
             },
@@ -378,6 +379,8 @@ const RendererProcess = struct {
                 browser_side.DialogLeftTask.post(side, session.value.tab);
                 fetch_interception.disablePage(side, session.value);
                 fetch_interception.release(side, session.value, .blocking);
+                // (What its page makes for it now is for nobody: a print ends by that, domains/printing.zig.)
+                session.value.gives_up.store(true, .release);
                 browser_side.DetachTask.post(side, session.value);
             },
             .revive => |r| browser_side.ReviveReloadTask.post(side, r.tab, self.sessions.get(r.line), r.command, r.reloads) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory,
@@ -425,6 +428,11 @@ const RendererProcess = struct {
             .abort_script => |its| browser_side.Departure.abortScript(side, its.tab, its.document),
             .renew_abort => |tab| _ = host_bridge.renewTabAbort(host, tab),
             .abort_end => |its| host_bridge.abortTabEnd(host, its.tab, its.page_has_ms, its.since_ns),
+            // (Here, and not in the page's turn: a script runs, and may ask for something before it ends.)
+            .unseen => |tab| {
+                host_bridge.goUnseen(host);
+                browser_target.CloseTabTask.postAt(side, tab, .task_boundary, true);
+            },
             .answer_dialog => |d| _ = host_bridge.answerUserPrompt(host, d.tab, d.accept, d.text),
 
             .window => |w| try self.window(side, w.answer, w.tab, w.window_id, w.what),
@@ -776,8 +784,9 @@ const MakeTab = struct {
     /// The history that it takes over (CreateTabTask.history), OWNED.
     history: ?joint_history.Saved,
     current: joint_history.RestoreCurrent,
+    has_session_storage: bool,
 
-    fn post(process: *RendererProcess, tab: host_bridge.TabId, url: []const u8, background: bool, hold: bool, window: ?browser.viewport.WindowChange, restores: ?messages.Restored) ipc.wire.Error!void {
+    fn post(process: *RendererProcess, tab: host_bridge.TabId, url: []const u8, background: bool, hold: bool, window: ?browser.viewport.WindowChange, restores: ?messages.Restored, has_session_storage: bool) ipc.wire.Error!void {
         const allocator = process.allocator;
         const task = try allocator.create(MakeTab);
         errdefer allocator.destroy(task);
@@ -785,14 +794,14 @@ const MakeTab = struct {
         errdefer allocator.free(copy);
         // What the browser holds was read there before it was sent.
         const history: ?joint_history.Saved = if (restores) |r| joint_history.Saved.of(allocator, &r.history) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.Malformed else null;
-        task.* = .{ .process = process, .tab = tab, .url = copy, .background = background, .hold = hold, .window = window, .history = history, .current = if (restores) |r| r.current else .kept };
+        task.* = .{ .process = process, .tab = tab, .url = copy, .background = background, .hold = hold, .window = window, .history = history, .current = if (restores) |r| r.current else .kept, .has_session_storage = has_session_storage };
         _ = process.host.?.post(task, run, drop);
     }
 
     fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
         const task: *MakeTab = @ptrCast(@alignCast(context.?));
         defer drop(context);
-        const made = host_bridge.createTab(b, .{ .url = task.url, .background = task.background, .hold_first_navigation = task.hold, .reserved_id = task.tab, .window = task.window, .restore = if (task.history) |*h| h else null, .restore_current = task.current, .transition = .auto_toplevel });
+        const made = host_bridge.createTab(b, .{ .url = task.url, .background = task.background, .hold_first_navigation = task.hold, .reserved_id = task.tab, .window = task.window, .restore = if (task.history) |*h| h else null, .restore_current = task.current, .session_storage = if (task.has_session_storage) .away else .none, .transition = .auto_toplevel });
         task.process.tell(.{ .tab_made = .{ .tab = task.tab, .made = made catch null } });
     }
 

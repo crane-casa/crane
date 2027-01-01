@@ -25,6 +25,8 @@ const Value = std.json.Value;
 /// How long a command may take that waits for no page: its page may be at work, but only
 /// so long (the devtools server ends the script of one that navigates).
 const command_ms: u32 = 30_000;
+/// A page of ten thousand sheets is at work longer, and ends by what a print may have (browser.page_print.Limits).
+const print_ms: u32 = std.time.ms_per_hour;
 
 const Page = struct {
     /// BORROWED from the options.
@@ -63,6 +65,8 @@ const Milestone = enum { load, DOMContentLoaded, networkIdle };
 
 const Run = struct {
     arena: Allocator,
+    /// For what does not stay as long as the run.
+    allocator: Allocator,
     client: Client,
     options: *const Options,
     /// Those that were asked for, and behind them a place for the Markdown version of each.
@@ -351,8 +355,31 @@ const Run = struct {
     /// `page` on paper into the file `path`, as `browser_cli.runDump` prints a page of its own process. Why there is none; null: it is there.
     fn paper(self: *Run, page: *const Page, path: []const u8) !?[]const u8 {
         _ = self.call(page, "Crane._craneSettle", "{}") catch |err| return if (err == error.PageCrashed) "crashed" else err;
-        const asked = try self.print("{{\"printBackground\":true,\"preferCSSPageSize\":true,\"generateDocumentOutline\":true,\"displayHeaderFooter\":{}}}", .{self.options.pdf_margins});
-        return self.written(page, "Page.printToPDF", asked, path);
+        const asked = try self.print("{{\"printBackground\":true,\"preferCSSPageSize\":true,\"generateDocumentOutline\":true,\"displayHeaderFooter\":{},\"transferMode\":\"ReturnAsStream\"}}", .{self.options.pdf_margins});
+        try self.answers.ensureUnusedCapacity(self.arena, 1);
+        self.answers.appendAssumeCapacity(self.client.call("Page.printToPDF", asked, page.session, print_ms) catch |err| return if (err == error.PageCrashed) "crashed" else err);
+        const response = &self.answers.items[self.answers.items.len - 1];
+        const stream = textOf(response.result() orelse return response.errorMessage() orelse "no file", "stream");
+        // (It is read piece by piece, and no piece is kept.)
+        const allocator = self.allocator;
+        var into: browser_cli.IntoFile = undefined;
+        into.begin(allocator, path) catch |err| return @errorName(err);
+        defer into.end();
+        const read = try self.print("{{\"handle\":\"{s}\",\"size\":{d}}}", .{ stream, 1 << 20 });
+        while (true) {
+            var piece = self.client.call("IO.read", read, page.session, command_ms) catch |err| return if (err == error.PageCrashed) "crashed" else err;
+            defer piece.deinit();
+            const result = piece.result() orelse return "no file";
+            const text = textOf(result, "data");
+            const decoder = std.base64.standard.Decoder;
+            const bytes = try allocator.alloc(u8, decoder.calcSizeForSlice(text) catch return "no file");
+            defer allocator.free(bytes);
+            decoder.decode(bytes, text) catch return "no file";
+            into.file.into.writer.writeAll(bytes) catch |err| return @errorName(err);
+            if (member(result, "eof")) |eof| if (eof == .bool and eof.bool) break;
+        }
+        into.file.keep(path) catch |err| return @errorName(err);
+        return null;
     }
 
     /// The file that `method` answers with, into `path`. Why there is none; null: it is there.
@@ -489,7 +516,7 @@ pub fn run(allocator: Allocator, program: []const u8, options: *const Options, s
     const pages = all[0..urls.len];
     for (all) |*page| page.* = .{ .requested = "" };
     for (pages, urls) |*page, url| page.* = .{ .requested = url, .negotiates = options.html_markdown_negotiate };
-    var self: Run = .{ .arena = arena, .client = .{ .allocator = allocator, .link = link }, .options = options, .pages = all };
+    var self: Run = .{ .arena = arena, .allocator = allocator, .client = .{ .allocator = allocator, .link = link }, .options = options, .pages = all };
     self.client.sink = .{ .context = &self, .on_event = Run.onEvent, .fate = Run.fateOf };
     defer for (self.answers.items) |*answer| answer.deinit();
 

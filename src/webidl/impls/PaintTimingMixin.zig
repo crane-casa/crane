@@ -5,9 +5,8 @@
 //! The mixin's members are implemented once, here, for every interface that
 //! includes it: an entry's paint timing info is its own type's, which this
 //! reads through `dom.performance_timeline` (PerformanceLongAnimationFrameTiming
-//! installs `paint_timing_info`). PerformancePaintTiming reports no paint yet
-//! (`needs-renderer`, dom.frame_timing's note): its members stay as they
-//! were - paintTime not implemented, presentationTime null.
+//! installs `paint_timing_info`, and a PerformancePaintTiming's is its
+//! startTime).
 
 const std = @import("std");
 const runtime = @import("runtime");

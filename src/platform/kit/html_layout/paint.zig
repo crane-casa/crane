@@ -59,6 +59,8 @@ pub const Painter = struct {
     to: *dl.Builder,
     /// All of the page that the picture may show, in the viewport's coordinates.
     canvas: Rect,
+    /// The box of the element whose own picture this is, and of no other (`Layout.elementList`); `none` for the page's.
+    alone: Index = box_tree.none,
     corners: Corners,
     /// What the commands that come are under now, the outermost first.
     held: std.ArrayList(Held) = .empty,
@@ -83,6 +85,10 @@ pub const Painter = struct {
     cuts: page_text.Cuts,
     /// Which of them is painted now, of what is painted more than once (sheets.zig `Copies`).
     copy: ?sheets_mod.Copies.One = null,
+    /// On paper: those of all tables (`OnSheets`).
+    strips: StripsOfTables = .empty,
+    /// Which sheets of paper are painted now (`someSheets`), and all that is nearer to them than to any other. Null: it is no paper.
+    some: ?struct { first: u32, end: u32, area: Rect, of_copies: CopiesOnSheets, gap: f64 } = null,
     /// Of one of several columns: what is seen of the page then, before the matrix (`areaOfPiece`).
     copy_area: Rect = .{},
     /// The letters that come cut out what is under them (`cutOut`): all are in one ink, those at the end of a line that is cut off too.
@@ -142,46 +148,210 @@ pub const Painter = struct {
         _ = self.brief.reset(.{ .retain_with_limit = 64 * 1024 });
     }
 
+    /// The boxes of a page on paper in the order that they are painted in, found once for all of its sheets, which are painted some at a time (`someSheets`).
+    pub const OnSheets = struct {
+        order: []const Index,
+        /// On which sheets each of them is: the first, and the one behind the last.
+        spans: []const [2]u32,
+        /// The places in `order` of those that `hasBackdropBehind`.
+        backdrops: []const usize,
+        ends: []const TableEnd,
+        last_within: std.AutoHashMapUnmanaged(Index, usize),
+        isolated: std.AutoHashMapUnmanaged(Index, void),
+        places_in_tree: []const u32,
+        of_copies: CopiesOnSheets,
+        strips: StripsOfTables,
+        gap: f64,
+    };
+
+    /// The borders of each table whose borders collapse (`stripsOf`).
+    const StripsOfTables = std.AutoHashMapUnmanaged(Index, []const table_borders.Strip);
+
+    /// Of each box that is moved in each of its pieces by itself, and of each header that is painted for the sheets that its table goes on on (sheets.zig `Copies.Many`): the sheets that each of these is seen
+    /// on, with all that is in it.
+    const CopiesOnSheets = std.AutoHashMapUnmanaged(Index, []const [2]u32);
+
+    /// (All of it is in `kept`.)
+    pub fn prepareSheets(self: *Painter, given: []const Index, sheets: *const sheets_mod.Sheets) Error!OnSheets {
+        const order = try self.byDepth(given);
+        try self.findIsolated(order);
+        const read = try sheets_mod.inReadingOrder(self.tree, self.kept, order);
+        const ends = try self.tableEnds(read);
+        try self.lastWithin(read);
+        const gap = sheets.gap();
+        for (ends) |*end| {
+            const its = try self.strips.getOrPut(self.kept, end.table);
+            if (!its.found_existing) its.value_ptr.* = try self.kept.dupe(table_borders.Strip, try self.stripsOf(end.table));
+            self.forget();
+        }
+        const of_copies = try self.copiesOnSheets(sheets, read, ends, gap);
+        const spans = try self.kept.alloc([2]u32, read.len);
+        var backdrops: std.ArrayList(usize) = .empty;
+        for (spans, read, 0..) |*span, index, place| {
+            if (self.hasBackdropBehind(index) and !self.tree.isSuppressed(index)) try backdrops.append(self.kept, place);
+            span.* = try self.sheetsOfBox(sheets, index, &of_copies, gap);
+            self.forget();
+        }
+        return .{ .order = read, .spans = spans, .backdrops = backdrops.items, .ends = ends, .last_within = self.last_within, .isolated = self.isolated, .places_in_tree = try placesInTree(self.tree, self.kept), .of_copies = of_copies, .strips = self.strips, .gap = gap };
+    }
+
+    /// (A matrix may take a piece to another sheet than its own, and a header may go on over several.)
+    fn copiesOnSheets(self: *Painter, sheets: *const sheets_mod.Sheets, order: []const Index, ends: []const TableEnd, gap: f64) Error!CopiesOnSheets {
+        var out: CopiesOnSheets = .empty;
+        if (!self.tree.any_moved and sheets.headers.count() == 0) return out;
+        const copies: sheets_mod.Copies = .{ .tree = self.tree, .sheets = sheets };
+        // What is in each of them, before it is moved. Null: something in it is moved too, and may be anywhere.
+        var all: std.AutoArrayHashMapUnmanaged(Index, ?Rect) = .empty;
+        for (order) |index| {
+            const many = copies.of(index) orelse continue;
+            if (many.isOfSheets()) continue;
+            defer self.forget();
+            const pieces = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
+            const own = if (pieces.len == 0) try self.placeOf(index) else unionOf(pieces);
+            const its = try all.getOrPut(self.kept, many.box);
+            if (!its.found_existing) its.value_ptr.* = own;
+            if (its.value_ptr.*) |before| its.value_ptr.* = if (index != many.box and self.isMovedIn(index, many.box, .without)) null else unionOf(&.{ before, own });
+        }
+        // (Half of a border that is two boxes' stands out of both: of the last row on a sheet it may be on the next one.)
+        for (ends) |*end| if (copies.of(order[end.place])) |many| if (!many.isOfSheets() and isIn(self.tree, end.part orelse end.table, many.box)) try self.addEdges(all.getPtr(many.box).?, end.table, end.table);
+        for (all.keys(), all.values()) |index, *whole| if (copies.of(index).?.down != null) if (self.tree.tableOf(index)) |table| if (self.tree.collapsing.contains(table)) try self.addEdges(whole, table, index);
+        for (all.keys(), all.values()) |index, whole| {
+            const many = copies.of(index).?;
+            const spans = try self.kept.alloc([2]u32, many.count);
+            for (spans, 0..) |*span, n| {
+                defer self.forget();
+                span.* = .{ 0, sheets.count };
+                const inner = if (self.isMovedAround(index)) continue else whole orelse continue;
+                if (many.down) |down| {
+                    const place = sheets.offPaper(self.tree, inner);
+                    const so_far = if (n == 0) 0 else down[n - 1];
+                    span.* = sheets.sheetsOf(place.y + so_far, place.y + so_far + place.height, gap);
+                    continue;
+                }
+                const area = try self.areaOfPiece(index, n);
+                const from: platform.Point = .{ .x = @max(area.x, inner.x - reach), .y = @max(area.y, inner.y - reach) };
+                const seen: Rect = .{ .x = from.x, .y = from.y, .width = @max(0, @min(area.x + area.width, inner.x + inner.width + reach) - from.x), .height = @max(0, @min(area.y + area.height, inner.y + inner.height + reach) - from.y) };
+                span.* = sheetsAt(sheets, self.tree, if (self.matrices().ofPiece(index, n)) |matrix| moved.boundsOf(&matrix, seen) else seen, gap);
+            }
+            try out.put(self.kept, index, spans);
+        }
+        return out;
+    }
+
+    /// The borders of `table` that are those of boxes in `part`.
+    fn addEdges(self: *Painter, all: *?Rect, table: Index, part: Index) Error!void {
+        defer self.forget();
+        const space = self.linesIn(table);
+        for (self.strips.get(table) orelse try self.stripsOf(table)) |*strip| if (isIn(self.tree, strip.box, part)) {
+            all.* = unionOf(&.{ all.* orelse return, space.rect(strip.rect) });
+        };
+    }
+
+    /// On which sheets something is that is painted for box `index`.
+    fn sheetsOfBox(self: *Painter, sheets: *const sheets_mod.Sheets, index: Index, of_copies: *const CopiesOnSheets, gap: f64) Error![2]u32 {
+        const copies: sheets_mod.Copies = .{ .tree = self.tree, .sheets = sheets };
+        if (copies.of(index)) |many| {
+            if (self.isMovedAround(many.box)) return .{ 0, sheets.count };
+            if (many.tall) |tall| return .{ tall.first, tall.first + tall.more + 1 };
+            if (many.isOfSheets()) return .{ 0, sheets.count };
+            var out: [2]u32 = .{ sheets.count, 0 };
+            for (of_copies.get(many.box).?) |*span| out = .{ @min(out[0], span[0]), @max(out[1], span[1]) };
+            return out;
+        }
+        // (One in pieces is no higher for what is between the sheets.)
+        const pieces = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
+        return sheetsAt(sheets, self.tree, self.matrices().seen(index, if (pieces.len == 0) try self.placeOf(index) else unionOf(pieces)), gap);
+    }
+
+    fn sheetsAt(sheets: *const sheets_mod.Sheets, tree: *const Tree, seen: Rect, gap: f64) [2]u32 {
+        const place = sheets.offPaper(tree, seen);
+        // (What is painted for one that is no higher than nothing is on its sheet too. Of one that a matrix has nowhere all sheets are asked.)
+        if (!std.math.isFinite(place.y) or !std.math.isFinite(place.height)) return .{ 0, sheets.count };
+        return sheets.sheetsOf(place.y, place.y + place.height, gap);
+    }
+
+    fn unionOf(rects: []const Rect) Rect {
+        var out = rects[0];
+        for (rects[1..]) |*rect| {
+            const end: [2]f64 = .{ @max(out.x + out.width, rect.x + rect.width), @max(out.y + out.height, rect.y + rect.height) };
+            out.x, out.y = .{ @min(out.x, rect.x), @min(out.y, rect.y) };
+            out.width, out.height = .{ end[0] - out.x, end[1] - out.y };
+        }
+        return out;
+    }
+
+    /// What is on the sheets from `first` to before `end`.
+    pub fn someSheets(self: *Painter, sheets: *const sheets_mod.Sheets, its: *const OnSheets, first: u32, end: u32) Error!void {
+        if (self.tree.root == box_tree.none) return;
+        self.last_within, self.isolated, self.places_in_tree, self.strips = .{ its.last_within, its.isolated, its.places_in_tree, its.strips };
+        // (Farther than any sheet is.)
+        const beyond = 1e12;
+        const from = if (first == 0) -beyond else sheets.areaOf(first).y - its.gap / 2;
+        const to = if (end == sheets.count) beyond else sheets.areaOf(end).y - its.gap / 2;
+        self.some = .{ .first = first, .end = end, .area = sheets.onPaper(self.tree, .{ .x = -beyond, .y = from, .width = 2 * beyond, .height = to - from }), .of_copies = its.of_copies, .gap = its.gap };
+        // (What the root element is seen through, the canvas is seen through too: `page`.)
+        if (!self.tree.isCaptured(self.tree.root) and self.isolated.contains(self.tree.root)) try self.open(&.{.{ .kind = .isolation, .box = self.tree.root }});
+        try self.canvasOfSheets(sheets);
+        try self.onSheets(sheets, its);
+        if (self.parted.items.len != 0) try self.partsBefore(null, its.order.len);
+        try self.replacedBefore(null);
+        try self.markersBefore(null);
+        try self.outlinesBefore(null);
+        try self.close(0);
+    }
+
     /// The page, whose boxes are painted in `order`.
     pub fn page(self: *Painter, given: []const Index) Error!void {
         if (self.tree.root == box_tree.none) return;
         const order = try self.byDepth(given);
         try self.findIsolated(order);
         const root = self.tree.root;
+        const is_alone = self.alone != box_tree.none;
+        if (is_alone and self.alone != root) {
+            const corner = try self.cornerAlone();
+            try self.to.add(.transform, .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = number(-corner.x), .f = number(-corner.y) });
+        }
+        // (A captured document element is not painted here, and the canvas of the page goes with it. What is under that is the page's still.)
+        const is_root_here = if (is_alone) self.alone == root else !self.tree.isCaptured(root);
         // (The background of the canvas is the root element's.)
         // What the root element is seen through, this is seen through too: "the root element group" has the canvas with it (Compositing 1 3.2.1.1; Chrome 160 and Safari 27.3 with an opacity, Chrome
         // and Firefox 162 with a filter). Not where that turns or cuts off the element's box.
         var first: std.ArrayList(Held) = .empty;
-        if (self.isolated.contains(root)) try first.append(self.kept, .{ .kind = .isolation, .box = root });
+        if (is_root_here and self.isolated.contains(root)) try first.append(self.kept, .{ .kind = .isolation, .box = root });
         const its = self.tree.get(root).style;
-        if (self.tree.sheets == null and self.tree.isLayered(root) and !its.clip_path and self.tree.get(root).node.id != 0 and (!self.tree.any_moved or self.matrices().around(root, .own) == null)) try first.append(self.kept, .{ .kind = .group, .box = root });
+        if (is_root_here and self.tree.isLayered(root) and !its.clip_path and self.tree.get(root).node.id != 0 and (!self.tree.any_moved or self.matrices().around(root, .own) == null)) try first.append(self.kept, .{ .kind = .group, .box = root });
         if (first.items.len != 0) try self.open(first.items);
-        if (self.tree.sheets) |sheets| {
-            const read = try sheets_mod.inReadingOrder(self.tree, self.kept, order);
-            var ends = try self.tableEnds(read);
-            try self.lastWithin(read);
-            try self.canvasOfSheets(sheets);
-            try self.onSheets(sheets, read, &ends);
-        } else {
-            _ = try self.ask(root, .canvas, self.canvas, .{ .whole = try self.placeOf(root) });
-            var ends = try self.tableEnds(order);
-            try self.lastWithin(order);
-            const repeats = try self.repeatEnds(order);
-            const copies: sheets_mod.Copies = .{ .tree = self.tree, .sheets = null };
-            const has_copies = self.tree.any_moved and self.tree.pieces.count() != 0;
-            var at: usize = 0;
-            while (at < order.len) {
-                const many = if (has_copies) copies.of(order[at]) else null;
-                const end = if (many) |*several| try self.eachOf(&copies, several, order, at, &ends) else try self.byRows(order, at, &ends);
-                for (repeats) |*one_| if (one_.last >= at and one_.last < end) try self.repeat(order[one_.first .. one_.last + 1], one_.box);
-                at = end;
-            }
+        if (!is_alone or is_root_here) _ = try self.ask(root, .canvas, if (is_root_here) self.canvas else .{}, .{ .whole = try self.placeOf(root) });
+        var ends = try self.tableEnds(order);
+        try self.lastWithin(order);
+        const repeats = try self.repeatEnds(order);
+        const copies: sheets_mod.Copies = .{ .tree = self.tree, .sheets = null };
+        const has_copies = self.tree.any_moved and self.tree.pieces.count() != 0;
+        var at: usize = 0;
+        while (at < order.len) {
+            const many = if (has_copies) copies.of(order[at]) else null;
+            const end = if (many) |*several| try self.eachOf(&copies, several, order, at, &ends) else try self.byRows(order, at, &ends);
+            for (repeats) |*one_| if (one_.last >= at and one_.last < end) try self.repeat(order[one_.first .. one_.last + 1], one_.box);
+            at = end;
         }
         if (self.parted.items.len != 0) try self.partsBefore(null, order.len);
         try self.replacedBefore(null);
         try self.markersBefore(null);
         try self.outlinesBefore(null);
         try self.close(0);
+        if (is_alone and self.alone != root) try self.to.pop();
+    }
+
+    /// Where the border box of `alone` begins, as if nothing were transformed: of an inline one on several lines the corner of all of them.
+    fn cornerAlone(self: *Painter) Error!platform.Point {
+        const box = self.tree.get(self.alone);
+        // (Of a table with captions it is the corner of them all, as it is for who asks where the element is.)
+        if (box.kind != .inline_box) return fragments.cornerOf(self.tree, self.frame, self.alone);
+        const pieces = try fragments.placesOf(self.tree, self.frame, self.alone, self.scratch());
+        if (pieces.len == 0) return .{};
+        var out: platform.Point = .{ .x = pieces[0].x, .y = pieces[0].y };
+        for (pieces) |*piece| out = .{ .x = @min(out.x, piece.x), .y = @min(out.y, piece.y) };
+        return out;
     }
 
     /// The box at `at` in `order`, or an inline box with all that is in it, line by line: where that ends in `order`.
@@ -265,15 +435,33 @@ pub const Painter = struct {
         return if (out.items.len > 1) out.items else null;
     }
 
-    /// The box at `at` in `order`, and the borders of the tables that end there: the first of `ends`.
-    fn oneOf(self: *Painter, order: []const Index, at: usize, ends: *[]const TableEnd) Error!void {
-        const index = order[at];
+    /// What waits for its turn, as far as that is before box `index`, which is at `at` in the order.
+    fn waitingBefore(self: *Painter, index: Index, at: usize) Error!void {
         if (self.parted.items.len != 0) try self.partsBefore(index, at);
         try self.replacedBefore(index);
         try self.markersBefore(index);
         try self.outlinesBefore(index);
+    }
+
+    /// The borders of the tables whose last box is before place `before`: of all, or of those that are in box `of` or not, and of the others nothing.
+    fn edgesOf(self: *Painter, ends: *[]const TableEnd, before: usize, which: union(enum) { all, of: Index, not_of: Index }) Error!void {
+        while (ends.len != 0 and ends.*[0].place < before) : (ends.* = ends.*[1..]) {
+            const end = &ends.*[0];
+            switch (which) {
+                .all => {},
+                .of => |box| if (!isIn(self.tree, end.part orelse end.table, box)) continue,
+                .not_of => |box| if (isIn(self.tree, end.part orelse end.table, box)) continue,
+            }
+            try self.tableEdges(end);
+        }
+    }
+
+    /// The box at `at` in `order`, and the borders of the tables that end there: the first of `ends`.
+    fn oneOf(self: *Painter, order: []const Index, at: usize, ends: *[]const TableEnd) Error!void {
+        const index = order[at];
+        try self.waitingBefore(index, at);
         try self.one(index);
-        while (ends.len != 0 and ends.*[0].place == at) : (ends.* = ends.*[1..]) try self.tableEdges(&ends.*[0]);
+        try self.edgesOf(ends, at + 1, if (self.copy) |*copy| .{ .of = copy.box } else .all);
     }
 
     /// The background of the page is on what is printed on of each sheet, and goes on from one to the next, as in Chrome 160 and Firefox 162. (Safari 27.3 has it on the paper around that too.)
@@ -288,25 +476,59 @@ pub const Painter = struct {
             for (all) |*piece| whole.height += piece.height;
         }
         const from = whole.y;
-        for (0..sheets.count) |n| {
+        for (self.some.?.first..self.some.?.end) |n| {
             whole.y = from + sheets.areaOf(@intCast(n)).y - sheets.heightBefore(@intCast(n));
             _ = try self.ask(root, .canvas, sheets.canvasOf(self.tree, @intCast(n)), .{ .whole = lines.rect(whole) });
         }
     }
 
-    /// `order` on sheets of paper: what is seen on several is painted for each of them, one after the other.
-    noinline fn onSheets(self: *Painter, sheets: *const sheets_mod.Sheets, order: []const Index, ends: *[]const TableEnd) Error!void {
+    /// The boxes on sheets of paper: what is seen on several is painted for each of them, one after the other.
+    noinline fn onSheets(self: *Painter, sheets: *const sheets_mod.Sheets, its: *const OnSheets) Error!void {
         const copies: sheets_mod.Copies = .{ .tree = self.tree, .sheets = sheets };
+        const some = &self.some.?;
+        const order = its.order;
+        var ends = its.ends;
+        var backdrops = its.backdrops;
         var at: usize = 0;
         while (at < order.len) {
+            while (backdrops.len != 0 and backdrops[0] <= at) : (backdrops = backdrops[1..]) {
+                try self.edgesOf(&ends, at, .all);
+                try self.waitingBefore(order[at], at);
+                try self.backdropBehind(order[backdrops[0]], &copies);
+            }
+            const span = its.spans[at];
+            if (span[0] >= some.end or span[1] <= some.first) {
+                // (Nor are the borders here that are painted with it.)
+                if (ends.len != 0 and ends[0].place <= at) if (copies.of(order[at])) |many| {
+                    try self.edgesOf(&ends, at, .all);
+                    try self.edgesOf(&ends, at + 1, .{ .not_of = many.box });
+                };
+                at += 1;
+                continue;
+            }
+            try self.edgesOf(&ends, at, .all);
             if (copies.of(order[at])) |many| {
-                at = try self.eachOf(&copies, &many, order, at, ends);
+                at = try self.eachOf(&copies, &many, order, at, &ends);
             } else {
-                try self.oneOf(order, at, ends);
+                try self.oneOf(order, at, &ends);
                 at += 1;
             }
             self.forget();
         }
+        try self.edgesOf(&ends, order.len, .all);
+    }
+
+    /// Whether number `n` of `many` is on one of the sheets that are painted now.
+    fn isCopyHere(self: *const Painter, many: *const sheets_mod.Copies.Many, n: u32) bool {
+        const some = self.some orelse return true;
+        // (Then it is moved with that, to any of them.)
+        if (self.isMovedAround(many.box)) return true;
+        if (many.isOfSheets()) {
+            const sheet = n + if (many.tall) |tall| tall.first else 0;
+            return sheet >= some.first and sheet < some.end;
+        }
+        const span = &some.of_copies.get(many.box).?[n];
+        return span[0] < some.end and span[1] > some.first;
     }
 
     /// The boxes of `many`, which begin at `at` in `order`, each time that they are painted: where they end there.
@@ -315,10 +537,7 @@ pub const Painter = struct {
         while (end < order.len) : (end += 1) if (copies.of(order[end])) |other| {
             if (other.box != many.box) break;
         } else break;
-        if (self.parted.items.len != 0) try self.partsBefore(order[at], at);
-        try self.replacedBefore(order[at]);
-        try self.markersBefore(order[at]);
-        try self.outlinesBefore(order[at]);
+        try self.waitingBefore(order[at], at);
         // (What waits for its turn behind all of these is there once.)
         const waiting = .{ self.parted, self.replaced_blocks, self.markers, self.outlines };
         defer self.parted, self.replaced_blocks, self.markers, self.outlines = waiting;
@@ -326,6 +545,7 @@ pub const Painter = struct {
         defer self.copy = null;
         const of_all = ends.*;
         for (0..many.count) |n| {
+            if (!self.isCopyHere(many, @intCast(n))) continue;
             ends.* = of_all;
             self.copy = copies.one(many.*, @intCast(n));
             if (many.in_pieces) self.copy_area = try self.areaOfPiece(many.box, n);
@@ -341,6 +561,10 @@ pub const Painter = struct {
             // (There may be ten thousand sheets, and a header on each.)
             if (self.tree.sheets != null) self.forget();
         }
+        // (A table around them has its borders once.)
+        self.copy = null;
+        ends.* = of_all;
+        try self.edgesOf(ends, end, .{ .not_of = many.box });
         return end;
     }
 
@@ -405,8 +629,8 @@ pub const Painter = struct {
             const box = tree.get(at);
             if (box.isTopLayer()) return null;
             const in_space = all.isInSpace(at);
-            if (own == box_tree.none and (in_space or box.style.preserves_3d and box.isTransformable())) own = at;
-            if (own != box_tree.none and !in_space and box.style.preserves_3d and box.isTransformable()) break;
+            if (own == box_tree.none and (in_space or all.joins(at) and box.isTransformable())) own = at;
+            if (own != box_tree.none and !in_space and all.joins(at) and box.isTransformable()) break;
             // (What is drawn flat on it is in the space that it is in itself.)
         }
         if (own == box_tree.none or at == box_tree.none) return null;
@@ -450,10 +674,18 @@ pub const Painter = struct {
             while (last.done < last.items.items.len) : (last.done += 1) {
                 const item = last.items.items[last.done];
                 if (self.places_in_tree[item] > place) return;
-                try self.markerOf(item);
+                if (self.isMarkerHere(item)) try self.markerOf(item);
             }
             _ = self.markers.pop();
         }
+    }
+
+    /// Of an item that goes on over the sheets the marker is on the one where it begins.
+    fn isMarkerHere(self: *const Painter, item: Index) bool {
+        if (self.some == null) return true;
+        const near = self.nearOf(item) orelse return true;
+        const corner = fragments.cornerOf(self.tree, self.frame, item);
+        return fragments.meet(.{ .x = corner.x, .y = corner.y }, near);
     }
 
     fn markerWaits(self: *Painter, index: Index) Error!void {
@@ -647,13 +879,13 @@ pub const Painter = struct {
     }
 
     fn tableEdges(self: *Painter, end: *const TableEnd) Error!void {
-        const part = end.part orelse return self.edgesIn(end.table, .all);
-        try self.open(try self.under(part));
-        return self.edgesIn(end.table, .{ .on = try self.placeOf(part) });
+        // (The last box in the table may be clipped by one in there, or seen through a group: they are not.)
+        try self.open(try self.under(end.part orelse end.table));
+        return self.edgesIn(end.table, if (end.part) |part| .{ .on = try self.placeOf(part) } else .all);
     }
 
-    /// Of all cells of `table`, of those in a part of it, or what is on a rectangle.
-    fn edgesIn(self: *Painter, table: Index, which: union(enum) { all, in: Index, on: Rect }) Error!void {
+    /// The borders of `table`, as its lines have them (`linesIn`).
+    fn stripsOf(self: *Painter, table: Index) Error![]const table_borders.Strip {
         const Places = struct {
             painter: *Painter,
             space: Turn,
@@ -679,15 +911,22 @@ pub const Painter = struct {
                 return places.space.sidesIn(u8, out);
             }
         };
+        return table_borders.strips(self.tree, self.doc_allocator, self.scratch(), table, Places{ .painter = self, .space = self.linesIn(table) });
+    }
+
+    /// Of all cells of `table`, of those in a part of it, or what is on a rectangle.
+    fn edgesIn(self: *Painter, table: Index, which: union(enum) { all, in: Index, on: Rect }) Error!void {
         // (They are the table's: a cell that is hidden has them, and a hidden table has none, as in Chrome 160 and Firefox 162.)
         if (self.tree.get(table).style.visibility != .visible) return;
         const space = self.linesIn(table);
-        for (try table_borders.strips(self.tree, self.doc_allocator, self.scratch(), table, Places{ .painter = self, .space = space })) |*strip| {
+        const near = self.nearOf(table);
+        for (self.strips.get(table) orelse try self.stripsOf(table)) |*strip| {
             const box = self.tree.get(strip.box);
             if (which == .in and !isIn(self.tree, strip.box, which.in)) continue;
             const node = if (box.html_role == .turned) self.tree.get(box.parent).node else box.node;
             if (node.id == 0) continue;
             const at = space.rect(strip.rect);
+            if (isFar(at, near)) continue;
             if (which == .on) {
                 const area = &which.on;
                 if (at.x >= area.x + area.width or at.x + at.width <= area.x or at.y >= area.y + area.height or at.y + at.height <= area.y) continue;
@@ -783,7 +1022,8 @@ pub const Painter = struct {
     fn one(self: *Painter, index: Index) Error!void {
         const box = self.tree.get(index);
         if (self.tree.isSuppressed(index)) return;
-        if (box.style.top_layer and (box.replaced != .no or box.style.content_visibility_hidden) and box.kind != .text) try self.backdropBehind(index);
+        // (On paper: `onSheets`.)
+        if (self.some == null and self.hasBackdropBehind(index)) try self.backdropBehind(index, null);
         // (What is not seen itself may have something in it that is, which is another box.)
         const is_group = self.tree.isLayered(index);
         // (Nor has a drawing to be, for what is in it: each shape says it of itself.)
@@ -827,7 +1067,9 @@ pub const Painter = struct {
     noinline fn leads(self: *Painter, index: Index) Error!void {
         const tree = self.tree;
         const is_first = self.copy == null or self.copy.?.n == 0;
+        const near = self.nearOf(index);
         for (try fragments.placesOf(tree, self.frame, index, self.scratch()), 0..) |own, i| {
+            if (isFar(own, near)) continue;
             // (The line of a block in an inline box is less than nothing high where its margins are.)
             const piece: Rect = .{ .x = own.x, .y = own.y, .width = own.width, .height = @max(0, own.height) };
             _ = try self.askOf(tree.get(index).node, .{ .part = .link, .box = piece, .whole = piece, .viewport = self.window(index), .begins = is_first and i == 0 });
@@ -842,7 +1084,8 @@ pub const Painter = struct {
     /// The ::backdrop of box `index` in the top layer, which has no boxes in it as others have (`img[popover]`, a video in fullscreen, `content-visibility: hidden`).
     ///
     /// APPROXIMATION: it is as large as the window, whatever the page says of its place, and no pointer meets it.
-    noinline fn backdropBehind(self: *Painter, index: Index) Error!void {
+    /// On paper it is on each sheet, whether the element is or not: it is fixed, and as large as the window.
+    noinline fn backdropBehind(self: *Painter, index: Index, copies: ?*const sheets_mod.Copies) Error!void {
         for (try self.reader.children(self.tree.get(index).node)) |child| {
             if (self.reader.kind(child) != .backdrop) continue;
             var values: platform.LayoutStyle = .{};
@@ -850,9 +1093,20 @@ pub const Painter = struct {
             // (It is beside the element, whose own transform and opacity it has no part in.)
             try self.close(0);
             const window_: Rect = .{ .width = self.frame.viewport.width, .height = self.frame.viewport.height };
-            const opened = try self.askOf(child, .{ .part = .box, .box = window_, .whole = window_, .viewport = window_ });
-            for (0..opened) |_| try self.to.pop();
+            const what: platform.BoxToPaint = .{ .part = .box, .box = window_, .whole = window_, .viewport = window_ };
+            const range: [2]u32 = if (self.some) |some| .{ some.first, some.end } else .{ 0, 1 };
+            for (range[0]..range[1]) |n| {
+                const moved_by = if (copies) |own| try self.addSheet(&own.one(.{ .box = index, .count = own.sheets.?.count }, @intCast(n))) else 0;
+                const opened = try self.askOf(child, what);
+                for (0..opened + moved_by) |_| try self.to.pop();
+            }
         }
+    }
+
+    /// Whether what box `index` has behind it in the top layer is in no box: nothing that it has in it is.
+    fn hasBackdropBehind(self: *const Painter, index: Index) bool {
+        const box = self.tree.get(index);
+        return box.style.top_layer and (box.replaced != .no or box.style.content_visibility_hidden) and box.kind != .text;
     }
 
     /// The backgrounds of the ::first-line of the blocks whose first line box `index` is on, under all that is on it: it is the first box there that is painted.
@@ -898,6 +1152,8 @@ pub const Painter = struct {
         const pieces = (if (in_pieces) self.tree.piecesOf(index) else null) orelse &[_]Rect{.{}};
         var is_open = false;
         for (pieces, 0..) |*piece, n| {
+            const near = self.nearOf(index);
+            if (pieces.len != 1 and isFar(space.rect(.{ .x = at.x + piece.x, .y = seen.y + piece.y, .width = at.width, .height = piece.height }), near)) continue;
             const its: Rect = if (pieces.len == 1) at else .{ .x = at.x + piece.x, .y = (if (n == 0) at.y else seen.y) + piece.y, .width = at.width, .height = piece.height };
             var found = try self.gapsIn(index, its, space, n, pieces) orelse continue;
             if (!is_open and scroll_mod.shows(self.tree, own, self.tree.sizeOf(own)) != null) {
@@ -937,6 +1193,8 @@ pub const Painter = struct {
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             const box = tree.get(at);
             if (box.kind == .text) continue;
+            // (Of the one whose picture it is neither its own matrix counts nor any around it.)
+            if (at == self.alone) break;
             if (all.isFlattened(at) or !is_apart and all.isTurnedAway(at)) return true;
             // (What is in the top layer is seen from the viewport alone.)
             if (box.isTopLayer()) break;
@@ -948,7 +1206,7 @@ pub const Painter = struct {
     // Where it is.
 
     fn matrices(self: *const Painter) moved.Matrices {
-        return .{ .tree = self.tree, .frame = self.frame };
+        return .{ .tree = self.tree, .frame = self.frame, .has_apart = self.tree.captured_boxes.count() != 0 };
     }
 
     /// The border box of `index`, without the captions of a table.
@@ -1079,6 +1337,7 @@ pub const Painter = struct {
         var row: [2]usize = .{ 0, 0 };
         const in_first = if (on_lines and self.tree.under.count() != 0) self.tree.under.getPtr(index) else null;
         defer if (in_first != null) self.reader.onLine(null);
+        const near = self.nearOf(index);
         for (pieces, 0..) |piece, i| {
             // All of them in one row, of which this piece is where it stands. (Those on one line are in the order of the text, and not from the left, where it goes both ways.)
             if (on_lines and i == row[1]) {
@@ -1095,7 +1354,7 @@ pub const Painter = struct {
             if (!on_lines) before += piece.height;
             if (i >= shown or behind.len != 0 and (behind[i] < wanted[0] or behind[i] >= wanted[1])) continue;
             if (self.row) |*own| if (on_lines and !own.has(piece.y + piece.height / 2)) continue;
-            if (self.isFar(space.rect(piece))) continue;
+            if (isFar(space.rect(piece), near)) continue;
             // (Of a row of them on the page the left one begins it, and of a column the upper one.)
             const goes_back = if (on_lines != space.crosses) space.from_right else space.from_below;
             // (On the first line of a block it may look otherwise.)
@@ -1368,14 +1627,15 @@ pub const Painter = struct {
         var at = index;
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             try around.append(allocator, at);
-            // Nothing around what is in the top layer moves it or clips it.
-            if (tree.get(at).style.top_layer and tree.get(at).kind != .text) break;
+            // Nothing around what is in the top layer moves it or clips it, and nothing that is around one has a part in its own picture.
+            if (at == self.alone or tree.get(at).style.top_layer and tree.get(at).kind != .text) break;
         }
         var clips: std.ArrayList(Index) = .empty;
         at = tree.scrolledIn(index);
         while (at != box_tree.none) : (at = tree.scrolledIn(at)) {
             const box = tree.get(at);
             if (at == tree.root and !box.style.paint_containment) break;
+            if (self.alone != box_tree.none and !isIn(tree, at, self.alone)) break;
             if (scroll_mod.shows(tree, at, tree.sizeOf(at)) != null) try clips.append(allocator, at);
         }
         var out: std.ArrayList(Held) = .empty;
@@ -1395,7 +1655,7 @@ pub const Painter = struct {
             };
             // (A text has the style of its element, which is around it.)
             if (box.kind == .text) continue;
-            if (tree.any_moved and !is_piece and self.matrices().around(outer, .own) != null) {
+            if (tree.any_moved and !is_piece and outer != self.alone and self.matrices().around(outer, .own) != null) {
                 try out.appendSlice(allocator, loose.items);
                 loose.clearRetainingCapacity();
                 // (The matrix of one in the space of the box around it has that one's in it. Between the two there may be the group of that box, which is seen through nothing.)
@@ -1426,7 +1686,7 @@ pub const Painter = struct {
         while (at != box_tree.none) : (at = self.tree.get(at).parent) {
             const box = self.tree.get(at);
             if (box.node.id == 0) continue;
-            if (!box.style.preserves_3d) return false;
+            if (!self.matrices().joins(at)) return false;
             if (at == outer) return true;
         }
         return false;
@@ -1489,18 +1749,49 @@ pub const Painter = struct {
 
     /// Whether nothing of box `index` stands near the column that is painted now, of a box that is moved in each of its columns.
     fn isElsewhere(self: *const Painter, index: Index) bool {
-        const copy = self.copy orelse return false;
-        return copy.in_pieces and !fragments.standsIn(self.tree, self.frame, index, self.nearArea());
+        const near = self.nearOf(index) orelse return false;
+        return !fragments.standsIn(self.tree, self.frame, index, near);
     }
 
-    fn isFar(self: *const Painter, place: Rect) bool {
-        const copy = self.copy orelse return false;
-        return copy.in_pieces and !fragments.meet(place, self.nearArea());
+    /// Whether what has its place at `place`, and is near `near` if it is seen now (`nearOf`), is not.
+    fn isFar(place: Rect, near: ?Rect) bool {
+        return if (near) |area| !fragments.meet(place, area) else false;
     }
 
-    /// APPROXIMATION: what reaches farther than this out of its own place, a shadow or a letter, is not seen in the columns there.
+    /// What of the page is near to what is painted now, in the coordinates of box `index`; null: nobody knows, and all of the box is painted.
+    fn nearOf(self: *const Painter, index: Index) ?Rect {
+        if (self.copy) |*copy| {
+            if (copy.in_pieces) return self.nearArea();
+            if (!copy.is_tall or self.isMovedIn(index, copy.box, .with)) return null;
+            const area = copy.area orelse return null;
+            return .{ .x = area.x - copy.by.x - reach, .y = area.y - copy.by.y - reach, .width = area.width + 2 * reach, .height = area.height + 2 * reach };
+        }
+        const some = if (self.some) |*own| own else return null;
+        return if (self.isMovedIn(index, box_tree.none, .with)) null else some.area;
+    }
+
+    /// Whether a box around `index` has a matrix.
+    fn isMovedAround(self: *const Painter, index: Index) bool {
+        const outer = self.tree.get(index).parent;
+        return outer != box_tree.none and self.isMovedIn(outer, box_tree.none, .with);
+    }
+
+    /// Whether box `index` has a matrix, or one around it up to `outer` has (`.without`: one within that).
+    fn isMovedIn(self: *const Painter, index: Index, outer: Index, comptime which: enum { with, without }) bool {
+        if (!self.tree.any_moved) return false;
+        var at = index;
+        while (at != box_tree.none) : (at = self.tree.get(at).parent) {
+            if (which == .without and at == outer) break;
+            if (self.tree.get(at).isTransformed()) return true;
+            if (at == outer) break;
+        }
+        return false;
+    }
+
+    /// APPROXIMATION: what reaches farther than this out of its own place, a shadow or a letter, is not seen in another column, or on another sheet.
+    const reach = 200;
+
     fn nearArea(self: *const Painter) Rect {
-        const reach = 200;
         const area = &self.copy_area;
         return .{ .x = area.x - reach, .y = area.y - reach, .width = area.width + 2 * reach, .height = area.height + 2 * reach };
     }
@@ -1830,8 +2121,7 @@ pub const Painter = struct {
                 try ends.append(self.scratch(), try .writtenBothWays(words, shown.style, x, line.top + line.baseline, shown.style.direction == .rtl, self.scratch()));
             };
         }
-        if (look.part_count != 0) try self.highlighted(&lines, &font, space, look.parts.?[0..look.part_count]);
-        try self.writeAlong(space, &lines, &font, shown.style, look);
+        if (hasBackgrounds(look)) try self.writeMarked(space, null, &lines, &font, shown.style, look, null) else try self.writeAlong(space, &lines, &font, shown.style, look);
         for (ends.items) |*end| try self.writeAlong(space, end, &font, shown.style, look);
         return self.to.pop();
     }
@@ -1863,6 +2153,15 @@ pub const Painter = struct {
             text.lines = text.lines[from..end];
             if (from == end) return;
         }
+        if (self.nearOf(index)) |near| {
+            const area = seenFrom(self.tree.spaceOf(index), near);
+            var from: usize = 0;
+            while (from < text.lines.len and isBeside(&text.lines[from], &area)) from += 1;
+            var end = text.lines.len;
+            while (end > from and isBeside(&text.lines[end - 1], &area)) end -= 1;
+            text.lines = text.lines[from..end];
+            if (from == end) return;
+        }
         var look: platform.TextLook = .{};
         const node = self.whoSays(index);
         if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, node, &look)) return;
@@ -1886,11 +2185,12 @@ pub const Painter = struct {
             }
             look.parts = parts.ptr;
         }
-        if (look.part_count != 0) try self.highlighted(&text, &font, self.tree.spaceOf(index), look.parts.?[0..look.part_count]);
         // (A block is under its letter, "so that the character it overlaps with is not obscured", and a line over all: CSS UI 4 5.2.3.)
         const caret: ?platform.TextCaret = if (self.caret) |its| (if (its.where == .in_text and its.node.id == node.id) its else null) else null;
         const plain = text;
-        if (caret) |*its| if (its.shape == .block) try self.caretIn(&plain, &font, self.tree.spaceOf(index), its, start);
+        const block: ?Block = if (caret) |its| (if (its.shape == .block) .{ .caret = its, .start = start } else null) else null;
+        const is_marked = hasBackgrounds(&look);
+        if (block != null and !is_marked) try self.caretIn(&plain, &font, self.tree.spaceOf(index), &block.?.caret, start);
         if (box_tree.Builder.isCombined(self.tree, index) and text.lines.len != 0) {
             // Writing Modes 4 9.1.3: "Otherwise, the UA may use any means to compress the text": it is made as narrow, where its font has no letters that are (box_tree.zig `fontsOfCombined`).
             const line = &text.lines[0];
@@ -1899,13 +2199,20 @@ pub const Painter = struct {
             if (wide > square and square > 0) {
                 const by = square / wide;
                 const left = (try self.placeOf(self.tree.get(index).parent)).x;
-                try self.to.add(.transform, .{ .a = number(by), .b = 0, .c = 0, .d = 1, .e = number(left - line.left * by), .f = 0 });
+                const narrow: dl.Matrix = .{ .a = number(by), .b = 0, .c = 0, .d = 1, .e = number(left - line.left * by), .f = 0 };
+                if (is_marked) return self.writeMarked(self.tree.spaceOf(index), narrow, &text, &font, text.style, &look, block);
+                try self.to.add(.transform, narrow);
                 try self.writeAlong(self.tree.spaceOf(index), &text, &font, text.style, &look);
                 return self.to.pop();
             }
         }
-        try self.writeAlong(self.tree.spaceOf(index), &text, &font, text.style, &look);
+        if (is_marked) try self.writeMarked(self.tree.spaceOf(index), null, &text, &font, text.style, &look, block) else try self.writeAlong(self.tree.spaceOf(index), &text, &font, text.style, &look);
         if (caret) |*its| if (its.shape != .block) try self.caretIn(&plain, &font, self.tree.spaceOf(index), its, start);
+    }
+
+    /// Whether nothing of `line` is in `area`, both as the lines have it.
+    fn isBeside(line: *const page_text.Line, area: *const Rect) bool {
+        return line.top + line.height < area.y or line.top > area.y + area.height or line.right < area.x or line.left > area.x + area.width;
     }
 
     /// `text`, whose places are as `space` sees them, where that has it on the page.
@@ -1913,6 +2220,52 @@ pub const Painter = struct {
         try self.alongLines(space, text);
         try self.text.write(text, font, style, look);
         return self.alongPage(space);
+    }
+
+    /// Whether a part of the text has a background of its own.
+    fn hasBackgrounds(look: *const platform.TextLook) bool {
+        if (look.part_count != 0) for (look.parts.?[0..look.part_count]) |*part| if (part.background.alpha != 0) return true;
+        return false;
+    }
+
+    /// Where a caret as large as a letter stands in a text with highlighted parts, which begins at byte `start` of its own.
+    const Block = struct { caret: platform.TextCaret, start: usize };
+
+    /// `text`, of which parts are highlighted: their backgrounds are over the letters beside them that hang over into them, and under their own (CSS Pseudo-Elements 4 3.6.1, where they are
+    /// over all but positioned boxes, and 3.6.3; Chrome 159 the same, Firefox 162 and Safari 27.3 have them under all letters). A letter that ends where a background begins shares a pixel with
+    /// it, and is seen there as it is beside an element's own background: over it. APPROXIMATION: a letter of another element that hangs over into one is over it. A line under all of the text
+    /// goes on over the backgrounds. `narrow`: what the letters alone are under (`lettersOf`).
+    noinline fn writeMarked(self: *Painter, space: Turn, narrow: ?dl.Matrix, text: *page_text.Drawn, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook, block: ?Block) Error!void {
+        const plain = text.*;
+        const backgrounds = try self.backgroundsOf(&plain, font, space, look.parts.?[0..look.part_count]);
+        try self.turnLines(space, text);
+        const placed = try self.text.placeLetters(text, font, style, look);
+        const hanging = try self.text.hangingOf(text, placed, look, backgrounds);
+        if (hanging) |which| {
+            // (The caret is under its letter, which may be in no part, and over what is under that.)
+            if (block) |*own| try self.caretIn(&plain, font, space, &own.caret, own.start);
+            try self.writeShare(space, narrow, .hanging, which, text, placed, font, style, look);
+        }
+        for (backgrounds) |*own_background| {
+            try self.to.add(.fill_rect, .{ .rect = own_background.rect, .paint = .of(own_background.color) });
+            if (hanging == null or look.line_count == 0 and block == null) continue;
+            try self.to.add(.clip_rect, .{ .shape = .{ .rect = own_background.rect } });
+            if (block) |*own| try self.caretIn(&plain, font, space, &own.caret, own.start);
+            if (!space.isNone()) try self.turnTo(space);
+            try self.text.writeLinesUnder(own_background.row, text, placed, font, style, look);
+            try self.alongPage(space);
+            try self.to.pop();
+        }
+        if (hanging == null) if (block) |*own| try self.caretIn(&plain, font, space, &own.caret, own.start);
+        try self.writeShare(space, narrow, if (hanging == null) .all else .others, hanging orelse &.{}, text, placed, font, style, look);
+    }
+
+    fn writeShare(self: *Painter, space: Turn, narrow: ?dl.Matrix, share: text_writer.Writer.Share, hanging: []const bool, text: *const page_text.Drawn, placed: anytype, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
+        if (narrow) |matrix| try self.to.add(.transform, matrix);
+        if (!space.isNone()) try self.turnTo(space);
+        try self.text.writeParts(share, hanging, text, placed, font, style, look);
+        try self.alongPage(space);
+        if (narrow != null) try self.to.pop();
     }
 
     /// Of an inline box on several lines, which is at `place` with all of them, its part on the first one: a clip path is about that (Chrome 160 and Firefox 162: WPT css/css-masking/clip-path/
@@ -1928,17 +2281,29 @@ pub const Painter = struct {
     /// have them, whose tops are where the next line is (`Turn.overIsLast`): so the lines of `text`, which is one of these, are told from the other end there.
     fn alongLines(self: *Painter, space: Turn, text: *page_text.Drawn) Error!void {
         if (space.isNone()) return;
+        try self.turnLines(space, text);
+        return self.turnTo(space);
+    }
+
+    /// The lines of `text` as they are where the page is turned for them (`turnTo`), and how its letters lie there.
+    fn turnLines(self: *Painter, space: Turn, text: *page_text.Drawn) Error!void {
+        if (space.isNone()) return;
         if (space.overIsLast()) {
             const lines = try self.scratch().dupe(@TypeOf(text.lines[0]), text.lines);
             for (lines) |*line| line.top = -line.top - line.height;
             text.lines = lines;
         }
-        return self.turnTo(space);
+        _ = self.wayOf(space);
+    }
+
+    fn wayOf(self: *Painter, space: Turn) Turn {
+        const way: Turn = if (space.overIsLast()) .{ .crosses = true, .from_right = true } else space;
+        self.text.lies = if (!way.crosses) .level else if (way.from_below) .up else .down;
+        return way;
     }
 
     fn turnTo(self: *Painter, space: Turn) Error!void {
-        const way: Turn = if (space.overIsLast()) .{ .crosses = true, .from_right = true } else space;
-        self.text.lies = if (!way.crosses) .level else if (way.from_below) .up else .down;
+        const way = self.wayOf(space);
         const across = way.point(.{ .x = 1 });
         const down = way.point(.{ .y = 1 });
         return self.to.add(.transform, .{ .a = number(across.x), .b = number(across.y), .c = number(down.x), .d = number(down.y), .e = 0, .f = 0 });
@@ -2147,19 +2512,23 @@ pub const Painter = struct {
         return true;
     }
 
+    const Background = text_writer.Writer.Background;
+
     /// The backgrounds of the parts of a text that are highlighted: as high as its letters are, as an inline box's is.
-    fn highlighted(self: *Painter, text: *const page_text.Drawn, font: *const text_metrics.Font, space: Turn, parts: []const platform.TextPart) Error!void {
+    fn backgroundsOf(self: *Painter, text: *const page_text.Drawn, font: *const text_metrics.Font, space: Turn, parts: []const platform.TextPart) Error![]const Background {
+        var out: std.ArrayList(Background) = .empty;
         for (parts) |*part| {
             if (part.background.alpha == 0) continue;
-            for (text.lines) |*line| {
+            for (text.lines, 0..) |*line, i| {
                 const from, const to = .{ @max(part.from, line.first), @min(part.to, line.last) };
                 if (from >= to) continue;
                 const edges = text.edgesOn(line, from, to);
                 const high = font.ascent() + font.descent();
                 const top = if (space.overIsLast()) line.top + line.height - line.baseline - font.descent() else line.top + line.baseline - font.ascent();
-                try self.to.add(.fill_rect, .{ .rect = rectOf(space.rect(.{ .x = edges[0], .y = top, .width = edges[1] - edges[0], .height = high })), .paint = .of(part.background) });
+                try out.append(self.scratch(), .{ .rect = rectOf(space.rect(.{ .x = edges[0], .y = top, .width = edges[1] - edges[0], .height = high })), .color = part.background, .row = i, .from = @min(edges[0], edges[1]), .to = @max(edges[0], edges[1]) });
             }
         }
+        return out.items;
     }
 
     /// `caret` stands in `text`, which is all of its own from byte `start` on; in another part of that it is not painted here.

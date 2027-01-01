@@ -168,6 +168,12 @@ pub const BrowserConfig = struct {
     /// does as it ends. Then the tab goes without the rest of that. Half a second in Chrome too (render_frame_host_impl.cc kUnloadTimeout), a
     /// twentieth in WebKit (WebPageProxy.cpp tryCloseTimeoutDelay).
     close_wait_ms: u32 = 500,
+    /// How long a page's script may keep a tab from a navigation that the browser starts - the address bar (`BrowserHost.navigate`), the reload
+    /// and back/forward buttons (`reload`, `traverseHistory`), the console's `.open`: then it is stopped, if it is the tab's and never another's, and the
+    /// navigation goes on (GH #130, #220; GitHub #2559). The command goes between tasks (TaskSink.postUrgent), so it waits for the task that runs now and no other.
+    /// Chrome 160, Firefox 162 and Safari 27.3 have no end for a page of the same site: they wait for as long as its script takes, in a process or for a tab that
+    /// is its alone. Here every tab of a Browser shares its thread. DevTools' navigations have the same time (devtools `Options.busy_ms`).
+    busy_ms: u32 = 8_000,
     /// Initial URL to navigate to (optional)
     initial_url: ?[]const u8 = null,
     /// Enable debug logging
@@ -280,10 +286,21 @@ pub const BrowserConfig = struct {
     /// worker's), never the process (GH #418). Null, the default: the
     /// engine's own ceiling, which it sizes from the machine's memory.
     js_memory_limit: ?usize = null,
+    /// How many bytes the files that sites write (navigator.storage.getDirectory()) take in memory at most, where the Browser has no profile
+    /// directory to keep them in. Null, the default: a quarter of the memory of the machine, or of the container where that allows less. That is
+    /// this Browser's own quarter: a host that makes many Browsers gives them one `file_memory`, or a number here.
+    file_memory_limit: ?u64 = null,
+    /// The same for several Browsers: what the files of all of them take together. BORROWED, until the last of them has ended. Null: each has
+    /// `file_memory_limit` for itself. Of a Browser with a Profile it is the Profile's that counts (Profile.Options.file_memory).
+    file_memory: ?*@import("storage").files.Bound = null,
     /// How many bytes a picture or a print of a page may take for what is seen of it
     /// (a display list, and the PDF file made of it), before the page is called too
     /// large: for a host with little memory. Null, the default: 1 GB.
     picture_memory_limit: ?usize = null,
+    /// How many bytes a print of a page may have of a disk where it is written into a file
+    /// as it is made (`crane --print-to-pdf`, Page.printToPDF as a stream), before the page
+    /// is called too long. Null, the default: 1 GB.
+    print_file_limit: ?u64 = null,
     /// Whether the Browser's window agent has the engine's half from the start, and
     /// not from what first asks for it (engine.AgentOptions.waits). For a process that
     /// is copied for each page, whose copies are to have it.
@@ -776,6 +793,7 @@ pub const Browser = struct {
         // agent's is given below.
         if (config.js_memory_limit) |bytes| (try scope.of(@import("html").worker_host.AgentMemoryLimit)).bytes = bytes;
         if (config.picture_memory_limit) |bytes| (try scope.of(@import("html").page_picture.MemoryLimit)).bytes = bytes;
+        if (config.print_file_limit) |bytes| (try scope.of(@import("html").page_picture.MemoryLimit)).of_file = bytes;
         // The loop's cross-thread sink, made before the agent so the agent is
         // made with it (GH #469): a task the engine posts for the agent from
         // another thread - the collection a memory-pressure notice asks for
@@ -932,7 +950,10 @@ pub const Browser = struct {
         // In a page's process it is the browser's process that tells of them.
         if (config.profile != null or config.away != null) {
             const user_agent_storage = try scope.of(@import("storage").UserAgentStorage);
-            if (config.away) |away| away.local_storage.serve(user_agent_storage);
+            if (config.away) |away| {
+                away.local_storage.serve(user_agent_storage);
+                user_agent_storage.session_away = away.session_storage;
+            }
             if (user_agent_storage.shared) (try scope.of(@import("dom").storage_events.Relay)).hearIn(user_agent_storage, scope, event_loop.taskSink());
         }
         if (config.away) |away| {
@@ -951,6 +972,11 @@ pub const Browser = struct {
         if (config.away) |away| {
             network.channel = away.network;
             away.cache_storage.serve(try scope.of(@import("service_worker").cache.store.Storage));
+            away.files.serve(try scope.of(@import("storage").FileStore));
+        } else if (config.profile == null and (config.file_memory != null or config.file_memory_limit != null)) {
+            const files = try scope.of(@import("storage").FileStore);
+            files.bound = config.file_memory;
+            files.own_bound.limit = config.file_memory_limit orelse 0;
         }
         if (config.profile == null) try network.configure(networkOptions(config, if (scope.existing(@import("html").platform_state.PlatformState)) |state| state.browser else null));
         // What a response's Clear-Site-Data header clears: this Browser's
@@ -1027,6 +1053,10 @@ pub const Browser = struct {
         if (config.downloads) |own| try downloads.setOwn(own, null);
         // And its file chooser hook (html.navigation.file_chooser).
         navigables.file_chooser = .{ .context = browser, .opening = fileChooserOpening };
+        // And the vibrations that a page plays on the embedder's gamepads (html.gamepads).
+        if (comptime platform.capabilities.gamepad != .unsupported) {
+            if (html_mod.platform_state.in(scope)) |own| platform.hearGamepadEffects(own, &.{ .context = browser, .call = gamepadEffect });
+        }
         // And its first-touch hook for frames on their initial about:blank.
         navigables.frame_touched = .{ .context = browser, .touched = frameTouched };
         // And its fetch observer (fetch.network.observer: this thread's slot
@@ -1158,6 +1188,9 @@ pub const Browser = struct {
         self.awaiting_first_page.deinit(self.allocator);
         self.awaiting_first_page = .empty;
         // What the pages' end tells the host from here on reaches nobody.
+        if (comptime platform.capabilities.gamepad != .unsupported) {
+            if (@import("html").platform_state.in(self.scope)) |own| platform.hearGamepadEffects(own, null);
+        }
         self.listeners.deinit(self.allocator);
         self.listeners = .{};
         // Destroy current context if any
@@ -1702,6 +1735,11 @@ pub const Browser = struct {
         return self.network_idleness.inFlight(navigable);
     }
 
+    /// Those of them for a picture, a sheet or a font: not what a script of its asks for, which may be open for as long as the page is.
+    pub fn shownRequestsInFlight(self: *Browser, navigable: u64) u32 {
+        return self.network_idleness.shownInFlight(navigable);
+    }
+
     /// A host waits for navigable `navigable`'s network idleness: its
     /// document's detector starts now if it has none - a document past its
     /// DOMContentLoaded, or one that fires none, as a navigable's initial
@@ -2193,6 +2231,12 @@ pub const Browser = struct {
         return history.save(allocator);
     }
 
+    /// The session storage of traversable `id`, its frames' of other sites too, in `allocator` and OWNED. Null: it has none.
+    pub fn saveSessionStorage(self: *Browser, id: u64, allocator: std.mem.Allocator) !?*@import("storage").SessionAreas {
+        const tab = (self.openTraversable(id) orelse return null).tabScope() orelse return null;
+        return .ofShed(allocator, tab.get(.session_storage, @import("storage").StorageShed) orelse return null);
+    }
+
     /// Traversable `id`'s session history as it is, BORROWED; null where there is no such tab, or no
     /// memory. (One that has gone nowhere yet gets its own now: the page that it shows is an entry.)
     pub fn sessionHistory(self: *Browser, id: u64) ?*html_mod.navigation.joint_history.JointHistory {
@@ -2397,6 +2441,14 @@ pub const Browser = struct {
         /// `afresh` for the tab the host reloads next (Page.reload of a
         /// crashed tab).
         restore_current: RestoreCurrent = .kept,
+        /// The session storage that such a tab had (GitHub #2558).
+        session_storage: union(enum) {
+            none,
+            /// The browser's process has it, and is asked for each area (StorageShed.asks).
+            away,
+            /// BORROWED for the call.
+            areas: *const @import("storage").SessionAreas,
+        } = .none,
         /// The page transition the browser records for its first
         /// navigation's history step: CDP Target.createTarget's
         /// auto_toplevel (Chrome's ChromeDevToolsManagerDelegate::
@@ -2466,6 +2518,12 @@ pub const Browser = struct {
         const id = bc.id;
         self.tabs.appendAssumeCapacity(ctx);
         if (options.window) |window| @import("viewport.zig").openWindow(bc, window);
+        if (options.session_storage != .none) if (bc.tabScope()) |tab| if (@import("dom").browser_state.sessionStorageShedIn(tab, self.scope)) |shed| switch (options.session_storage) {
+            .none => {},
+            .away => shed.asks = true,
+            // (No memory: what there is of it.)
+            .areas => |areas| areas.fill(shed) catch {},
+        };
         // The tab that was active loses the system focus to it (as a
         // browser window's tab strip moves it), its pages hearing so.
         if (foreground and self.narrowsFocus()) if (self.activeTab()) |previous| if (previous != id) {
@@ -2770,6 +2828,14 @@ pub const Browser = struct {
     pub fn setGlobalPrivacyControl(self: *Browser, asked: bool) void {
         const network = self.scope.of(@import("fetch").network.NetworkContext) catch return;
         network.setPrivacyControl(asked);
+    }
+
+    /// The gamepads that the embedder has for its pages, all of them, as they stand now (GitHub #276): what the list before had and
+    /// this one has not is disconnected. An embedder calls it at the pace at which it reads its devices; a list that says
+    /// nothing new costs its comparison. `host_events.Event.gamepad_effect` is what the pages want of them.
+    /// error.InvalidArgument: a value out of its range, more than there is room for, or a device twice. Any thread, while the Browser lives.
+    pub fn setGamepads(self: *Browser, pads: []const platform.GamepadState) html_mod.gamepads.SupplyError!void {
+        return html_mod.gamepads.supply(self.scope, pads);
     }
 
     /// What it is now.
@@ -3374,6 +3440,12 @@ pub const Browser = struct {
     fn fileChooserOpening(context: *anyopaque, opening: *const html_mod.navigation.file_chooser.Opening) void {
         const self: *Browser = @ptrCast(@alignCast(context));
         self.listeners.emit(.{ .file_chooser_opening = opening });
+    }
+
+    /// platform.GamepadEffectListener: the embedder moves the motors.
+    fn gamepadEffect(context: ?*anyopaque, device: u64, effect: ?*const platform.GamepadEffect) callconv(.c) void {
+        const self: *Browser = @ptrCast(@alignCast(context.?));
+        self.listeners.emit(.{ .gamepad_effect = .{ .device = device, .effect = effect } });
     }
 
     /// The inspector client's runIfWaitingForDebugger: group `group` is a

@@ -376,6 +376,28 @@ test "the space before a letter that is not shown is one with the space that the
     };
 }
 
+test "a space that goes with the end of its source line takes no room, though a letter that is not shown is between the two (GitHub #2510)" {
+    for ([_][]const u8{ "a \u{E9}\n\u{3002}i", "a \n\u{3002}i", "a\n\u{E9} \u{3002}i", "a\u{E9} \u{E9}\n\u{E9}\u{3002}i" }) |letters| {
+        errdefer std.debug.print("{s}\n", .{letters});
+        var f = try open();
+        defer f.deinit();
+        // (Under `lowercase` this source shows nothing for an "\u{E9}": test_tree.zig `shownTextOf`.)
+        var style = blockOf(300);
+        style.text_transform = .lowercase;
+        const box = try f.tree.element(3, "div", style);
+        try f.tree.setAttribute(box, "lang", "ja");
+        const text = try f.tree.text(box, letters);
+        try f.start();
+        // "a\u{3002}i", in lines of Japanese: the "i" is the last letter of its line, and a point at its left edge finds it.
+        const lines = try f.layout.clientRects(TestTree.document, .{ .id = text }, testing.allocator);
+        defer testing.allocator.free(lines);
+        const place = try of(&f, text, letters.len - 1);
+        try testing.expectEqual(lines[0].x + lines[0].width, (try of(&f, text, letters.len)).caret.x);
+        try testing.expectApproxEqAbs(lines[0].width - 10, place.caret.x - lines[0].x, 0.01);
+        try testing.expectEqual(Found{ text, letters.len - 1 }, try at(&f, box, place.caret.x + 0.5, place.caret.y + 5));
+    }
+}
+
 test "the space that a text begins with is there behind an image whose margin takes back some of its room" {
     var f = try open();
     defer f.deinit();

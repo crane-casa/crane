@@ -9,6 +9,7 @@ const pdf = @import("pdf");
 const platform = @import("platform");
 const raster = @import("raster");
 const runtime = @import("runtime");
+const new_file = @import("new_file.zig");
 const rendering = @import("rendering.zig");
 const Browser = @import("Browser.zig").Browser;
 
@@ -75,7 +76,7 @@ pub const Request = struct {
 fn loadAll(browser: *Browser, id: u64, request: *const Request) bool {
     const window = browser.traversableWindow(id) orelse return false;
     const waited = html.page_print.loadAll(interfaces.Window.get_document(window) catch return false, &request.paper());
-    return waited or !isAtRest(browser, id);
+    return waited or !hasWhatItShows(browser, id);
 }
 
 /// Whether the page has a frame coming, in which it may do something still (page_picture.zig `Coming`).
@@ -84,13 +85,13 @@ fn hasFrameComing(browser: *Browser, id: u64) bool {
     return rendering.renderingExpectedOf(interfaces.Window.get_document(window) catch return false);
 }
 
-const isAtRest = @import("page_picture.zig").isAtRest;
+const hasWhatItShows = @import("page_picture.zig").hasWhatItShows;
 
-/// A page that is still loading by then is printed as it is.
-const most_looks = 200;
+/// A page that has not got all by then is printed as it is: two seconds, as in Chrome 160, whether a picture is missing, a sheet or a font (GitHub #2584).
+const most_looks = 40;
 const look_ms = 50;
 
-/// A print that waits for what the page has on paper, and for the frame that it has coming: until nothing is on its way, twice in a row.
+/// A print that waits for what the page has on paper, and for the frame that it has coming: until nothing that it shows is on its way, twice in a row.
 pub const Ready = struct {
     allocator: Allocator,
     browser: *Browser,
@@ -123,7 +124,7 @@ pub const Ready = struct {
     fn look(data: ?*anyopaque) void {
         const self: *Ready = @ptrCast(@alignCast(data.?));
         self.looks += 1;
-        self.quiet = if (isAtRest(self.browser, self.id)) self.quiet + 1 else 0;
+        self.quiet = if (hasWhatItShows(self.browser, self.id)) self.quiet + 1 else 0;
         if (self.quiet < 2 and self.looks < most_looks) {
             self.timer = self.timers.setTimeout(look_ms, look, self);
             if (self.timer != 0) return;
@@ -149,105 +150,197 @@ pub fn settle(browser: *Browser, id: u64, request: *const Request) !void {
     var quiet: u32 = 0;
     for (0..most_looks) |_| {
         _ = try browser.spinEventLoopUntil(.{ .context = &rest, .met = Rest.met }, look_ms);
-        quiet = if (isAtRest(browser, id)) quiet + 1 else 0;
+        quiet = if (hasWhatItShows(browser, id)) quiet + 1 else 0;
         if (quiet == 2) return;
     }
 }
 
-/// The page of traversable `id` as a file, OWNED by `allocator`. error.NoDocument where it shows none, or nothing lays it out; error.NoRoom where nothing is left of the paper, and error.NoSheet where
-/// none of the sheets is wanted that there are.
-pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: Request) anyerror![]const u8 {
-    const window = browser.traversableWindow(id) orelse return error.NoDocument;
-    const document = try interfaces.Window.get_document(window);
-    var printed = (try html.page_print.of(document, request.paper(), allocator)) orelse return error.NoDocument;
-    defer printed.deinit();
-    var arena_state: std.heap.ArenaAllocator = .init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    // What a client writes in the margins, one document for each paper and what is free of it.
-    const Around = struct { paper: html.print_margins.Paper, margins: html.print_margins.Margins };
-    var arounds: std.ArrayList(*Around) = .empty;
-    defer for (arounds.items) |own| own.margins.deinit();
-    var pictures: std.ArrayList(html.page_picture.Picture) = .empty;
-    defer {
-        for (pictures.items) |*picture| picture.deinit();
-        pictures.deinit(allocator);
-    }
-    var pages: std.ArrayList(pdf.Page) = .empty;
-    const places = try arena.alloc(?u32, printed.sheets.items.len);
-    for (places, printed.sheets.items, 0..) |*place, *sheet, n| {
-        place.* = null;
-        if (!request.wants(@intCast(n))) continue;
-        place.* = @intCast(pages.items.len);
-        const look = sheet.look;
-        const box: pdf.Part = .{ .list = undefined, .area = .of(0, 0, @floatCast(look.size[0]), @floatCast(look.size[1])), .x = @floatCast(sheet.at[0]), .y = @floatCast(sheet.at[1]), .scale = @floatCast(1 / sheet.smaller) };
-        var parts: std.ArrayList(pdf.Part) = .empty;
-        if (try printed.contexts.seen(look, @intCast(n), .below)) |picture| {
-            try parts.append(arena, box);
-            parts.items[parts.items.len - 1].list = &picture.list.list;
-        }
-        // Nothing of the page is in its margins (all three browsers; "Skip to the contents" stands above many a page, for who has no screen).
-        const at = printed.placeOf(n);
-        try parts.append(arena, .{ .list = at.list, .area = .of(@floatCast(at.x), @floatCast(at.y), @floatCast(at.width), @floatCast(at.height)), .x = @floatCast(at.left), .y = @floatCast(at.top), .scale = @floatCast(1 / at.times) });
-        if (try printed.contexts.seen(look, @intCast(n), .over)) |picture| {
-            try parts.append(arena, box);
-            parts.items[parts.items.len - 1].list = &picture.list.list;
-        }
-        if (request.margins_have) |templates| {
-            const its: html.print_margins.Paper = .{ .size = sheet.size, .above = sheet.at[1] + look.margins[0] / sheet.smaller, .below = sheet.at[1] + look.margins[2] / sheet.smaller, .count = @intCast(places.len) };
-            const around = for (arounds.items) |own| {
-                if (std.meta.eql(own.paper, its)) break own;
-            } else made: {
-                const own = try arena.create(Around);
-                own.paper = its;
-                try arounds.ensureUnusedCapacity(arena, 1);
-                own.margins = try html.print_margins.make(document, templates, its, request.has_backgrounds, &printed.contexts.budget, allocator);
-                arounds.appendAssumeCapacity(own);
-                break :made own;
-            };
-            try pictures.ensureUnusedCapacity(allocator, 1);
-            const whole: dl.Rect = .of(0, 0, @floatCast(sheet.size[0]), @floatCast(sheet.size[1]));
-            if (try around.margins.ofSheet(@intCast(n + 1))) |picture| {
-                pictures.appendAssumeCapacity(picture);
-                const lists = try arena.dupe(dl.List, &.{picture.list.list});
-                try parts.append(arena, .{ .list = &lists[0], .area = whole });
-            } else if (around.margins.same) |*picture| try parts.append(arena, .{ .list = &picture.list.list, .area = whole });
-        }
-        try pages.append(arena, .{ .width = @floatCast(sheet.size[0]), .height = @floatCast(sheet.size[1]), .parts = parts.items, .turn = look.turn });
-    }
-    if (pages.items.len == 0) return error.NoSheet;
-
-    var headings: std.ArrayList(pdf.Heading) = .empty;
-    if (request.has_outline) for (try printed.headings(arena)) |own| {
-        const page = places[own.n] orelse continue;
-        try headings.append(arena, .{ .text = own.is.text, .level = own.is.level, .page = page, .y = @floatCast(own.y) });
-    };
-    var title = interfaces.Document.get_title(document) catch return error.OutOfMemory;
-    defer title.deinit(document.ctx.allocator);
-    const language = if (interfaces.Document.get_documentElement(document) catch null) |root| dom.accessibility.attribute(root, "lang") else null;
+/// The page of traversable `id` as a file, OWNED by `allocator`. Errors as of `write`.
+pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: Request, given_up: ?*const std.atomic.Value(bool)) anyerror![]const u8 {
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
-    pdf.write(allocator, &out.writer, pages.items, .{
-        .title = title.asSlice(),
-        .language = language,
-        .created = @divFloor(platform.wallNow().ns_since_epoch, std.time.ns_per_s),
-        .draw = drawPart,
-        .headings = headings.items,
-        // (The lists stand while the file is written: it has what they left, and where it grows there are the old one and one half as large again.)
-        .most_bytes = printed.contexts.budget.bytes / 5 * 2,
-    }) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
+    // (Where it grows there are the old one and one half as large again.)
+    const most = html.page_picture.bytesIn(browser.scope) / 5 * 2;
+    write(browser, id, allocator, request, &out.writer, .{ .bytes = most, .given_up = given_up }) catch |err| return if (err == error.WriteFailed) error.OutOfMemory else err;
     return out.toOwnedSlice();
 }
+
+pub const Limits = struct {
+    /// How large the file may be. Null: as large as the host lets one be (BrowserConfig.print_file_limit).
+    bytes: ?u64 = null,
+    /// True from the moment on that nobody waits for it.
+    given_up: ?*const std.atomic.Value(bool) = null,
+
+    /// How much may be drawn on all sheets together, in bytes of their lists: what takes a machine two minutes or so.
+    pub const most_drawn = 32 << 30;
+};
+
+/// The page of traversable `id` as a PDF file into `out`, whose flush is the caller's: written from its first byte to its last, some sheets at a time. error.NoDocument where it shows none, or nothing
+/// lays it out; error.NoRoom where nothing is left of the paper, error.NoSheet where none of the sheets is wanted that there are, error.TooLarge where it is more than a print may have, and error.GivenUp.
+pub fn write(browser: *Browser, id: u64, allocator: Allocator, request: Request, out: *std.Io.Writer, limits: Limits) anyerror!void {
+    const window = browser.traversableWindow(id) orelse return error.NoDocument;
+    const document = try interfaces.Window.get_document(window);
+    var title = interfaces.Document.get_title(document) catch return error.OutOfMemory;
+    defer title.deinit(document.ctx.allocator);
+    var making: Making = .{ .allocator = allocator, .arena = .init(allocator), .request = &request, .out = out, .document = document, .options = .{
+        .title = title.asSlice(),
+        .language = if (interfaces.Document.get_documentElement(document) catch null) |root| dom.accessibility.attribute(root, "lang") else null,
+        .created = @divFloor(platform.wallNow().ns_since_epoch, std.time.ns_per_s),
+        .draw = drawPart,
+        .most_bytes = limits.bytes orelse html.page_picture.fileBytesIn(browser.scope),
+        .given_up = limits.given_up,
+    } };
+    defer making.deinit();
+    making.make(&limits) catch |err| {
+        // (Who has given up has the lists end as if they were too large.)
+        if (limits.given_up) |given_up| if (given_up.load(.monotonic)) return error.GivenUp;
+        return err;
+    };
+}
+
+/// A file that is being made.
+const Making = struct {
+    allocator: Allocator,
+    arena: std.heap.ArenaAllocator,
+    request: *const Request,
+    out: *std.Io.Writer,
+    document: *runtime.Instance,
+    options: pdf.Options,
+    maker: ?*pdf.Maker = null,
+    /// Which sheet of the file each of the page's is; none for one that is not wanted.
+    places: []const ?u32 = &.{},
+    failure: anyerror!void = {},
+
+    fn deinit(self: *Making) void {
+        if (self.maker) |maker| maker.end();
+        self.arena.deinit();
+    }
+
+    fn make(self: *Making, limits: *const Limits) anyerror!void {
+        const printed = (html.page_print.of(self.document, self.request.paper(), .{ .context = self, .begin = begin, .take = take, .forget = forget, .wants = wants }, .{
+            .bytes = Limits.most_drawn,
+            .given_up = limits.given_up,
+        }, self.allocator) catch |err| {
+            try self.failure;
+            return err;
+        }) orelse return error.NoDocument;
+        // (The fonts of what is in the margins may be its own, until the file is done.)
+        defer printed.deinit();
+        try self.failure;
+        const maker = self.maker.?;
+        try self.margins(printed);
+        const arena = self.arena.allocator();
+        var headings: std.ArrayList(pdf.Heading) = .empty;
+        if (self.request.has_outline) for (try printed.headings(arena)) |own| {
+            const page = self.places[own.n] orelse continue;
+            try headings.append(arena, .{ .text = own.is.text, .level = own.is.level, .page = page, .y = @floatCast(own.y) });
+        };
+        try maker.finish(headings.items);
+    }
+
+    fn from(context: *anyopaque) *Making {
+        return @ptrCast(@alignCast(context));
+    }
+
+    fn wants(context: *anyopaque, n: u32) bool {
+        return from(context).request.wants(n);
+    }
+
+    /// Every sheet of the file is there, with nothing on it.
+    fn begin(context: *anyopaque, printed: *const html.page_print.Printed) html.page_picture.Taker.Failure!bool {
+        const self = from(context);
+        self.options.has_levels = self.request.margins_have != null or printed.contexts.hasMargins();
+        const maker: *pdf.Maker = try .begin(self.allocator, self.out, self.options);
+        self.maker = maker;
+        const places = try self.arena.allocator().alloc(?u32, printed.sheets.items.len);
+        self.places = places;
+        var any = false;
+        for (places, printed.sheets.items, 0..) |*place, *sheet, n| {
+            place.* = if (self.request.wants(@intCast(n))) try maker.addSheet(sheet.size[0], sheet.size[1], sheet.look.turn) else null;
+            any = any or place.* != null;
+        }
+        if (!any) self.failure = error.NoSheet;
+        return any;
+    }
+
+    /// Nothing of the page is in its margins (all three browsers; "Skip to the contents" stands above many a page, for who has no screen).
+    fn take(context: *anyopaque, printed: *const html.page_print.Printed, n: u32, list: *const dl.List) html.page_picture.Taker.Failure!void {
+        const self = from(context);
+        const at = printed.placeOf(n);
+        const part: pdf.Part = .{ .list = list, .area = .of(@floatCast(at.x), @floatCast(at.y), @floatCast(at.width), @floatCast(at.height)), .x = @floatCast(at.left), .y = @floatCast(at.top), .scale = @floatCast(1 / at.times) };
+        return self.maker.?.draw(self.places[n] orelse return, .page, &.{part});
+    }
+
+    fn forget(context: *anyopaque) void {
+        from(context).maker.?.forget();
+    }
+
+    /// What the page says of its margins (`@page`), and what the client writes there, sheet after sheet.
+    fn margins(self: *Making, printed: *html.page_print.Printed) anyerror!void {
+        if (!self.options.has_levels) return;
+        const maker = self.maker.?;
+        const arena = self.arena.allocator();
+        // What a client writes, one document for each paper and what is free of it.
+        const Around = struct { paper: html.print_margins.Paper, margins: html.print_margins.Margins };
+        var arounds: std.ArrayList(*Around) = .empty;
+        defer for (arounds.items) |own| own.margins.deinit();
+        for (self.places, printed.sheets.items, 0..) |place, *sheet, n| {
+            const page = place orelse continue;
+            const look = sheet.look;
+            const box: pdf.Part = .{ .list = undefined, .area = .of(0, 0, @floatCast(look.size[0]), @floatCast(look.size[1])), .x = @floatCast(sheet.at[0]), .y = @floatCast(sheet.at[1]), .scale = @floatCast(1 / sheet.smaller) };
+            if (try printed.contexts.seen(look, @intCast(n), .below)) |picture| {
+                var part = box;
+                part.list = &picture.list.list;
+                try maker.draw(page, .below, &.{part});
+            }
+            var above: [2]pdf.Part = undefined;
+            var count: usize = 0;
+            if (try printed.contexts.seen(look, @intCast(n), .over)) |picture| {
+                above[0] = box;
+                above[0].list = &picture.list.list;
+                count = 1;
+            }
+            var own_picture: ?html.page_picture.Picture = null;
+            defer if (own_picture) |*picture| picture.deinit();
+            if (self.request.margins_have) |templates| {
+                const its: html.print_margins.Paper = .{ .size = sheet.size, .above = sheet.at[1] + look.margins[0] / sheet.smaller, .below = sheet.at[1] + look.margins[2] / sheet.smaller, .count = @intCast(self.places.len) };
+                const around = for (arounds.items) |own| {
+                    if (std.meta.eql(own.paper, its)) break own;
+                } else made: {
+                    const own = try arena.create(Around);
+                    own.paper = its;
+                    try arounds.ensureUnusedCapacity(arena, 1);
+                    own.margins = try html.print_margins.make(self.document, templates, its, self.request.has_backgrounds, &printed.contexts.budget, self.allocator);
+                    arounds.appendAssumeCapacity(own);
+                    break :made own;
+                };
+                own_picture = try around.margins.ofSheet(@intCast(n + 1));
+                const list = if (own_picture) |*picture| &picture.list.list else if (around.margins.same) |*picture| &picture.list.list else null;
+                if (list) |its_list| {
+                    above[count] = .{ .list = its_list, .area = .of(0, 0, @floatCast(sheet.size[0]), @floatCast(sheet.size[1])) };
+                    count += 1;
+                }
+            }
+            if (count != 0) try maker.draw(page, .above, above[0..count]);
+            maker.forget();
+            printed.contexts.forget();
+        }
+    }
+};
 
 /// `raster.draw`, as the document asks for a picture of what PDF cannot say.
 fn drawPart(allocator: Allocator, list: *const dl.List, of: pdf.Drawing) Allocator.Error![]u8 {
     return raster.draw(allocator, list, .{ .x = of.x, .y = of.y, .width = of.width, .height = of.height, .scale = of.scale, .background = null });
 }
 
-/// `ofTraversable` into the file `path`.
-pub fn writeTraversable(browser: *Browser, id: u64, path: []const u8, allocator: Allocator, request: Request) anyerror!void {
-    const file = try ofTraversable(browser, id, allocator, request);
-    defer allocator.free(file);
-    try platform.writeFileAtomic(.from(path), .from(file));
+/// `write` into a file that has no name (platform.createUnnamedFile), and how long that is. The caller's, who closes it.
+pub fn writeUnnamed(browser: *Browser, id: u64, allocator: Allocator, request: Request, given_up: ?*const std.atomic.Value(bool)) anyerror!struct { platform.OpenFile, u64 } {
+    const file = try platform.createUnnamedFile();
+    errdefer platform.closeFile(file) catch {};
+    const into = try allocator.create(new_file.Into);
+    defer allocator.destroy(into);
+    into.begin(file);
+    try write(browser, id, allocator, request, &into.writer, .{ .given_up = given_up });
+    try into.writer.flush();
+    return .{ file, into.len };
 }

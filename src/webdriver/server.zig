@@ -36,6 +36,8 @@ pub const Config = struct {
     enable_test_utils: bool = false,
     /// `--no-system-fonts`: as `crane` has it (browser process.zig Options.system_fonts), for tests whose pictures are compared.
     system_fonts: bool = true,
+    /// `--ca-bundle=<pem>`, as `crane` has it: certificates that every session trusts beside the system's (BrowserConfig.ca_bundle_path), for a server of one's own that no authority has signed.
+    ca_bundle: ?[]const u8 = null,
     /// `--process-per-tab` (Chrome's switch, GitHub #691): every window is a process of its own, so
     /// that one that ends takes no other window's with it, nor another session's.
     process_per_tab: bool = false,
@@ -75,6 +77,8 @@ pub const Config = struct {
                 config.enable_test_utils = true;
             } else if (std.mem.eql(u8, arg, "--no-system-fonts")) {
                 config.system_fonts = false;
+            } else if (std.mem.startsWith(u8, arg, "--ca-bundle=")) {
+                config.ca_bundle = arg["--ca-bundle=".len..];
             } else if (platform.capabilities.page_processes != .unsupported and std.mem.eql(u8, arg, "--process-per-tab")) {
                 config.process_per_tab = true;
             } else if (std.mem.eql(u8, arg, "--help")) {
@@ -98,6 +102,7 @@ pub const Config = struct {
         \\                         every session's windows and workers, for running
         \\                         tests; off by default
         \\      --no-system-fonts  Draw with the page's fonts and Crane's own only
+        \\      --ca-bundle=<pem>  Trust these certificates beside the system's
         \\      --process-per-tab  Every window is a process of its own: one that ends takes
         \\                         no other window with it, nor another session
         \\      --help             Show this help message
@@ -132,6 +137,7 @@ pub const Server = struct {
         var sessions = SessionManager.init(allocator);
         // Every session's Browser takes the command line's TestUtils switch.
         sessions.enable_test_utils = config.enable_test_utils;
+        sessions.ca_bundle = config.ca_bundle;
         if (comptime platform.capabilities.page_processes != .unsupported) if (config.process_per_tab) {
             sessions.page_processes = .{ .arguments = devtools.renderer_process.argumentsOf(config.system_fonts) };
         };

@@ -3991,13 +3991,12 @@ class CraneInSandboxAllocator final : public v8::Allocator {
     bool ended_ = false;
 };
 
-/// What the array buffers of one isolate hold (young_rounds.zig `Buffers`, field for field):
-/// now, on whatever thread one is made or freed, and what the agent has noted of it.
+/// What array buffers one isolate has made (young_rounds.zig `Buffers`, field for field): on
+/// whatever thread, and what the agent has noted of it.
 struct CraneBufferCount {
-    std::atomic<size_t> held{0};
-    size_t after = 0;
+    std::atomic<size_t> made{0};
+    size_t seen = 0;
     size_t before = 0;
-    size_t grown = 0;
     size_t due = 0;
 };
 static_assert(sizeof(std::atomic<size_t>) == sizeof(size_t));
@@ -4018,8 +4017,7 @@ class CraneArrayBufferAllocator final : public ArrayBuffer::Allocator {
         const bool small = length <= CraneInSandboxAllocator::kMaxOnHeapTypedArray;
         return counted(memory_->AllocateUninitialized(length, small ? CraneInSandboxAllocator::For::kSmallTypedArray : CraneInSandboxAllocator::For::kBuffer), length);
     }
-    void Free(void* data, size_t length) override {
-        if (data) count_.held.fetch_sub(length, std::memory_order_relaxed);
+    void Free(void* data, size_t) override {
         memory_->Free(data, CraneInSandboxAllocator::For::kBuffer);
     }
     /// BORROWED: this one's, which its isolate and each of its stores keep.
@@ -4033,7 +4031,7 @@ class CraneArrayBufferAllocator final : public ArrayBuffer::Allocator {
 
  private:
     void* counted(void* block, size_t length) {
-        if (block) count_.held.fetch_add(length, std::memory_order_relaxed);
+        if (block) count_.made.fetch_add(length, std::memory_order_relaxed);
         return block;
     }
 
@@ -4303,6 +4301,50 @@ void v8_Platform_LimitWorkers(uint32_t most) {
 /// tests/v8: PlatformStart::clock_rate_asked.
 bool v8_test_Platform_ClockRateAsked() {
     return g_platform.clock_rate_asked.load(std::memory_order_acquire);
+}
+
+/// What keeps all of V8's worker threads busy, as other work of the machine may: v8_test_Platform_OccupyWorkers.
+struct OccupiedWorkers {
+    std::mutex mutex;
+    std::condition_variable moved;
+    int running = 0;
+    bool over = false;
+
+    class Occupies final : public Task {
+     public:
+        explicit Occupies(std::shared_ptr<OccupiedWorkers> all) : all_(std::move(all)) {}
+        void Run() override {
+            std::unique_lock<std::mutex> guard(all_->mutex);
+            all_->running++;
+            all_->moved.notify_all();
+            all_->moved.wait(guard, [this] { return all_->over; });
+            all_->running--;
+            all_->moved.notify_all();
+        }
+     private:
+        std::shared_ptr<OccupiedWorkers> all_;
+    };
+};
+
+/// tests/v8: every worker thread of V8's is busy when this returns, until v8_test_Platform_FreeWorkers of what it
+/// returns, which waits for the last of them. What there is for them meanwhile is done by whoever waits for it.
+std::shared_ptr<OccupiedWorkers>* v8_test_Platform_OccupyWorkers() {
+    auto* all = new std::shared_ptr<OccupiedWorkers>(std::make_shared<OccupiedWorkers>());
+    const int most = g_platform.platform->NumberOfWorkerThreads();
+    for (int i = 0; i < most; i++) g_platform.platform->PostTaskOnWorkerThread(TaskPriority::kUserBlocking, std::make_unique<OccupiedWorkers::Occupies>(*all));
+    std::unique_lock<std::mutex> guard((*all)->mutex);
+    (*all)->moved.wait(guard, [&] { return (*all)->running == most; });
+    return all;
+}
+
+void v8_test_Platform_FreeWorkers(std::shared_ptr<OccupiedWorkers>* all) {
+    {
+        std::unique_lock<std::mutex> guard((*all)->mutex);
+        (*all)->over = true;
+        (*all)->moved.notify_all();
+        (*all)->moved.wait(guard, [&] { return (*all)->running == 0; });
+    }
+    delete all;
 }
 
 /// tests/v8: how much waits for the first of V8's worker threads.
@@ -12894,7 +12936,7 @@ extern "C" const size_t* v8_Isolate_SetRoundHooks(Isolate* isolate, const CraneR
     return &record->instance_bytes_young;
 }
 
-/// What the array buffers of `isolate` hold (young_rounds.zig `Buffers`): BORROWED for the
+/// What array buffers `isolate` has made (young_rounds.zig `Buffers`): BORROWED for the
 /// isolate's life; null where nobody counts them.
 extern "C" CraneBufferCount* v8_Isolate_BufferCount(Isolate* isolate) {
 #ifdef V8_ENABLE_SANDBOX
@@ -22758,20 +22800,23 @@ void v8_PropertyCallbackInfo_ReturnList(const PropertyCallbackInfo<Value>* info,
     }
     const uint32_t count = static_cast<uint32_t>(length);
     LocalVector<Value> items(isolate, count);
+    // Their place, read and looked at once. Else the program asks for each item whether it is null, for V8 is called in between.
+    Local<Value>* const own = items.data();
+    if (own == nullptr) return info->GetReturnValue().Set(Array::New(isolate, 0));
     const TracedReference<Value>* places[64];
     uint32_t room = 8;
     for (uint32_t at = 0; at < count;) {
         const uint32_t asked = std::min(count - at, room);
         const uint32_t named = wrappers ? wrappers(info, at, places, asked) : 0;
-        for (uint32_t i = 0; i < named; i++) items[at + i] = places[i]->Get(isolate);
+        for (uint32_t i = 0; i < named; i++) own[at + i] = places[i]->Get(isolate);
         at += named;
         room = named == asked ? std::min<uint32_t>(2 * asked, 64) : 1;
         if (named != 0) continue;
         Local<Value> item;
         if (!list->Get(context, at).ToLocal(&item)) return;
-        items[at++] = item;
+        own[at++] = item;
     }
-    info->GetReturnValue().Set(Array::New(isolate, items.data(), count));
+    info->GetReturnValue().Set(Array::New(isolate, own, count));
 }
 
 // PropertyCallbackInfo - set return value to undefined

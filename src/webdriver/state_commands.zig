@@ -15,6 +15,7 @@ const runtime = @import("runtime");
 const dom = @import("dom");
 const interfaces = @import("interfaces");
 const html = @import("html");
+const platform = @import("platform");
 const cookiestore = @import("cookiestore");
 const permissions = @import("permissions");
 const credentials = @import("credentials");
@@ -118,8 +119,8 @@ pub fn screenshot(remote: *RemoteEnd, element: ?*Instance, completion: Completio
         return remote_end.failWith(completion, no_such_window);
     const allocator = remote.allocator;
     if (element) |node| {
-        // 17.2 step 5: "Scroll into view the element."
-        if (interfaces.Element.call_scrollIntoView(node, .notPassed())) |result| {
+        // 17.2 step 5: "Scroll into view the element", whose steps (12.5) say "behavior: instant".
+        if (interfaces.Element.call_scrollIntoView(node, .passed(.{ .scroll_into_view_options = .{ .base = .{ .behavior = ._instant_ } } }))) |result| {
             (engine.Owned{ .value = result }).release();
         } else |_| {}
     }
@@ -168,12 +169,14 @@ fn takePicture(remote: *RemoteEnd, top: u64, element: ?*Instance, completion: Co
     const allocator = remote.allocator;
     var request: browser_mod.page_picture.Request = .{};
     if (element) |node| {
-        // Steps 6 and 7: "element rect", as much of it as the window shows.
+        // 17.2 step 5.1: "element rect", where the page has the frame that the element is in.
         const rects = html.layout_reads.clientRects(node, allocator) catch return remote_end.failWith(completion, out_of_memory);
         defer allocator.free(rects);
         const rect = dom.client_rects.boundingRect(rects);
         if (rects.len == 0 or !(rect.width > 0 and rect.height > 0)) return remote_end.failWith(completion, .{ .code = .unable_to_capture_screen, .message = "the element has no box" });
-        request.area = .{ .x = rect.x, .y = rect.y, .width = rect.width, .height = rect.height };
+        const seen = seenOf(remote.browser, top, html.pointer_point.rectToPage(html.pointer_point.ownerDocument(node) orelse node, .{ .x = rect.x, .y = rect.y, .width = rect.width, .height = rect.height })) orelse
+            return remote_end.failWith(completion, .{ .code = .unable_to_capture_screen, .message = "the window shows nothing of the element" });
+        request.area = seen;
     }
     const file = browser_mod.page_picture.ofTraversable(remote.browser, top, allocator, request) catch |err|
         return remote_end.failWith(completion, if (err == error.OutOfMemory) out_of_memory else .{ .code = .unable_to_capture_screen, .message = "the page cannot be drawn" });
@@ -185,6 +188,20 @@ fn takePicture(remote: *RemoteEnd, top: u64, element: ?*Instance, completion: Co
     text[text.len - 1] = '"';
     _ = encoder.encode(text[1 .. text.len - 1], file);
     remote_end.succeedWith(completion, text);
+}
+
+/// Of `rect`, a part of the page of the traversable `top`, what its window shows; null for nothing.
+///
+/// (17, "draw a bounding box from the framebuffer", steps 2 and 3, have the picture go on to the right and the lower edge of the window, whatever the element's size is: nobody does
+/// that. Chrome 159, Firefox 162 and Safari 27.3 have the element, cut off where the window ends; the web platform's tests ask for it.)
+fn seenOf(browser: *browser_mod.Browser, top: u64, rect: platform.Rect) ?platform.Rect {
+    const document = interfaces.Window.get_document(browser.traversableWindow(top) orelse return null) catch return null;
+    const width, const height = html.visible_area.viewportOf(document) orelse return null;
+    const left = @max(rect.x, 0);
+    const upper = @max(rect.y, 0);
+    const right = @min(rect.x + rect.width, width);
+    const lower = @min(rect.y + rect.height, height);
+    return if (right > left and lower > upper) .{ .x = left, .y = upper, .width = right - left, .height = lower - upper } else null;
 }
 
 const visibility = dom.visibility_state;
@@ -521,6 +538,30 @@ pub fn setPermission(remote: *RemoteEnd, parameters: std.json.Value, completion:
             setPermissionOf(remote, key.text, wanted.descriptor, wanted.state, completion);
         },
     }
+}
+
+/// Generate Test Report (Reporting 7.1).
+pub fn generateTestReport(remote: *RemoteEnd, parameters: std.json.Value, completion: Completion) void {
+    // Step 1.
+    const object = switch (parameters) {
+        .object => |o| o,
+        else => return remote_end.failWith(completion, invalid("the parameters are not an object")),
+    };
+    // Steps 2 and 3, and step 6: both are a DOMString.
+    const message = switch (object.get("message") orelse return remote_end.failWith(completion, invalid("message is missing"))) {
+        .string => |s| s,
+        else => return remote_end.failWith(completion, invalid("message is not a string")),
+    };
+    const group: ?[]const u8 = if (object.get("group")) |value| switch (value) {
+        .string => |s| s,
+        else => return remote_end.failWith(completion, invalid("group is not a string")),
+    } else null;
+    // Step 4. (Step 5, the user prompts, is before every command of a page: commands.zig.)
+    const context = remote.currentBrowsingContext() orelse return remote_end.failWith(completion, no_such_window);
+    const window_instance: *Instance = @ptrCast(@alignCast(context.getActiveWindow() orelse return remote_end.failWith(completion, no_such_window)));
+    // Steps 7 to 11.
+    dom.reporting.generateTest(window_instance, message, group) catch return remote_end.failWith(completion, out_of_memory);
+    remote_end.succeedWith(completion, "null");
 }
 
 /// Set Permission's steps 1-4: the parameters, the descriptor of the matching type, the state.

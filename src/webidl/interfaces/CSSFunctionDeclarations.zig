@@ -188,7 +188,7 @@ pub const CSSFunctionDeclarations = struct {
         // [SameObject] - Return cached instance
         if (kept_style(state)) |cached| return cached;
         const value = try CSSFunctionDeclarationsImpl.get_style(instance);
-        try @import("dom").same_object_cache.made(instance, value, "style", .impl_keeps);
+        try @import("dom").same_object_cache.made(instance, value, "style", .per_miss);
         state.own.cached_style = value;
         state.own.cached_style_generation = runtime.SlabAllocator.generationOf(value);
         return value;

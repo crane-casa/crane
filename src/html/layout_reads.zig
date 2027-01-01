@@ -363,12 +363,17 @@ pub fn contentBox(element: *runtime.Instance) ?platform.ContentBox {
 /// #710). Null when it has none, as `layoutBox`, and for an element in a
 /// drawing: none of these is for it.
 pub fn usedBox(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo) ?platform.UsedBox {
+    return usedBoxOf(element, dom.layout_source.idOf(element, pseudo));
+}
+
+/// ... of `box`, which is the element's or one of a pseudo-element of it.
+pub fn usedBoxOf(element: *runtime.Instance, box: platform.LayoutNode) ?platform.UsedBox {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
         const browser, const document = laidOut(element, .size) orelse return null;
         if (isDrawn(element)) return null;
-        return platform.usedBox(browser, dom.layout_source.nodeId(document), dom.layout_source.idOf(element, pseudo));
+        return platform.usedBox(browser, dom.layout_source.nodeId(document), box);
     }
 }
 
@@ -385,16 +390,16 @@ pub fn sizeInDrawing(element: *runtime.Instance) ?[2]f64 {
     return inside.drawing.resolvedSizeOf(inside.node, held.style) catch null;
 }
 
-/// The tracks of the grid container that the element's box is, or its pseudo-element's
+/// The tracks of the grid container that `box` is, the element's or one of a pseudo-element of it
 /// (protocol 6.9 gridTracks; CSS Grid 2 7.2.6), with sizes that are the caller's. Null when it
 /// has no such box, as `usedBox`.
-pub fn gridTracks(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo, axis: platform.GridAxis, allocator: std.mem.Allocator) std.mem.Allocator.Error!?platform.GridTracks {
+pub fn gridTracksOf(element: *runtime.Instance, box: platform.LayoutNode, axis: platform.GridAxis, allocator: std.mem.Allocator) std.mem.Allocator.Error!?platform.GridTracks {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
         const browser, const document = laidOut(element, .size) orelse return null;
         if (isDrawn(element)) return null;
-        return platform.gridTracks(browser, dom.layout_source.nodeId(document), dom.layout_source.idOf(element, pseudo), axis, allocator) catch error.OutOfMemory;
+        return platform.gridTracks(browser, dom.layout_source.nodeId(document), box, axis, allocator) catch error.OutOfMemory;
     }
 }
 
@@ -464,7 +469,7 @@ fn laidOut(node: *runtime.Instance, comptime asks: Asks) ?LaidOut {
 
 const LaidOut = struct { *platform.BrowserPlatform, *runtime.Instance };
 
-fn laidOutNode(base: *const dom.NodeBase, comptime asks: Asks) ?LaidOut {
+fn laidOutNode(base: *const dom.NodeBase, comptime asks: Asks) callconv(hot) ?LaidOut {
     // The node's own state, not its getters (isConnected, ownerDocument): a
     // read pays these on every call (GitHub #547). A Document has no owner
     // document: it is laid out by no read of its own.
@@ -558,6 +563,14 @@ pub fn currentLayout(document: *runtime.Instance) u32 {
     }
 }
 
+fn noteFallbacks(document: *runtime.Instance) void {
+    if (platform.capabilities.layout == .unsupported) {
+        return;
+    } else {
+        platform.noteFallbacks(platform_state.of(document.ctx) orelse return, dom.layout_source.nodeId(document));
+    }
+}
+
 /// Whether a read of a box of `document` would lay nothing out.
 pub fn isCurrent(document: *runtime.Instance) bool {
     return currentLayout(document) != 0;
@@ -623,6 +636,8 @@ pub fn rememberSizes(document: *runtime.Instance) void {
     const now: @TypeOf(sizes.*).Moment = .{ .layout = currentLayout(document), .tree = dom.refcount.treeVersion(document) orelse 0, .is_shown = dom.style.documentIsShown(document) };
     if (now.layout != 0 and std.meta.eql(sizes.gone_over, now)) return;
     sizes.gone_over = now;
+    // (And which of its fallbacks a box is placed by: "the timing of this recording/removal is intentionally identical", CSS Anchor Positioning 1 6.5.1.1.)
+    noteFallbacks(document);
     var at: usize = 0;
     while (at < sizes.elements.count()) {
         const element = dom.layout_source.nodeOf(document, .{ .id = sizes.elements.keys()[at] });
@@ -740,6 +755,18 @@ pub fn setScrollPosition(element: *runtime.Instance, point: platform.Point) void
         if (point.x != 0 or point.y != 0) dom.layout_source.markScrolled(document, element);
         platform.setScrollPosition(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), point, .instant);
     }
+}
+
+/// Where `element` of `document`, or its page, is scrolled to. Null for a page that no window shows, and with no renderer.
+pub fn positionOf(document: *runtime.Instance, element: ?*runtime.Instance) ?platform.Point {
+    return if (element) |box| scrollPosition(box) else viewportScrollPosition(document);
+}
+
+/// Scrolls `element` of `document`, or its page, to `point` or as near as it can be, and tells nobody. Where it is then, or null as `positionOf`.
+pub fn putAt(document: *runtime.Instance, element: ?*runtime.Instance, point: platform.Point) ?platform.Point {
+    const box = element orelse return scrollViewportTo(document, point.x, point.y);
+    setScrollPosition(box, point);
+    return scrollPosition(box);
 }
 
 /// Where in the text that `node` shows the place `at` is, and which line it is on
@@ -958,6 +985,8 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
     if (platform.capabilities.layout == .unsupported) {
         return allocator.alloc(*runtime.Instance, 0);
     } else {
+        // CSS View Transitions 1 7.1.1: while the page stands still for one, "all pointer hit testing must target its document element, ignoring all other elements".
+        if (targets != .all and dom.view_transitions.isHeld(document)) if (interfaces.Document.get_documentElement(document) catch null) |root| return allocator.dupe(*runtime.Instance, &.{root});
         const browser = shownDocument(document, .place) orelse return allocator.alloc(*runtime.Instance, 0);
         const nodes = nodes: {
             const id = dom.layout_source.nodeId(document);

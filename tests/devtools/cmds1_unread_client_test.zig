@@ -55,12 +55,17 @@ const Token = struct {
     }
 };
 
-/// 20 MB of the page's console, each message with its number before it.
-const speak = "for (let i = 0; i < 400; i++) console.log(i + 'x'.repeat(50000))";
+/// 20 MB of the page's console, each message with its number before it: the first one while the client reads, and the others when it does not any more.
+fn speak(page: Tab, client: *cdp.Client) !void {
+    try page.run("console.log('0x')");
+    (try client.waitEvent("Runtime.consoleAPICalled")).deinit();
+    try page.run("for (let i = 1; i < 400; i++) console.log(i + 'x'.repeat(50000))");
+}
 
-/// Read all that is left of a connection. The console's messages come one after the other, without a gap, and not all of them.
+/// Read all that is left of a connection. The console's messages come one after the other, without a gap, and not all of them. Maybe none: more than
+/// the limit may wait before the server's writer has its first turn, and what waits then is let go (GitHub #2580).
 fn expectBegins(client: *cdp.Client) !void {
-    var next: usize = 0;
+    var next: usize = 1;
     while (client.receive() catch |err| if (err == error.Closed) null else return err) |text| {
         defer client.allocator.free(text);
         if (std.mem.indexOf(u8, text, "Runtime.consoleAPICalled") == null) continue;
@@ -70,7 +75,7 @@ fn expectBegins(client: *cdp.Client) !void {
         try testing.expectEqual(next, try std.fmt.parseInt(usize, said[0..std.mem.indexOfScalar(u8, said, 'x').?], 10));
         next += 1;
     }
-    try testing.expect(next > 0 and next < 400);
+    try testing.expect(next < 400);
 }
 
 fn expectSaidWhy(client: *cdp.Client) !void {
@@ -97,7 +102,7 @@ test "a client that reads nothing of what a page says loses its connection: what
     (try client.socket.waitEvent("Fetch.requestPaused")).deinit();
     _ = try client.get("Runtime.enable", "{}", "result");
 
-    try speaks.run(speak);
+    try speak(speaks, client.socket);
     try token.expectGone(&fx);
     try testing.expectEqualStrings("page", try stands.end(title));
     try testing.expectEqualStrings("held", try speaks.end(held));
@@ -188,7 +193,7 @@ test "a pipe's client that does not read finds the pipe's end; the browser goes 
     defer if (open) client.socket.close();
     const token: Token = try .start(&fx, &client);
     _ = try client.get("Runtime.enable", "{}", "result");
-    try page.run(speak);
+    try speak(page, client.socket);
     try token.expectGone(&fx);
     try expectBegins(client.socket);
     try page.expect("page", "document.title");

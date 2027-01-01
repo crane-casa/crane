@@ -116,6 +116,7 @@ pub const WorkerThread = struct {
         };
         if (loop_made) {
             if (self.host.start(self.host.data, self) and link.markRunning()) self.loop.run();
+            link.is_out_of_script.store(true, .release);
             // a. The closing flag, and the worker's tasks discarded.
             _ = link.requestClose();
             self.loop.dropTasks();
@@ -127,6 +128,7 @@ pub const WorkerThread = struct {
             // c. The realm's end, while the agent lives.
             self.host.end_realm(self.host.data, self);
         } else {
+            link.is_out_of_script.store(true, .release);
             _ = link.requestClose();
         }
         // d. The agent's end: retired first, so the owner cannot abort

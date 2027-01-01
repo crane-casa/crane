@@ -19,6 +19,7 @@ pub const WorkerProcesses = @import("html").worker_processes.WorkerProcesses;
 pub const Away = struct {
     cookies: *@import("cookiestore").CookieChannel,
     local_storage: *@import("storage").LocalStorageChannel,
+    session_storage: *@import("storage").SessionStorageChannel,
     permissions: *@import("permissions").PermissionChannel,
     broadcast_channels: *@import("dom").broadcast_away.BroadcastLink,
     web_locks: *@import("html").web_locks.LockChannel,
@@ -29,6 +30,7 @@ pub const Away = struct {
     service_workers: *@import("service_worker").away.ServiceWorkerChannel,
     cache_storage: *@import("service_worker").cache.CacheChannel,
     indexed_db: *@import("storage").indexeddb.DatabaseChannel,
+    files: *@import("storage").files.FileChannel,
     network: *@import("fetch").network.NetworkChannel,
 
     /// Before `channel` runs, and before there is a Browser.
@@ -57,6 +59,7 @@ pub const Away = struct {
 pub const Relays = struct {
     cookies: *@import("cookiestore").CookieRelay,
     local_storage: *@import("storage").LocalStorageRelay,
+    session_storage: *@import("storage").SessionStorageRelay,
     permissions: *@import("permissions").PermissionRelay,
     broadcast_channels: *@import("dom").broadcast_away.BroadcastRelay,
     web_locks: *@import("html").web_locks.LockRelay,
@@ -67,6 +70,7 @@ pub const Relays = struct {
     service_workers: *@import("service_worker").away.ServiceWorkerRelay,
     cache_storage: *@import("service_worker").cache.CacheRelay,
     indexed_db: *@import("storage").indexeddb.DatabaseRelay,
+    files: *@import("storage").files.FileRelay,
     network: *@import("fetch").network.NetworkRelay,
 
     /// Before `channel` runs. What they answer from is `profile`'s, which outlives them, and

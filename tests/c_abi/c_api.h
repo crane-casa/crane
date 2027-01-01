@@ -165,6 +165,9 @@ typedef struct {
     uint32_t http_status;
     bool flag;
     bool has_url, has_message, has_extra;
+    uint64_t gamepad;
+    bool has_effect;
+    crane_gamepad_effect_t effect;
     char url[512];
     char message[256];
     char extra[256];

@@ -51,6 +51,7 @@ const custom_reads = @import("custom_reads.zig");
 const registered_mod = @import("registered_properties.zig");
 const substitution = @import("substitution.zig");
 const pending_values = @import("pending_values.zig");
+const random_values = @import("random_values.zig");
 const Pending = pending_values.Pending;
 const owned_room = @import("owned_room.zig");
 const custom_store_cache = @import("custom_store_cache.zig");
@@ -73,17 +74,19 @@ pub const Origin = enum(u4) {
     user = 2,
     presentational_hint = 3,
     author = 4,
+    /// CSS Anchor Positioning 1 6.4 "Position Fallback Origin": what an `@position-try` rule says, for a box that is placed by it. Nothing there is important.
+    position_try = 5,
     /// H-R3-CASCADE-ORIGIN. Cascade 5 6.2 "Animation Origin": the composited values of animations
     /// (Web Animations 1 5.4.5).
-    animation = 5,
+    animation = 6,
     /// Cascade 5 6.2 "Transition Origin": above every other declaration,
     /// important ones included (CSS Transitions 1), but for the user agent's
     /// (`priority`).
-    transition = 6,
+    transition = 7,
     /// Where Web Animations computes the value of a keyframe: above every
     /// other declaration, so no !important hides it (5.3.2). No style of an
     /// element has one of these.
-    keyframe = 7,
+    keyframe = 8,
 
     /// "For the purpose of the revert keyword (but not for the revert-layer
     /// keyword) [presentational hints are] considered part of the author
@@ -92,7 +95,7 @@ pub const Origin = enum(u4) {
     /// the transition origin, whose only revert is a keyframe's.
     fn revertClass(self: Origin) u4 {
         return switch (self) {
-            .presentational_hint, .author, .animation, .transition, .keyframe => 4,
+            .presentational_hint, .author, .position_try, .animation, .transition, .keyframe => 4,
             else => @backingInt(self),
         };
     }
@@ -449,7 +452,7 @@ pub fn numericOperand(allocator: Allocator, text: []const u8, context: @import("
 
 /// Cascade 5 6.1's priority of a declaration from `source`.
 fn priority(source: Source, important: bool) u128 {
-    // H-R3-CASCADE-ORIGIN. Origin and importance: normal UA < user < hints < author < animation
+    // H-R3-CASCADE-ORIGIN. Origin and importance: normal UA < user < hints < author < position fallbacks < animation
     // < important author < important hints < important user < transition
     // < important UA (Cascade 5 6.1, 6.3: "Important declarations from all
     // origins take precedence over animations").
@@ -460,7 +463,7 @@ fn priority(source: Source, important: bool) u128 {
     // keyframes of another property, and would undo what the browser relies on,
     // `display: none` of a hidden input (GitHub #1775; docs/deviations.md).
     const origin: u128 = switch (source.origin) {
-        .animation => 5,
+        .animation => 6,
         .transition => 15,
         .keyframe => 17,
         .user_agent => if (important) 16 else 1,
@@ -1105,7 +1108,7 @@ fn storeCheck(ctx: Context, matched: []const Matched, style: *const ComputedStyl
     if (style.firstDifference(fresh)) |l| std.debug.panic("custom-property store hit differs from the cascade in {s}", .{@tagName(l)});
     if (style.firstObservableDifference(fresh, ctx.allocator) catch return) |l| std.debug.panic("custom-property store hit differs from the cascade in {s} (serialized)", .{@tagName(l)});
     if (style.flags.used_color_scheme != fresh.flags.used_color_scheme or style.flags.box_context != fresh.flags.box_context or
-        style.flags.holds_items != fresh.flags.holds_items or style.flags.holds_inline != fresh.flags.holds_inline or style.flags.is_item != fresh.flags.is_item or style.flags.zoomed != fresh.flags.zoomed or style.flags.has_own_look != fresh.flags.has_own_look or
+        style.flags.holds != fresh.flags.holds or style.flags.is_item != fresh.flags.is_item or style.flags.zoomed != fresh.flags.zoomed or style.flags.has_own_look != fresh.flags.has_own_look or
         style.flags.subgrid_ineligible != fresh.flags.subgrid_ineligible or style.flags.in_base_appearance != fresh.flags.in_base_appearance or
         style.font_size_origin != fresh.font_size_origin or style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or
         style.flags.forced_color != fresh.flags.forced_color or style.registered != fresh.registered)
@@ -1673,7 +1676,7 @@ const Builder = struct {
             if (deps.line_height) try self.ensureLineHeight();
         }
         const allocator = self.ctx.allocator;
-        const result = try self.computeSyntaxResult(allocator, &reg.syntax, text, taint, pending, .width, counts_trees);
+        const result = try self.computeSyntaxResult(allocator, name, &reg.syntax, text, taint, pending, .width, counts_trees);
         if (result.unavailable) {
             unavailable.* = true;
             return null;
@@ -1696,7 +1699,7 @@ const Builder = struct {
     /// context, serialized (owned by `allocator`); null when the syntax
     /// does not match.
     fn computeTyped(self: *Builder, allocator: Allocator, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending) Allocator.Error!?[]u8 {
-        return (try self.computeSyntaxResult(allocator, &reg.syntax, text, taint, pending, .width, self.counts_trees)).bytes;
+        return (try self.computeSyntaxResult(allocator, null, &reg.syntax, text, taint, pending, .width, self.counts_trees)).bytes;
     }
 
     // Q102: a synchronous return value, never a flag in custom storage.
@@ -1707,13 +1710,17 @@ const Builder = struct {
     /// context - `math_longhand`'s math (.width: the element's own) - its
     /// computed value serialized in `allocator`. `counts_trees`: whether
     /// sibling-index() and sibling-count() in it may count (`computationContext`).
-    fn computeSyntaxResult(self: *Builder, allocator: Allocator, definition: *const @import("syntax_definitions.zig").Definition, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending, math_longhand: Longhand, counts_trees: bool) Allocator.Error!TypedResult {
+    /// `name`: the custom property that it is the value of, by which a random()
+    /// without a key of its own has one (Values 5 9.4); null for a value that is none's.
+    fn computeSyntaxResult(self: *Builder, allocator: Allocator, name: ?[]const u8, definition: *const @import("syntax_definitions.zig").Definition, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending, math_longhand: Longhand, counts_trees: bool) Allocator.Error!TypedResult {
+        var scope: ?random_values.ParseScope = if (name) |property| if (std.mem.indexOfScalar(u8, text, '(') != null) try .init(allocator, text, property, .{}) else null else null;
+        defer if (scope) |*its| its.deinit();
         // A declaration's own url()s resolve against its base (the
         // pending value keeps them); a query value's are left as written.
         var value = (if (pending) |p|
-            try p.parseSyntax(allocator, definition, text, taint, self.ctx.url_resolver)
+            try p.parseSyntax(allocator, definition, text, taint, self.ctx.url_resolver, if (scope) |*its| its else null)
         else
-            try definition.parseValue(.{ .allocator = allocator, .tainted_ranges = taint }, text)) orelse return .{};
+            try definition.parseValue(.{ .allocator = allocator, .tainted_ranges = taint, .random_scope = if (scope) |*its| its else null }, text)) orelse return .{};
         defer value.deinit();
         var computed = try value.compute(allocator, .{
             .math = self.countingContext(math_longhand, counts_trees),
@@ -2467,7 +2474,7 @@ const Builder = struct {
                 if (deps.line_height) try self.ensureLineHeight();
             }
         }
-        const result = try self.computeSyntaxResult(allocator, definition, text, taint, null, calling orelse .width, self.counts_trees);
+        const result = try self.computeSyntaxResult(allocator, null, definition, text, taint, null, calling orelse .width, self.counts_trees);
         if (result.unavailable) return error.Unavailable;
         return result.bytes;
     }
@@ -3144,8 +3151,10 @@ const Builder = struct {
         }
         if (v == .position_area) return .{ .position_area = v.position_area.computed() };
         if (v == .try_fallbacks) {
+            const names = v.try_fallbacks.list.namesRules();
+            if (names) self.record("tree_scope");
             v.retain();
-            return .{ .try_fallbacks = .{ .list = v.try_fallbacks.list, .computed = true } };
+            return .{ .try_fallbacks = .{ .list = v.try_fallbacks.list, .computed = true, .scope = if (names) source.tree_scope.serial else 0 } };
         }
         if (v == .calculation) {
             const expression = try v.calculation.compute(self.ctx.allocator, self.computationContext(l, v, source));
@@ -3722,8 +3731,9 @@ const Builder = struct {
         display.was_inline = out_of_flow and display.box == .normal and display.outer == .inline_;
         // "A parent with a grid or flex display value blockifies the box's
         // display type."
-        const parent_blockifies = if (self.ctx.parent) |p| blockifiesChildren(p) and self.ctx.slot != .block else false;
-        const in_ruby = if (self.ctx.parent) |p| p.flags.holds_inline and self.ctx.slot != .block and !self.ctx.is_root else false;
+        const in_what = if (self.ctx.parent) |p| (if (self.ctx.slot != .block) p.flags.holds else .other) else .other;
+        const parent_blockifies = in_what == .items;
+        const in_ruby = in_what == .inlines and !self.ctx.is_root;
         if (self.ctx.is_root or out_of_flow or floated or parent_blockifies) display = display.blockified() else if (in_ruby) display = display.inlinified();
         // (A legend's is what the page says: "This does not change the computed value",
         // HTML 15.3.12. dom.style.rendered_legend.)
@@ -3754,23 +3764,25 @@ const Builder = struct {
         // serialization. No layout state or allocation is needed here.
         const containment = s.get(.contain).containment.computed();
         try s.set(.contain, .{ .containment = containment });
-        s.flags.holds_items = switch (display.box) {
-            .normal => display.inner == .flex or display.inner == .grid,
-            // It makes no box, and its children stand in its place (2.5).
-            .contents => parent_blockifies,
-            else => false,
-        };
-        s.flags.holds_inline = switch (display.box) {
-            // "If an inline box (inline flow) is inlinified, it recursively inlinifies all of its in-flow children."
-            .normal => display.inner == .ruby or display.outer == .inline_ and display.inner == .flow and in_ruby and !out_of_flow and !floated,
-            .internal => switch (display.internal) {
-                .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => true,
-                else => false,
+        s.flags.holds = switch (display.box) {
+            .normal => switch (display.inner) {
+                // (Chrome 160, Firefox 162 and Safari 27.3 leave an inline box in a `-webkit-box` inline: docs/deviations.md.)
+                .flex => if (display.legacy_webkit_box) .items_and_lines else .items,
+                .grid => .items,
+                .ruby => .inlines,
+                // "If an inline box (inline flow) is inlinified, it recursively inlinifies all of its in-flow children."
+                .flow => if (display.outer == .inline_ and in_ruby and !out_of_flow and !floated) .inlines else .other,
+                else => .other,
             },
-            .contents => in_ruby,
-            .none => false,
+            .internal => switch (display.internal) {
+                .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => .inlines,
+                else => .other,
+            },
+            // It makes no box, and its children stand in its place (2.5).
+            .contents => if (in_what == .inlines and !in_ruby) .other else in_what,
+            .none => .other,
         };
-        s.flags.is_item = parent_blockifies and !out_of_flow and display.box != .none and display.box != .contents;
+        s.flags.is_item = (parent_blockifies or in_what == .items_and_lines and !(display.box == .normal and display.outer == .inline_)) and !out_of_flow and display.box != .none and display.box != .contents;
         const parent_box = if (self.ctx.parent) |p| (if (self.ctx.slot == .block and p.flags.box_context == .grid) .other else p.flags.box_context) else .other;
         s.flags.box_context = if (parent_box == .suppressed or display.box == .none)
             .suppressed
@@ -3866,15 +3878,6 @@ const Builder = struct {
         }
     }
 };
-
-/// "A parent with a grid or flex display value blockifies the box's display
-/// type" (Display 4 2.7), the parent's or, past every display: contents, that
-/// of the box that it is in (GitHub #1376): what adjust() reads of the
-/// parent, and what a matched-properties cache hit compares (Blink
-/// StyleAdjuster::IsCacheCompatible: the layout parent's blockifying).
-pub fn blockifiesChildren(parent: *const ComputedStyle) bool {
-    return parent.flags.holds_items;
-}
 
 fn fixOverflow(k: Keyword) Keyword {
     return switch (k) {

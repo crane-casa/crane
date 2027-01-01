@@ -17,6 +17,7 @@ const sfnt = @import("sfnt.zig");
 const tables = @import("tables.zig");
 const pairs = @import("pairs.zig");
 const ligatures = @import("ligatures.zig");
+const lookups = @import("lookups.zig");
 const glyphs = @import("glyphs");
 const joining = glyphs.joining;
 const substitutes = @import("substitutes.zig");
@@ -50,6 +51,7 @@ pub fn read(allocator: Allocator, face: sfnt.Face, checked: tables.Checked, feat
     if (face.find(tag("head"))) |head| self.widest = @as(i32, i16At(head, 40) catch 0) - (i16At(head, 36) catch 0);
     self.zero = tables.glyphFor(checked, '0');
     const whole: Characters = .{ .map = map, .hmtx = checked.hmtx, .num_metrics = checked.hhea.num_metrics, .num_glyphs = checked.num_glyphs, .instead = try substitutes.read(arena, allocator, face, checked.num_glyphs, features) };
+    self.letters.languages = try languagesOf(arena, face);
     self.letters.has_small_capitals = whole.instead != null and try substitutes.hasSmallCapitals(allocator, face, features);
     var few: Few = .{ .allocator = allocator };
     defer few.list.deinit(allocator);
@@ -57,7 +59,7 @@ pub fn read(allocator: Allocator, face: sfnt.Face, checked: tables.Checked, feat
         try eachCharacter(&whole, &few, Few.take);
     }
     const variation: ?Variation = if (face.find(tag("fvar"))) |fvar| Variation.of(face, fvar) catch null else null;
-    if (!isOff(features, tag("kern"))) self.kerning = try pairs.read(arena, allocator, face, self.units, checked.num_glyphs, few.list.items, if (variation) |*its| its.count else 0);
+    if (!isOff(features, tag("kern"))) self.kerning = try pairs.read(arena, allocator, face, self.units, checked.num_glyphs, few.list.items, if (variation) |*its| its.count else 0, platform.FontFeature.languageIn(features));
     self.ligatures = try ligatures.read(arena, allocator, face, checked.num_glyphs, few.list.items, whole.advances(self.units), features);
     if (map.glyphOf(checked.num_glyphs, 0x628) != null or map.glyphOf(checked.num_glyphs, 0x712) != null or map.glyphOf(checked.num_glyphs, 0x7CC) != null) if (face.find(tag("GSUB")) != null or face.find(tag("morx")) != null) {
         var forms: joining.Forms = try .ofTables(allocator, face.find(tag("GSUB")) orelse &.{}, face.find(tag("morx")) orelse &.{}, &whole);
@@ -333,6 +335,16 @@ fn scaledTo(units_of_font: u16, units: i32) u16 {
     if (units_of_font == units_per_em) return std.math.cast(u16, units) orelse std.math.maxInt(u16);
     const wide = @divFloor(@as(i64, units) * units_per_em * 2 + units_of_font, @as(i64, units_of_font) * 2);
     return std.math.cast(u16, wide) orelse std.math.maxInt(u16);
+}
+
+/// The languages that the rules of `face` know. (Of a font whose rules cannot be read, those before the place.)
+fn languagesOf(arena: Allocator, face: sfnt.Face) error{OutOfMemory}![]const u32 {
+    var all: std.ArrayList(u32) = .empty;
+    for ([_]u32{ tag("GSUB"), tag("GPOS") }) |name| if (face.find(name)) |table| lookups.languagesOf(arena, table, &all) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Corrupt => {},
+    };
+    return all.items;
 }
 
 /// Whether `features` say no to what a text has without asking.

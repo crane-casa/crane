@@ -5,7 +5,7 @@
 //! chrome-devtools-mcp has Chrome's DevTools make its text (insights of its trace engine, which are of what is painted for the most part). The headings,
 //! the "insight sets" - a part of the trace for each navigation - and that one asks for an insight by its name are as there
 //! (src/processors/PerformanceTrace.ts at chrome-devtools-mcp-v1.17.0, BSD-3-Clause; THIRD_PARTY_NOTICES.md); what an insight says is Crane's own. `DocumentLatency` and `ForcedReflow` answer
-//! what those of the same names do there. LCP, INP and CLS are of frames that a person sees, and Crane has none to measure.
+//! what those of the same names do there. INP and CLS are not there: nobody uses the page, and Crane does not follow where its boxes go.
 
 const std = @import("std");
 const sorting = @import("sorting");
@@ -132,6 +132,9 @@ const Set = struct {
     from: i64,
     until: i64,
     content_loaded: ?i64 = null,
+    /// The first text or picture of the page was seen.
+    painted: ?i64 = null,
+    largest_painted: ?i64 = null,
     loaded: ?i64 = null,
 
     fn has(self: *const Set, at: i64) bool {
@@ -214,13 +217,15 @@ pub const Report = struct {
             \\
             \\# Available insight sets
             \\
-            \\The following is a list of insight sets. An insight set covers a specific part of the trace, split by navigations. performance_analyze_insight has more of each insight, by the id of its set and its name. LCP, INP and CLS are not in it: Crane shows nobody its frames.
+            \\The following is a list of insight sets. An insight set covers a specific part of the trace, split by navigations. performance_analyze_insight has more of each insight, by the id of its set and its name. INP and CLS are not in it: nobody uses the page, and Crane does not follow where its boxes go.
             \\
         );
         for (self.sets) |*set| {
             try out.print("\n## insight set id: {s}\n\nURL: {s}\nBounds: {{min: {d}µs, max: {d}µs}}\nMetrics (lab / observed):\n", .{ set.id, set.url, set.from, set.until });
             const document = self.documentOf(set);
             if (document) |its| if (its.responded) |at| try out.print("  - TTFB: {f}\n", .{ms(at - set.from)});
+            if (set.painted) |at| try out.print("  - First contentful paint: {f}\n", .{ms(at - set.from)});
+            if (set.largest_painted) |at| try out.print("  - Largest contentful paint: {f}\n", .{ms(at - set.from)});
             if (set.content_loaded) |at| try out.print("  - DOMContentLoaded: {f}\n", .{ms(at - set.from)});
             if (set.loaded) |at| try out.print("  - Load: {f}\n", .{ms(at - set.from)});
             if (document == null and set.content_loaded == null and set.loaded == null) try out.writeAll("  - none: no page was loaded in it\n");
@@ -573,13 +578,20 @@ const Reader = struct {
             const what = if (kind == .EventDispatch) data.type else if (data.functionName.len != 0) data.functionName else if (data.url.len != 0) data.url else record.args.beginData.url;
             return self.spans.append(allocator, .{ .thread = thread, .it = .{ .from = record.ts, .until = record.ts + record.dur, .kind = kind, .what = try self.keep(allocator, what) } });
         }
-        const Point = enum { navigationStart, domContentLoadedEventEnd, loadEventEnd, ResourceSendRequest, ResourceReceiveResponse, ResourceFinish, Profile, ProfileChunk };
+        const Point = enum { navigationStart, firstContentfulPaint, @"largestContentfulPaint::Candidate", domContentLoadedEventEnd, loadEventEnd, ResourceSendRequest, ResourceReceiveResponse, ResourceFinish, Profile, ProfileChunk };
         switch (std.meta.stringToEnum(Point, record.name) orelse return) {
             .navigationStart => if (std.mem.eql(u8, record.args.frame, self.page)) try self.sets.append(allocator, .{
                 .thread = thread,
                 .frame = try self.keep(allocator, record.args.frame),
                 .it = .{ .id = "", .url = try self.keep(allocator, data.documentLoaderURL), .from = record.ts, .until = 0 },
             }),
+            .firstContentfulPaint => if (self.setOf(record.args.frame)) |set| {
+                set.painted = record.ts;
+            },
+            // (The last of them is the largest.)
+            .@"largestContentfulPaint::Candidate" => if (self.setOf(record.args.frame)) |set| {
+                set.largest_painted = record.ts;
+            },
             .domContentLoadedEventEnd => if (self.setOf(record.args.frame)) |set| {
                 set.content_loaded = record.ts;
             },
@@ -721,6 +733,9 @@ test "what a thread did is in what was around it, and a script has made its layo
         \\{"name":"Layout","ph":"X","pid":7,"tid":2,"ts":772000,"dur":1000,"args":{}},
         \\{"name":"Profile","ph":"P","id":"0x1","pid":7,"tid":2,"ts":705000,"args":{"data":{"startTime":705000}}},
         \\{"name":"ProfileChunk","ph":"P","id":"0x1","pid":7,"tid":2,"ts":790000,"args":{"data":{"cpuProfile":{"nodes":[{"id":1,"callFrame":{"functionName":"(root)","scriptId":0}},{"id":2,"parent":1,"callFrame":{"functionName":"hot\n","url":"http://a/s.js","lineNumber":2,"scriptId":3}}],"samples":[1,2,2,1]},"timeDeltas":[1000,10000,20000,30000]}}},
+        \\{"name":"firstContentfulPaint","ph":"R","pid":7,"tid":2,"ts":771000,"args":{"frame":"A","data":{"navigationId":"1"}}},
+        \\{"name":"largestContentfulPaint::Candidate","ph":"R","pid":7,"tid":2,"ts":771000,"args":{"frame":"A","data":{"candidateIndex":1}}},
+        \\{"name":"largestContentfulPaint::Candidate","ph":"R","pid":7,"tid":2,"ts":791000,"args":{"frame":"A","data":{"candidateIndex":2}}},
         \\{"name":"loadEventEnd","ph":"R","pid":7,"tid":2,"ts":801000,"args":{"frame":"A"}}
         \\]}
     ;
@@ -733,7 +748,7 @@ test "what a thread did is in what was around it, and a script has made its layo
     for ([_][]const u8{
         "CPU throttling: 4x",
         "## insight set id: NAVIGATION_1",
-        "  - TTFB: 700.5 ms\n  - Load: 800.0 ms\n",
+        "  - TTFB: 700.5 ms\n  - First contentful paint: 770.0 ms\n  - Largest contentful paint: 790.0 ms\n  - Load: 800.0 ms\n",
         "in short: the first byte after 700.0 ms, which is slow\n",
         "in short: busy for 70.0 ms of 800.0 ms, 50.0 ms of it with scripts\n",
         "in short: 1, the longest of 70.0 ms\n",

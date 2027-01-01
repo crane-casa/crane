@@ -412,8 +412,9 @@ fn parsedSize(value: ?[]const u8, multiple: bool) u32 {
 fn selectAttributeChanged(select: *runtime.Instance, name: controls.SelectAttribute, old: ?[]const u8, value: ?[]const u8) void {
     const multiple_change = name == .multiple;
     if (multiple_change and (old != null) == (value != null)) return;
-    // The popup of one that has become another kind of control goes: what is taken in it stays (GitHub #2446).
-    if (controls.pickerOpen(select)) @import("html").popover.hidePicker(select, true) catch {};
+    // The popup of one that has become another kind of control goes: what is taken in it stays (GitHub #2446). One that is a button by another size still is the one that it was (GitHub #2512).
+    const data = dom.element_data.of(select) orelse return;
+    if (controls.pickerOpen(select) and (multiple_change or dom.selector_matching.selectKindOf(data) == .list_box)) @import("html").popover.hidePicker(select, true) catch {};
     var options: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
     defer options.deinit(select.ctx.allocator);
     collectOptions(select, select.ctx.allocator, &options) catch return;

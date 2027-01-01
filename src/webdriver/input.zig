@@ -9,8 +9,9 @@
 //! lanes testdriver, loaf2, quick2), which played the remote end for the
 //! page, into Crane's shipped remote end (lane vendor1, GH #283).
 //!
-//! Pointer input sources (15.2.3): every mouse source moves the one mouse;
-//! each pen or touch source is a pointer of its own, its pointerId from "get
+//! Pointer input sources (15.2.3): every mouse source moves the one mouse,
+//! which then is where that source is and has the buttons down that it holds
+//! (`takeMouse`); each pen or touch source is a pointer of its own, its pointerId from "get
 //! a pointer id". A tick's touch actions are one touch frame
 //! (user_input.touchFrame), as a platform reports all of a touch screen's
 //! contacts in one event.
@@ -100,6 +101,26 @@ pub const Mouse = struct {
     }
 };
 
+/// What a mouse source has of its own, while the page has one mouse: "an associated x and y", and "pressed" (15.2.3). A click is so what it is, whatever another source
+/// holds (GitHub #2548; Chrome 160, Firefox 162). While the source has the mouse (`InputState.holder`), the mouse's own buttons are its.
+const MouseSource = struct {
+    id: []u8,
+    /// The buttons that it held when another source took the mouse.
+    pressed: u16 = 0,
+    /// The page on which it pressed them: another one in its place knows of no press. By 15.2.3 they stay pressed, and a press there is none; in Chrome 160 and
+    /// Firefox 162 it is one (docs/deviations.md).
+    page: ?Weak = null,
+    /// Where it is, and over what; null until a move has placed it, which is the corner of the viewport.
+    place: ?Place = null,
+
+    const Place = struct { position: user_input.Position, point: ?html.pointer_point.Point, hit: ?Weak };
+
+    fn destroy(self: *MouseSource, allocator: std.mem.Allocator) void {
+        allocator.free(self.id);
+        allocator.destroy(self);
+    }
+};
+
 /// A press of a mouse or a pen: of which source it was, with which button, where, when, and how many at that place it made.
 const Press = struct {
     source: u64,
@@ -132,11 +153,11 @@ pub const InputState = struct {
     /// Every mouse source moves the one mouse (a page has one): the
     /// context's, BORROWED from the remote end.
     mouse: *user_input.Pointer,
-    /// Whether a move of this input state's mouse sources has placed the
-    /// mouse. A pointer input source starts at the viewport's (0, 0)
-    /// (15.2.3), wherever the device was left: until a move places it, a
-    /// press is at that origin.
-    mouse_placed: bool = false,
+    mouse_sources: std.ArrayListUnmanaged(*MouseSource) = .empty,
+    /// The one of them that has the mouse: whose action was the last.
+    holder: ?*MouseSource = null,
+    /// It has taken the mouse from another one, and the page has not heard yet that the mouse is elsewhere: it does before the next press or release, as of a move.
+    holder_came: bool = false,
     pointer_sources: std.ArrayListUnmanaged(*PointerSource) = .empty,
     keyboard: user_input.Keyboard = .{},
     key_sources: std.ArrayListUnmanaged(KeySource) = .empty,
@@ -163,6 +184,8 @@ pub const InputState = struct {
         self.key_sources.deinit(self.allocator);
         for (self.pointer_sources.items) |source| source.destroy(self.allocator);
         self.pointer_sources.deinit(self.allocator);
+        for (self.mouse_sources.items) |source| source.destroy(self.allocator);
+        self.mouse_sources.deinit(self.allocator);
         self.mouse.position = null;
         self.allocator.destroy(self);
     }
@@ -199,6 +222,30 @@ pub const InputState = struct {
         return null;
     }
 
+    fn mouseSource(self: *InputState, id: []const u8) error{OutOfMemory}!*MouseSource {
+        for (self.mouse_sources.items) |source| if (std.mem.eql(u8, source.id, id)) return source;
+        const source = try self.allocator.create(MouseSource);
+        errdefer self.allocator.destroy(source);
+        source.* = .{ .id = try self.allocator.dupe(u8, id) };
+        errdefer self.allocator.free(source.id);
+        try self.mouse_sources.append(self.allocator, source);
+        return source;
+    }
+
+    /// Whether a move has placed the source that has the mouse. A pointer input source starts at the viewport's (0, 0) (15.2.3), wherever the device was left: until a
+    /// move places it, a press is at that origin.
+    fn isMousePlaced(self: *const InputState) bool {
+        return if (self.holder) |source| source.place != null else false;
+    }
+
+    /// The mouse is where the action of its source has put it.
+    fn mouseIsPlaced(self: *InputState) void {
+        self.holder_came = false;
+        const source = self.holder orelse return;
+        const mouse = self.mouse;
+        source.place = .{ .position = mouse.position orelse return, .point = mouse.device_point, .hit = mouse.hit };
+    }
+
     fn keySource(self: *InputState, id: []const u8) ?*KeySource {
         for (self.key_sources.items) |*source| if (std.mem.eql(u8, source.id, id)) return source;
         const copy = self.allocator.dupe(u8, id) catch return null;
@@ -231,7 +278,7 @@ pub const InputState = struct {
     }
 
     /// "Remove an input source": a command's own source (Element Send
-    /// Keys'), with the undo actions it left.
+    /// Keys', Element Click's), with the undo actions it left.
     pub fn removeSource(self: *InputState, id: []const u8) void {
         // A click of Element Click is one, however soon the next one comes.
         if (self.last_press) |last| {
@@ -243,6 +290,13 @@ pub const InputState = struct {
                 var removed = self.cancel_list.orderedRemove(i);
                 removed.deinit(self.allocator);
             } else i += 1;
+        }
+        for (self.mouse_sources.items, 0..) |source, k| {
+            if (!std.mem.eql(u8, source.id, id)) continue;
+            if (self.holder == source) self.holder = null;
+            _ = self.mouse_sources.orderedRemove(k);
+            source.destroy(self.allocator);
+            return;
         }
         for (self.key_sources.items, 0..) |*source, k| {
             if (!std.mem.eql(u8, source.id, id)) continue;
@@ -657,6 +711,7 @@ pub fn dispatchTick(ctx: DispatchContext, tick: *Tick, part: Part) ?Failure {
         var before: f64 = 0;
         if (action.isMotion()) {
             if (part.at == 0) {
+                if (action.source_type == .pointer and action.pointer_type == .mouse) if (takeMouse(ctx, action)) |failure| return failure;
                 if (beginMotion(ctx, action)) |failure| return failure;
                 continue;
             }
@@ -666,6 +721,7 @@ pub fn dispatchTick(ctx: DispatchContext, tick: *Tick, part: Part) ?Failure {
             if (before >= 1) continue;
             over = if (part.at == part.of) 1 else @min(1, before + each / action.duration.?);
         } else if (part.at != 0) continue;
+        if (action.source_type == .pointer and action.pointer_type == .mouse) if (takeMouse(ctx, action)) |failure| return failure;
         if (action.source_type == .pointer and action.pointer_type == .touch) {
             if (touchAction(ctx, action, over)) |failure| return failure;
             touched = true;
@@ -677,6 +733,50 @@ pub fn dispatchTick(ctx: DispatchContext, tick: *Tick, part: Part) ?Failure {
     // touch source's contact in it, as a touch screen reports them.
     if (touched) deliverTouchFrame(ctx.state);
     return null;
+}
+
+/// The mouse is that of the source of `action` now: where that is, with the buttons down that it holds. What the mouse did for the source before is at its end, without a
+/// word to the page: a release of it later is told, and is no click (Chrome 160, Firefox 162).
+fn takeMouse(ctx: DispatchContext, action: *const Action) ?Failure {
+    if (action.subtype == .pause or action.subtype == .pointer_cancel) return null;
+    const state = ctx.state;
+    const mouse = state.mouse;
+    // A drag is the mouse's, whoever moves it.
+    if (mouse.drag != null and state.holder != null) return null;
+    const source = state.mouseSource(action.source_id) catch return out_of_memory;
+    const page = if (ctx.document) |document| html.focus.topLevelDocumentOf(document) else null;
+    if (state.holder != source) {
+        if (state.holder) |last| last.pressed = mouse.buttons;
+        user_input.releaseButtons(mouse, mouse.buttons);
+        mouse.buttons = source.pressed;
+        state.holder = source;
+        state.holder_came = source.place != null;
+        if (source.place) |*place| {
+            // It is at the same point of the window, whatever page that has by now.
+            const root = if (page) |document| interfaces.Document.get_documentElement(document) catch null else null;
+            if (place.point) |point| if (root) |element| {
+                place.position = .{ .origin = Weak.of(element), .x = point.x, .y = point.y, .from_viewport = true };
+            };
+            mouse.place(place.position);
+        }
+    }
+    if (mouse.buttons != 0 and (if (source.page) |weak| weak.get() else null) != page) user_input.releaseButtons(mouse, mouse.buttons);
+    if (action.subtype == .pointer_down) source.page = if (page) |document| Weak.of(document) else null;
+    return null;
+}
+
+/// The page hears where the mouse is, which another source had before: the boundary events, and of no move (Chrome 160, Firefox 162).
+fn findHolder(ctx: DispatchContext) void {
+    const state = ctx.state;
+    if (!state.holder_came) return;
+    state.holder_came = false;
+    const source = state.holder orelse return;
+    const place = source.place orelse return;
+    const root = viewportRoot(ctx) orelse return;
+    const document = (interfaces.Node.get_ownerDocument(root) catch null) orelse return;
+    const there = if (place.point) |point| html.pointer_point.elementAt(html.focus.topLevelDocumentOf(document), point) else null;
+    const before = if (place.hit) |hit| knownElement(hit) else null;
+    user_input.pointerFound(state.mouse, there orelse before orelse root, state.globalModifiers());
 }
 
 /// The pointer a pointer action of a mouse or pen source drives.
@@ -707,7 +807,7 @@ fn beginMotion(ctx: DispatchContext, action: *Action) ?Failure {
 /// Where a move of `pointer` starts, in the page's viewport: where the input state's last one has put it, else the corner of the viewport that
 /// the actions are for (15.2.3: a source's x and y are 0 at first). Null: that document's window is gone.
 fn startOf(ctx: DispatchContext, pointer: *const user_input.Pointer) ?html.pointer_point.Point {
-    if (pointer.pointer_type != .mouse or ctx.state.mouse_placed) if (pointer.point) |at| return at;
+    if (pointer.pointer_type != .mouse or ctx.state.isMousePlaced()) if (pointer.point) |at| return at;
     return html.pointer_point.toPage(ctx.document orelse return null, .{});
 }
 
@@ -797,12 +897,12 @@ fn dispatchAction(ctx: DispatchContext, action: *Action, before: f64, over: f64)
                 .target => |t| {
                     if (isThere(state, pointer, t.at, t.hit)) return null;
                     pointer.place(t.at);
-                    if (action.pointer_type == .mouse) state.mouse_placed = true;
                     user_input.pointerMove(pointer, t.hit, state.globalModifiers());
+                    if (action.pointer_type == .mouse) state.mouseIsPlaced();
                 },
                 // The source stays where it is: for a mouse no move of
                 // this input state has placed, the viewport's origin.
-                .stay => if (action.pointer_type == .mouse and !state.mouse_placed) {
+                .stay => if (action.pointer_type == .mouse and !state.isMousePlaced()) {
                     if (placeAtViewportOrigin(ctx, pointer, .moved)) |failure| return failure;
                 },
                 .failure => |failure| return failure,
@@ -815,18 +915,16 @@ fn dispatchAction(ctx: DispatchContext, action: *Action, before: f64, over: f64)
             // pointer input source's x and y start at 0 (15.2.3), and every
             // action sequence after a local end's first follows a Release
             // Actions, which resets the sources (wptrunner's
-            // ActionSequenceAction). Without layout that point hits the root
-            // element (the user's 2026-10-27 ruling), and the press lands
-            // there as a browser's does once its hit test has set the
-            // element under the pointer.
+            // ActionSequenceAction). The press lands on what is there.
             // The mouse a previous input state left over an element is no
             // placed source either: its press moves it to the origin first,
             // with the boundary events a browser's hit test there fires.
-            const unplaced = if (action.pointer_type == .mouse) !state.mouse_placed else pointer.currentTarget() == null;
+            const unplaced = if (action.pointer_type == .mouse) !state.isMousePlaced() else pointer.currentTarget() == null;
             // No move event comes before such a press: nobody moved it (Chrome
             // 160 and Firefox 162; a page that has the pointer lock would take
             // it for one with no button).
             if (unplaced) if (placeAtViewportOrigin(ctx, pointer, .found)) |failure| return failure;
+            if (action.pointer_type == .mouse) findHolder(ctx);
             if (action.pointer_type != .mouse) applyProperties(pointer, action.properties);
             // A button that is down already is not pressed again (step 5).
             if (pointer.buttons & user_input.buttonBit(action.button) == 0) pointer.click_count = state.countPress(.{ .source = Press.sourceOf(action.source_id), .button = action.button, .at = pointer.device_point, .ns = ctx.now_ns });
@@ -835,6 +933,7 @@ fn dispatchAction(ctx: DispatchContext, action: *Action, before: f64, over: f64)
         },
         .pointer_up => {
             const pointer = actionPointer(state, action) orelse return out_of_memory;
+            if (action.pointer_type == .mouse and pointer.buttons & user_input.buttonBit(action.button) != 0) findHolder(ctx);
             user_input.pointerUp(pointer, action.button, state.globalModifiers());
             return null;
         },
@@ -851,7 +950,7 @@ fn dispatchAction(ctx: DispatchContext, action: *Action, before: f64, over: f64)
 /// Whether `pointer` is at `at`, over `hit`, already: a move that is none is told to nobody (15.6.3, "perform a pointer move", step 5: "If x
 /// is not equal to current x or y is not equal to current y"; Firefox 162 the same, and Chrome 160 tells of it).
 fn isThere(state: *const InputState, pointer: *user_input.Pointer, at: user_input.Position, hit: *Instance) bool {
-    if (pointer.pointer_type == .mouse and !state.mouse_placed) return false;
+    if (pointer.pointer_type == .mouse and !state.isMousePlaced()) return false;
     const is = pointer.device_point orelse return false;
     const to = at.point() orelse return false;
     return is.x == to.x and is.y == to.y and pointer.currentTarget() == hit;
@@ -891,16 +990,21 @@ fn turnWheel(ctx: DispatchContext, action: *const Action, before: f64, over: f64
     return null;
 }
 
-/// Move `pointer` to the viewport's (0, 0), where a source starts: the root
-/// element without layout (the user's ruling, 2026-10-27).
+/// What is in the corner of the viewport whose root element is `root`: that one without layout (the user's ruling, 2026-10-27).
+fn atViewportOrigin(root: *Instance) *Instance {
+    const document = (interfaces.Node.get_ownerDocument(root) catch null) orelse return root;
+    return html.pointer_point.elementAt(html.focus.topLevelDocumentOf(document), html.pointer_point.toPage(document, .{})) orelse root;
+}
+
+/// Move `pointer` to the viewport's (0, 0), where a source starts.
 fn placeAtViewportOrigin(ctx: DispatchContext, pointer: *user_input.Pointer, how: enum { moved, found }) ?Failure {
     const root = viewportRoot(ctx) orelse return noSuchWindow();
     pointer.place(.{ .origin = Weak.of(root), .x = 0, .y = 0, .from_viewport = true });
-    if (pointer.pointer_type == .mouse) ctx.state.mouse_placed = true;
     switch (how) {
-        .moved => user_input.pointerMove(pointer, root, ctx.state.globalModifiers()),
-        .found => user_input.pointerFound(pointer, root, ctx.state.globalModifiers()),
+        .moved => user_input.pointerMove(pointer, atViewportOrigin(root), ctx.state.globalModifiers()),
+        .found => user_input.pointerFound(pointer, atViewportOrigin(root), ctx.state.globalModifiers()),
     }
+    if (pointer.pointer_type == .mouse) ctx.state.mouseIsPlaced();
     if (pointer.currentTarget() == null) return unsupportedMove();
     return null;
 }
@@ -930,11 +1034,11 @@ fn touchAction(ctx: DispatchContext, action: *Action, over: f64) ?Failure {
             // "If the source's pressed property contains button": a touch
             // already in contact.
             if (pointer.in_contact) return null;
-            // A touch no move has placed is at the viewport's origin, the
-            // root element without layout (as a mouse's press, above).
+            // A touch no move has placed is at the viewport's origin (as a
+            // mouse's press, above).
             if ((if (pointer.touch_hit) |weak| weak.get() else null) == null) {
                 const root = viewportRoot(ctx) orelse return noSuchWindow();
-                pointer.touch_hit = Weak.of(root);
+                pointer.touch_hit = Weak.of(atViewportOrigin(root));
                 pointer.place(.{ .origin = Weak.of(root), .x = 0, .y = 0, .from_viewport = true });
             }
             applyProperties(pointer, action.properties);

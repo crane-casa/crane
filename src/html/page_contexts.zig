@@ -24,7 +24,7 @@ const platform_state = @import("platform_state.zig");
 const print_margins = @import("print_margins.zig");
 
 const Allocator = std.mem.Allocator;
-const Failure = Allocator.Error || platform.Error || error{TooLarge};
+const Failure = Allocator.Error || platform.Error || page_picture.Taker.Failure;
 const Instance = runtime.Instance;
 const Longhand = css.properties.Longhand;
 const NodeBase = dom.NodeBase;
@@ -110,7 +110,9 @@ pub const Contexts = struct {
     /// Those that the last sheet began anew (`counter-reset`): they are its own.
     own: std.StringArrayHashMapUnmanaged(i64) = .empty,
     root_steps: [3][]const u8 = @splat(""),
+    /// Those that are the same on every sheet of a look, and those of one sheet (`forget`).
     pictures: std.ArrayList(*page_picture.Picture) = .empty,
+    passing: std.ArrayList(*page_picture.Picture) = .empty,
     /// What all lists of this paper may have together, the page's own and what is in the margins of each sheet.
     budget: platform.display_list.Budget,
     /// Who prints says what each sheet is.
@@ -126,10 +128,9 @@ pub const Contexts = struct {
     }
 
     pub fn destroy(self: *Contexts) void {
-        for (self.pictures.items) |picture| {
-            picture.deinit();
-            self.allocator.destroy(picture);
-        }
+        self.letGo(&self.passing);
+        self.passing.deinit(self.allocator);
+        self.letGo(&self.pictures);
         self.pictures.deinit(self.allocator);
         self.counters.deinit(self.allocator);
         self.own.deinit(self.allocator);
@@ -384,6 +385,25 @@ pub const Contexts = struct {
         }
     }
 
+    /// Whether something may be seen of any sheet beside what is printed of the page itself.
+    pub fn hasMargins(self: *const Contexts) bool {
+        for (self.looks) |*all| for (all) |look| if (look.boxes.len != 0 or look.is_seen) return true;
+        return false;
+    }
+
+    /// The lists of a sheet are let go of, but for those that are the same on others.
+    pub fn forget(self: *Contexts) void {
+        self.letGo(&self.passing);
+    }
+
+    fn letGo(self: *Contexts, all: *std.ArrayList(*page_picture.Picture)) void {
+        for (all.items) |picture| {
+            picture.deinit();
+            self.allocator.destroy(picture);
+        }
+        dropping.all(all);
+    }
+
     /// What is seen of the page box and the boxes in the margins of sheet `n` below the page, or over it: a list as large as the sheet. Null: nothing. The sheets are asked for in their order.
     pub fn seen(self: *Contexts, look: *Look, n: u32, comptime where: enum { below, over }) Failure!?*const page_picture.Picture {
         const k = @backingInt(where);
@@ -399,7 +419,7 @@ pub const Contexts = struct {
         } }, self.allocator) orelse return null;
         const picture = try self.allocator.create(page_picture.Picture);
         picture.* = made[0];
-        self.pictures.append(self.allocator, picture) catch |err| {
+        (if (look.counts) &self.passing else &self.pictures).append(self.allocator, picture) catch |err| {
             picture.deinit();
             self.allocator.destroy(picture);
             return err;

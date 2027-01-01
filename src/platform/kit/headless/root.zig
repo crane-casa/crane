@@ -138,6 +138,10 @@ pub fn currentLayout(browser: *BrowserPlatform, document: LayoutNode) u32 {
     return 0;
 }
 
+pub fn noteFallbacks(browser: *BrowserPlatform, document: LayoutNode) void {
+    _ = .{ browser, document };
+}
+
 pub fn layoutStands(browser: *BrowserPlatform, document: LayoutNode, number: u32) bool {
     _ = .{ browser, document, number };
     return false;
@@ -178,6 +182,21 @@ pub fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: plat
     _ = document;
     _ = canvas;
     _ = to;
+    return false;
+}
+
+pub fn elementList(browser: *BrowserPlatform, document: LayoutNode, element: LayoutNode, to: *platform.display_list.Builder) Error!bool {
+    _ = .{ browser, document, element, to };
+    return false;
+}
+
+pub fn boxPieces(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.BoxPieces {
+    _ = .{ browser, document, node };
+    return .no_box;
+}
+
+pub fn paintPlaces(browser: *BrowserPlatform, document: LayoutNode, nodes: []const LayoutNode, places: []u32) bool {
+    _ = .{ browser, document, nodes, places };
     return false;
 }
 
@@ -899,6 +918,24 @@ pub fn deviceRequest(handle: *platform.DeviceHandle, request: *const platform.De
 pub fn gamepads(browser: *BrowserPlatform, out: []platform.GamepadState) usize {
     _ = .{ browser, out };
     return 0;
+}
+
+pub fn supplyGamepads(browser: *BrowserPlatform, pads: []const platform.GamepadState) platform.Error!void {
+    _ = .{ browser, pads };
+    return error.NotSupported;
+}
+
+pub fn playGamepadEffect(browser: *BrowserPlatform, device: u64, effect: *const platform.GamepadEffect) bool {
+    _ = .{ browser, device, effect };
+    return false;
+}
+
+pub fn stopGamepadEffect(browser: *BrowserPlatform, device: u64) void {
+    _ = .{ browser, device };
+}
+
+pub fn hearGamepadEffects(browser: *BrowserPlatform, listener: ?*const platform.GamepadEffectListener) void {
+    _ = .{ browser, listener };
 }
 
 // ---------------------------------------------------------------------------

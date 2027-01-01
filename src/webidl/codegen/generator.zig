@@ -1655,30 +1655,17 @@ fn generateInterfaceFile(
     // Meta.iterable - the realm's Array.prototype functions for a value
     // iterator, its own for a pair iterator.
 
-    // Track allocated async iterator method arrays for cleanup
-    var values_args_alloc: ?[]types.Argument = null;
-    var values_extAttrs_alloc: ?[]types.ExtendedAttribute = null;
-    defer if (values_args_alloc) |arr| allocator.free(arr);
-    defer if (values_extAttrs_alloc) |arr| allocator.free(arr);
-
-    // Add values() and [Symbol.asyncIterator]() for async_iterable interfaces (per WebIDL spec)
-    // This ensures they appear in own_methods and get registered in V8
+    // WebIDL 3.7.10, an asynchronously iterable declaration's methods: values() and, of a pair, entries() and keys() before it, each with the
+    // declaration's arguments. %Symbol.asyncIterator% is the first of them, which the binding defines.
     if (async_iterable_member) |async_iter| {
-        // Create values() operation with same arguments as async_iterable declaration
-        const values_args = try allocator.dupe(types.Argument, async_iter.arguments);
-        values_args_alloc = values_args;
-
-        const values_extAttrs = try allocator.alloc(types.ExtendedAttribute, 0);
-        values_extAttrs_alloc = values_extAttrs;
-
-        const values_op = types.Operation{
-            .name = "values",
+        const names: []const []const u8 = if (async_iter.valueType != null) &.{ "entries", "keys", "values" } else &.{"values"};
+        for (names) |name| try own_ops.append(allocator, .{
+            .name = name,
             .idlType = types.IDLType{ .type = "ReadableStreamAsyncIterator" },
-            .arguments = values_args,
+            .arguments = async_iter.arguments,
             .special = null,
-            .extAttrs = values_extAttrs,
-        };
-        try own_ops.append(allocator, values_op);
+            .extAttrs = &.{},
+        });
     }
 
     // Check if base type is an interface (vs dictionary/typedef)

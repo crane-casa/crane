@@ -70,7 +70,7 @@ is docs/research/a-process-for-each-page.md.
 - `protocol.<Domain>.<Type>` for the protocol's types. Optional fields are `?T = null`; string enums
   are Zig enums; `any` and property-less objects are `std.json.Value`; a type that contains itself
   holds it through `*const T`.
-- Whole domains: Audits, Browser, DOM, DOMSnapshot, DOMStorage, Emulation, Fetch, IO, Input, Inspector, Log, Network, Page,
+- Whole domains: Animation, Audits, Browser, DOM, DOMSnapshot, DOMStorage, Emulation, Fetch, IO, Input, Inspector, Log, Network, Page,
   Performance, Runtime, Security, Storage, Target, WebAuthn (`full_domains` in the generator); other domains only the
   types those use. `protocol.findMethod(name)` knows every command of both files, and
   `Domain.origin()` says whether V8's inspector implements it (js_protocol).
@@ -205,6 +205,8 @@ answered or kept its reply.
 - Storage.getUsageAndQuota says how much a site keeps, by kind (service_worker.site_usage, which the page's
   own estimate() has too): on the storage sequence of a Profile with a directory, behind what its pages
   have written, else at once.
+- Storage.overrideQuotaForOrigin sets what a site may have in the browser context of the session's page: the
+  files that it writes (storage.FileStore) are refused past it, and estimate() says it.
 - A storage key has Chrome's written form (`storage_keys.write` and `read`), which Storage.getStorageKey
   answers and the DOMStorage domain names an area by.
 

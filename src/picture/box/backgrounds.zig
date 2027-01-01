@@ -348,15 +348,20 @@ pub const Placed = struct {
         return .{ .tile = .{ .x = @floatCast(area.x + at[0]), .y = @floatCast(area.y + at[1]), .width = @floatCast(size[0]), .height = @floatCast(size[1]) }, .step = step };
     }
 
+    fn isOver(t: *const dl.Rect, s: *const dl.Rect) bool {
+        return t.x <= s.x and t.y <= s.y and t.x + t.width >= s.x + s.width and t.y + t.height >= s.y + s.height;
+    }
+
     /// `image`, so placed, where `shape` is.
     pub fn paint(self: *const Placed, asked: *const Asked, image: *const Image, shape: shapes.Edge) Error!void {
         const to = asked.to;
         // (A drawing that is there once is on whole pixels, as that of an `<img>` in the same place is.)
         const is_one_drawing = self.step[0] == 0 and self.step[1] == 0 and image.* == .picture and image.picture.what == .drawing;
-        const tile = if (is_one_drawing) shapes.onPixels(self.tile, asked.zoom) else self.tile;
+        var tile = if (is_one_drawing) shapes.onPixels(self.tile, asked.zoom) else self.tile;
         const t = &tile;
         const s = &shape.rect;
-        const covers = t.x <= s.x and t.y <= s.y and t.x + t.width >= s.x + s.width and t.y + t.height >= s.y + s.height;
+        // (It was placed in an area on whole pixels. Under a transform, and on paper, its box is where it is, and the last part of a pixel of it would show the next one.)
+        const covers = isOver(t, s) or !is_one_drawing and isOver(t, &shapes.onPixels(s.*, asked.zoom));
         // (One that covers all is there once, however often it would be repeated; one colour is the same everywhere.)
         const repeats = !covers and (self.step[0] != 0 or self.step[1] != 0) and (image.* != .color or self.step[0] == 0 or self.step[1] == 0);
         if (repeats) {
@@ -368,6 +373,11 @@ pub const Placed = struct {
         if (covers or (image.* == .color and self.step[0] != 0 and self.step[1] != 0)) {
             if (try image.paint(asked, t.*)) |own| return shapes.fill(to, shape, own);
             if (image.* != .picture) return;
+            if (!is_one_drawing) {
+                const end: [2]f32 = .{ @max(t.x + t.width, s.x + s.width), @max(t.y + t.height, s.y + s.height) };
+                t.x, t.y = .{ @min(t.x, s.x), @min(t.y, s.y) };
+                t.width, t.height = .{ end[0] - t.x, end[1] - t.y };
+            }
         }
         const is_in = t.x >= s.x and t.y >= s.y and t.x + t.width <= s.x + s.width and t.y + t.height <= s.y + s.height and !shape.isRound();
         if (!is_in) try shape.clip(to);

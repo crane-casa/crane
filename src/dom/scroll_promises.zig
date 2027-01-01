@@ -6,10 +6,9 @@
 //! Spec: https://drafts.csswg.org/cssom-view/#perform-a-scroll
 //! (w3c/csswg-drafts PR #12355, 2025-10-10; PR #14556, 2026-10-07)
 //!
-//! Every Crane scroll is instant and done in the call (layout is a renderer's,
-//! and no smooth scroll runs), so no scroll is still pending when another
-//! starts: the result is always a non-interrupted one, as Chrome's is for an
-//! instant scroll.
+//! An instant scroll is done in the call, and its result is a non-interrupted
+//! one (`settled`), as Chrome's is. The promise of a smooth one waits for it
+//! (`Held`, smooth_scrolls.zig), and says whether something else ended it.
 //!
 //! WHEN it settles ([ruling codegen1-5], lane codegen1): in a task queued
 //! during the call, on the DOM manipulation task source, on EVERY path - the
@@ -57,6 +56,46 @@ pub fn settled(this: *Instance) !runtime.JSValue {
     return result.take();
 }
 
+/// The promise of a call whose scrolls go on (smooth_scrolls.zig): held until they are over, in place, for its hold has an address.
+pub const Held = struct {
+    /// That of `this`, whose end ends it.
+    realm: runtime.Context,
+    this: node_holds.TaskHold = .{},
+    capability: ?engine.PromiseCapability = null,
+
+    /// The new promise, OWNED by the caller, whose `this` is what the method was called on.
+    pub fn make(self: *Held, this: *Instance) !runtime.JSValue {
+        var capability = try engine.createPromise(this.ctx);
+        const result = engine.retainValue(this.ctx, capability.promiseValue().?) catch |err| {
+            engine.releasePromiseCapability(&capability);
+            return err;
+        };
+        self.capability = capability;
+        self.this.take(this);
+        return result.take();
+    }
+
+    /// The scrolls are over: it is resolved in a task, as `settled`'s is. Nothing is held any more.
+    pub fn settle(self: *Held, interrupted: bool) void {
+        const capability = self.capability orelse return;
+        self.capability = null;
+        if (self.this.get()) |this| {
+            _ = SettleTask.queue(.{this}, .{ .capability = capability, .interrupted = interrupted });
+            self.this.release();
+            return;
+        }
+        self.capability = capability;
+        self.drop();
+    }
+
+    /// The realm ends, and the promise stays as it is.
+    pub fn drop(self: *Held) void {
+        if (self.capability) |*capability| engine.releasePromiseCapability(capability);
+        self.capability = null;
+        self.this.release();
+    }
+};
+
 /// CSSOM View 3.1 "perform a scroll" step 7.2: "Resolve scrollPromise with a
 /// non-interrupted scroll result", in the task `settled` queued.
 const SettlePayload = struct {
@@ -70,6 +109,7 @@ const SettlePayload = struct {
     pub const queued_given_relevant_global = true;
 
     capability: engine.PromiseCapability,
+    interrupted: bool = false,
 
     pub fn deinit(self: *SettlePayload) void {
         engine.releasePromiseCapability(&self.capability);
@@ -77,11 +117,10 @@ const SettlePayload = struct {
 
     pub fn steps(self: *SettlePayload, held: []const node_holds.TaskHold) void {
         const this = held[0].get() orelse return;
-        // A non-interrupted scroll result: a ScrollResult whose interrupted
-        // member is false, converted to an ordinary object of the promise's
+        // A ScrollResult, converted to an ordinary object of the promise's
         // realm (WebIDL 3.2.18).
         const value = engine.createDictionaryObject(this.ctx, &.{
-            .{ .name = "interrupted", .value = runtime.JSValue.fromBoolean(false) },
+            .{ .name = "interrupted", .value = runtime.JSValue.fromBoolean(self.interrupted) },
         }) catch |err| {
             log.warn("a scroll promise's ScrollResult was not made: {}", .{err});
             return;

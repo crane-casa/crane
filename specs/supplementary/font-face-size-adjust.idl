@@ -1,0 +1,12 @@
+// Crane supplementary IDL - not in webref.
+// FontFace's `sizeAdjust`, the `size-adjust` descriptor of CSS Fonts 5 as CSS Font
+// Loading has each of the others. All three browsers have it (GitHub #1466): Chrome 160,
+// Firefox 162 and Safari 27.3.
+
+partial dictionary FontFaceDescriptors {
+  CSSOMString sizeAdjust = "100%";
+};
+
+partial interface FontFace {
+  attribute CSSOMString sizeAdjust;
+};

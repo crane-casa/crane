@@ -26,8 +26,9 @@ pub const Handler = enum {
     /// "If the resource type starts with "image/", and support for images
     /// has not been disabled": the element represents the image.
     image,
-    /// "Otherwise": the type is not supported - or unknown - and the element
-    /// shows its fallback content.
+    /// "Otherwise": the type is not supported - or unknown, or one that no
+    /// document is made of (stated: `handlerFor`) - and the element shows its
+    /// fallback content.
     fallback,
 };
 
@@ -118,8 +119,10 @@ pub fn resourceType(allocator: std.mem.Allocator, input: Input) !?[]u8 {
 pub fn handlerFor(resource_type: ?[]const u8) Handler {
     const t = resource_type orelse return .fallback;
     if (document_type.isXml(t)) return .navigable;
-    if (!std.mem.startsWith(u8, t, "image/")) return .navigable;
-    return .image;
+    if (std.mem.startsWith(u8, t, "image/")) return .image;
+    // By step 9 the navigable would go to a resource that nobody can show, which makes a download and leaves the element empty. What is in the element is for that very
+    // case: Chrome 159, Firefox 162 and Safari 27.3 show it (object-in-object-fallback-2.html; docs/deviations.md; GitHub #2493).
+    return if (document_type.classify(t) == .external) .fallback else .navigable;
 }
 
 /// mimesniff's "rules for distinguishing if a resource is text or binary":
@@ -197,7 +200,7 @@ test "the handler: XML or not an image is a navigable, an image an image, unknow
     try testing.expectEqual(Handler.navigable, handlerFor("text/html"));
     try testing.expectEqual(Handler.navigable, handlerFor("text/plain"));
     try testing.expectEqual(Handler.navigable, handlerFor("image/svg+xml"));
-    try testing.expectEqual(Handler.navigable, handlerFor("application/x-shockwave-flash"));
+    try testing.expectEqual(Handler.fallback, handlerFor("application/x-shockwave-flash"));
     try testing.expectEqual(Handler.image, handlerFor("image/png"));
     try testing.expectEqual(Handler.fallback, handlerFor(null));
 }

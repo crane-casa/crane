@@ -1,67 +1,32 @@
-//! Implementation for FileSystemDirectoryEntry interface
+//! Implementation for FileSystemDirectoryEntry interface (File and Directory Entries API 7.2; src/fs/entries.zig).
+//!
+//! Spec: https://wicg.github.io/entries-api/#api-directoryentry
 
-const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
-const FileSystemDirectoryEntry = interfaces.FileSystemDirectoryEntry;
+const entries = @import("fs").entries;
 
-pub const State = FileSystemDirectoryEntry.State;
-
-pub const ImplError = error{
-    NotImplemented,
-};
-
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
+pub const State = interfaces.FileSystemDirectoryEntry.State;
 pub const InternalState = struct {};
 
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Operation: getDirectory
-pub fn call_getDirectory(instance: *runtime.Instance, path: webidl.Opt(?runtime.USVString), options: webidl.Opt(dictionaries.FileSystemFlags), successCallback: webidl.Opt(callbacks.FileSystemEntryCallback), errorCallback: webidl.Opt(callbacks.ErrorCallback)) anyerror!void {
-    _ = instance;
-    _ = path;
-    _ = options;
-    _ = successCallback;
-    _ = errorCallback;
-    return error.NotImplemented;
+/// Operation: createReader
+pub fn call_createReader(instance: *runtime.Instance) anyerror!*runtime.Instance {
+    return entries.createReader(instance);
 }
 
 /// Operation: getFile
 pub fn call_getFile(instance: *runtime.Instance, path: webidl.Opt(?runtime.USVString), options: webidl.Opt(dictionaries.FileSystemFlags), successCallback: webidl.Opt(callbacks.FileSystemEntryCallback), errorCallback: webidl.Opt(callbacks.ErrorCallback)) anyerror!void {
-    _ = instance;
-    _ = path;
-    _ = options;
-    _ = successCallback;
-    _ = errorCallback;
-    return error.NotImplemented;
+    return getChild(instance, .file, path, options, successCallback, errorCallback);
 }
 
-/// Operation: createReader
-pub fn call_createReader(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    return error.NotImplemented;
+/// Operation: getDirectory
+pub fn call_getDirectory(instance: *runtime.Instance, path: webidl.Opt(?runtime.USVString), options: webidl.Opt(dictionaries.FileSystemFlags), successCallback: webidl.Opt(callbacks.FileSystemEntryCallback), errorCallback: webidl.Opt(callbacks.ErrorCallback)) anyerror!void {
+    return getChild(instance, .directory, path, options, successCallback, errorCallback);
+}
+
+fn getChild(instance: *runtime.Instance, want: entries.Want, path: webidl.Opt(?runtime.USVString), options: webidl.Opt(dictionaries.FileSystemFlags), success: webidl.Opt(callbacks.FileSystemEntryCallback), failure: webidl.Opt(callbacks.ErrorCallback)) anyerror!void {
+    return entries.getChild(instance, want, if (path.was_passed) path.value else null, options.was_passed and (options.value.create orelse false), if (success.was_passed) success.value else null, if (failure.was_passed) failure.value else null);
 }

@@ -2,6 +2,7 @@
 //! opened be closed. The numbers it holds itself (`held`): they come from a page's style, which may say any.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const root = @import("root.zig");
 const Allocator = std.mem.Allocator;
@@ -42,15 +43,23 @@ fn free(allocator: Allocator, kept: ?*Kept) void {
 pub const Budget = struct {
     commands: usize = 8_000_000,
     bytes: usize = 1 << 30,
+    /// How many bytes all of them may have that were ever made, those too that were let go of.
+    ever: u64 = std.math.maxInt(u64),
     /// Somebody asked for more than was left: what the lists were to be made for is too large.
     is_spent: bool = false,
+    /// True from the moment on that nobody waits for the lists any more; then nothing is left either.
+    given_up: ?*const std.atomic.Value(bool) = null,
 
     pub const Part = struct { commands: usize = 0, bytes: usize = 0 };
 
     pub fn take(self: *Budget, part: Part) error{TooLarge}!void {
-        if (part.commands > self.commands or part.bytes > self.bytes) self.is_spent = true;
+        if (part.commands > self.commands or part.bytes > self.bytes or part.bytes > self.ever) self.is_spent = true;
+        if (self.given_up) |given_up| if (given_up.load(.monotonic)) {
+            self.is_spent = true;
+        };
         if (self.is_spent) return error.TooLarge;
         self.commands -= part.commands;
+        self.ever -= part.bytes;
         self.bytes -= part.bytes;
     }
 
@@ -254,7 +263,14 @@ pub const Builder = struct {
     }
 
     /// The list of all that was added, for a picture of `size`. Nothing is in the builder after it.
-    pub fn finish(self: *Builder, size: root.Point) Error!Owned {
+    ///
+    /// error.BadList: something in it is not as its readers count on. That is a fault of who made it, and a test ends with it; but a page may have brought it about, and a browser without one picture is
+    /// better than none.
+    pub fn finish(self: *Builder, size: root.Point) (Error || error{BadList})!Owned {
+        return self.finishOr(size, if (builtin.is_test or builtin.mode == .debug) .fail else .refuse);
+    }
+
+    fn finishOr(self: *Builder, size: root.Point, when_bad: enum { fail, refuse }) (Error || error{BadList})!Owned {
         invariant.assert(self.depth == 0 and self.outer.items.len == 0, @src());
         const allocator = self.allocator;
         const main: root.Range = .{ .start = try count(self.done.items.len), .len = try count(self.commands.items.len) };
@@ -277,8 +293,12 @@ pub const Builder = struct {
         out.budget, out.taken = .{ self.budget, self.taken };
         self.taken = .{};
         if (std.debug.runtime_safety) if (@import("check.zig").faultOf(&out.list)) |fault| {
-            std.log.scoped(.display_list).err("{s}", .{fault});
-            invariant.fail(@src(), "the builder made no good list");
+            if (when_bad == .fail) {
+                std.log.scoped(.display_list).err("{s}", .{fault});
+                invariant.fail(@src(), "the builder made no good list");
+            }
+            std.log.scoped(.display_list).warn("no list: {s}", .{fault});
+            return error.BadList;
         };
         return out;
     }
@@ -302,7 +322,10 @@ pub const Builder = struct {
     /// Room for `more` in `list`, a table or another list of its own. The memory is taken from what the list may have: while it grows the old one and the new one are there.
     fn room(self: *Builder, list: anytype, more: usize) Error!void {
         const need = std.math.add(usize, list.items.len, more) catch return error.TooLarge;
-        if (need <= list.capacity) return;
+        if (need > list.capacity) try self.grow(list, need);
+    }
+
+    noinline fn grow(self: *Builder, list: anytype, need: usize) Error!void {
         const size = @sizeOf(std.meta.Elem(@TypeOf(list.items)));
         const before = list.capacity;
         // (A large one grows by less, for what it does not use.)
@@ -481,6 +504,135 @@ pub const Builder = struct {
         self.depth = around.depth;
         self.level = around.level;
         return .{ .kind = .pattern, .index = index, .color = .withAlpha(.black, alpha) };
+    }
+
+    /// All that `list`, a good one, draws, as if its commands were added here one by one. Its pictures and its fonts stay their owner's, as those that are added by themselves do. `others` has for some
+    /// of its pictures what stands in their place: another index of this list, or none, and then nothing is drawn of that one.
+    pub fn insert(self: *Builder, list: *const root.List, others: []const Other) Error!void {
+        const t = &list.tables;
+        // Where the entries of each table begin here.
+        var from: Places = .{};
+        inline for (@typeInfo(Growing).@"struct".field_names) |name| @field(from, name) = try count(@field(self.tables, name).items.len);
+        const fonts = try count(self.fonts.items.len);
+        const images = try count(self.images.items.len);
+        try self.room(&self.fonts, list.fonts.len);
+        for (list.fonts) |font_| {
+            var own = font_;
+            own.axes.start += from.axes;
+            self.fonts.appendAssumeCapacity(own);
+        }
+        try self.room(&self.images, list.images.len);
+        self.images.appendSliceAssumeCapacity(list.images);
+        const Moved = struct {
+            from: @TypeOf(from),
+            images: u32,
+            fonts: u32,
+            others: []const Other,
+
+            fn range(by: u32, own: *root.Range) void {
+                own.start += by;
+            }
+
+            fn paint(moved: *const @This(), own: *root.Paint) void {
+                switch (own.kind) {
+                    .gradient => own.index += moved.from.gradients,
+                    .pattern => own.index += moved.from.patterns,
+                    else => {},
+                }
+            }
+
+            fn image(moved: *const @This(), index: u32) ?u32 {
+                for (moved.others) |*other| if (other.image == index) return other.by;
+                return moved.images + index;
+            }
+        };
+        const moved: Moved = .{ .from = from, .images = images, .fonts = fonts, .others = others };
+        inline for (@typeInfo(Growing).@"struct".field_names) |name| {
+            const theirs = @field(t, name);
+            const mine = &@field(self.tables, name);
+            try self.room(mine, theirs.len);
+            mine.appendSliceAssumeCapacity(theirs);
+            const added = mine.items[mine.items.len - theirs.len ..];
+            for (added) |*one| switch (comptime tableOf(name)) {
+                .clip_path => one.path += from.paths,
+                .layer => {
+                    Moved.range(from.filters, &one.filters);
+                    Moved.range(from.filters, &one.backdrop_filters);
+                },
+                .fill_rect, .fill_round_rect, .fill_ring => moved.paint(&one.paint),
+                .fill_path => {
+                    one.path += from.paths;
+                    moved.paint(&one.paint);
+                },
+                .stroke_path => {
+                    one.path += from.paths;
+                    moved.paint(&one.paint);
+                    Moved.range(from.numbers, &one.dashes);
+                },
+                .image => if (moved.image(one.image)) |own| {
+                    one.image = own;
+                } else {
+                    // (Nothing of it: as large as nothing.)
+                    one.image = images;
+                    one.target.width, one.target.height = .{ 0, 0 };
+                },
+                .glyphs => {
+                    one.font += fonts;
+                    moved.paint(&one.paint);
+                    Moved.range(from.glyph_ids, &one.glyphs);
+                    Moved.range(from.text, &one.text);
+                },
+                .link => Moved.range(from.text, &one.target),
+                .paths => {
+                    Moved.range(from.verbs, &one.verbs);
+                    Moved.range(from.points, &one.points);
+                },
+                .gradients => Moved.range(from.stops, &one.stops),
+                .filters => Moved.range(from.steps, &one.steps),
+                .steps => {
+                    Moved.range(from.numbers, &one.more);
+                    switch (one.op) {
+                        .image => one.numbers[0] = @floatFromInt(moved.image(@intFromFloat(one.numbers[0])) orelse images),
+                        .pattern => one.numbers[0] += @floatFromInt(from.patterns),
+                        else => {},
+                    }
+                },
+                .places => Moved.range(from.text, &one.name),
+                .patterns => Moved.range(@intCast(self.done.items.len), &one.commands),
+                else => {},
+            };
+        }
+        // Those of its patterns stand with the ones that are done, in their order, and its own where it is put.
+        try self.take(.{ .commands = t.commands.len });
+        const of_patterns = t.commands[0..list.main.start];
+        try self.room(&self.done, of_patterns.len);
+        self.done.appendSliceAssumeCapacity(of_patterns);
+        for (self.done.items[self.done.items.len - of_patterns.len ..]) |*command| try moveCommand(command, from);
+        const main = root.some(t.commands, list.main);
+        try self.room(&self.commands, main.len);
+        self.commands.appendSliceAssumeCapacity(main);
+        for (self.commands.items[self.commands.items.len - main.len ..]) |*command| try moveCommand(command, from);
+        for (self.tables.patterns.items[from.patterns..]) |*pattern| self.level = @max(self.level, pattern.level);
+    }
+
+    /// A number for each table.
+    const Places = places: {
+        @setEvalBranchQuota(20_000);
+        break :places std.enums.EnumFieldStruct(std.meta.FieldEnum(root.Tables), u32, 0);
+    };
+
+    pub const Other = struct { image: u32, by: ?u32 };
+
+    fn tableOf(comptime name: []const u8) std.meta.FieldEnum(root.Tables) {
+        @setEvalBranchQuota(20_000);
+        return @field(std.meta.FieldEnum(root.Tables), name);
+    }
+
+    fn moveCommand(command: *root.Command, from: anytype) error{TooLarge}!void {
+        switch (command.op) {
+            .pop, _ => {},
+            inline else => |op| command.index = std.math.cast(u24, @as(u32, command.index) + @field(from, @tagName(op))) orelse return error.TooLarge,
+        }
     }
 
     /// `image`, whose bytes stay its owner's: the index that a `DrawImage` has. Who adds one again gets another number: the sender knows which it has added.
@@ -719,4 +871,19 @@ test "lists that share a budget have its end together, with the pixels that they
     try std.testing.expectError(error.OutOfMemory, (try b.keeping()).alloc(u8, 2 << 20));
     try std.testing.expect(b.isFull());
     try std.testing.expectError(error.TooLarge, b.add(.fill_rect, .{ .rect = .of(0, 0, 1, 1), .paint = .of(.black) }));
+}
+
+test "a list with a picture that is not there is refused, and its memory is given back" {
+    const allocator = std.testing.allocator;
+    var budget: Budget = .{};
+    const whole = budget;
+    {
+        var b: Builder = .init(allocator);
+        defer b.deinit();
+        b.budget = &budget;
+        try b.add(.image, .{ .image = 3, .source = .of(0, 0, 1, 1), .target = .of(0, 0, 1, 1) });
+        try std.testing.expectError(error.BadList, b.finishOr(.{ .x = 1, .y = 1 }, .refuse));
+    }
+    try std.testing.expectEqual(whole.commands, budget.commands);
+    try std.testing.expectEqual(whole.bytes, budget.bytes);
 }

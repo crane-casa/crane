@@ -96,11 +96,18 @@ pub const Options = struct {
     grid: f32 = 4,
     /// How large the file may be: more is error.TooLarge.
     most_bytes: u64 = std.math.maxInt(u64),
+    /// True from the moment on that nobody waits for the file any more: error.GivenUp is the answer then.
+    given_up: ?*const std.atomic.Value(bool) = null,
     frames: []const Framed = &.{},
+    /// Of a `Maker`: its sheets may have something below the page or above it.
+    has_levels: bool = false,
     headings: []const Heading = &.{},
 };
 
 pub const Error = @import("file.zig").Error;
+
+/// A document that is made sheet by sheet.
+pub const Maker = @import("document.zig").Maker;
 
 /// Writes the document that has `pages`, each list of which is a good one (`dl.check`), to `out`.
 pub fn write(allocator: Allocator, out: *std.Io.Writer, pages: []const Page, options: Options) Error!void {

@@ -108,6 +108,8 @@ pub const Store = struct {
     bitmap: ?KeptInstance = null,
     hot_spot_x: i32 = 0,
     hot_spot_y: i32 = 0,
+    /// The file system that the entries of its file items are of (fs.entries), while the item list is as it was. OWNED.
+    file_system: ?struct { context: *anyopaque, release: *const fn (context: *anyopaque) void } = null,
 
     pub fn create(allocator: std.mem.Allocator, owner: *runtime.Instance, mode: Mode) error{OutOfMemory}!*Store {
         const store = try allocator.create(Store);
@@ -124,6 +126,7 @@ pub const Store = struct {
             item.deinit(self.allocator);
         }
         self.items.deinit(self.allocator);
+        self.letFileSystemGo();
         for (self.types_to_clear.items) |t| self.allocator.free(t);
         self.types_to_clear.deinit(self.allocator);
         self.allocator.destroy(self);
@@ -279,7 +282,14 @@ pub const Store = struct {
     /// here, and `files` lists what is there.
     fn itemsChanged(self: *Store) void {
         self.changes += 1;
+        self.letFileSystemGo();
         self.listFiles();
+    }
+
+    fn letFileSystemGo(self: *Store) void {
+        const made = self.file_system orelse return;
+        self.file_system = null;
+        made.release(made.context);
     }
 
     /// Rebuild the DataTransfer's `files` in place - every file item's File, in

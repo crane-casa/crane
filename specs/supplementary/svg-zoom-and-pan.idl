@@ -1,0 +1,15 @@
+// Crane supplementary IDL - not in webref.
+// SVG 1.1's SVGZoomAndPan (17.7.1), which SVG 2 has taken out with the `zoomAndPan`
+// attribute. All three browsers have the member and its constants on the two elements
+// still (GitHub #1466): Chrome 160, Firefox 162 and Safari 27.3. It is a mixin there
+// too: no browser has an SVGZoomAndPan object (WPT svg/historical.html).
+
+interface mixin SVGZoomAndPan {
+  const unsigned short SVG_ZOOMANDPAN_UNKNOWN = 0;
+  const unsigned short SVG_ZOOMANDPAN_DISABLE = 1;
+  const unsigned short SVG_ZOOMANDPAN_MAGNIFY = 2;
+  attribute unsigned short zoomAndPan;
+};
+
+SVGSVGElement includes SVGZoomAndPan;
+SVGViewElement includes SVGZoomAndPan;

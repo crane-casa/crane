@@ -199,7 +199,7 @@ fn storageKeyOf(scope: *runtime.BrowserScope, site: Site, kept: *?[]u8) ?storage
 }
 
 /// The storages of a site that are under a lock of their own, but for its cookies and its local storage.
-const Shared = enum { databases, workers, caches };
+const Shared = enum { databases, workers, caches, files };
 
 /// 4.2.5 "clear DOM-accessible storage for origin" for what `scope` - a
 /// Browser's, or the Profile's of several - keeps under a lock of its own:
@@ -214,12 +214,12 @@ fn clearShared(scope: *runtime.BrowserScope, key: storage.StorageKey, of: std.En
     // origin: unregistered - at once, as Chrome and Safari do
     // (Registry.clearStorageKey says why).
     if (of.contains(.workers)) if (scope.existing(service_worker.Manager)) |manager| manager.clearStorageKey(serialized);
-    // 6. "Clear any other data that is accessible to script": Cache Storage.
-    // TODO(Clear-Site-Data storage): the origin private file system, once
-    // navigator.storage.getDirectory() is there.
-    if (of.contains(.caches)) if (scope.existing(service_worker.cache.store.Storage)) |caches| {
-        if (scope.existing(@import("html").platform_state.PlatformState)) |state| if (state.browser) |browser| caches.clear(browser, serialized, of.eql(.full));
-    };
+    // 6. "Clear any other data that is accessible to script": Cache Storage,
+    // and the site's files.
+    const state = scope.existing(@import("html").platform_state.PlatformState) orelse return;
+    const browser = state.browser orelse return;
+    if (of.contains(.caches)) if (scope.existing(service_worker.cache.store.Storage)) |caches| caches.clear(browser, serialized, of.eql(.full));
+    if (of.contains(.files)) if (scope.existing(storage.FileStore)) |files| files.clear(browser, serialized);
 }
 
 /// What a Browser's window thread alone clears of a site.

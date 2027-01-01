@@ -24,6 +24,11 @@ fn rootEditable(node: *Instance) ?*Instance {
     return root;
 }
 
+/// Whether `element` is an editor as a whole: no part of another one.
+pub fn isEditor(element: *Instance) bool {
+    return rootEditable(element) == element;
+}
+
 const Candidate = enum { absent, editable, noneditable_block };
 
 fn candidate(node: *Instance) Candidate {
@@ -108,8 +113,7 @@ pub fn caretOnFocus(element: *Instance) void {
     if (dom.selection.endsOf(selection)) |ends| {
         if (rootEditable(ends.anchor.node) == element) return;
     }
-    const first = firstCaretPosition(element);
-    dom.selection.collapse(selection, first.node, first.offset) catch {};
+    putCaret(selection, firstCaretPosition(element));
 }
 
 /// Sequential focus navigation's side (Tab, Shift+Tab): a root editable
@@ -129,8 +133,14 @@ pub fn caretOnSequentialFocus(element: *Instance) void {
     if (!(dom.style.engine.isRenderedForFocus(element) catch false)) return;
     const document = interfaces.Node.get_ownerDocument(element) catch return;
     const selection = (interfaces.Document.call_getSelection(document orelse return) catch return) orelse return;
-    const first = firstCaretPosition(element);
-    dom.selection.collapse(selection, first.node, first.offset) catch {};
+    putCaret(selection, firstCaretPosition(element));
+}
+
+/// The caret alone: the focus comes by the steps that follow, which bring the element in view. (`collapse` gives it the focus too, and an element that has it
+/// already is not scrolled to.)
+fn putCaret(selection: *Instance, to: anytype) void {
+    const end: dom.selection.End = .{ .node = to.node, .offset = to.offset };
+    dom.selection.setEnds(selection, end, end) catch {};
 }
 
 /// The focus comes to `element`. When it is a text control the selection goes into it, whatever

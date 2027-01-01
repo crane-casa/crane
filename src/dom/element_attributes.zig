@@ -25,7 +25,7 @@
 //!
 //! lint-impls: hook for Element
 const process_start = @import("process_start.zig");
-const Hook = @import("hook.zig").Hook;
+const Known = @import("hook.zig").Known;
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -159,10 +159,10 @@ pub const Implementation = struct {
 };
 
 /// Process-wide, written once at start-up (process_start.zig).
-var implementation: Hook(?Implementation) = .init(null);
+var implementation: Known(Implementation) = .init(null);
 
 /// Called by Element's installHooks, once, at process start (process_start.zig).
-pub fn install(impl: Implementation) void {
+pub fn install(comptime impl: Implementation) void {
     implementation.install(impl);
 }
 
@@ -281,21 +281,21 @@ inline fn quietElement(element: *runtime.Instance) ?*NodeBase {
 /// anything but the element's tree is told of the change, or no memory is left for it.
 pub fn setDirectly(element: *NodeBase, name: NameId, value: *CallText) error{AskGeneric}!void {
     // Read in place: a call of every direct writer but Element's own.
-    if (implementation.read().*) |*impl| return impl.set_directly(element, name, value);
+    if (implementation.get()) |impl| return impl.set_directly(element, name, value);
     return error.AskGeneric;
 }
 
 /// `setDirectly` for a value that has a number already: the element's list takes the caller's
 /// reference on it, which stays the caller's when the answer is error.AskGeneric.
 pub fn setValueDirectly(element: *NodeBase, name: NameId, value: ValueId) error{AskGeneric}!void {
-    if (implementation.read().*) |*impl| return impl.set_value_directly(element, name, value, .member);
+    if (implementation.get()) |impl| return impl.set_value_directly(element, name, value, .member);
     return error.AskGeneric;
 }
 
 /// `setValueDirectly` of the attribute `class`, which a class list writes: with its name known where the code is made, half of
 /// what a direct writer asks of a name is no question.
 pub fn setClassDirectly(element: *NodeBase, value: ValueId) error{AskGeneric}!void {
-    if (implementation.read().*) |*impl| return impl.set_class_directly(element, value);
+    if (implementation.get()) |impl| return impl.set_class_directly(element, value);
     return error.AskGeneric;
 }
 
@@ -341,21 +341,21 @@ pub const StyleGiven = union(enum) { text: []const u8, number: f64 };
 /// nothing done for any other text, for an element with reactions, and for one that an observer watches. Out of memory it ends as the
 /// generic setter does.
 pub fn setStyleDirectly(element: *runtime.Instance, property: Property, given: *const StyleGiven) error{ AskGeneric, OutOfMemory }!void {
-    if (implementation.read().*) |*impl| return impl.set_style_directly(element, property, given);
+    if (implementation.get()) |impl| return impl.set_style_directly(element, property, given);
     return error.AskGeneric;
 }
 
 /// "Remove an attribute by namespace and local name" of the static name `name` in no namespace, for a direct member: as
 /// `setDirectly`. Nothing when there is no such attribute.
 pub fn removeDirectly(element: *NodeBase, name: NameId) error{AskGeneric}!void {
-    if (implementation.read().*) |*impl| return impl.remove_directly(element, name, .member);
+    if (implementation.get()) |impl| return impl.remove_directly(element, name, .member);
     return error.AskGeneric;
 }
 
 /// `setDirectly` of the name `name`, whatever it is: a name with a letter to lowercase, or one that is no attribute's, is
 /// error.AskGeneric too.
 pub fn setNamedDirectly(element: *NodeBase, name: *CallText, value: *CallText) error{AskGeneric}!void {
-    if (implementation.read().*) |*impl| return impl.set_named_directly(element, name, value);
+    if (implementation.get()) |impl| return impl.set_named_directly(element, name, value);
     return error.AskGeneric;
 }
 

@@ -35,6 +35,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const memory_store = @import("kit_memory_store");
+const SuppliedGamepads = @import("supplied_gamepads.zig").SuppliedGamepads;
 
 pub fn BrowserState(comptime Extra: type) type {
     return struct {
@@ -55,6 +56,8 @@ pub fn BrowserState(comptime Extra: type) type {
         platform_options: platform.PlatformBrowserOptions,
         /// BrowserOptions.preferences: what `userPreferences` answers.
         preferences: platform.UserPreferences,
+        /// The embedder's gamepads (6.10.9).
+        supplied_gamepads: SuppliedGamepads,
         extra: Extra,
 
         pub fn create(allocator: std.mem.Allocator, options: *const platform.BrowserOptions, events: platform.EventSink) platform.Error!*platform.BrowserPlatform {
@@ -92,6 +95,7 @@ pub fn BrowserState(comptime Extra: type) type {
                 .persistent = persistent,
                 .platform_options = options.platform,
                 .preferences = options.preferences,
+                .supplied_gamepads = .init(allocator),
                 .extra = extra,
             };
             if (@hasDecl(Extra, "start")) self.extra.start(options, events);
@@ -102,6 +106,7 @@ pub fn BrowserState(comptime Extra: type) type {
             const self = of(browser);
             if (@hasDecl(Extra, "deinit")) self.extra.deinit();
             self.stores.deinit();
+            self.supplied_gamepads.deinit();
             if (has_persistent) {
                 if (self.persistent) |*opened| opened.deinit();
             }
@@ -122,6 +127,30 @@ pub fn BrowserState(comptime Extra: type) type {
         /// BrowserOptions.preferences, as the Browser was made with them.
         pub fn userPreferences(browser: *platform.BrowserPlatform) platform.UserPreferences {
             return of(browser).preferences;
+        }
+
+        // The protocol's gamepads (6.10.9): the embedder's.
+
+        pub fn gamepads(browser: *platform.BrowserPlatform, out: []platform.GamepadState) usize {
+            return of(browser).supplied_gamepads.read(out);
+        }
+
+        pub fn supplyGamepads(browser: *platform.BrowserPlatform, pads: []const platform.GamepadState) platform.Error!void {
+            const self = of(browser);
+            if (!try self.supplied_gamepads.supply(pads)) return;
+            self.events.post(self.events.context, &.{ .kind = .gamepads_changed });
+        }
+
+        pub fn playGamepadEffect(browser: *platform.BrowserPlatform, device: u64, effect: *const platform.GamepadEffect) bool {
+            return of(browser).supplied_gamepads.tell(device, effect);
+        }
+
+        pub fn stopGamepadEffect(browser: *platform.BrowserPlatform, device: u64) void {
+            _ = of(browser).supplied_gamepads.tell(device, null);
+        }
+
+        pub fn hearGamepadEffects(browser: *platform.BrowserPlatform, listener: ?*const platform.GamepadEffectListener) void {
+            of(browser).supplied_gamepads.listener = if (listener) |given| given.* else null;
         }
 
         /// The protocol's openStore over this Browser's stores: under its

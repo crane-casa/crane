@@ -123,6 +123,9 @@ pub const EventKind = enum(u32) {
     /// flight - for 500 ms (CDP lifecycleEvent networkIdle, Puppeteer's
     /// networkidle0). Once for the document's life.
     network_idle = 20,
+    /// A page plays a vibration on one of the embedder's gamepads
+    /// (crane_browser_set_gamepads): `gamepad`, `gamepad_effect`.
+    gamepad_effect = 21,
 };
 
 /// Why a Browser crashed (`EventKind.crashed`'s `detail`).
@@ -173,6 +176,49 @@ pub const Event = extern struct {
     extra: ?[*:0]const u8 = null,
     /// dialog_closed: accepted; window_open: a user gesture.
     flag: bool = false,
+    /// gamepad_effect: the `device` of the pad.
+    gamepad: u64 = 0,
+    /// gamepad_effect: what it is to play from now on, in place of what it
+    /// plays; null: it is to be still. BORROWED for the call.
+    gamepad_effect: ?*const GamepadEffect = null,
+};
+
+pub const GamepadMapping = enum(u32) { none = 0, standard = 1 };
+pub const GamepadEffectKind = enum(u32) { dual_rumble = 0, trigger_rumble = 1 };
+
+pub const GamepadEffect = extern struct {
+    struct_size: u32,
+    /// GamepadEffectKind.
+    kind: u32,
+    start_delay_ms: u32,
+    duration_ms: u32,
+    strong_magnitude: f64,
+    weak_magnitude: f64,
+    left_trigger: f64,
+    right_trigger: f64,
+};
+
+pub const GamepadButton = extern struct { value: f64, pressed: bool, touched: bool };
+pub const GamepadTouch = extern struct { id: u32, surface: u32, x: f64, y: f64 };
+pub const GamepadTouchSurface = extern struct { width: u32, height: u32 };
+
+/// A gamepad as it stands now (platform.GamepadState).
+pub const Gamepad = extern struct {
+    struct_size: u32,
+    /// GamepadMapping.
+    mapping: u32 = 0,
+    device: u64 = 0,
+    id: ?[*:0]const u8 = null,
+    axes: ?[*]const f64 = null,
+    axis_count: usize = 0,
+    buttons: ?[*]const GamepadButton = null,
+    button_count: usize = 0,
+    touches: ?[*]const GamepadTouch = null,
+    touch_count: usize = 0,
+    touch_surfaces: ?[*]const GamepadTouchSurface = null,
+    touch_surface_count: usize = 0,
+    dual_rumble: bool = false,
+    trigger_rumble: bool = false,
 };
 
 pub const EventFn = *const fn (context: ?*anyopaque, event: *const Event) callconv(.c) void;

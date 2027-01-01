@@ -201,6 +201,23 @@ fn show(caret: Caret) void {
     scrolling.revealArea(line.node, line_axes.areaOf(&line.caret, &line.line), by_the_least);
 }
 
+/// The line of the caret in the editor `host`, which gets the focus, is brought into view as `how` says. False where `host` is none, or nothing in it has a line.
+///
+/// Chrome 159 and Safari 27.3 do so, for focus() and the Tab key: an editor of 3,000 px whose caret is seen moves nothing, and one that is not is
+/// scrolled to the caret, in the middle of the window. (Firefox 161 brings the editor's box there.)
+pub fn revealIn(host: *Instance, how: scrolling.Reveal) bool {
+    if (!has_layout or form_associated.isTextArea(host) or form_associated.isInput(host) or !@import("selection_focus.zig").isEditor(host)) return false;
+    const document = documentOf(host) orelse return false;
+    const caret = dom.selection.caretOf((interfaces.Document.call_getSelection(document) catch return false) orelse return false) orelse return false;
+    var at: ?*Instance = caret.position.node;
+    while (at) |node| : (at = interfaces.Node.get_parentNode(node) catch null) {
+        if (node == host) break;
+    } else return false;
+    const line = page_lines.lineOf(caret) orelse return false;
+    scrolling.revealArea(line.node, line_axes.areaOf(&line.caret, &line.line), how);
+    return true;
+}
+
 /// How far a page key takes the caret of the editing host `host`: as far as it scrolls the box that shows the least of it.
 pub fn pageOf(host: *Instance) f64 {
     if (!has_layout) return 0;
@@ -238,5 +255,5 @@ pub fn goAlong(document: *Instance, distance: f64) void {
     }
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
     const before = layout_reads.viewportScrollPosition(document) orelse return;
-    dom.window_globals.performScroll(window, if (across) before.x else before.x + distance, if (across) before.y + distance else before.y, .user);
+    dom.window_globals.performScroll(window, if (across) before.x else before.x + distance, if (across) before.y + distance else before.y, .user, .instant);
 }

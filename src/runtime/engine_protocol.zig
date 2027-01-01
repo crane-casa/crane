@@ -4643,6 +4643,14 @@ pub inline fn writeIntoBufferSource(realm: Context, value: JSValue, bytes: []con
     return impl.writeIntoBufferSource(realm, value, bytes);
 }
 
+/// The bytes that an AllowSharedBufferSource has, in place, for a specification's steps that read a file into them or write them to one: an
+/// ArrayBuffer's, a SharedArrayBuffer's, or the window of a view over either. BORROWED: valid only until script next runs on this thread or the
+/// buffer is detached. Another agent may write shared memory meanwhile, so what is read twice may differ. Empty when detached. Null when
+/// `value` is none of those.
+pub inline fn borrowAllowSharedBufferSourceBytes(realm: Context, value: JSValue) ?[]u8 {
+    return impl.borrowAllowSharedBufferSourceBytes(realm, value);
+}
+
 /// WebIDL sequence<any>. OWNED slice of OWNED values.
 pub inline fn convertToSequence(realm: Context, value: JSValue, allocator: std.mem.Allocator) Error![]Owned {
     return impl.convertToSequence(realm, value, allocator);

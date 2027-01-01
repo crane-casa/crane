@@ -59,7 +59,7 @@ pub fn hasSmallCapitals(gpa: Allocator, face: sfnt.Face, asked: []const Feature)
         } else false;
         if (!is_one) continue;
         own.clearRetainingCapacity();
-        lookups.ofFeature(gpa, table, tag("latn"), feature.tag, &own) catch |err| switch (err) {
+        lookups.ofFeature(gpa, table, tag("latn"), platform.FontFeature.languageIn(asked), feature.tag, &own) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Corrupt => return false,
         };
@@ -69,6 +69,9 @@ pub fn hasSmallCapitals(gpa: Allocator, face: sfnt.Face, asked: []const Feature)
     return any;
 }
 
+/// Those that a font has forms of letters for by their language, Latin's first.
+const scripts = [_]u32{ tag("latn"), tag("cyrl"), tag("grek") };
+
 const Asked = struct { lookup: u16, value: u32 };
 
 fn apply(gpa: Allocator, table: []const u8, all: []u16, features: []const Feature) (bytes.Error || error{OutOfMemory})!bool {
@@ -77,13 +80,16 @@ fn apply(gpa: Allocator, table: []const u8, all: []u16, features: []const Featur
     defer asked.deinit(gpa);
     var own: std.ArrayList(u16) = .empty;
     defer own.deinit(gpa);
+    const language = platform.FontFeature.languageIn(features);
     for (features, 0..) |feature, i| {
         const is_last = for (features[i + 1 ..]) |later| {
             if (later.tag == feature.tag) break false;
         } else true;
         if (!is_last or feature.value == 0) continue;
         own.clearRetainingCapacity();
-        try lookups.ofFeature(gpa, table, tag("latn"), feature.tag, &own);
+        // (A letter of Cyrillic has the form that Serbian has for it, which Latin's rules know nothing of.)
+        const among: []const u32 = if (language != 0 and feature.tag == tag("locl")) &scripts else scripts[0..1];
+        for (among) |script| try lookups.ofFeature(gpa, table, script, language, feature.tag, &own);
         for (own.items) |number| {
             const known = for (asked.items) |one| {
                 if (one.lookup == number) break true;

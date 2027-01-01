@@ -65,10 +65,10 @@ pub fn init(
 
 /// dom.navigation_objects: "fire the pageswap event" step 5's event - a
 /// PageSwapEvent named pageswap with its activation set to `activation` and
-/// its viewTransition set to null - made in `realm`, to be dispatched
+/// its viewTransition set to `view_transition` - made in `realm`, to be dispatched
 /// trusted.
-fn createPageSwap(realm: runtime.Context, activation: ?*runtime.Instance) anyerror!*runtime.Instance {
-    return interfaces.PageSwapEvent.call_constructor(realm, runtime.DOMString.initInterned("pageswap"), webidl.Opt(dictionaries.PageSwapEventInit).passed(.{ .base = .{}, .activation = activation }));
+fn createPageSwap(realm: runtime.Context, activation: ?*runtime.Instance, view_transition: ?*runtime.Instance) anyerror!*runtime.Instance {
+    return interfaces.PageSwapEvent.call_constructor(realm, runtime.DOMString.initInterned("pageswap"), webidl.Opt(dictionaries.PageSwapEventInit).passed(.{ .base = .{}, .activation = activation, .viewTransition = view_transition }));
 }
 
 /// Deinitialize instance: its pins, then the Event part.

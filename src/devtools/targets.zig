@@ -127,6 +127,9 @@ pub const Context = struct {
     /// Its process is one of a site's shared and service workers (html.worker_processes, whose number
     /// for it this is), which takes no tab and ends when they have; 0: no such one.
     workers: u64 = 0,
+    /// Its page was left while a script ran, and goes to its end where nobody sees it (Server.leaveUnseen): the tab that it was of, whose target shows the page
+    /// of another renderer. It takes no tab, no client hears of it, and it goes with its process. 0: no such one.
+    unseen: host_bridge.TabId = 0,
 
     /// The context's first renderer, which keeps the context's own state.
     pub fn group(self: *Context) *Context {

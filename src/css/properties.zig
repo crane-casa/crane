@@ -3260,6 +3260,20 @@ pub fn urlRangeTainted(options: ParseOptions, range: resources.ResourceUrl.Range
     return false;
 }
 
+/// The string that the source of `text`, an image(), is (Images 5 2.1, <image-src>), with its quotes. Null for a url(), and for a color alone.
+fn sourceOfImage(text: []const u8) ?[]const u8 {
+    var tokens = Tokenizer.init(text);
+    while (true) {
+        const token = tokens.next();
+        switch (token.token_type) {
+            .string => return token.value,
+            .function => if (!tokenizer_mod.nameEql(token.value, "image")) return null,
+            .left_paren, .whitespace, .ident => {},
+            else => return null,
+        }
+    }
+}
+
 /// The pre-existing URL and raw gradient parser; no choice is made here.
 pub fn parseImageLeaf(options: ParseOptions, stream: *Stream) Allocator.Error!?Value {
     if (stream.native_input) |input| if (input.* == .image) {
@@ -3320,15 +3334,23 @@ pub fn parseImageLeaf(options: ParseOptions, stream: *Stream) Allocator.Error!?V
                         if (math_values.isFunction(token)) return null;
                     }
                 }
-                const shared = try SharedText.create(options.allocator, text);
+                // `image("a.png")` is the same with a url(), and reads back so.
+                const string = if (std.mem.eql(u8, f, "image")) sourceOfImage(text) else null;
+                const own = if (string) |its| own: {
+                    const at = @intFromPtr(its.ptr) - @intFromPtr(text.ptr);
+                    if (urlRangeTainted(options, .{ .start = begin + at, .end = begin + at + its.len })) return null;
+                    break :own try std.mem.concat(options.allocator, u8, &.{ text[0..at], "url(", its, ")", text[at + its.len ..] });
+                } else null;
+                defer if (own) |made| options.allocator.free(made);
+                const shared = try SharedText.create(options.allocator, own orelse text);
                 errdefer shared.unref();
-                shared.resource_urls = try resources.collect(options.allocator, text, options.url_resolver, options.resource_source);
-                for (shared.resource_urls) |url| {
+                shared.resource_urls = try resources.collect(options.allocator, own orelse text, options.url_resolver, options.resource_source);
+                if (own == null) for (shared.resource_urls) |url| {
                     if (urlRangeTainted(options, .{ .start = begin + url.range.start, .end = begin + url.range.end })) {
                         shared.unref();
                         return null;
                     }
-                }
+                };
                 shared.image_kind = if (std.mem.endsWith(u8, f, "gradient")) .gradient else .other;
                 return .{ .text = shared };
             }
