@@ -179,6 +179,7 @@ mediaDecodingInfo
 mediaVideoSize
 monotonicNow
 newPageChannelPair
+noteFallbacks
 okpPublicKey
 openAudioOutput
 openCaptureSource

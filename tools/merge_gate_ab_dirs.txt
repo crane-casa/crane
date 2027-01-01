@@ -141,7 +141,9 @@ src/webidl/*/URLSearchParams.zig	url,fetch,xhr	URLSearchParams
 src/webidl/*/URLPattern*.zig	urlpattern	URLPattern
 src/webidl/*/IDB*.zig	IndexedDB,service-workers,workers	IndexedDB
 src/webidl/*/Storage*.zig	webstorage,IndexedDB	storage
-src/webidl/*/StorageManager.zig	IndexedDB,webstorage,storage	storage
+src/webidl/*/StorageManager.zig	IndexedDB,webstorage,storage,fs,file-system-access	storage
+src/webidl/*/FileSystem*Handle.zig	fs,file-system-access	the file system
+src/webidl/*/FileSystemWritableFileStream.zig	fs,streams	the file system
 src/webidl/*/GlobalPrivacyControl.zig	gpc	Global Privacy Control
 src/webidl/*/Cookie*.zig	cookiestore,cookies,service-workers	cookies
 src/webidl/*/ExtendableCookieChangeEvent.zig	cookiestore,service-workers	cookies

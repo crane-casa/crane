@@ -69,6 +69,13 @@ pub const Fallbacks = struct {
         arena = std.heap.ArenaAllocator.init(allocator);
         return self;
     }
+    /// Whether one of them is the name of a rule.
+    pub fn namesRules(self: *const Fallbacks) bool {
+        return for (self.options) |*option| {
+            if (option.* == .named and option.named.name != null) break true;
+        } else false;
+    }
+
     pub fn ref(self: *Fallbacks) void {
         _ = self.refs.fetchAdd(1, .monotonic);
     }
