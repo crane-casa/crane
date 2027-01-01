@@ -123,7 +123,7 @@ pub const Highlights = struct {
 };
 
 /// DOM 4.4, a StaticRange is valid: its boundaries are in one tree, each of its offsets is no more than its container is long, and it does not end before it begins. (Any other range is so always.)
-fn isValid(bounds: *const range_boundaries.Boundaries) bool {
+pub fn isValid(bounds: *const range_boundaries.Boundaries) bool {
     const first = bridge.getNodeBase(bounds.start_container) orelse return false;
     const last = bridge.getNodeBase(bounds.end_container) orelse return false;
     if (bounds.start_offset > lengthOf(first) or bounds.end_offset > lengthOf(last)) return false;
@@ -151,7 +151,7 @@ fn registryOf(document: *Instance) ?*Instance {
 }
 
 /// An element that is seen as one picture, whatever comes.
-fn isPicture(node: *NodeBase) bool {
+pub fn isPicture(node: *NodeBase) bool {
     if (node.node_type != NodeBase.ELEMENT_NODE or node.firstChild() != null) return false;
     const data = element_data.ofNode(node) orelse return false;
     return for ([_][]const u8{ "img", "canvas", "video" }) |name| {
