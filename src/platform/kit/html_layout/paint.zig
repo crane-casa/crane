@@ -1789,8 +1789,7 @@ pub const Painter = struct {
                 try ends.append(self.scratch(), try .writtenBothWays(words, shown.style, x, line.top + line.baseline, shown.style.direction == .rtl, self.scratch()));
             };
         }
-        if (look.part_count != 0) try self.highlighted(&lines, &font, space, look.parts.?[0..look.part_count]);
-        try self.writeAlong(space, &lines, &font, shown.style, look);
+        if (hasBackgrounds(look)) try self.writeMarked(space, null, &lines, &font, shown.style, look, null) else try self.writeAlong(space, &lines, &font, shown.style, look);
         for (ends.items) |*end| try self.writeAlong(space, end, &font, shown.style, look);
         return self.to.pop();
     }
@@ -1843,11 +1842,12 @@ pub const Painter = struct {
             }
             look.parts = parts.ptr;
         }
-        if (look.part_count != 0) try self.highlighted(&text, &font, self.tree.spaceOf(index), look.parts.?[0..look.part_count]);
         // (A block is under its letter, "so that the character it overlaps with is not obscured", and a line over all: CSS UI 4 5.2.3.)
         const caret: ?platform.TextCaret = if (self.caret) |its| (if (its.where == .in_text and its.node.id == node.id) its else null) else null;
         const plain = text;
-        if (caret) |*its| if (its.shape == .block) try self.caretIn(&plain, &font, self.tree.spaceOf(index), its, start);
+        const block: ?Block = if (caret) |its| (if (its.shape == .block) .{ .caret = its, .start = start } else null) else null;
+        const is_marked = hasBackgrounds(&look);
+        if (block != null and !is_marked) try self.caretIn(&plain, &font, self.tree.spaceOf(index), &block.?.caret, start);
         if (box_tree.Builder.isCombined(self.tree, index) and text.lines.len != 0) {
             // Writing Modes 4 9.1.3: "Otherwise, the UA may use any means to compress the text": it is made as narrow, where its font has no letters that are (box_tree.zig `fontsOfCombined`).
             const line = &text.lines[0];
@@ -1856,12 +1856,14 @@ pub const Painter = struct {
             if (wide > square and square > 0) {
                 const by = square / wide;
                 const left = (try self.placeOf(self.tree.get(index).parent)).x;
-                try self.to.add(.transform, .{ .a = number(by), .b = 0, .c = 0, .d = 1, .e = number(left - line.left * by), .f = 0 });
+                const narrow: dl.Matrix = .{ .a = number(by), .b = 0, .c = 0, .d = 1, .e = number(left - line.left * by), .f = 0 };
+                if (is_marked) return self.writeMarked(self.tree.spaceOf(index), narrow, &text, &font, text.style, &look, block);
+                try self.to.add(.transform, narrow);
                 try self.writeAlong(self.tree.spaceOf(index), &text, &font, text.style, &look);
                 return self.to.pop();
             }
         }
-        try self.writeAlong(self.tree.spaceOf(index), &text, &font, text.style, &look);
+        if (is_marked) try self.writeMarked(self.tree.spaceOf(index), null, &text, &font, text.style, &look, block) else try self.writeAlong(self.tree.spaceOf(index), &text, &font, text.style, &look);
         if (caret) |*its| if (its.shape != .block) try self.caretIn(&plain, &font, self.tree.spaceOf(index), its, start);
     }
 
@@ -1870,6 +1872,52 @@ pub const Painter = struct {
         try self.alongLines(space, text);
         try self.text.write(text, font, style, look);
         return self.alongPage(space);
+    }
+
+    /// Whether a part of the text has a background of its own.
+    fn hasBackgrounds(look: *const platform.TextLook) bool {
+        if (look.part_count != 0) for (look.parts.?[0..look.part_count]) |*part| if (part.background.alpha != 0) return true;
+        return false;
+    }
+
+    /// Where a caret as large as a letter stands in a text with highlighted parts, which begins at byte `start` of its own.
+    const Block = struct { caret: platform.TextCaret, start: usize };
+
+    /// `text`, of which parts are highlighted: their backgrounds are over the letters beside them that hang over into them, and under their own (CSS Pseudo-Elements 4 3.6.1, where they are
+    /// over all but positioned boxes, and 3.6.3; Chrome 159 the same, Firefox 162 and Safari 27.3 have them under all letters). A letter that ends where a background begins shares a pixel with
+    /// it, and is seen there as it is beside an element's own background: over it. APPROXIMATION: a letter of another element that hangs over into one is over it. A line under all of the text
+    /// goes on over the backgrounds. `narrow`: what the letters alone are under (`lettersOf`).
+    noinline fn writeMarked(self: *Painter, space: Turn, narrow: ?dl.Matrix, text: *page_text.Drawn, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook, block: ?Block) Error!void {
+        const plain = text.*;
+        const backgrounds = try self.backgroundsOf(&plain, font, space, look.parts.?[0..look.part_count]);
+        try self.turnLines(space, text);
+        const placed = try self.text.placeLetters(text, font, style, look);
+        const hanging = try self.text.hangingOf(text, placed, look, backgrounds);
+        if (hanging) |which| {
+            // (The caret is under its letter, which may be in no part, and over what is under that.)
+            if (block) |*own| try self.caretIn(&plain, font, space, &own.caret, own.start);
+            try self.writeShare(space, narrow, .hanging, which, text, placed, font, style, look);
+        }
+        for (backgrounds) |*own_background| {
+            try self.to.add(.fill_rect, .{ .rect = own_background.rect, .paint = .of(own_background.color) });
+            if (hanging == null or look.line_count == 0 and block == null) continue;
+            try self.to.add(.clip_rect, .{ .shape = .{ .rect = own_background.rect } });
+            if (block) |*own| try self.caretIn(&plain, font, space, &own.caret, own.start);
+            if (!space.isNone()) try self.turnTo(space);
+            try self.text.writeLinesUnder(own_background.row, text, placed, font, style, look);
+            try self.alongPage(space);
+            try self.to.pop();
+        }
+        if (hanging == null) if (block) |*own| try self.caretIn(&plain, font, space, &own.caret, own.start);
+        try self.writeShare(space, narrow, if (hanging == null) .all else .others, hanging orelse &.{}, text, placed, font, style, look);
+    }
+
+    fn writeShare(self: *Painter, space: Turn, narrow: ?dl.Matrix, share: text_writer.Writer.Share, hanging: []const bool, text: *const page_text.Drawn, placed: anytype, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
+        if (narrow) |matrix| try self.to.add(.transform, matrix);
+        if (!space.isNone()) try self.turnTo(space);
+        try self.text.writeParts(share, hanging, text, placed, font, style, look);
+        try self.alongPage(space);
+        if (narrow != null) try self.to.pop();
     }
 
     /// Of an inline box on several lines, which is at `place` with all of them, its part on the first one: a clip path is about that (Chrome 160 and Firefox 162: WPT css/css-masking/clip-path/
@@ -1885,17 +1933,29 @@ pub const Painter = struct {
     /// have them, whose tops are where the next line is (`Turn.overIsLast`): so the lines of `text`, which is one of these, are told from the other end there.
     fn alongLines(self: *Painter, space: Turn, text: *page_text.Drawn) Error!void {
         if (space.isNone()) return;
+        try self.turnLines(space, text);
+        return self.turnTo(space);
+    }
+
+    /// The lines of `text` as they are where the page is turned for them (`turnTo`), and how its letters lie there.
+    fn turnLines(self: *Painter, space: Turn, text: *page_text.Drawn) Error!void {
+        if (space.isNone()) return;
         if (space.overIsLast()) {
             const lines = try self.scratch().dupe(@TypeOf(text.lines[0]), text.lines);
             for (lines) |*line| line.top = -line.top - line.height;
             text.lines = lines;
         }
-        return self.turnTo(space);
+        _ = self.wayOf(space);
+    }
+
+    fn wayOf(self: *Painter, space: Turn) Turn {
+        const way: Turn = if (space.overIsLast()) .{ .crosses = true, .from_right = true } else space;
+        self.text.lies = if (!way.crosses) .level else if (way.from_below) .up else .down;
+        return way;
     }
 
     fn turnTo(self: *Painter, space: Turn) Error!void {
-        const way: Turn = if (space.overIsLast()) .{ .crosses = true, .from_right = true } else space;
-        self.text.lies = if (!way.crosses) .level else if (way.from_below) .up else .down;
+        const way = self.wayOf(space);
         const across = way.point(.{ .x = 1 });
         const down = way.point(.{ .y = 1 });
         return self.to.add(.transform, .{ .a = number(across.x), .b = number(across.y), .c = number(down.x), .d = number(down.y), .e = 0, .f = 0 });
@@ -2104,19 +2164,23 @@ pub const Painter = struct {
         return true;
     }
 
+    const Background = text_writer.Writer.Background;
+
     /// The backgrounds of the parts of a text that are highlighted: as high as its letters are, as an inline box's is.
-    fn highlighted(self: *Painter, text: *const page_text.Drawn, font: *const text_metrics.Font, space: Turn, parts: []const platform.TextPart) Error!void {
+    fn backgroundsOf(self: *Painter, text: *const page_text.Drawn, font: *const text_metrics.Font, space: Turn, parts: []const platform.TextPart) Error![]const Background {
+        var out: std.ArrayList(Background) = .empty;
         for (parts) |*part| {
             if (part.background.alpha == 0) continue;
-            for (text.lines) |*line| {
+            for (text.lines, 0..) |*line, i| {
                 const from, const to = .{ @max(part.from, line.first), @min(part.to, line.last) };
                 if (from >= to) continue;
                 const edges = text.edgesOn(line, from, to);
                 const high = font.ascent() + font.descent();
                 const top = if (space.overIsLast()) line.top + line.height - line.baseline - font.descent() else line.top + line.baseline - font.ascent();
-                try self.to.add(.fill_rect, .{ .rect = rectOf(space.rect(.{ .x = edges[0], .y = top, .width = edges[1] - edges[0], .height = high })), .paint = .of(part.background) });
+                try out.append(self.scratch(), .{ .rect = rectOf(space.rect(.{ .x = edges[0], .y = top, .width = edges[1] - edges[0], .height = high })), .color = part.background, .row = i, .from = @min(edges[0], edges[1]), .to = @max(edges[0], edges[1]) });
             }
         }
+        return out.items;
     }
 
     /// `caret` stands in `text`, which is all of its own from byte `start` on; in another part of that it is not painted here.
