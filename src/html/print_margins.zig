@@ -86,7 +86,7 @@ pub const Margins = struct {
     }
 
     /// What is around the page on sheet `number`, from 1: a list as large as the paper, the caller's; null for `same`.
-    pub fn ofSheet(self: *Margins, number: u32) (Allocator.Error || platform.Error || error{ TooLarge, BadList })!?page_picture.Picture {
+    pub fn ofSheet(self: *Margins, number: u32) (Allocator.Error || platform.Error || page_picture.Taker.Failure)!?page_picture.Picture {
         const document = self.document.get() orelse return null;
         if (self.isSame() and self.same != null) return null;
         var making: Numbering = .{ .margins = self, .number = number };

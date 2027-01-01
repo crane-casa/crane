@@ -6,8 +6,8 @@
 //! (`DocumentState`, kept in its style engine beside the dynamic view
 //! transition style sheet the transition writes).
 //!
-//! A capture measures each box as the renderer has it: how large it is, and the matrix that brings it to where it is seen (`Box`). Its picture is view_transition_pictures.zig's, and there is none
-//! yet; the pseudo-elements have styles and animations and no boxes (GitHub #2506, which asks what it needs of `Shown` and `isCaptured`). The rules that the transition generates (setup transition pseudo-elements, update pseudo-element styles)
+//! A capture measures each box as the renderer has it: how large it is, and the matrix that brings it to where it is seen (`Box`). Its picture is view_transition_pictures.zig's.
+//! The pseudo-elements have boxes (dom.layout_source `TransitionPart`), which the painter shows those pictures in (dom.box_paint `Captured`). The rules that the transition generates (setup transition pseudo-elements, update pseudo-element styles)
 //! are a style sheet of the document (dom.style.engine matches it for them), which getComputedStyle() and the animations read. Without a renderer every box is 0x0 at the snapshot containing
 //! block's origin, and the document element's is that block, the viewport.
 //!
@@ -66,6 +66,10 @@ pub const DocumentState = struct {
     rendering_suppression: bool = false,
     /// "show view transition tree".
     show_tree: bool = false,
+    /// How many trees were shown until now: a box of one is none of the next.
+    trees: u8 = 0,
+    /// The layout has been told that the styles of all its boxes may be others since it began to read them last (dom.layout_source `TransitionBoxes`).
+    styles_told: bool = false,
     /// "update callback queue": each traced from the document in a slot of
     /// its own (`queueSlot`).
     queue: std.ArrayList(QueueEntry) = .empty,
@@ -198,6 +202,8 @@ pub const Captured = struct {
     has_old_image: bool = false,
     /// What the element looked like, or null where no picture can be taken of it: the pseudo-element is there then too, and shows nothing.
     old_picture: ?pictures.Picture = null,
+    /// Whether the element was the document's, whose picture is the page's: what is in the window, and the canvas under it.
+    old_is_root: bool = false,
     /// "old width", "old height" and "old transform".
     old_box: Box = .{},
     /// The same of the new element as it is now: written anew at each frame, by `updatePseudoElementStyles`, and never by who lays the page out.
@@ -222,7 +228,7 @@ pub const Captured = struct {
 
     /// What the next page gets of it: all but the new element, which there is none of. The picture goes over and is not copied.
     fn handOver(self: *Captured, allocator: Allocator) Allocator.Error!Captured {
-        var copy: Captured = .{ .name = try allocator.dupe(u8, self.name), .has_old_image = self.has_old_image, .old_box = self.old_box };
+        var copy: Captured = .{ .name = try allocator.dupe(u8, self.name), .has_old_image = self.has_old_image, .old_is_root = self.old_is_root, .old_box = self.old_box };
         errdefer copy.deinit(allocator);
         for (&copy.old_values, self.old_values) |*to, from| if (from) |value| {
             to.* = try allocator.dupe(u8, value);
@@ -700,9 +706,25 @@ pub const Box = struct {
             const seen = layout_reads.mapRect(element, .{ .x = at[0], .y = at[1], .width = 0, .height = 0 }, .out_of) orelse return box;
             corner.* = .{ seen.x, seen.y };
         }
-        const seen = quad(corners, across, down) orelse return box;
+        const from = cornerOfAll(element);
+        const seen = product(quad(corners, across, down) orelse return box, translation(from[0], from[1]));
         box.matrix = product(product(translation(-box.width / 2, -box.height / 2), seen), translation(box.width / 2, box.height / 2));
         return box;
+    }
+
+    /// Where the rectangle around all pieces of `element` begins, which is its size, from the corner of the first one: an inline box that goes on on another line, or has a block in it, begins farther to
+    /// the left there.
+    fn cornerOfAll(element: *runtime.Instance) [2]f64 {
+        const layout_reads = @import("html").layout_reads;
+        const allocator = element.ctx.allocator;
+        const rects = layout_reads.clientRects(element, allocator) catch return .{ 0, 0 };
+        defer allocator.free(rects);
+        var out: [2]f64 = .{ 0, 0 };
+        if (rects.len > 1) for (rects) |rect| {
+            const own = layout_reads.mapRect(element, rect, .into) orelse continue;
+            out = .{ @min(out[0], own.x), @min(out[1], own.y) };
+        };
+        return out;
     }
 
     /// The one that brings 0, 0 and `across`, 0 and 0, `down` and the corner opposite to `corners`.
@@ -870,13 +892,14 @@ fn namedElements(arena: Allocator, document: *runtime.Instance) !?[]Named {
     var found: std.ArrayList(Named) = .empty;
     var walk = ElementWalk.init(document) orelse return &.{};
     while (walk.next()) |element| {
-        // 7.1-7.2: no renderer skips contents or fragments a box.
         // 7.3-7.4: "If transitionName is none, or element is not rendered,
         // then continue."
         const style_hold = (try style_engine.computedStyle(element, null)) orelse continue;
         defer style_hold.release();
         const name = try transitionNameOf(arena, element, style_hold.style) orelse continue;
         if (!try style_engine.isBeingRendered(element)) continue;
+        // 7.1, 7.2: "If any flat tree ancestor of this element skips its contents, then continue. If element has more than one box fragment, then continue."
+        if (!pictures.isWhole(document, element)) continue;
         // 7.5 "If usedTransitionNames contains transitionName, then ...
         // return failure."
         for (found.items) |one| if (std.mem.eql(u8, one.name, name)) return null;
@@ -910,12 +933,14 @@ fn captureOldState(transition: *Transition, document: *runtime.Instance) !?[]con
         errdefer capture.deinit(allocator);
         // 7.3-7.6: the snapshot containing block for the document element,
         // else the element's border box.
-        capture.old_box = .of(element, root != null and root.? == element, document);
+        capture.old_is_root = root != null and root.? == element;
+        capture.old_box = .of(element, capture.old_is_root, document);
         // 8.7-8.12
         for (captured_properties, 0..) |longhand, i| capture.old_values[i] = try serializeComputed(allocator, style, longhand);
         capture.classes = try classesOf(allocator, style);
         // 8.3 "capturing the image". (One that is too large is no picture to go on with: [ruling web1-16].)
-        capture.old_picture = pictures.Picture.take(allocator, element) catch |err| switch (err) {
+        // What a navigation waits for goes with that, and is from its memory.
+        capture.old_picture = pictures.Picture.take(if (transition.outbound) |its| its.allocator else allocator, element) catch |err| switch (err) {
             error.TooLarge => {
                 capture.deinit(allocator);
                 return "What an element with a view-transition-name shows is too large to be kept.";
@@ -993,6 +1018,8 @@ fn activate(transition: *Transition) !void {
     }
     // 8.
     transition.phase = .animating;
+    if (stateOf(document)) |state| state.trees +%= 1;
+    treeMoved(document);
     // 9. "Resolve transition's ready promise."
     transition.ready.resolve(transition.owner, .undefined);
     update_the_rendering.requestFrame(document);
@@ -1152,9 +1179,8 @@ fn updatePseudoElementStyles(transition: *Transition, document: *runtime.Instanc
         defer for (owned_values) |value| if (value) |v| allocator.free(v);
         var values: [captured_properties.len][]const u8 = undefined;
         if (new_element) |element| {
-            // 3.1 "Return failure if ... capturedElement's new element is
-            // not rendered."
-            if (!try style_engine.isBeingRendered(element)) return false;
+            // 3.1 "Return failure if ... capturedElement's new element has a flat tree ancestor that skips its contents", "is not rendered" or "has more than one box fragment".
+            if (!try style_engine.isBeingRendered(element) or !pictures.isWhole(document, element)) return false;
             const style_hold = (try style_engine.computedStyle(element, null)) orelse return false;
             defer style_hold.release();
             const style = style_hold.style;
@@ -1552,6 +1578,12 @@ fn hasActiveAnimations(document: *runtime.Instance) bool {
     return false;
 }
 
+/// The layout of `document` hears that the pseudo-elements of a transition have come, or have gone: they are the last in the document element.
+fn treeMoved(document: *runtime.Instance) void {
+    const root = (interfaces.Document.get_documentElement(document) catch null) orelse return;
+    @import("layout_source.zig").changed(root, .tree);
+}
+
 /// §7.10 "clear view transition".
 fn clear(transition: *Transition, document: *runtime.Instance) void {
     const state = stateOf(document) orelse return;
@@ -1564,6 +1596,7 @@ fn clear(transition: *Transition, document: *runtime.Instance) void {
     // transition" (painting only); its edge goes.
     // 4. "Set document's show view transition tree to false."
     state.show_tree = false;
+    treeMoved(document);
     // 5. Remove the transition's rules from the dynamic sheet: it holds
     // this transition's only.
     style_engine.setViewTransitionSheet(document, null) catch {};
@@ -1594,15 +1627,39 @@ fn shownTransition(document: *runtime.Instance) ?*Transition {
 /// The transition that `document` shows, or null where the tree does not show. Each change of what it answers comes with a new dynamic style sheet (style_engine.setViewTransitionSheet), which has every
 /// style of the document made again: nobody is told apart from that.
 pub fn shown(document: *runtime.Instance) ?Shown {
-    return .{ .transition = shownTransition(document) orelse return null };
+    return .{ .transition = shownTransition(document) orelse return null, .state = stateOf(document).? };
 }
 
 pub const Shown = struct {
     transition: *const Transition,
+    state: *DocumentState,
+
+    /// A number that this tree has, and not the one before it.
+    pub fn serial(self: Shown) u8 {
+        return self.state.trees;
+    }
 
     /// The captured elements, in the order of their groups in the tree: the last one is painted above the others. BORROWED until script runs.
     pub fn captured(self: Shown) []const Captured {
         return self.transition.named.items;
+    }
+
+    /// Whether the layout is to be told now that the styles of all boxes may be others: it has not been since it read them.
+    pub fn tellsStyles(self: Shown) bool {
+        defer self.state.styles_told = true;
+        return !self.state.styles_told;
+    }
+
+    /// The layout reads them from here on.
+    pub fn read(self: Shown) void {
+        self.state.styles_told = false;
+    }
+
+    /// Which of the captured elements, and which part of it, the pseudo-element is that is called `name` (without "::"); null for any other.
+    pub fn placeOf(self: Shown, name: []const u8) ?struct { usize, Part } {
+        const named = splitNamed(name) orelse return null;
+        for (self.captured(), 0..) |*one, index| if (std.mem.eql(u8, one.name, named.argument)) return if (one.has(named.part)) .{ index, named.part } else null;
+        return null;
     }
 
     /// The size of the snapshot containing block, which `::view-transition` fills: the window, its scroll bars in it, and it does not change as long as the transition goes on.
@@ -1611,18 +1668,40 @@ pub const Shown = struct {
     }
 };
 
-/// Whether `element` is "captured in a view transition" now: what there is of it is painted into its picture, and not where it stands, nor hit there. So it is for the new elements of a transition that
-/// shows, and, while the pictures of the old state are taken, for each that one is taken of.
+/// The elements of `document` that are "captured in a view transition" now: what there is of one is painted into its picture, and not where it stands, nor hit there. So it is for the new elements of a
+/// transition that shows, and, while the pictures of the old state are taken, for each that one is taken of. Null where there is neither.
+pub fn capturedIn(document: *runtime.Instance) ?CapturedElements {
+    const transition = transitionOf(activeOf(document) orelse return null) orelse return null;
+    const tree = shownTransition(document);
+    if (tree == null and transition.capturing.len == 0) return null;
+    return .{ .capturing = transition.capturing, .shown = if (tree) |its| its.named.items else &.{} };
+}
+
 pub fn isCaptured(document: *runtime.Instance, element: *runtime.Instance) bool {
-    const transition = transitionOf(activeOf(document) orelse return false) orelse return false;
-    for (transition.capturing) |one| if (one.element == element) return true;
-    const tree = shown(document) orelse return false;
-    for (tree.captured()) |*captured| if (captured.newElement() == element) return true;
+    var all = capturedIn(document) orelse return false;
+    while (all.next()) |one| if (one == element) return true;
     return false;
 }
 
+pub const CapturedElements = struct {
+    capturing: []const Named,
+    shown: []const Captured,
+
+    pub fn next(self: *CapturedElements) ?*runtime.Instance {
+        if (self.capturing.len != 0) {
+            defer self.capturing = self.capturing[1..];
+            return self.capturing[0].element;
+        }
+        while (self.shown.len != 0) {
+            defer self.shown = self.shown[1..];
+            if (self.shown[0].newElement()) |element| return element;
+        }
+        return null;
+    }
+};
+
 /// The parts of the tree for one captured element (§3.2), from the outside in.
-pub const Part = enum {
+pub const Part = enum(u3) {
     group,
     image_pair,
     old,
@@ -1633,7 +1712,7 @@ pub const Part = enum {
         return std.fmt.allocPrint(allocator, "{s}{s})", .{ self.prefix(), name });
     }
 
-    fn prefix(self: Part) []const u8 {
+    pub fn prefix(self: Part) []const u8 {
         return switch (self) {
             .group => "view-transition-group(",
             .image_pair => "view-transition-image-pair(",
@@ -1674,6 +1753,27 @@ pub fn originatesPseudoElement(element: *runtime.Instance, name: []const u8) boo
     const captured = transition.find(named.argument) orelse return false;
     return captured.has(named.part);
 }
+
+/// The pseudo-element that the one with the bare name `name` is in (§3.2), which has the same argument; null for ::view-transition, which is in the document element, and for any other pseudo-element.
+pub fn around(name: []const u8) ?Around {
+    const named = splitNamed(name) orelse return null;
+    return .{ .part = switch (named.part) {
+        .group => null,
+        .image_pair => .group,
+        .old, .new => .image_pair,
+    }, .argument = named.argument };
+}
+
+pub const Around = struct {
+    /// Null for ::view-transition itself.
+    part: ?Part,
+    argument: []const u8,
+
+    /// Its bare name. OWNED by the caller.
+    pub fn allocName(self: Around, allocator: Allocator) Allocator.Error![]u8 {
+        return if (self.part) |part| part.pseudoElement(allocator, self.argument) else allocator.dupe(u8, "view-transition");
+    }
+};
 
 /// Whether `name` (bare) is a view transition pseudo-element's.
 pub fn isViewTransitionPseudoElement(name: []const u8) bool {

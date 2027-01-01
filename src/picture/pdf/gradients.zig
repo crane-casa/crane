@@ -362,8 +362,7 @@ const Shades = struct {
         for ([_]f64{ x - radius, x + radius, y - radius, y + radius }) |n| try text.factor(n);
         for (0..parts) |_| try text.add("0 1 ");
         try text.add("]");
-        const ref = try player.doc.file.reserve();
-        try player.doc.file.stream(ref, text.bytes.items, data.items, .text);
+        const ref = try player.doc.sharedStream(text.bytes.items, data.items);
         try out.save();
         try self.matrix.write(&out.text);
         try out.text.add("cm\n");

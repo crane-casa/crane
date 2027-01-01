@@ -30,6 +30,7 @@ const counted_bar = @import("tools/counted_bar.zig");
 const thread_local_size_scope = @import("tools/thread_local_size_scope.zig");
 const crane_channel = @import("tools/crane_channel.zig");
 const runner_globals = @import("tools/runner_globals.zig");
+const src_test_reach = @import("tools/src_test_reach.zig");
 
 /// Crane's version: build.zig.zon's `.version`, the one place it is written
 /// (docs/releasing.md, "Versions"). Everything Crane states as its version
@@ -405,6 +406,8 @@ const TestLaunch = struct {
     check_tests: *std.Build.Step,
     /// Whether every suite is asked for (`everySuite`).
     every_suite: bool,
+    /// -Danalyzed-tests: `check_tests` makes no code (`analyzeTests`).
+    analyzed: bool,
     launcher: *std.Build.Step.Compile,
     /// The launcher's own tests run by the build runner directly: they test
     /// the launcher, so they cannot run through it. The one exception
@@ -761,7 +764,7 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     if (groups.len == 0) if (test_exe.root_module.root_source_file) |root| switch (root) {
         .src_path => |p| if (p.owner == b) {
             if (std.mem.startsWith(u8, p.sub_path, "src/")) {
-                addSrcTestVerify(b, launch, test_exe, name, std.fs.path.dirname(p.sub_path).?);
+                addSrcTestVerify(b, launch, test_exe, name, p.sub_path);
             } else if (isVerifyHostPath(p.sub_path)) {
                 launch.verify.hosts.append(b.allocator, .{ .exe = test_exe, .name = name, .root = p.sub_path }) catch @panic("OOM");
             }
@@ -2398,6 +2401,37 @@ fn checkLaunched(b: *std.Build, launch: *const TestLaunch, select: TestSelection
     if (too_many > 0) launch.check_tests.dependOn(&b.addFail(b.fmt("`check-tests` compiles {d} test programs beside those that `test-launch` runs with the same options: {s}{s}", .{ too_many, beside.items, if (too_many > 12) ", ..." else "" })).step);
 }
 
+/// -Danalyzed-tests: nothing asks for the code of a program that `check-tests` names, so the compiler
+/// analyzes it and stops (-fno-emit-bin). A proof asks for the form that its change does not run so
+/// (GitHub #2603): for the code and the link of programs that nobody ran it took as long as for those
+/// that run. `running` are the steps that would run such a program, and say why they do not.
+fn analyzeTests(b: *std.Build, launch: *const TestLaunch, running: []const *std.Build.Step) void {
+    for (launch.check_tests.dependencies.items) |step| {
+        const program = step.cast(std.Build.Step.Compile) orelse continue;
+        if (!program.kind.isTest()) continue;
+        program.generated_bin = .none;
+        program.generated_pdb = .none;
+    }
+    for (running) |step| {
+        // What they would run asks for a program that is not there, and the build ends without a word of why.
+        step.dependencies.clearRetainingCapacity();
+        step.dependOn(&b.addFail(b.fmt("`{s}` runs tests, and -Danalyzed-tests makes no program that could: it is for `check-tests`", .{step.name})).step);
+    }
+
+    // Whatever else `check-tests` comes to makes no test program either.
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    stack.append(b.allocator, launch.check_tests) catch @panic("OOM");
+    var made: std.ArrayList(u8) = .empty;
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        const program = step.cast(std.Build.Step.Compile) orelse continue;
+        if (program.kind.isTest() and program.generated_bin != .none) made.print(b.allocator, " {s}", .{program.name}) catch @panic("OOM");
+    }
+    if (made.items.len > 0) launch.check_tests.dependOn(&b.addFail(b.fmt("-Danalyzed-tests is for the analysis alone, and `check-tests` makes the code of:{s}", .{made.items})).step);
+}
+
 /// Whether every suite is asked for: neither -Dspec nor -Dtest-file names one.
 fn everySuite(select: TestSelection, spec: ?[]const u8) bool {
     return select.file == null and (spec == null or std.mem.eql(u8, spec.?, "all"));
@@ -2805,18 +2839,28 @@ fn addTestVerifyIn(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
 }
 
 /// `addTestVerify` for an executable rooted in src/ (lane core1): every
-/// verify file under its root's directory, `dir_path`, by its test names'
-/// prefix there ("parser.tokenizer.test."). A file there may be another
-/// module's - src/html holds html_core's root.zig and html's full.zig - so a
-/// prefix this executable has no test of is not a failure
-/// (`--verify-may-miss`): the module that owns the file verifies it, and
-/// tools/src_test_reach.zig holds that one runs every src/ test.
-fn addSrcTestVerify(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.Step.Compile, name: []const u8, dir_path: []const u8) void {
+/// verify file that its root, `root`, or one of the root's own files imports by its
+/// path, by its test names' prefix there ("parser.tokenizer.test."). Another
+/// module may have a file of the same directory - src/html holds html_core's
+/// root.zig and html's full.zig, and every file is below the directory of
+/// src/crane.zig and src/lib_exports.zig - and an executable that cannot have
+/// a test of the file is not made for it: those two have the whole browser in
+/// them, and 112 of a day's 158 repetitions made both. What is imported and never
+/// analyzed is no failure here (`--verify-may-miss`); tools/src_test_reach.zig
+/// holds that an executable runs every src/ test.
+fn addSrcTestVerify(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.Step.Compile, name: []const u8, root: []const u8) void {
+    const dir_path = std.fs.path.dirname(root).?;
     const v = launch.verify;
     var prefixes: std.ArrayList([]const u8) = .empty;
+    var its: ?std.StringArrayHashMapUnmanaged(void) = null;
     for (v.files, v.matched) |file, *matched| {
         if (!std.mem.endsWith(u8, file, ".zig")) continue;
         if (!std.mem.startsWith(u8, file, dir_path) or file.len <= dir_path.len + 1 or file[dir_path.len] != '/') continue;
+        if (its == null) {
+            its = src_test_reach.reachedFrom(b.allocator, b.graph.io, b.root.root_dir.handle, &.{root}) catch |err| std.debug.panic("build.zig: cannot read what {s} imports: {t}", .{ root, err });
+            for (its.?.keys()) |path| launch.inputs.file(b, path);
+        }
+        if (!its.?.contains(file)) continue;
         matched.* = true;
         const rel = file[dir_path.len + 1 .. file.len - ".zig".len];
         const dotted = b.allocator.dupe(u8, rel) catch @panic("OOM");
@@ -4693,6 +4737,7 @@ pub fn build(b: *std.Build) void {
     // checks `test` adds; -Dspec and -Dtest-file select them for both.
     const launch: *const TestLaunch = launch: {
         const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers: build its file alone with them, -Dtest-file=<file> -Dstrip-tests=false (not with -Dsanitize-thread; default: true for a Debug build of every target but x86-64 with ELF files, where the compiler has a back end of its own; else false)") orelse (debug_through_llvm and !sanitize_thread_option) and !programs_are_patched;
+        const analyzed = b.option(bool, "analyzed-tests", "`check-tests` has the compiler analyze each test program and make no code of it: it finds every error in the Zig code, and none that only a link finds. Nothing that runs a test can be asked for with it") orelse false;
         const many_browsers = b.option(bool, "many-browsers", "The many-Browsers variant: every test runs beside a second, busy Browser on another thread of its process (suites that link the engine)") orelse false;
         const held_loop = b.option(u32, "held-loop", "The held-loop variant: each call that turns a Browser's event loop loses its own time before its first turn, this many milliseconds at most, as on a machine that has none to spare (500 finds every test that reads an answer after a fixed time; suites with a Browser)");
         const page_processes = b.option(bool, "page-processes", "The page-processes variant: the remote end's tests have a process for each page, those that look into no Browser of their own") orelse false;
@@ -4921,7 +4966,8 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(test_selection.alone_check.?);
         const every_suite = everySuite(test_selection, spec_filter);
         if (every_suite) {
-            check_tests_step.dependOn(test_selection.alone_check.?);
+            // These are about the link.
+            if (!analyzed) check_tests_step.dependOn(test_selection.alone_check.?);
             check_tests_step.dependOn(&own_tests.step);
         }
         const l = b.allocator.create(TestLaunch) catch @panic("OOM");
@@ -4929,6 +4975,7 @@ pub fn build(b: *std.Build) void {
             .step = launch_step,
             .check_tests = check_tests_step,
             .every_suite = every_suite,
+            .analyzed = analyzed,
             .launcher = launcher,
             .own_tests = own_tests,
             .batch = b.option(u32, "launch-batch", "Tests per child process for every suite, overriding build.zig's suite_configs (1 = a process per test; 0 = the whole suite in one process)"),
@@ -7091,6 +7138,12 @@ pub fn build(b: *std.Build) void {
 
     const crane_step = b.step("crane", "Build Crane headless browser CLI (zig-out/bin/crane)");
     crane_step.dependOn(&install_crane_exe.step);
+
+    // The same program once more, and nobody asks for its binary: the compiler analyses all of it, in the order in
+    // which it does for that step, and LLVM gets nothing. That order decides who asks first for what is evaluated once,
+    // and has to pay for it ("evaluation exceeded 1000 backwards branches", GitHub #2185). `crane-check` is another
+    // program, and a release goes through the compiler apart.
+    b.step("check-crane-whole", "Compile the program of `zig build crane` as one piece, without LLVM, and write nothing: with -Doptimize=ReleaseSafe the errors that somebody meets who builds Crane from source").dependOn(&crane_cli_program.exe(b, &engine, strip_debug).step);
 
     // The shipped programs without a binary: this one and crane-webdriver
     // (src/webdriver), their code analysed as one program over the target
@@ -11085,6 +11138,7 @@ pub fn build(b: *std.Build) void {
     // What -Dtest-file or -Dspec asks `test-launch` for, and no more: known
     // here, once every step exists.
     checkLaunched(b, launch, test_selection, spec_filter);
+    if (launch.analyzed) analyzeTests(b, launch, &.{ test_step, launch.step, launch.verify.step, test_browser_step, eventsource_test_step });
 
     // The kit's system library: whatever is built, its WebSocket check
     // runs with it, as the configure-time warning it replaces did - but for

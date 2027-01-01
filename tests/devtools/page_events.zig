@@ -417,6 +417,10 @@ pub const Fixture = struct {
     unread_limit: ?usize = null,
     /// How long a page that closes has for its handlers: a test whose handlers all return gives them as long as it waits itself, for a machine that is busy.
     close_wait_ms: ?i64 = null,
+    /// How long a page has that its client takes elsewhere (page_ways.zig).
+    limits: page_ways.Limits = .{},
+    /// Who stands between the browser and the first page's process, with `own_processes`.
+    between: ?devtools.remote_renderer.Program.Between = null,
     /// How many threads, or processes, the pages may have. A page that stands in a dialog has every other of its thread stand too.
     renderer_limit: u32 = 2,
     pipe: ?ServerOptions.Pipe = null,
@@ -461,6 +465,7 @@ pub const Fixture = struct {
         errdefer self.profile.release();
         var own = config;
         if (self.shares) own.profile = self.profile;
+        if (@hasField(browser_mod.BrowserConfig, "busy_ms")) @field(own, "busy_ms") = @intCast(self.limits.busy_ms);
         self.host = try browser_mod.BrowserHost.start(allocator, own);
         errdefer self.host.stop();
         self.tab = try self.host.createTab(.{});
@@ -468,12 +473,13 @@ pub const Fixture = struct {
         if (self.inProcesses()) {
             self.looker = try .start(allocator);
             self.page_arguments = .{ devtools.renderer_process.argument, self.looker.told };
-            options.page_processes = page_ways.program(true, .{ .arguments = &self.page_arguments });
+            options.page_processes = if (self.between) |between| page_ways.startedBehind(between, .{ .arguments = &self.page_arguments }) else page_ways.program(true, .{ .arguments = &self.page_arguments });
         }
         errdefer if (self.inProcesses()) self.looker.stop();
         if (@hasField(ServerOptions, "unread_limit")) if (self.unread_limit) |limit| {
             @field(options, "unread_limit") = limit;
         };
+        self.limits.put(&options);
         if (self.close_wait_ms) |wait| {
             options.close_wait_ms = wait;
             // What its handlers send has as long to leave.

@@ -202,6 +202,11 @@ fn tell(session: *PageSession, arena: Allocator, one: Moved) Allocator.Error!voi
         // (One that a style brought and took away in the same task was none.)
         const new = animation orelse return;
         if (new.css != null and new.playState() == .idle) return;
+        // What a client has heard of it may name for as long as a script could have it, and have as an object. (One that is over already goes with its frame.)
+        if (new.is_unseen) {
+            if (!new.kept) return;
+            animations.css_transitions.show(new) catch return error.OutOfMemory;
+        }
         try state.known.put(session.allocator, one.id, .{ .link = one.link });
         session.emit(A.animationCreated, .{ .id = id });
     }

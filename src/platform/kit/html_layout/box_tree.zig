@@ -1246,6 +1246,13 @@ pub const Tree = struct {
     /// The elements whose animations make stacking contexts of their boxes (LayoutSource.animatedLayers), and those boxes, as `paint_order` has them.
     animated: std.ArrayList(LayoutNode) = .empty,
     animated_boxes: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
+    /// What LayoutSource.captured answered then, and the boxes of those elements; the first of them has no place among these, and is `shows_captured`.
+    captured: std.ArrayList(LayoutNode) = .empty,
+    captured_boxes: std.AutoArrayHashMapUnmanaged(Index, []const Index) = .empty,
+    shows_captured: Index = none,
+    /// `paint_order` once more, where any is captured: first what is not (`uncaptured`), and then what each of them has in it, which `captured_boxes` has.
+    parted_order: []Index = &.{},
+    uncaptured: []const Index = &.{},
     /// How many boxes are size containers (LayoutStyle.size_container).
     containers: u32 = 0,
     /// Whether the contents of one are read after the source was told how large
@@ -1428,6 +1435,9 @@ pub const Tree = struct {
         self.top_order.deinit(allocator);
         self.animated.deinit(allocator);
         self.animated_boxes.deinit(allocator);
+        self.captured.deinit(allocator);
+        self.captured_boxes.deinit(allocator);
+        allocator.free(self.parted_order);
         self.waiting.deinit(allocator);
         self.unsaid.deinit(allocator);
         self.sized.deinit(allocator);
@@ -1836,12 +1846,62 @@ pub const Tree = struct {
         dropping.all(&self.top_order);
         dropping.all(&self.animated);
         dropping.all(&self.animated_boxes);
+        dropping.all(&self.captured);
+        dropping.all(&self.captured_boxes);
+        self.shows_captured = none;
+        allocator.free(self.parted_order);
+        self.parted_order = &.{};
+        self.uncaptured = &.{};
     }
 
-    /// Whether what is in box `index` is one picture, for its style or for what is animated on its element.
+    /// `parted_order` of `paint_order`, which is made.
+    pub fn partOrder(self: *Tree, allocator: Allocator) Allocator.Error!void {
+        const all = self.captured_boxes.count();
+        if (all == 0) return;
+        const order = self.paint_order.?;
+        // Of each box whose it is, 0 for the page's own; and how many each has.
+        const owners = try allocator.alloc(u32, order.len);
+        defer allocator.free(owners);
+        const ends = try allocator.alloc(usize, all + 1);
+        defer allocator.free(ends);
+        @memset(ends, 0);
+        for (order, owners) |index, *owner| {
+            owner.* = if (self.capturedAround(index)) |at| @intCast(at + 1) else 0;
+            ends[owner.*] += 1;
+        }
+        const out = try allocator.alloc(Index, order.len);
+        allocator.free(self.parted_order);
+        self.parted_order = out;
+        var from: usize = 0;
+        for (ends, 0..) |*end, i| {
+            const some = out[from..][0..end.*];
+            if (i == 0) self.uncaptured = some else self.captured_boxes.values()[i - 1] = some;
+            from += end.*;
+            end.* = from - end.*;
+        }
+        for (order, owners) |index, owner| {
+            out[ends[owner]] = index;
+            ends[owner] += 1;
+        }
+    }
+
+    /// Which of `captured_boxes` box `index` is shown in, by its place there.
+    fn capturedAround(self: *const Tree, index: Index) ?usize {
+        var at = index;
+        while (at != none and at != self.shows_captured) : (at = self.get(at).parent) if (self.captured_boxes.getIndex(at)) |i| return i;
+        return null;
+    }
+
+    /// Whether what is in box `index` is one picture, for its style, for what is animated on its element or for where that is shown.
     pub fn isLayered(self: *const Tree, index: Index) bool {
         const box = self.get(index);
-        return box.kind != .text and (box.style.stacks or (self.animated_boxes.count() != 0 and self.animated_boxes.contains(index)));
+        if (box.kind == .text) return false;
+        return box.style.stacks or (self.animated_boxes.count() != 0 and self.animated_boxes.contains(index)) or (self.captured_boxes.count() != 0 and self.captured_boxes.contains(index));
+    }
+
+    /// Whether box `index` is shown in a picture, and not here: it is of an element that is captured, or in one (LayoutSource.captured).
+    pub fn isCaptured(self: *const Tree, index: Index) bool {
+        return self.captured_boxes.count() != 0 and self.capturedAround(index) != null;
     }
 
     /// Append `child` (unlinked) as `parent`'s last child.
