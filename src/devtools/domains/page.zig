@@ -744,6 +744,15 @@ pub fn createIsolatedWorld(session: *PageSession, params: P.createIsolatedWorld.
     return .{ .executionContextId = id };
 }
 
+/// A report of the type "test" for the tab's main frame: Reporting 7.1, as WebDriver's command of it
+/// makes one.
+pub fn generateTestReport(session: *PageSession, params: P.generateTestReport.Params) !P.generateTestReport.Result {
+    const bc = frames.frameNamed(session, null) orelse return session.fail("No frame for given id found");
+    const window = frames.windowOf(bc) orelse return session.fail("No frame for given id found");
+    try @import("dom").reporting.generateTest(window, params.message, params.group);
+    return .{};
+}
+
 /// HTML navigate the frame (the tab's main frame by default) as the
 /// browser's UI does, answered when the navigation is ready to commit: its
 /// loaderId, or errorText for a navigation that fails or does not begin,
