@@ -41,14 +41,14 @@ test "each frame of a page matches the color scheme that a client emulates, and 
         try fx.start(.{}, &pages);
         defer fx.stop();
         const page = try Tab.first(&fx).opened("/page", null);
-        // The page; its first frame and the one in it; its second frame, whose element is dark, and the one in it, whose element says nothing.
-        try page.expect("false false, false, true, false,", "all()");
-        try emulate(page, "dark", 4);
-        try page.expect("true true,true true,true true, true,true", "all()");
+        // The page; its first frame and the one in it; its second frame, whose element is dark, and the one in it, whose element says nothing, and which prefers what that frame does (GitHub #2524).
+        try page.expect("false false, false, true, true,", "all()");
+        try emulate(page, "dark", 3);
+        try page.expect("true true,true true,true true, true,", "all()");
         try emulate(page, "light", 5);
-        try page.expect("false false,true,false false,true,false false,false false,true,false", "all()");
+        try page.expect("false false,true,false false,true,false false,false false,false", "all()");
         // Taken back: the element's again.
-        try emulate(page, "", 1);
-        try page.expect("false false,true,false false,true,false true,false,true false,true,false", "all()");
+        try emulate(page, "", 2);
+        try page.expect("false false,true,false false,true,false true,false,true true,false,true", "all()");
     }
 }

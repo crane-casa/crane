@@ -310,7 +310,7 @@ pub const Gradient = struct {
             },
         }
         if (!self.function.prefixed) if (self.position) |position| {
-            if (!computedCenter(position)) {
+            if (!isCenter(position)) {
                 try separate(out, start, allocator);
                 try out.appendSlice(allocator, "at ");
                 try position.serialize(out, allocator);
@@ -359,8 +359,11 @@ fn numericEql(a: ?Numeric, b: ?Numeric) bool {
 fn separate(out: *std.ArrayList(u8), start: usize, allocator: Allocator) Allocator.Error!void {
     if (out.items.len != start) try out.append(allocator, ' ');
 }
-fn computedCenter(position: *const positions.Position) bool {
-    if (position.data != .computed) return false;
+/// Whether it is the middle, which a gradient has where nothing is said: `center` as it is written, and 50% 50% as it is computed.
+fn isCenter(position: *const positions.Position) bool {
+    if (position.data == .specified) return for (position.data.specified) |anchor| {
+        if (anchor.edge != .center or anchor.offset != null) break false;
+    } else true;
     for (position.data.computed) |offset| {
         if (offset.value != .length or offset.value.length.unit != .percent or offset.value.length.value != 50) return false;
     }
