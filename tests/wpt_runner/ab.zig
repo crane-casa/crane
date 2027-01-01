@@ -3130,7 +3130,8 @@ const FakeSides = struct {
     root: []const u8,
 
     const list = "dom/a.html\n" ++ timers_dir ++ "/b.html\n";
-    const now = "shared-queue server-places";
+    const now = "shared-queue server-places first-page";
+    const without_first = "shared-queue server-places";
     const before = "shared-queue";
 
     fn init(a: Allocator, dir: Io.Dir) !FakeSides {
@@ -3144,7 +3145,7 @@ const FakeSides = struct {
 
     /// A frozen dir named `name`. Its runner answers `--capabilities` with `capabilities`, and refuses `--server-places` when they do not
     /// name it, as a runner refuses every option that it does not know. It passes `passed` subtests of each listed file, and a line of
-    /// <name>/given says for each of its runs how many places it was given.
+    /// <name>/given says for each of its runs how many places it was given, one of <name>/first which page it was to open before all others.
     fn freeze(f: FakeSides, name: []const u8, commit: []const u8, capabilities: []const u8, passed: u32) ![]const u8 {
         const io = testing.io;
         const dir = try std.fs.path.join(f.a, &.{ f.root, name });
@@ -3153,13 +3154,15 @@ const FakeSides = struct {
         try d.writeFile(io, .{ .sub_path = "wpt_runner", .flags = .{ .permissions = .executable_file }, .data = try std.fmt.allocPrint(f.a,
             \\#!/bin/sh
             \\if [ "$1" = --capabilities ]; then echo "wpt_runner capabilities: {s}" >&2; exit 0; fi
-            \\places=; for x in "$@"; do case "$x" in --output=*) out=${{x#--output=}} ;; --from-file=*) list=${{x#--from-file=}} ;; --server-places=*) places=${{x#--server-places=}} ;; esac; done
+            \\places=; first=; for x in "$@"; do case "$x" in --first=*) first=${{x#--first=}} ;; --output=*) out=${{x#--output=}} ;; --from-file=*) list=${{x#--from-file=}} ;; --server-places=*) places=${{x#--server-places=}} ;; esac; done
             \\echo "${{places:-not}} given" >> "{s}/given"
+            \\echo "${{first:-none}}" >> "{s}/first"
             \\case "{s}" in *server-places*) ;; *) [ -z "$places" ] || exit 2 ;; esac
+            \\case "{s}" in *first-page*) ;; *) [ -z "$first" ] || exit 2 ;; esac
             \\mkdir -p "$out"; i=0
             \\while read -r p; do echo "{{\"index\":$i,\"path\":\"$p\",\"context\":\"\",\"status\":\"OK\",\"passed\":{d}}}" >> "$out/journal.jsonl"; i=$((i+1)); done < "$list"
             \\
-        , .{ capabilities, dir, capabilities, passed }) });
+        , .{ capabilities, dir, dir, capabilities, capabilities, passed }) });
         var hex: [64]u8 = undefined;
         try common.sha256File(io, try std.fs.path.join(f.a, &.{ dir, "wpt_runner" }), &hex);
         try d.writeFile(io, .{ .sub_path = "SHA256SUMS", .data = try std.fmt.allocPrint(f.a, "{s}  wpt_runner\n", .{&hex}) });
@@ -3175,7 +3178,11 @@ const FakeSides = struct {
     }
 
     fn given(f: FakeSides, dir: []const u8) ![]const u8 {
-        return Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(f.a, &.{ dir, "given" }), f.a, .limited(1 << 20));
+        return f.told(dir, "given");
+    }
+
+    fn told(f: FakeSides, dir: []const u8, name: []const u8) ![]const u8 {
+        return Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(f.a, &.{ dir, name }), f.a, .limited(1 << 20));
     }
 };
 
@@ -3201,6 +3208,26 @@ test "both sides of an A/B have as many files at once that send by the test serv
         // The comparison, the changed files' re-run and the timers: three runs of a side.
         try testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ case.base_given, case.base_given, case.base_given }), try sides.given(base));
         try testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ case.tip_given, case.tip_given, case.tip_given }), try sides.given(tip));
+    }
+}
+
+test "files that are asked again come behind a page with the tests' font on both sides, or on neither when one runner cannot (GitHub #2552)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const page = "css/css-text/white-space/trailing-space-before-br-001.html";
+    for ([_][]const u8{ FakeSides.now, FakeSides.without_first }, [_][]const u8{ page, "none" }) |base_takes, again| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const sides: FakeSides = try .init(a, tmp.dir);
+        const base = try sides.freeze("base", "0aa42fcdc", base_takes, 1);
+        const tip = try sides.freeze("tip", "97ab1aaf2", FakeSides.now, 2);
+        var o = try sides.options(tip, "out");
+        o.base = base;
+        o.base_commit = "0aa42fcdc";
+        try testing.expectEqual(Exit.clean, try run(a, testing.io, o));
+        // The comparison is the run that is published: the tests alone. Then the changed files' re-run, and the timers.
+        for ([_][]const u8{ base, tip }) |side| try testing.expectEqualStrings(try std.fmt.allocPrint(a, "none\n{s}\nnone\n", .{again}), try sides.told(side, "first"));
     }
 }
 

@@ -1115,6 +1115,26 @@ test "a queue child's command line names its queue, runner, spawn, stop file and
     try testing.expectEqualStrings("--server-places=0", own[8]);
 }
 
+test "the page that a browser opens before its first file reaches the children of the shared queue, and no static child of a frozen runner (GitHub #2552)" {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const page = "--first=css/css-text/white-space/trailing-space-before-br-001.html";
+    var options = try parseArgs(testing.allocator, &.{ "--parallel=5", "--from-file=list.txt", page });
+    defer options.deinit();
+    const queued = try childArgv(arena.allocator(), options, .{ .exe = "r", .worklist = "w", .start_index = 0, .journal = "j", .output_dir = "o", .heartbeat = "h", .queue = .{ .path = "q", .runner = 0, .spawn = 0 } });
+    const static = try childArgv(arena.allocator(), options, .{ .exe = "r", .worklist = "w", .start_index = 0, .journal = "j", .output_dir = "o", .heartbeat = "h" });
+    for ([_][]const []const u8{ queued, static }, [_]usize{ 1, 0 }) |argv, times| {
+        var found: usize = 0;
+        for (argv) |arg| if (std.mem.eql(u8, arg, page)) {
+            found += 1;
+        };
+        try testing.expectEqual(times, found);
+    }
+    // It is no file of the run.
+    try testing.expectEqual(@as(usize, 0), options.specific_files.items.len);
+}
+
 test "a queue child names its report after its runner's journal and its spawn: a runner's children do not overwrite each other's" {
     const allocator = std.testing.allocator;
     var a = try parseArgs(allocator, &.{ "--from-file=o/worklist.txt", "--queue=o/queue.txt", "--runner=1", "--spawn=1", "--journal=o/journal.shard1.jsonl", "--output=o" });
