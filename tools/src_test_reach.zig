@@ -289,22 +289,31 @@ fn importsOf(arena: std.mem.Allocator, path: []const u8, source: [:0]const u8, f
     }
 }
 
-/// Every file of src/ and of the directories that `args` names as well with test blocks that can be in no program: none of its roots
-/// reaches the file by the paths that it and its imports import. All of its blocks run nowhere, whatever is analyzed.
-pub fn findByImports(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, args: Args) ![]Unrun {
-    var blocks: std.StringArrayHashMapUnmanaged(u32) = .empty;
-    try countUnder(arena, io, dir, "src", args.not_built, &blocks);
-    for (args.also) |also| try countUnder(arena, io, dir, also, args.not_built, &blocks);
-    var reached: std.StringHashMapUnmanaged(void) = .empty;
-    var alone: std.StringHashMapUnmanaged(void) = .empty;
+/// The files of one module or of several: `roots`, what they import by its path, and what that does. A file that none of them has can
+/// have no test in a program of theirs.
+pub fn reachedFrom(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, roots: []const []const u8) !std.StringArrayHashMapUnmanaged(void) {
+    var reached: std.StringArrayHashMapUnmanaged(void) = .empty;
     var open: std.ArrayList([]const u8) = .empty;
-    for (args.roots) |root| if (root.alone) try alone.put(arena, root.path, {}) else try open.append(arena, root.path);
+    try open.appendSlice(arena, roots);
     while (open.pop()) |path| {
         if ((try reached.getOrPut(arena, path)).found_existing) continue;
         // (One that is made while the program is built, or is there for another system alone.)
         const source = dir.readFileAllocOptions(io, path, arena, .limited(64 << 20), .of(u8), 0) catch |err| if (err == error.FileNotFound) continue else return err;
         try importsOf(arena, path, source, &open);
     }
+    return reached;
+}
+
+/// Every file of src/ and of the directories that `args` names as well with test blocks that can be in no program: none of its roots
+/// reaches the file by the paths that it and its imports import. All of its blocks run nowhere, whatever is analyzed.
+pub fn findByImports(arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, args: Args) ![]Unrun {
+    var blocks: std.StringArrayHashMapUnmanaged(u32) = .empty;
+    try countUnder(arena, io, dir, "src", args.not_built, &blocks);
+    for (args.also) |also| try countUnder(arena, io, dir, also, args.not_built, &blocks);
+    var alone: std.StringHashMapUnmanaged(void) = .empty;
+    var roots: std.ArrayList([]const u8) = .empty;
+    for (args.roots) |root| if (root.alone) try alone.put(arena, root.path, {}) else try roots.append(arena, root.path);
+    const reached = try reachedFrom(arena, io, dir, roots.items);
     var unrun: std.ArrayList(Unrun) = .empty;
     for (blocks.keys(), blocks.values()) |path, n| if (!reached.contains(path) and !alone.contains(path)) try unrun.append(arena, .{ .path = path, .blocks = n, .unrun = n });
     std.mem.sort(Unrun, unrun.items, {}, byPath);
@@ -597,6 +606,34 @@ test "by imports: a file that no root reaches by a path is in no program, whatev
     var all = given;
     all.roots = &.{ .{ .path = "src/mod/root.zig" }, .{ .path = "src/core/core.zig" }, .{ .path = "src/mod/comment.zig" }, .{ .path = "src/mod/text.zig" }, .{ .path = "tests/runner/main.zig", .alone = true }, .{ .path = "tests/runner/other.zig", .alone = true } };
     try testing.expectEqual(0, (try findByImports(arena, io, tmp.dir, all)).len);
+}
+
+test "reachedFrom: what a module's root imports by a path, and no other module's files beside it" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "src/mod/sub");
+    const files = [_][2][]const u8{
+        // Two modules of one directory, and one above them that has both by their names.
+        .{ "src/whole.zig", "pub const mod = @import(\"mod\");\ntest {}\n" },
+        .{ "src/mod/root.zig", "const a = @import(\"sub/a.zig\");\n" },
+        .{ "src/mod/full.zig", "const core = @import(\"mod_core\");\nconst b = @import(\"sub/b.zig\");\n" },
+        .{ "src/mod/sub/a.zig", "test {}\n" },
+        .{ "src/mod/sub/b.zig", "const a = @import(\"gone.zig\");\ntest {}\n" },
+    };
+    for (files) |file| try tmp.dir.writeFile(io, .{ .sub_path = file[0], .data = file[1] });
+    for ([_]struct { []const u8, []const []const u8 }{
+        .{ "src/whole.zig", &.{"src/whole.zig"} },
+        .{ "src/mod/root.zig", &.{ "src/mod/root.zig", "src/mod/sub/a.zig" } },
+        .{ "src/mod/full.zig", &.{ "src/mod/full.zig", "src/mod/sub/b.zig", "src/mod/sub/gone.zig" } },
+    }) |case| {
+        const reached = try reachedFrom(arena, io, tmp.dir, &.{case[0]});
+        try testing.expectEqual(case[1].len, reached.count());
+        for (case[1]) |path| try testing.expect(reached.contains(path));
+    }
 }
 
 test "find: a file of the WPT runner whose program is gone has tests that run nowhere, however many programs import it" {
