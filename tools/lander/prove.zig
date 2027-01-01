@@ -7,7 +7,8 @@
 //! by side on other machines, from a checkout of its own, so that the work can go on:
 //! - `crane-check` and the lints
 //! - the test directories that the change reaches (reaches.txt), and those of `--tests`
-//! - the new and changed tests, in src/ too, ten times in one process and five times alone
+//! - the new and changed tests, in src/ too, ten times in one process and five times alone: by the command
+//!   of their directory where that is asked, since it makes their programs, else by one of its own
 //! - the same tests at `--red`, the commit that has them and not the repair: at least one
 //!   must fail there and pass now. A change that has nothing to fail says why.
 //!
@@ -102,6 +103,8 @@ pub const Check = struct {
     name: []const u8,
     command: []const u8,
     kind: enum { build, directory, repeated, red },
+    /// The new and changed files whose tests it repeats.
+    files: []const []const u8 = &.{},
 };
 
 /// Whether a file is of the processes that pages have, of what stands on them, or a test of these.
@@ -140,8 +143,19 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
         // With a seed of its own each time, as in front of main: with the one that is made of the program's bytes
         // the build leaves out what it ran before, and a proof that ran nothing says nothing. On December 31, 2026
         // one of a change that touched nothing of the directory was refused for it: 0 tests ran, and its files had 1973.
-        const own = if (std.mem.eql(u8, d, "browser")) "zig build test-browser -Dlaunch-seed=random -j4 --summary line" else try std.fmt.allocPrint(arena, "zig build test-launch -Dspec={s} -Dlaunch-seed=random -j4 --summary line", .{d});
+        // The new and changed tests are repeated by the same command, for it makes their programs: in a job of its own the
+        // repetition made them a second time from nothing, in 131 of a day's 158 (GitHub #2607).
+        var its: std.ArrayList([]const u8) = .empty;
+        for (change.tests) |path| if (homeOf(path)) |home| {
+            if (std.mem.eql(u8, home, d)) try its.append(arena, path);
+        };
+        const repeats = if (its.items.len > 0) try std.fmt.allocPrint(arena, " {s}", .{try verifyWords(arena, its.items, change.touched)}) else "";
+        const own = if (std.mem.eql(u8, d, "browser"))
+            try std.fmt.allocPrint(arena, "zig build test-browser{s} -Dlaunch-seed=random -j4 --summary line", .{repeats})
+        else
+            try std.fmt.allocPrint(arena, "zig build test-launch{s} -Dspec={s} -Dlaunch-seed=random -j4 --summary line", .{ repeats, d });
         try out.append(arena, .{
+            .files = its.items,
             .name = try std.fmt.allocPrint(arena, "tests-{s}", .{d}),
             .kind = .directory,
             // Behind the first command, for its caches. The analysis alone: for the code and the link of these programs
@@ -175,14 +189,37 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
         "zig build crane-check lints test-launch -Dspec=infra -Dlaunch-seed=random -j4 --summary line";
     // On December 31, 2026 a change (GitHub #2383) was handed in that did not compile for a program with every page in its one process.
     try out.append(arena, .{ .name = "check", .kind = .build, .command = if (change.in_both_forms) try std.mem.concat(arena, u8, &.{ whole, " && zig build crane-check -Dplatform-without=page_processes -j4 --summary line" }) else whole });
-    if (change.tests.len > 0) try out.append(arena, .{ .name = "repeated", .kind = .repeated, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s}{s} -j4 --summary line", .{ try std.mem.join(arena, ",", change.tests), try touchedWord(arena, change.touched) }) });
+    // What no directory of these has: the tests of a tool, or of a module whose directory the change does not ask.
+    var apart: std.ArrayList([]const u8) = .empty;
+    for (change.tests) |path| {
+        const has = if (homeOf(path)) |home| for (directories.items) |d| {
+            if (std.mem.eql(u8, d, home)) break true;
+        } else false else false;
+        if (!has) try apart.append(arena, path);
+    }
+    if (apart.items.len > 0) try out.append(arena, .{ .name = "repeated", .kind = .repeated, .files = apart.items, .command = try std.fmt.allocPrint(arena, "zig build {s} -j4 --summary line", .{try verifyWords(arena, apart.items, change.touched)}) });
     // A test that never ends is no reason to wait for it fifteen times.
-    if (change.red_tests.len > 0) try out.append(arena, .{ .name = "red", .kind = .red, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s}{s} -Dlaunch-timeout=60 -j4 --summary line", .{ try std.mem.join(arena, ",", change.red_tests), try touchedWord(arena, change.red_touched) }) });
+    if (change.red_tests.len > 0) try out.append(arena, .{ .name = "red", .kind = .red, .command = try std.fmt.allocPrint(arena, "zig build {s} -Dlaunch-timeout=60 -j4 --summary line", .{try verifyWords(arena, change.red_tests, change.red_touched)}) });
     return out.items;
 }
 
-fn touchedWord(arena: Allocator, ids: ?[]const u8) ![]const u8 {
-    return std.fmt.allocPrint(arena, "{s}{s}", .{ if (ids != null) " -Dverify-touched=" else "", ids orelse "" });
+/// The step that repeats the tests of `files`, and what it has to know of them.
+fn verifyWords(arena: Allocator, files: []const []const u8, touched: ?[]const u8) ![]const u8 {
+    return std.fmt.allocPrint(arena, "test-verify -Dverify-files={s}{s}{s}", .{ try std.mem.join(arena, ",", files), if (touched != null) " -Dverify-touched=" else "", touched orelse "" });
+}
+
+/// The parts of src/ whose tests are in another directory's run than the one of their own name.
+const homes = [_][2][]const u8{ .{ "picture", "html" }, .{ "webcrypto", "html" }, .{ "credentials", "html" }, .{ "referrer_policy", "fetch" } };
+
+/// The directory below tests/ whose run (`-Dspec=`) has the program with the tests of `path`, or null for a file of a tool.
+/// Asked of the build for each file of src/ that had tests on January 1, 2027. Where it is wrong, the step says by name that
+/// none of its programs has the file, and the proof fails.
+fn homeOf(path: []const u8) ?[]const u8 {
+    if (std.mem.cutPrefix(u8, path, "src/runtime/engines/")) |below| return std.mem.cutScalar(u8, below, '/').?[0];
+    if (std.mem.cutPrefix(u8, path, "tests/")) |below| return (std.mem.cutScalar(u8, below, '/') orelse return null)[0];
+    const own, _ = std.mem.cutScalar(u8, std.mem.cutPrefix(u8, path, "src/") orelse return null, '/') orelse return null;
+    for (homes) |home| if (std.mem.eql(u8, home[0], own)) return home[1];
+    return own;
 }
 
 fn addOnce(arena: Allocator, names: *std.ArrayList([]const u8), name: []const u8) !void {
@@ -278,6 +315,8 @@ const Run = struct {
 const Asked = struct {
     check: Check,
     ask: Ask,
+    /// Of the tests that it repeats, as their files have them now.
+    titles: []const []const u8 = &.{},
     tries: u8 = 0,
     /// Where it was tried.
     places: std.ArrayList([]const u8) = .empty,
@@ -352,16 +391,15 @@ fn endLeftOver(r: *const Run, place: []const u8, commits: []const []const u8) !v
     try Io.Dir.cwd().writeFile(r.io, .{ .sub_path = path, .data = try std.mem.join(r.arena, "\n", commits) });
 }
 
-/// Has every job done that did not pass at this commit before, and waits for all.
-///
-/// `titles` are those of the tests that the change brings now: what an earlier call repeated may lack some of them.
-fn finish(r: *const Run, asked: []Asked, titles: []const []const u8) !void {
+/// Has every job done that did not pass at this commit before, and waits for all. What an earlier call repeated may lack
+/// some of the tests that the change brings now.
+fn finish(r: *const Run, asked: []Asked) !void {
     for (asked) |*a| {
         const passed = switch (try r.jobs.state(r.arena, a.ask)) {
             .ended => |code| if (code != 0)
                 a.check.kind == .red and try isAnswer(r.arena, try r.jobs.log(r.arena, a.ask), code)
             else
-                a.check.kind != .repeated or (try differences(r.arena, titles, try results.verified(r.arena, try r.jobs.log(r.arena, a.ask))))[0].len == 0,
+                a.titles.len == 0 or (try differences(r.arena, a.titles, try results.verified(r.arena, try r.jobs.log(r.arena, a.ask))))[0].len == 0,
             .running => true,
             .absent => false,
         };
@@ -455,12 +493,8 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
 
     var change: Change = .{ .paths = try r.lines(&.{ "diff", "--name-only", "--no-renames", base, tip }), .also = options.tests };
     var tests: std.ArrayList([]const u8) = .empty;
-    var titles: std.ArrayList([]const u8) = .empty;
     for (change.paths) |p| if (reaches.mayHoldTests(p)) {
-        const of = try r.titles(tip, p);
-        if (of.len == 0) continue;
-        try tests.append(arena, p);
-        try titles.appendSlice(arena, of);
+        if ((try r.titles(tip, p)).len > 0) try tests.append(arena, p);
     };
     change.tests = tests.items;
 
@@ -556,14 +590,18 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
             },
         };
     }
-    try finish(r, asked, titles.items);
+    for (asked) |*a| {
+        var of: std.ArrayList([]const u8) = .empty;
+        for (a.check.files) |path| try of.appendSlice(arena, try r.titles(tip, path));
+        a.titles = of.items;
+    }
+    try finish(r, asked);
 
     // What they said.
     var bad: usize = 0;
-    var passed: []const []const u8 = &.{};
-    for (asked) |*a| if (a.check.kind == .repeated) {
-        passed = try results.verified(arena, a.log);
-    };
+    var repeated: std.ArrayList([]const u8) = .empty;
+    for (asked) |*a| if (a.check.files.len > 0) try repeated.appendSlice(arena, try results.verified(arena, a.log));
+    const passed = repeated.items;
     var passed_count = passed.len;
     var turned_names: []const []const u8 = &.{};
     var known: std.ArrayList([]const u8) = .empty;
@@ -583,21 +621,21 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
             bad += 1;
             try r.say("== {s}: {s}", .{ a.check.name, try logOf(r, a) });
             try results.write(r.out, found);
-        } else switch (a.check.kind) {
-            .repeated => {
-                const lacking, const unknown = try differences(arena, titles.items, passed);
+        } else {
+            if (a.check.files.len > 0) {
+                const lacking, const unknown = try differences(arena, a.titles, try results.verified(arena, a.log));
                 // A kept job was asked for the files that the change had then; what landed since is no longer among them.
                 const fell_away = unknown.len > 0 and !std.mem.eql(u8, verifyFilesOf(a.log) orelse verifyFilesOf(a.check.command).?, verifyFilesOf(a.check.command).?);
-                if (lacking.len == 0 and (unknown.len == 0 or fell_away)) {
-                    passed_count -= @intCast(unknown.len);
+                if (lacking.len > 0 or unknown.len > 0 and !fell_away) {
+                    bad += 1;
+                    try r.say("== {s}: what it repeated are not the tests that the files have: {s}", .{ a.check.name, try logOf(r, a) });
+                    for (lacking) |t| try r.say("  it did not run: {s}", .{t});
+                    if (!fell_away) for (unknown) |t| try r.say("  no file has it: {s}", .{t});
                     continue;
                 }
-                bad += 1;
-                try r.say("== repeated: not the tests that the files have: {s}", .{try logOf(r, a)});
-                for (lacking) |t| try r.say("  it did not run: {s}", .{t});
-                if (!fell_away) for (unknown) |t| try r.say("  no file has it: {s}", .{t});
-            },
-            .directory => {
+                passed_count -= @intCast(unknown.len);
+            }
+            if (a.check.kind == .directory) {
                 const directory = a.check.name["tests-".len..];
                 var written_: usize = 0;
                 for (try r.lines(&.{ "ls-tree", "-r", "--name-only", tip, "--", try std.fmt.allocPrint(arena, "tests/{s}/", .{directory}) })) |p| {
@@ -607,8 +645,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
                 if (ran >= written_) continue;
                 bad += 1;
                 try r.say("== {s}: {d} tests ran, and its files have {d}: {s}", .{ a.check.name, ran, written_, try logOf(r, a) });
-            },
-            else => {},
+            }
         }
     }
     if (bad > 0) {
