@@ -99,6 +99,7 @@ pub fn attachWith(scope: *runtime.BrowserScope, browser: *platform.BrowserPlatfo
     const jar = try scope.of(cookiestore.CookieJar);
     const caches = try scope.of(service_worker.cache.store.Storage);
     const databases = try scope.of(storage.indexeddb.IDBServer);
+    const files = try scope.of(storage.FileStore);
     // The storage sequence: the thread every write below runs on.
     const sequence = try scope.of(storage.StorageSequence);
     try sequence.start();
@@ -126,6 +127,8 @@ pub fn attachWith(scope: *runtime.BrowserScope, browser: *platform.BrowserPlatfo
     // purging the caches an earlier Browser deleted while Cache objects held
     // them (service_worker/cache/store.zig).
     try caches.attachProfile(browser, sequence);
+    // The files of sites (GitHub #273): under `files/`, their names in a store.
+    try files.attachProfile(browser, sequence, profile_dir);
 }
 
 /// The profile's stores may have logs of commits that are large already, of a

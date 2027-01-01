@@ -46,6 +46,11 @@ const handed_down = [_]Longhand{
     .list_style_image, .cursor, .fill, .stroke, .marker_start, .marker_mid, .marker_end, .font_family, .font_weight, .font_style, .font_width,
 };
 
+/// Whether a value of `l` can bring anything to a style that is fetched for it, or that the texts are looked through for: of no other have the keyframes to be read (`broughtBy`).
+pub fn mayBringAnything(l: Longhand) bool {
+    return l == .display or naming_images.contains(l) or choosing_fonts.contains(l);
+}
+
 /// What `effect`'s keyframes can bring to a style. Kept with them: they are complete when an effect has them.
 fn broughtBy(effect: *model.Effect) Brings {
     const list = &effect.keyframes;
@@ -307,7 +312,7 @@ fn bringsNone(element: *runtime.Instance, one: *const Looked.One) bool {
 
 /// Whether none of the effects on `element`, which `asksOnlyNames` all, has a var() that stands for an image there.
 fn standForNone(element: *runtime.Instance, style: *const ComputedStyle) bool {
-    for (effect_stack.effectsOf(element) orelse return false) |link| {
+    for (effect_stack.effectsOf(element, null) orelse return false) |link| {
         const effect = @import("../animations/hooks.zig").effectOf(link.get() orelse continue) orelse continue;
         if (mayBring(effect) and nameStandsForImage(effect, style)) return false;
     }

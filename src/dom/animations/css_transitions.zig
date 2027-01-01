@@ -39,6 +39,7 @@
 //! Spec: https://drafts.csswg.org/css-transitions-2/#transition-composite-order
 const std = @import("std");
 const builtin = @import("builtin");
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -53,6 +54,7 @@ const effect_stack = @import("effect_stack.zig");
 const element_style = @import("../style/element_style.zig");
 const instance_bridge = @import("../instance_bridge.zig");
 const NodeBase = @import("../node_base.zig").NodeBase;
+const flatTreeParentElement = @import("../style/engine.zig").flatTreeParentElement;
 
 const Allocator = std.mem.Allocator;
 const Value = css.style_values.Value;
@@ -222,14 +224,30 @@ pub const ElementTransitions = struct {
     /// CSSTransitions, each kept alive by itself while it is a member.
     running: std.ArrayListUnmanaged(model.Link) = .empty,
     completed: std.ArrayListUnmanaged(Completed) = .empty,
+    /// The inherited properties whose value an animation of an element above made the last time that the style was made (`noteAbove`).
+    above: std.ArrayListUnmanaged(Above) = .empty,
     /// The element left the document since its transitions started (its
     /// removing steps): the next sweep cancels them.
     removed: bool = false,
+
+    /// When each part was looked at for that: no more than that is asked at each frame of such an animation.
+    above_at: std.ArrayListUnmanaged(struct { part: u8, animations: u64 }) = .empty,
+
+    /// `part`: of the element, or of which pseudo-element (`partOf`).
+    const Above = struct { part: u8, longhand: Longhand };
 
     pub fn deinit(self: *ElementTransitions, allocator: Allocator) void {
         self.running.deinit(allocator);
         for (self.completed.items) |c| c.deinit(allocator);
         self.completed.deinit(allocator);
+        self.above.deinit(allocator);
+        self.above_at.deinit(allocator);
+    }
+
+    fn wasAbove(self: *const ElementTransitions, pseudo: ?[]const u8, longhand: Longhand) bool {
+        const part = partOf(pseudo);
+        for (self.above.items) |one| if (one.part == part and one.longhand == longhand) return true;
+        return false;
     }
 
     fn clearCompleted(self: *ElementTransitions, allocator: Allocator, pseudo: ?[]const u8, all: bool) void {
@@ -283,13 +301,16 @@ pub fn ownCustomValues(animation: *const model.Animation, effect: *const model.E
     return .{ .name = transition.property.custom, .start = transition.start.custom, .end = transition.end.custom };
 }
 
+/// What a transition of a longhand runs between: BORROWED of it.
+pub const OwnValues = struct { longhand: Longhand, start: Value, end: Value };
+
 /// A longhand transition's start and end values, while `effect` is its
 /// effect with the keyframes it was made with: effect_stack uses these
 /// computed values in place of the keyframes' serialized text, which keeps
 /// only six significant digits (CSS Transitions 1 3: the transition runs
 /// from the start value to the end value - Blink's TransitionKeyframes hold
 /// the computed values themselves).
-pub fn ownLonghandValues(animation: *const model.Animation, effect: *const model.Effect) ?struct { longhand: Longhand, start: Value, end: Value } {
+pub fn ownLonghandValues(animation: *const model.Animation, effect: *const model.Effect) ?OwnValues {
     const transition = transitionOf(animation) orelse return null;
     if (transition.property != .longhand) return null;
     const own = transition.own_effect orelse return null;
@@ -583,11 +604,88 @@ pub fn displayChangeEvent(element: *runtime.Instance, pseudo: ?[]const u8, event
     return changed or run.changed;
 }
 
+/// The styles of an element or a pseudo-element without an effect above it, and with it. An animation of an element gives all that inherits from it another value
+/// at each frame, and no style of these has changed: nothing begins by it, as in Chrome 159 and Firefox 162, in which the animations are brought up to date
+/// before anything else. (Safari 27.3 begins a transition of each that has one. CSS Transitions 1 3 has the declarative animations brought "updated to the
+/// current time" in the before-change style, and says nothing of one that a script began: docs/deviations.md.) That holds too where something else of the
+/// element changes at the same time, which is a style change event (GitHub #2481).
+///
+/// The value of `longhand`, an inherited one, in `style`, the one that the element is given now, as it would be without the effects of those above; null where
+/// none of them has made it.
+fn withoutAbove(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, longhand: Longhand) ?TransitionValue {
+    const p: PropertyRef = .{ .longhand = longhand };
+    var value = valueIn(style, p);
+    var is_moved = false;
+    var at = if (pseudo != null) element else flatTreeParentElement(element);
+    while (at) |one| : (at = flatTreeParentElement(one)) {
+        const state = element_style.existingOf(one) orelse break;
+        const cached = if (state.cached) |*c| c else break;
+        // (From here up it is another one: that of the element below is its own.)
+        if (!valueIn(cached.style, p).eql(value)) break;
+        const base = cached.base orelse continue;
+        const own = valueIn(base, p);
+        if (own.eql(value)) continue;
+        value = own;
+        is_moved = true;
+    }
+    return if (is_moved) value else null;
+}
+
+/// A style of (element, pseudo) was made, `style`: which inherited values of it an effect above has made is known at its next one (`Run.isOfAbove`). Only of
+/// one that may begin a transition. `is_event`: something else may be another one than a value that an animation moves. Where nothing is, and the animations
+/// are the ones that they were, these are the same too.
+pub fn noteAbove(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, is_event: bool) void {
+    const registry = registry_mod.of(element.ctx) orelse return;
+    const part = partOf(pseudo);
+    const now = registry.next_listed *% 0x9e3779b97f4a7c15 +% registry.animations.items.len;
+    if (setOf(element)) |set| {
+        for (set.above_at.items, 0..) |one, i| if (one.part == part) {
+            if (!is_event and one.animations == now) return;
+            _ = set.above_at.swapRemove(i);
+            break;
+        };
+        var i = set.above.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (set.above.items[i].part == part) _ = set.above.swapRemove(i);
+        }
+    }
+    if (registry.animations.items.len == 0 or !mayBegin(style)) return;
+    var has_any = false;
+    var at = if (pseudo != null) element else flatTreeParentElement(element);
+    while (at) |one| : (at = flatTreeParentElement(one)) {
+        const cached = if (element_style.existingOf(one)) |state| (if (state.cached) |*c| c else continue) else continue;
+        const base = cached.base orelse continue;
+        has_any = true;
+        inline for (0..css.computed_style.groups.count) |g| {
+            const a, const b = .{ base.slots[g], cached.style.slots[g] };
+            if (a != b) for (comptime css.computed_style.groups.members(g), 0..) |l, i| {
+                if (!l.inherited() or css.computed_style.identical(a[i], b[i]) or withoutAbove(element, pseudo, style, l) == null) continue;
+                // (Without memory for it, it may begin a transition.)
+                const set = ensureSet(element) catch return;
+                if (!set.wasAbove(pseudo, l)) set.above.append(element.ctx.allocator, .{ .part = part, .longhand = l }) catch return;
+            };
+        }
+    }
+    if (!has_any) return;
+    const set = ensureSet(element) catch return;
+    set.above_at.append(element.ctx.allocator, .{ .part = part, .animations = now }) catch {};
+}
+
+fn partOf(pseudo: ?[]const u8) u8 {
+    const name = pseudo orelse return 0;
+    return 1 + @as(u8, @truncate(std.hash.Wyhash.hash(0, name) % 255));
+}
+
+/// How many transitions that are over wait for a frame, which may not come: a script can start and end them for as long as it runs.
+const most_over = 256;
+
 /// What a style change event has to look at; null when no property can move.
 fn begin(element: *runtime.Instance, pseudo: ?[]const u8, event: Event, changed: *bool) ?Run {
     const realm = element.ctx;
     if (!realm.hasEngine()) return null;
     const allocator = realm.allocator;
+    if (registry_mod.of(realm)) |registry| if (registry.over.items.len > most_over) registry.letGoOfThoseOver();
     const existing = setOf(element);
     if (existing) |set| {
         // The element left the document since (its removing steps): "If an
@@ -788,6 +886,8 @@ const Run = struct {
                 else => {},
             }
         }
+        // (Nor is one turned round by what an animation above makes of its value: `withoutAbove`.)
+        if (match != null and p == .longhand and p.longhand.inherited() and self.isOfAbove(p.longhand)) return;
         const completed: ?usize = if (setOf(self.element)) |set| set.completedFor(self.pseudo, p) else null;
 
         // 1.
@@ -866,6 +966,18 @@ const Run = struct {
         // 4.4.
         self.cancel(animation);
         try self.start(p, current, after, current, 1, duration, delay, match.?);
+    }
+
+    /// Whether an effect of an element above alone moved the value of `longhand`, an inherited one.
+    fn isOfAbove(self: *const Run, longhand: Longhand) bool {
+        const p: PropertyRef = .{ .longhand = longhand };
+        const was = if (setOf(self.element)) |set| set.wasAbove(self.pseudo, longhand) else false;
+        if (withoutAbove(self.element, self.pseudo, self.event.after, longhand)) |own| return was or valueIn(self.before, p).eql(own);
+        // It ended: what is inherited is what it was without it.
+        if (!was) return false;
+        const above = if (self.pseudo != null) self.element else flatTreeParentElement(self.element) orelse return false;
+        const cached = if (element_style.existingOf(above)) |state| (if (state.cached) |*c| c else return false) else return false;
+        return valueIn(cached.style, p).eql(valueIn(self.event.after, p));
     }
 
     fn cancel(self: *Run, animation: *model.Animation) void {
@@ -958,9 +1070,8 @@ pub fn complete(animation: *model.Animation) void {
 
 /// HTML update the rendering step 11, for `animation` before its CSS events:
 /// a running transition that finished completes (section 5).
-pub fn completeIfFinished(animation: *model.Animation) void {
-    if (!isRunningMember(animation)) return;
-    if (animation.playState() == .finished) complete(animation);
+pub fn completeIfFinished(animation: *model.Animation, is_finished: bool) void {
+    if (is_finished and isRunningMember(animation) and (animation.is_unseen or animation.playState() == .finished)) complete(animation);
 }
 
 // ============================================================================
@@ -969,6 +1080,11 @@ pub fn completeIfFinished(animation: *model.Animation) void {
 
 /// Make, associate and play a CSSTransition of `property` on (element,
 /// pseudo) from `from` to `to`. Returns whether one was made.
+///
+/// Most are never looked at: a list whose rows fade starts one for each, and the next change of it ends them. So it is made without what only a script
+/// sees of it, `is_unseen` (GitHub #1543): no wrapper of it or of its effect, whose making and whose end at a collection were a quarter of what it took, and
+/// no text of its keyframes. `show` makes that up. (In Blink an Animation and its KeyframeEffect are on a collected heap as well, and have no wrapper before
+/// a script asks; its TransitionKeyframe has the two values, and their text is made for getKeyframes().)
 fn make(
     allocator: Allocator,
     element: *runtime.Instance,
@@ -985,28 +1101,11 @@ fn make(
 ) Allocator.Error!bool {
     const realm = element.ctx;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
-    // The two keyframes' values, serialized computed values.
-    var from_text: std.ArrayList(u8) = .empty;
-    defer from_text.deinit(allocator);
-    var to_text: std.ArrayList(u8) = .empty;
-    defer to_text.deinit(allocator);
-    try serialize(allocator, property, from, &from_text);
-    try serialize(allocator, property, to, &to_text);
-    var name_buffer: std.ArrayList(u8) = .empty;
-    defer name_buffer.deinit(allocator);
-    const property_name = switch (property) {
-        .longhand => |l| l.name(),
-        .custom => |n| n,
-    };
-
     const timeline = registry_mod.defaultTimeline(document) catch return false;
     // The effect: target, timing, keyframes.
     const effect_instance = interfaces.KeyframeEffect.init(allocator, realm) catch return false;
-    const effect_generation = runtime.SlabAllocator.generationOf(effect_instance);
-    // Until the animation traces it (its wrapper made), the effect is ours to
-    // free on every early return.
-    var effect_wrapped = false;
-    defer if (!effect_wrapped) effect_instance.releaseIfUnwrapped(effect_generation);
+    var is_made = false;
+    defer if (!is_made) effect_instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(effect_instance));
     const effect = hooks.effectOf(effect_instance) orelse return false;
     effect.keyframe_effect = true;
     effect.setTarget(element);
@@ -1016,27 +1115,21 @@ fn make(
     if (timing_item) |it| if (it == .easing) {
         effect.timing.easing = try easing_mod.ofValue(allocator, it.easing);
     };
-    try appendFrame(allocator, &effect.keyframes, 0, property_name, from_text.items);
-    try appendFrame(allocator, &effect.keyframes, 1, property_name, to_text.items);
     effect.layer = effect_stack.layerOf(if (property == .longhand) .{ .longhand = property.longhand } else null);
+    // (What they bring to a style is known without them, or is looked for in them.)
+    if (property == .longhand and !@import("../style/animated_resources.zig").mayBringAnything(property.longhand)) effect.keyframes.brings = .{} else try writeKeyframes(effect, property, from, to);
 
-    // The transition, wrapped at once: its lifetime is its wrapper's, as for
-    // every platform object script has not seen yet.
     const instance = interfaces.CSSTransition.init(allocator, realm) catch return false;
-    const owned = engine.ownByWrapper(instance) catch {
-        instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(instance));
-        return false;
-    };
-    defer owned.release();
+    defer if (!is_made) instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(instance));
     const animation = hooks.animationOf(instance) orelse return false;
-    @import("root.zig").constructAnimation(instance, effect_instance, .{ .value = timeline }) catch return false;
-    effect_wrapped = true;
-    const pseudo_selector: []const u8 = if (pseudo) |p| blk: {
-        try name_buffer.appendSlice(allocator, "::");
-        try name_buffer.appendSlice(allocator, p);
-        break :blk name_buffer.items;
-    } else "";
-    try css_events.attach(animation, .transition, element, pseudo_selector, property_name);
+    animation.is_unseen = true;
+    var selector: std.ArrayList(u8) = .empty;
+    defer selector.deinit(allocator);
+    if (effect.pseudo) |p| try selector.appendSlice(allocator, p);
+    try css_events.attach(animation, .transition, element, selector.items, switch (property) {
+        .longhand => |l| .{ .constant = l.name() },
+        .custom => |n| .{ .text = n },
+    });
     const owned_property = try property.own(allocator);
     errdefer owned_property.deinit(allocator);
     const owned_pseudo: ?[]u8 = if (pseudo) |p| try allocator.dupe(u8, p) else null;
@@ -1055,10 +1148,55 @@ fn make(
         .own_effect = model.Link.to(effect_instance),
     };
     // From here nothing fails: the state owns the transition's values.
+    is_made = true;
     animation.css.?.transition = transition;
     set.running.appendAssumeCapacity(model.Link.to(instance));
-    animation.play(true) catch {};
+    registry_mod.register(animation);
+    animation.beginUnseen(timeline, effect);
     return true;
+}
+
+/// The two keyframes of a transition, with the text of its values.
+fn writeKeyframes(effect: *model.Effect, property: PropertyRef, from: TransitionValue, to: TransitionValue) Allocator.Error!void {
+    const allocator = effect.allocator;
+    const name = switch (property) {
+        .longhand => |l| l.name(),
+        .custom => |n| n,
+    };
+    var list: keyframes_mod.List = .{ .brings = effect.keyframes.brings };
+    errdefer list.deinit(allocator);
+    for ([_]TransitionValue{ from, to }, 0..) |value, at| {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(allocator);
+        try serialize(allocator, property, value, &text);
+        try appendFrame(allocator, &list, @floatFromInt(at), name, text.items);
+    }
+    effect.keyframes.deinit(allocator);
+    effect.keyframes = list;
+}
+
+/// A script is about to be handed `animation`, or an event that has it. One that nobody has seen gets what a platform object has: a wrapper, whose it is from
+/// here on with its effect, the edges to that and to its timeline, the keep of one that has work still, and the keyframes that a script can read.
+/// `animation` has work, as every one that is relevant or has an event to send, so the wrapper stays when this returns.
+pub fn show(animation: *model.Animation) engine.Error!void {
+    if (!animation.is_unseen) return;
+    invariant.assert(animation.kept, @src());
+    @import("../work_counts.zig").add(.transitions_shown);
+    const instance = animation.instance;
+    const transition = transitionOf(animation).?;
+    const effect = animation.effectModel().?;
+    if (effect.keyframes.frames.items.len == 0) try writeKeyframes(effect, switch (transition.property) {
+        .longhand => |l| .{ .longhand = l },
+        .custom => |n| .{ .custom = n },
+    }, transition.start, transition.end);
+    const owned = try engine.ownByWrapper(instance);
+    defer owned.release();
+    animation.is_unseen = false;
+    animation.kept = false;
+    try engine.keepPlatformObjectAliveChecked(instance);
+    animation.kept = true;
+    try engine.traceChildChecked(instance, animation.timeline.?.instance, model.Animation.timeline_slot);
+    try engine.traceChildChecked(instance, effect.instance, model.Animation.effect_slot);
 }
 
 fn appendFrame(allocator: Allocator, list: *keyframes_mod.List, offset: f64, name: []const u8, value: []const u8) Allocator.Error!void {

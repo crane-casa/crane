@@ -165,8 +165,11 @@ typedef enum {
     CRANE_EVENT_NETWORK_ALMOST_IDLE = 19,     /* the document's network has had no more
                                                  than two fetches in flight for 500 ms,
                                                  its icon's aside; once per document */
-    CRANE_EVENT_NETWORK_IDLE = 20             /* none in flight for 500 ms (Puppeteer's
+    CRANE_EVENT_NETWORK_IDLE = 20,            /* none in flight for 500 ms (Puppeteer's
                                                  networkidle0); once per document */
+    CRANE_EVENT_GAMEPAD_EFFECT = 21           /* a page has one of your gamepads
+                                                 (crane_browser_set_gamepads) vibrate, or
+                                                 be still: gamepad; gamepad_effect */
 } crane_event_kind;
 
 /* Why a Browser crashed (CRANE_EVENT_CRASHED). A later version may know more
@@ -219,6 +222,25 @@ typedef enum {
 #define CRANE_COMMITTED_ERROR_PAGE 1u
 #define CRANE_COMMITTED_RESTORED 2u   /* shown again from the back/forward cache */
 
+/* The motors of a gamepad (the Gamepad specification's GamepadHapticEffectType). */
+typedef enum {
+    CRANE_GAMEPAD_EFFECT_DUAL_RUMBLE = 0,   /* one in each handle */
+    CRANE_GAMEPAD_EFFECT_TRIGGER_RUMBLE = 1 /* and one in each trigger */
+} crane_gamepad_effect_kind;
+
+typedef struct {
+    uint32_t struct_size;
+    uint32_t kind;              /* crane_gamepad_effect_kind */
+    uint32_t start_delay_ms;    /* still for so long first */
+    uint32_t duration_ms;       /* then this; both together are no more than
+                                   5,000. Crane counts the time for the page;
+                                   it is yours to count for the motors */
+    double strong_magnitude;    /* the low frequency; each from 0 to 1 */
+    double weak_magnitude;      /* the high frequency */
+    double left_trigger;        /* trigger rumble only */
+    double right_trigger;
+} crane_gamepad_effect_t;
+
 typedef struct {
     uint32_t struct_size;
     uint32_t kind;              /* crane_event_kind */
@@ -240,6 +262,11 @@ typedef struct {
     const char *extra;          /* see the kinds; borrowed for the call */
     bool flag;                  /* dialog_closed: accepted;
                                    window_open: a user gesture */
+    uint64_t gamepad;           /* gamepad_effect: the pad's device */
+    const crane_gamepad_effect_t *gamepad_effect; /* gamepad_effect: what it
+                                   plays from now on, in place of what it
+                                   plays; NULL: it is to be still now.
+                                   Borrowed for the call */
 } crane_event_t;
 
 /* Called on the Browser's thread, in order. Must not block or call back. */
@@ -347,6 +374,63 @@ void crane_browser_destroy(crane_browser_t *browser);
 /* What the person asks from now on, for each page that is opened next: a page
  * that stands keeps what it began with, until it is loaded again. */
 crane_status crane_browser_set_global_privacy_control(crane_browser_t *browser, bool asked);
+
+/* ---- Gamepads --------------------------------------------------------- */
+
+typedef enum {
+    CRANE_GAMEPAD_MAPPING_NONE = 0,
+    CRANE_GAMEPAD_MAPPING_STANDARD = 1 /* the buttons and axes are in the order
+                                   of the Gamepad specification's "Standard
+                                   Gamepad" */
+} crane_gamepad_mapping;
+
+typedef struct {
+    double value;               /* how far, from 0 to 1 */
+    bool pressed;               /* that is pressed */
+    bool touched;               /* as pressed, where nothing feels a touch */
+} crane_gamepad_button_t;
+
+/* Touch surfaces: taken, and shown to no page yet, as no browser shows them. */
+typedef struct {
+    uint32_t id;                /* the same for as long as the finger stays */
+    uint32_t surface;           /* which of touch_surfaces */
+    double x;                   /* from -1, left, to 1 */
+    double y;                   /* from -1, the top, to 1 */
+} crane_gamepad_touch_t;
+typedef struct {
+    uint32_t width;             /* in units of the device; 0 by 0: not known */
+    uint32_t height;
+} crane_gamepad_touch_surface_t;
+
+typedef struct {
+    uint32_t struct_size;       /* the same in each of a list */
+    uint32_t mapping;           /* crane_gamepad_mapping */
+    uint64_t device;            /* your name for it, the same for as long as it
+                                   is connected, and no other pad's */
+    const char *id;             /* what pages read: the product, and never what
+                                   names the one piece of it (a serial number);
+                                   UTF-8, 256 bytes at the most */
+    const double *axes;         /* each from -1 (left, up) to 1; 32 at the most */
+    size_t axis_count;
+    const crane_gamepad_button_t *buttons; /* 128 at the most */
+    size_t button_count;
+    const crane_gamepad_touch_t *touches; /* 16 at the most */
+    size_t touch_count;
+    const crane_gamepad_touch_surface_t *touch_surfaces; /* 4 at the most */
+    size_t touch_surface_count;
+    bool dual_rumble;           /* it can play CRANE_GAMEPAD_EFFECT_DUAL_RUMBLE */
+    bool trigger_rumble;        /* and CRANE_GAMEPAD_EFFECT_TRIGGER_RUMBLE */
+} crane_gamepad_t;
+
+/* The gamepads that the Browser's pages have, all of them, as they stand now
+ * (navigator.getGamepads(), GamepadEvent). Crane reads no device itself. Call
+ * it at the pace at which you read yours, from any thread: a pad that was not in
+ * the last list is connected, one that is missing in this one is disconnected, and
+ * a list that says nothing new costs next to nothing. Nothing is kept of what it
+ * points to. A page learns of a pad once somebody has pressed a button or moved a
+ * stick while the page was shown. CRANE_ERR_INVALID_ARGUMENT: a value out of its
+ * range, a count that is too high, or a device twice; the list stays as it was. */
+crane_status crane_browser_set_gamepads(crane_browser_t *browser, const crane_gamepad_t *pads, size_t count);
 
 /* ---- Tabs ------------------------------------------------------------- */
 

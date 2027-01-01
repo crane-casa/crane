@@ -455,8 +455,16 @@ fn followLinkOf(target: *Instance, event: *Instance) void {
         if (!isHyperlink(element)) continue;
         // A link that the user edits has none.
         const behavior = dom.activation.of(element) orelse continue;
-        return behavior.run(element, event, target);
+        _ = behavior.run(element, event, target);
+        return;
     }
+}
+
+/// Whether `hit` is a link or something in one.
+fn isInLink(hit: *Instance) bool {
+    var current: ?*Instance = hit;
+    while (current) |element| : (current = form_associated.flatParentOf(element)) if (isHyperlink(element)) return true;
+    return false;
 }
 
 /// Whether `element` is a link, as `:any-link` has it.
@@ -652,6 +660,8 @@ pub const Pointer = struct {
     /// Where each button went down: a click goes to the nearest common
     /// inclusive ancestor of that and where it came up.
     down_targets: [5]?Weak = @splat(null),
+    /// The document that the first of them went down in, which has the pointer until the release (`inPressedPage`).
+    pressed_page: ?Weak = null,
     /// A cancelled pointerdown suppresses the compatibility mouse events
     /// until the last button is released (Pointer Events 11).
     compatibility_suppressed: bool = false,
@@ -1413,6 +1423,26 @@ fn leavesWhatCame(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) ?*Ins
     return pointer_point.elementAt(top.get() orelse return null, now orelse return null);
 }
 
+/// What `pointer`, which was moved onto `onto`, is over for the page that a button of it is down in: outside of the frame that this page is in the page has it
+/// until the release, at its root element (docs/deviations.md; GitHub #2591). A frame in the page has it while it is over that.
+fn inPressedPage(pointer: *const Pointer, onto: *Instance) *Instance {
+    // (A touch is captured by what it began on: Pointer Events 4, 8.3.)
+    if (pointer.pointer_type == .touch) return onto;
+    // (Not `buttons`: what comes before a pointerup says the button is up already, and is the page's still.)
+    for (pointer.down_targets) |down| {
+        if (down != null) break;
+    } else return onto;
+    const document = (pointer.pressed_page orelse return onto).get() orelse return onto;
+    if (!isFullyActive(document)) return onto;
+    var at = onto;
+    for (0..frame_depth) |_| {
+        const around = nodeDocument(at) orelse return onto;
+        if (around == document) return onto;
+        at = focus.containerOf(around) orelse break;
+    }
+    return (interfaces.Document.get_documentElement(document) catch null) orelse onto;
+}
+
 fn pointerMoveSteps(pointer: *Pointer, onto: *Instance, modifiers: Modifiers, comptime how: enum { moved, found }) void {
     // A pointer cannot be moved onto an element of a document that is not
     // fully active: nothing of it is shown, so no hit test finds it
@@ -1425,9 +1455,10 @@ fn pointerMoveSteps(pointer: *Pointer, onto: *Instance, modifiers: Modifiers, co
     // are suppressed.
     if (drag_and_drop.moved(pointer, onto, modifiers)) return;
     if (pointer.locked()) |target| return if (how == .moved) lockedMove(pointer, target, modifiers);
-    const hit = if (how == .moved and pointer.needs_over) leavesWhatCame(pointer, onto, modifiers) orelse return else onto;
-    const there = Weak.of(hit);
-    pointer.under = there;
+    const found = if (how == .moved and pointer.needs_over) leavesWhatCame(pointer, onto, modifiers) orelse return else onto;
+    const there = Weak.of(found);
+    const hit = inPressedPage(pointer, found);
+    pointer.under = .of(hit);
     // Pointer Events 3.1.3: process pending pointer capture; the event's
     // target is the pointer capture target override, if set.
     const target = pointerEventTarget(pointer, hit, modifiers, true);
@@ -1546,6 +1577,7 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     // so a pointerdown listener can capture it).
     const target = pointerEventTarget(pointer, hit, modifiers, true);
     pointer.down_targets[button] = Weak.of(target);
+    if (first) pointer.pressed_page = if (nodeDocument(target)) |document| .of(document) else null;
     // HTML 4.16.3 :active: the element is "being actively pointed at" while
     // the pointing device is down - any button, disabled or not - and its
     // flat-tree ancestors with it. Set before pointerdown is dispatched and
@@ -1727,8 +1759,12 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     // (field_press.zig), and in the text of the page (page_press.zig). With no
     // renderer nothing says which letter that is, but in an element without any
     // (selection_focus.caretAtHit).
+    // The middle button puts the caret there too, and Shift with it selects up to there; it selects nothing as it moves, nor words.
+    // Shift on a link is for the link, and what is selected stays, or in an editor the caret goes into it (selection/contenteditable/
+    // modifying-selection-with-*-mouse-button.tentative.html).
     // (A lock leaves no place that the press would be at.)
-    if ((button == 0 or button == 2) and device.locked() == null) if (mouseTargetNow(pointer, target)) |hit| {
+    if (button <= 2 and device.locked() == null) if (mouseTargetNow(pointer, target)) |hit| {
+        const on_link = modifiers.shift and isInLink(hit);
         if (textControlAncestor(hit)) |control| {
             if (nodeDocument(control)) |document| if (focus.designatedAreaOf(document) == control) {
                 dom.selection.enterControl(control);
@@ -1739,6 +1775,8 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
                 };
                 if (button == 2) {
                     field_press.pressedForMenu(control, device.point);
+                } else if (button == 1) {
+                    if (field_press.pressed(control, device.point, 1, modifiers.shift, field_caret.isChosenSince(control, selections))) |held| held.ended();
                 } else if (field_press.pressed(control, device.point, device.press_click_count, modifiers.shift, field_caret.isChosenSince(control, selections))) |held| {
                     if (pointer) |p| {
                         p.selecting = .{ .field = held };
@@ -1759,7 +1797,11 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
             if (button == 0) @import("selection_focus.zig").caretAtHit(hit);
         } else if (button == 2) {
             page_press.pressedForMenu(hit, device.point);
-        } else if (page_press.pressed(hit, device.point, .{ .count = device.press_click_count, .extends = modifiers.shift, .is_tap = pointer == null })) |held| {
+        } else if (on_link and !@import("execcommand/root.zig").isEditableTarget(hit)) {
+            // (Shift and a press of a link open it in a window of its own.)
+        } else if (button == 1) {
+            _ = page_press.pressed(hit, device.point, .{ .extends = modifiers.shift and !on_link });
+        } else if (page_press.pressed(hit, device.point, .{ .count = device.press_click_count, .extends = modifiers.shift and !on_link, .is_tap = pointer == null })) |held| {
             if (pointer) |p| p.selecting = .{ .page = held } else held.released();
         }
     };
@@ -1778,8 +1820,10 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
 
 /// How far a key takes the caret of an editing host.
 const CaretStep = union(enum) {
-    /// By a granularity of Selection.modify().
+    /// By a granularity of Selection.modify(), on in the text or back in it.
     by: []const u8,
+    /// By one, to the right or the left as it is seen (caret_sides.zig).
+    to_side: []const u8,
     /// By a page of so many pixels (GitHub #1137).
     page: f64,
 };
@@ -1818,13 +1862,13 @@ fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, step: CaretS
 /// How far down a page took the caret.
 fn modifySelection(selection: *Instance, extend: bool, right: bool, step: CaretStep) f64 {
     switch (step) {
-        .by => |granularity| dom.selection.modify(selection, extend, right, granularity) catch {},
+        .by => |granularity| dom.selection.modify(selection, extend, if (right) .forward else .backward, granularity) catch {},
+        .to_side => |granularity| dom.selection.modify(selection, extend, if (right) .right else .left, granularity) catch {},
         .page => |by| {
             var from = dom.selection.caretOf(selection) orelse return 0;
             // From the end of what is selected that the key goes to, as in a text area.
             if (!extend and !dom.selection.isCollapsed(selection)) {
-                const range = dom.selection.rangeOf(selection) orelse return 0;
-                const ends = dom.range_boundaries.of(range) orelse return 0;
+                const ends = dom.selection.boundsOf(selection) orelse return 0;
                 from = .{ .position = if (right) .{ .node = ends.end_container, .offset = ends.end_offset } else .{ .node = ends.start_container, .offset = ends.start_offset } };
             }
             const to = page_lines.moved(from, .{ .page = if (right) by else -by }) orelse return 0;
@@ -2924,6 +2968,10 @@ fn keyDownSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: M
             if (select_picker.typeAhead(focused, key.text.?)) return;
         }
     }
+    // Space clicks what it was pressed on, at its release: an element that has
+    // got the focus from its keydown is not that (Chrome, Firefox and Safari:
+    // uievents/order-of-events/focus-events/focus-management-expectations.html).
+    if (focused != target and isKey(key, " ") and isKeyboardActivatable(focused)) return;
     defaultKeyDownAction(keyboard, focused, key, modifiers);
 }
 
@@ -3346,7 +3394,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
                 if (!isWordModifier(platform.asSlice(), modifiers)) return;
                 granularity = "word";
             }
-            _ = moveSelectionByKey(target, right, modifiers.shift, .{ .by = granularity });
+            _ = moveSelectionByKey(target, right, modifiers.shift, .{ .to_side = granularity });
             return;
         }
     }

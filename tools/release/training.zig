@@ -26,10 +26,10 @@
 //! directory (counted_runtime.zig).
 //!
 //! Beside them the program runs for the list of what runs when (by_use.zig),
-//! `lists`: once with nothing; with a first small page, in a window and printed;
-//! for a client over DevTools, with an empty page of its own, with that small one
-//! and to its end (`client`); once with each page of `own`; and each session of
-//! `agent` is held once more.
+//! `lists`: once with nothing; with a first small page, in a window and printed,
+//! from a server and from the disk; for a client over DevTools, with an empty
+//! page of its own, with that small one and to its end (`client`); once with each
+//! page of `own`; and each session of `agent` is held once more.
 //!
 //! The first of them, those that are no training page's, are a fifth group,
 //! `start`, with a quarter of another's share. No page of the four waits for a
@@ -176,6 +176,13 @@ fn addLists(runner: *Runner, arena: Allocator, port: u16) !void {
             .urls = try arena.dupe([]const u8, &.{read[1]}),
             .dump = try arena.dupe([]const u8, &.{try std.fmt.allocPrint(arena, "--html-dump={s}", .{form})}),
         } } });
+    // The same page from the disk. What reads a file and says when it was written ran in no other run,
+    // and lay all over the program (GitHub #1868).
+    const work = try Io.Dir.cwd().realPathFileAlloc(io, runner.options.work, arena);
+    try jobs.append(arena, .{ .group = lists, .what = "first-file", .kind = .{ .page = .{
+        .urls = try arena.dupe([]const u8, &.{try std.fmt.allocPrint(arena, "file://{s}/made/" ++ first_page, .{work})}),
+        .dump = &.{"--html-dump=html"},
+    } } });
     try jobs.append(arena, .{ .group = lists, .what = "client-blank", .kind = .{ .client = .{} } });
     try jobs.append(arena, .{ .group = lists, .what = "visit-first", .kind = .{ .client = .{ .url = first } } });
     try jobs.append(arena, .{ .group = lists, .what = "leave-first", .kind = .{ .client = .{ .url = first, .leaves = true } } });
@@ -931,13 +938,22 @@ test "the list has a run for each of the first uses, and one for each training p
     var fronts: [by_use.Use.fronts]usize = @splat(0);
     var names: std.StringHashMapUnmanaged(void) = .empty;
     var pages: usize = 0;
+    var files: usize = 0;
     for (runner.jobs.items) |job| {
         try testing.expectEqualStrings(lists, job.group);
+        switch (job.kind) {
+            .page => |page| for (page.urls) |url| if (std.mem.startsWith(u8, url, "file:///")) {
+                files += 1;
+            },
+            else => {},
+        }
         // Two runs of one name would write one file.
         try testing.expect(!(try names.getOrPut(arena, job.what)).found_existing);
         if (frontOf(job.what)) |front| fronts[front] += 1 else pages += 1;
     }
-    try testing.expectEqualSlices(usize, &.{ 1, 3, 1, 1, 1 }, &fronts);
+    try testing.expectEqualSlices(usize, &.{ 1, 4, 1, 1, 1 }, &fronts);
+    // A first page is one from the disk as well: a command that prints a file.
+    try testing.expectEqual(1, files);
     // The two of tests/profile; each document opened, read by an agent, and one of them printed twice.
     try testing.expectEqual(2 + 2 * documents.len + 2, pages);
     try testing.expectEqual(0, frontOf("at-rest"));

@@ -795,12 +795,19 @@ fn paeth(a: u8, b: u8, c: u8) u8 {
 const Converter = struct {
     header: Header,
     transparency: ?[]const u8,
+    /// The samples of a greyscale or truecolour image's transparent color.
+    transparent: [3]u16 = @splat(0),
     /// Of an image whose pixel is one sample of up to 8 bits, a grey or an
     /// index: the pixel of each value.
     pixels_of: [256][4]u8,
 
     fn init(header: Header, palette: []const u8, transparency: ?[]const u8) Converter {
         var self: Converter = .{ .header = header, .transparency = transparency, .pixels_of = undefined };
+        // 11.3.1.1: "If the image bit depth is less than 16 bits, the least significant bits are used [...] decoders must mask the other
+        // bits to 0".
+        if (transparency) |t| if (header.color == .greyscale or header.color == .truecolor) for (self.transparent[0 .. t.len / 2], 0..) |*own, n| {
+            own.* = std.mem.readInt(u16, t[2 * n ..][0..2], .big) & (@as(u16, 0xffff) >> @intCast(16 - header.depth));
+        };
         if (header.depth <= 8) switch (header.color) {
             .greyscale => for (self.pixels_of[0 .. @as(usize, 1) << @intCast(header.depth)], 0..) |*pixel, v| {
                 pixel.* = self.greyPixel(@intCast(v));
@@ -903,14 +910,10 @@ const Converter = struct {
     /// 11.3.1.1: a greyscale image's single transparent grey, compared at
     /// the image's own depth (13.12: exactly, before rescaling).
     fn isTransparentGrey(self: *const Converter, v: u16) bool {
-        const t = self.transparency orelse return false;
-        return std.mem.readInt(u16, t[0..2], .big) == v;
+        return self.transparency != null and self.transparent[0] == v;
     }
 
     fn isTransparentColor(self: *const Converter, r: u16, g: u16, b: u16) bool {
-        const t = self.transparency orelse return false;
-        return std.mem.readInt(u16, t[0..2], .big) == r and
-            std.mem.readInt(u16, t[2..4], .big) == g and
-            std.mem.readInt(u16, t[4..6], .big) == b;
+        return self.transparency != null and self.transparent[0] == r and self.transparent[1] == g and self.transparent[2] == b;
     }
 };

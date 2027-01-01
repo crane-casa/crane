@@ -555,7 +555,9 @@ pub const Collector = struct {
         if (self.takesAtomic(child)) self.meets(true);
         try self.emit(.{ .kind = .atomic, .box = child, .width = a.width + a.margin[left] + a.margin[right] });
         self.stands(parent);
-        self.after_space = false;
+        // "To ensure consistent alignment of all the impacted lines, collapsible white space between a sunken initial and subsequent content on its originating line is collapsed away" (CSS Inline 3
+        // 7.8.1). (Chrome 160 and Safari 27.3 do it beside a raised one too: in "A bc" there is no space between the two words then.)
+        self.after_space = if (self.ctx.tree.initials.count() == 0) false else if (self.ctx.tree.initials.getPtr(child)) |initial| initial.is_sunken else false;
         if (self.ctx.tree.has_rubies) try self.goesOver(child);
     }
 
@@ -1368,6 +1370,10 @@ pub const Line = struct {
     spread: f64 = 0,
     /// Something is between its letters (`Breaker.spreadOut`).
     apart: bool = false,
+    /// The block's initial letter is on it (`Breaker.initial`).
+    has_initial: bool = false,
+    /// It begins further down for that (`Breaker.raiseFor`).
+    is_raised: bool = false,
     /// The text does not go on behind it: the last line of the block, or one that a line break ends (`text-align-last`).
     ends: bool = false,
     at_edges: AtEdges = .empty,
@@ -1854,6 +1860,8 @@ const Breaker = struct {
     marked: bool = false,
     /// What the pictures of a marker beside it make of its first line.
     marker: ?box_tree.Marker = null,
+    /// The letter that the lines begin with and that is as high as several (`initial-letter`), until it has its place.
+    initial: Index = box_tree.none,
     /// There is a block between its lines.
     has_block: bool = false,
     /// Where its tabs stand, once there is one (`tabWidth`).
@@ -1947,6 +1955,7 @@ const Breaker = struct {
             .may_justify = mayJustify(style),
         };
         if (collector.available.trims.any()) self.beginTrimmed(collector.pieces.items);
+        if (tree.initials.count() != 0) self.initial = initialOf(tree, collector.pieces.items) orelse box_tree.none;
         self.lines = try scratch_arena.list(Line, self.allocator, 8);
     }
 
@@ -2113,7 +2122,7 @@ const Breaker = struct {
         const box = self.ctx.tree.get(piece.box);
         if (box.kind != .line_break or box.style.clear == .none) return 0;
         const floats = self.available.floats orelse return 0;
-        return (floats.clearance(box.style.clear) orelse return 0) - self.available.bfc_y;
+        return (floats.clearanceOfFloats(box.style.clear) orelse return 0) - self.available.bfc_y;
     }
 
     /// The first position below `y`, from the container's content box's top,
@@ -2286,6 +2295,104 @@ const Breaker = struct {
         try block.placeFloat(self.ctx, p.box, &available, y, self.stack.at_top);
     }
 
+    /// The initial letter that `pieces` begin with.
+    noinline fn initialOf(tree: *const Tree, pieces: []const Piece) ?Index {
+        for (pieces) |*p| switch (p.kind) {
+            .atomic => return if (tree.initials.contains(p.box)) p.box else null,
+            .word, .forced_break, .block, .word_break => return null,
+            .space, .open, .close, .out_of_flow => {},
+        };
+        return null;
+    }
+
+    fn holdsBox(on_line: []const Piece, index: Index) bool {
+        for (on_line) |*p| if (p.kind == .atomic and p.box == index) return true;
+        return false;
+    }
+
+    /// "If the subsequent block starts with an initial letter [...] then it must clear the previous block's" (CSS Inline 3 7.9.2).
+    noinline fn belowInitials(self: *const Breaker, y: f64) f64 {
+        const floats = self.available.floats orelse return y;
+        return @max(y, (floats.initialsEnd() orelse return y) - self.available.bfc_y);
+    }
+
+    /// How far down a line looks for floats at first: as far as a line of the block's own letters goes, or the initial letter that is on it.
+    fn reachAtFirst(self: *const Breaker) f64 {
+        return if (self.initial != box_tree.none) self.reachOfInitial(self.initial) else self.line_estimate;
+    }
+
+    noinline fn reachOfInitial(self: *const Breaker, index: Index) f64 {
+        const own = self.ctx.tree.initials.get(index).?;
+        const box = self.ctx.tree.get(index);
+        const end = self.edgeBefore() - own.from_line + box.height - box.border()[top] - box.padding[top] + box.margin[top] + box.margin[bottom];
+        return @max(end, own.sunk, self.line_estimate + own.raise);
+    }
+
+    /// How far the baseline of a line of the block's own letters is from the side where the lines begin.
+    fn edgeBefore(self: *const Breaker) f64 {
+        return if (overIsLast(self.ctx.tree, self.index)) self.strut.below else self.strut.above;
+    }
+
+    /// A line with the initial letter on it, `line`, begins as much further down as that is raised above it.
+    /// (What is known of that letter is asked again where it gets its place, and stands in no frame of `run`, which goes on while the floats behind it are laid out: depth_test.zig.)
+    noinline fn raiseFor(self: *const Breaker, line: *Line, on_line: []const Piece) void {
+        if (!holdsBox(on_line, self.initial)) return;
+        line.has_initial = true;
+        // (What `text-box-trim` takes of the first line is all that is above its letters, and what is raised stands out of the block: so in Chrome 160, and in WPT css/css-inline/text-box-trim/
+        // text-box-trim-initial-letter-start-001.html.)
+        if (self.trims.start) return;
+        line.is_raised = true;
+        line.top += self.raiseOf(on_line);
+    }
+
+    fn raiseOf(self: *const Breaker, on_line: []const Piece) f64 {
+        return @max(0, self.ctx.tree.initials.get(self.initial).?.raise - self.overRuby(on_line));
+    }
+
+    /// How much further up than the block's own letters' line the small texts of rubies go that stand on `on_line`.
+    noinline fn overRuby(self: *const Breaker, on_line: []const Piece) f64 {
+        const tree = self.ctx.tree;
+        if (!tree.has_rubies or overIsLast(tree, self.index)) return 0;
+        var over: f64 = 0;
+        for (on_line) |*p| if (p.kind == .atomic and !p.skipped and ruby.baseOf(tree, p.box) != null) {
+            over = @max(over, atomicBaseline(tree, p.box) - self.strut.above);
+        };
+        return over;
+    }
+
+    /// The initial letter, which is on `line`, has its place down the page, and the lines behind it go around it (CSS Inline 3 7.6.1).
+    ///
+    /// "If its size is greater than or equal to its sink, the initial letter is positioned to satisfy its under alignment, and then shifted by (sink - 1) x line-height [...] towards the block end. If its
+    /// size is less than its sink, [it] is positioned to satisfy its over alignment." So its top is that of the capitals on the first of its lines in both. "Its position is not affected by line height
+    /// inconsistencies introduced by the contents of the impacted line boxes", but the small text of a ruby, which goes up into what is raised, moves it down where that does not hold it. Its margin does
+    /// move it down, and its border and padding do not (so in Chrome 160, and WPT css/css-inline/initial-letter has it so).
+    ///
+    /// Along the line it stands as the rest of that does, `text-align` too (7.8.1), and takes the lines behind it all that is before its end (Chrome 160; in Safari 27.3 it stays where the line begins).
+    noinline fn placeInitial(self: *Breaker, line: *const Line, on_line: []const Piece) Allocator.Error!void {
+        const tree = self.ctx.tree;
+        const index = self.initial;
+        const own = tree.initials.get(index).?;
+        const over_ruby = self.overRuby(on_line);
+        // (As it was before `text-box-trim` took of it.)
+        const began = line.top + line.cut[0] - (if (line.is_raised) self.raiseOf(on_line) else 0);
+        self.initial = box_tree.none;
+        const box = tree.get(index);
+        const begins = line.top + over_ruby;
+        box.y = begins + self.edgeBefore() - own.raise - own.from_line - box.border()[top] - box.padding[top] + box.margin[top];
+        const floats = self.available.floats orelse return;
+        const ends = @max(box.y + box.height + box.margin[bottom], begins + own.sunk);
+        if (ends <= began) return;
+        const style = tree.get(self.index).style;
+        const x = for (on_line) |*p| {
+            if (p.kind == .atomic and p.box == index) break p.x + p.width - line.left;
+        } else invariant.fail(@src(), "the letter is on the line that it is placed on");
+        const at = self.available.bfc_x + line.left + aligned(style, self.from_right, line.room - (line.width - line.left), line.ends) - line.behind;
+        // (What waits for a margin to move it is above this line.)
+        try floats.moveTop(tree, self.ctx.allocator, self.available.bfc_y);
+        floats.settle();
+        try floats.addInitial(self.ctx.allocator, if (self.from_right) .right else .left, self.available.bfc_y + began, self.available.bfc_y + ends, if (self.from_right) at + (line.width - line.left) - x else at + x);
+    }
+
     /// The lines of `pieces`, and the blocks between them. (On the stack while each of those is laid out: `breakTo` is not.)
     fn breakLines(self: *Breaker, pieces: []Piece) Allocator.Error!void {
         var at: usize = 0;
@@ -2298,7 +2405,7 @@ const Breaker = struct {
 
     /// `text-wrap-style` counts, for lines whose floats are where they are however the lines are broken: those that come before the first letter, and those of the blocks before.     /// text goes with the word that it stands behind. Chrome 160 leaves the lines as they are where a float is anywhere behind the first letter.)
     fn mayChoose(self: *const Breaker, collector: *const Collector) bool {
-        if (!self.wraps or self.has_block or self.ctx.lines_of_text != null) return false;
+        if (!self.wraps or self.has_block or self.ctx.lines_of_text != null or self.initial != box_tree.none) return false;
         var begun = false;
         for (collector.pieces.items) |*p| switch (p.kind) {
             .out_of_flow => if (begun and self.ctx.tree.get(p.box).out_of_flow.isFloat()) return false,
@@ -2476,7 +2583,8 @@ const Breaker = struct {
         defer self.indents_next = indents and start != 0;
         // How far down it looks for floats, and the piece that it ends before, as that has no room on it (`heldBy`): at one place the first grows and the
         // second is an earlier one each time that it is built again.
-        var reach = self.line_estimate;
+        if (self.initial != box_tree.none) y = self.belowInitials(y);
+        var reach = self.reachAtFirst();
         var without = pieces.len;
         var top_of_these = y;
         while (start < pieces.len and pieces[start].kind != .block and self.lines.items.len < self.most) {
@@ -2501,7 +2609,7 @@ const Breaker = struct {
             line: while (true) {
                 if (y != top_of_these) {
                     top_of_these = y;
-                    reach = self.line_estimate;
+                    reach = self.reachAtFirst();
                     without = pieces.len;
                 }
                 band_left, band_right = self.band(y, reach);
@@ -2749,6 +2857,7 @@ const Breaker = struct {
                 };
             }
             const is_first = self.lines.items.len == 0 and !emptied;
+            if (self.initial != box_tree.none) self.raiseFor(&line, on_line);
             if (!try self.stand(&line, on_line, is_first, reach, band_left, band_right)) {
                 switch (try self.heldBy(pieces, start, end, y, reach, band_left, band_right, is_first)) {
                     .reach => |further| reach = further,
@@ -2757,7 +2866,7 @@ const Breaker = struct {
                 last.width = unhyphenated;
                 continue;
             }
-            reach = self.line_estimate;
+            reach = if (line.has_initial) self.line_estimate else self.reachAtFirst();
             without = pieces.len;
             // (The end of the text is as a line break in it.)
             const wrapped = end < pieces.len and last.kind != .forced_break and pieces[end].kind != .block;
@@ -2771,7 +2880,8 @@ const Breaker = struct {
                 line.room = own_right - own_left;
                 line.width = measure(on_line, own_left + from);
             };
-            if (line.visible and self.trims.any()) y = self.trimmed(&line, end) else y += line.height;
+            if (line.visible and self.trims.any()) y = self.trimmed(&line, end) else y = line.top + line.height;
+            if (line.has_initial) try self.placeInitial(&line, on_line);
             try self.lines.append(self.allocator, line);
             if (floats_wait) for (on_line) |*p| {
                 if (self.isWaitingFloat(p)) try self.placeFloat(p, y);
@@ -3321,6 +3431,12 @@ const Breaker = struct {
             }
             if (p.skipped) continue;
             if (!visible) visible = shows(tree, p);
+            // "The initial letter does not increase the logical height of the line box in which it participates" (CSS Inline 3 7.6.1), and what is beside it stands on the block's own letters' line.
+            if (p.kind == .atomic and tree.initials.count() != 0 and tree.initials.contains(p.box)) {
+                extent.above = @max(extent.above, self.strut.above);
+                extent.below = @max(extent.below, self.strut.below);
+                continue;
+            }
             switch (p.kind) {
                 .open => if (!quirky) try self.countBox(&extent, p.box),
                 .atomic => {
@@ -3496,6 +3612,8 @@ fn place(ctx: *block.Context, index: Index, width: f64, pieces: []Piece, line: *
 pub fn placeAtomic(tree: *Tree, line: *const Line, p: *const Piece) void {
     const a = tree.get(p.box);
     a.x = p.x + a.margin[left];
+    // (An initial letter has its place down the page: `Breaker.placeInitial`.)
+    if (a.node_kind == .first_letter) return;
     const base = atomicBaseline(tree, p.box);
     const outer_height = a.height + a.margin[top] + a.margin[bottom];
     const is_last = overIsLast(tree, p.box);

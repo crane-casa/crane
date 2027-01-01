@@ -909,6 +909,8 @@ pub const Item = struct {
         height: f64 = nan,
         contents: f64 = nan,
         baseline: f64 = nan,
+        /// How high a table's captions were then, above it and below (`Tree.captionsOf` has them as they were laid out last).
+        captions: f64 = 0,
         /// `Tree.subgridNumber`.
         tracks: u64 = 0,
 
@@ -1111,6 +1113,9 @@ pub const Tree = struct {
     grid_lines: std.AutoArrayHashMapUnmanaged(Index, grid_mod.Kept) = .empty,
     /// What the grid around has told each subgrid, and the other way round (subgrid.zig).
     subgrids: std.AutoArrayHashMapUnmanaged(Index, subgrid_mod.Kept) = .empty,
+    /// The tables that said how wide their contents are at the most to one around them, where the percentages of their columns are a part of that, or would be: whether they are, which is of
+    /// what is around the table (`table.isInContainer`).
+    percent_tables: std.AutoArrayHashMapUnmanaged(Index, bool) = .empty,
     /// The lines of each flex container that has rules between its items (gaps.zig).
     flex_lines: std.AutoArrayHashMapUnmanaged(Index, gaps_mod.Lines) = .empty,
     /// The rows of columns of each multi-column container, whose contents were laid out in one
@@ -1126,6 +1131,8 @@ pub const Tree = struct {
     /// Some block's first letter looks otherwise (first_letter.zig): such a tree too. And which part of its text each box shows where one text is in several.
     has_letters: bool = false,
     text_cuts: std.AutoArrayHashMapUnmanaged(Index, first_letter.Cut) = .empty,
+    /// Those of them that are as high as several lines (`initial-letter`).
+    initials: std.AutoArrayHashMapUnmanaged(Index, first_letter.Initial) = .empty,
     /// The first lines that look otherwise, by the box that each is in, and the boxes that stand on them (first_line.zig). `has_first_lines`: some box has a style for one.
     has_first_lines: bool = false,
     /// How often a box was made or went whose contents are arranged once all of it has its boxes (`arranges`), or came to have such a style.
@@ -1254,6 +1261,13 @@ pub const Tree = struct {
     /// The elements whose animations make stacking contexts of their boxes (LayoutSource.animatedLayers), and those boxes, as `paint_order` has them.
     animated: std.ArrayList(LayoutNode) = .empty,
     animated_boxes: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
+    /// What LayoutSource.captured answered then, and the boxes of those elements; the first of them has no place among these, and is `shows_captured`.
+    captured: std.ArrayList(LayoutNode) = .empty,
+    captured_boxes: std.AutoArrayHashMapUnmanaged(Index, []const Index) = .empty,
+    shows_captured: Index = none,
+    /// `paint_order` once more, where any is captured: first what is not (`uncaptured`), and then what each of them has in it, which `captured_boxes` has.
+    parted_order: []Index = &.{},
+    uncaptured: []const Index = &.{},
     /// How many boxes are size containers (LayoutStyle.size_container).
     containers: u32 = 0,
     /// Whether the contents of one are read after the source was told how large
@@ -1403,6 +1417,7 @@ pub const Tree = struct {
         self.flex_lines.deinit(allocator);
         for (self.subgrids.values()) |*kept| kept.deinit(allocator);
         self.subgrids.deinit(allocator);
+        self.percent_tables.deinit(allocator);
         self.clearColumns(allocator);
         self.columns.deinit(allocator);
         self.line_boxes.deinit(allocator);
@@ -1412,6 +1427,7 @@ pub const Tree = struct {
         self.shared.deinit(allocator);
         self.across.deinit(allocator);
         self.text_cuts.deinit(allocator);
+        self.initials.deinit(allocator);
         self.dropFirstLines(allocator);
         self.first_lines.deinit(allocator);
         self.under.deinit(allocator);
@@ -1435,6 +1451,9 @@ pub const Tree = struct {
         self.top_order.deinit(allocator);
         self.animated.deinit(allocator);
         self.animated_boxes.deinit(allocator);
+        self.captured.deinit(allocator);
+        self.captured_boxes.deinit(allocator);
+        allocator.free(self.parted_order);
         self.waiting.deinit(allocator);
         self.unsaid.deinit(allocator);
         self.sized.deinit(allocator);
@@ -1500,7 +1519,9 @@ pub const Tree = struct {
         self.flex_lines.clearRetainingCapacity();
         for (self.subgrids.values()) |*kept| kept.deinit(allocator);
         self.subgrids.clearRetainingCapacity();
+        dropping.all(&self.percent_tables);
         self.text_cuts.clearRetainingCapacity();
+        dropping.all(&self.initials);
         self.dropFirstLines(allocator);
         self.has_first_lines = false;
         self.has_run_ins = false;
@@ -1517,7 +1538,7 @@ pub const Tree = struct {
         self.contents.clearRetainingCapacity();
         self.positioned.clearRetainingCapacity();
         self.sticky.clearRetainingCapacity();
-        self.anchors.clear();
+        self.anchors.clear(allocator);
         self.markers.clearRetainingCapacity();
         self.stretches_down = false;
         self.drawings.clearRetainingCapacity();
@@ -1556,7 +1577,7 @@ pub const Tree = struct {
         const by_place = .{
             "line_tops",      "grid_lines",   "columns",    "line_boxes",  "pieces",     "line_places", "across",   "answers", "offsets", "content_ends",
             "content_shifts", "legend_rooms", "rooms",      "trimmed",     "line_areas", "suppressed",  "naturals", "fitted",  "sticky",  "positioned",
-            "markers",        "spans",        "collapsing", "node_styles", "captions",   "drawings",
+            "markers",        "spans",        "collapsing", "node_styles", "captions",   "drawings",    "initials",
         };
         inline for (by_place) |name| for (@field(self, name).keys()) |index| if (!self.isBox(index)) return name;
         if (self.formulas) |formulas| for (formulas.records.keys()) |index| if (!self.isBox(index)) return "formulas";
@@ -1642,6 +1663,14 @@ pub const Tree = struct {
         self.mark(index);
         const box = self.get(index);
         box.more.asked = .first;
+        // (Out of its grid it has tracks of its own: CSS Grid 2 9. What is in it, where its lines run another way than those around it, was laid out in those that it was handed.)
+        if (self.subgrids.count() != 0) {
+            const inside = subgrid_mod.Inside.of(self, index).box;
+            if (self.subgrids.contains(inside)) {
+                self.dropSubgrid(allocator, inside);
+                self.mark(inside);
+            }
+        }
         if (self.itemOf(index) == null) return;
         self.free_items.appendAssumeCapacity(box.fragment_start - 1);
         box.fragment_start = 0;
@@ -1835,12 +1864,62 @@ pub const Tree = struct {
         dropping.all(&self.top_order);
         dropping.all(&self.animated);
         dropping.all(&self.animated_boxes);
+        dropping.all(&self.captured);
+        dropping.all(&self.captured_boxes);
+        self.shows_captured = none;
+        allocator.free(self.parted_order);
+        self.parted_order = &.{};
+        self.uncaptured = &.{};
     }
 
-    /// Whether what is in box `index` is one picture, for its style or for what is animated on its element.
+    /// `parted_order` of `paint_order`, which is made.
+    pub fn partOrder(self: *Tree, allocator: Allocator) Allocator.Error!void {
+        const all = self.captured_boxes.count();
+        if (all == 0) return;
+        const order = self.paint_order.?;
+        // Of each box whose it is, 0 for the page's own; and how many each has.
+        const owners = try allocator.alloc(u32, order.len);
+        defer allocator.free(owners);
+        const ends = try allocator.alloc(usize, all + 1);
+        defer allocator.free(ends);
+        @memset(ends, 0);
+        for (order, owners) |index, *owner| {
+            owner.* = if (self.capturedAround(index)) |at| @intCast(at + 1) else 0;
+            ends[owner.*] += 1;
+        }
+        const out = try allocator.alloc(Index, order.len);
+        allocator.free(self.parted_order);
+        self.parted_order = out;
+        var from: usize = 0;
+        for (ends, 0..) |*end, i| {
+            const some = out[from..][0..end.*];
+            if (i == 0) self.uncaptured = some else self.captured_boxes.values()[i - 1] = some;
+            from += end.*;
+            end.* = from - end.*;
+        }
+        for (order, owners) |index, owner| {
+            out[ends[owner]] = index;
+            ends[owner] += 1;
+        }
+    }
+
+    /// Which of `captured_boxes` box `index` is shown in, by its place there.
+    fn capturedAround(self: *const Tree, index: Index) ?usize {
+        var at = index;
+        while (at != none and at != self.shows_captured) : (at = self.get(at).parent) if (self.captured_boxes.getIndex(at)) |i| return i;
+        return null;
+    }
+
+    /// Whether what is in box `index` is one picture, for its style, for what is animated on its element or for where that is shown.
     pub fn isLayered(self: *const Tree, index: Index) bool {
         const box = self.get(index);
-        return box.kind != .text and (box.style.stacks or (self.animated_boxes.count() != 0 and self.animated_boxes.contains(index)));
+        if (box.kind == .text) return false;
+        return box.style.stacks or (self.animated_boxes.count() != 0 and self.animated_boxes.contains(index)) or (self.captured_boxes.count() != 0 and self.captured_boxes.contains(index));
+    }
+
+    /// Whether box `index` is shown in a picture, and not here: it is of an element that is captured, or in one (LayoutSource.captured).
+    pub fn isCaptured(self: *const Tree, index: Index) bool {
+        return self.captured_boxes.count() != 0 and self.capturedAround(index) != null;
     }
 
     /// Append `child` (unlinked) as `parent`'s last child.
@@ -1969,6 +2048,7 @@ pub const Tree = struct {
             else => {},
         }
         if (box.kind == .text and self.text_cuts.count() != 0) _ = self.text_cuts.swapRemove(index);
+        if (box.node_kind == .first_letter) _ = self.initials.swapRemove(index);
         if (self.hasArranged() and arranges(box.style)) self.arranged +%= 1;
         if (box.flags.beside_floats) {
             _ = self.rooms.swapRemove(index);
@@ -1984,6 +2064,7 @@ pub const Tree = struct {
         self.dropLineTops(allocator, index);
         self.dropGridLines(allocator, index);
         self.dropSubgrid(allocator, index);
+        if (self.percent_tables.count() != 0) _ = self.percent_tables.swapRemove(index);
         if (self.has_columns) {
             if (self.columns.contains(index)) self.containers_moved = true;
             self.dropColumns(allocator, index);
@@ -2802,8 +2883,10 @@ pub const Tree = struct {
 
     /// Whether nothing of box `index` is there for a line-clamp container around it:
     /// it, or a box that it is in, comes after the last line. An absolutely positioned
-    /// box does where its containing block does (CSS Overflow 4 5.3.1).
+    /// box does where its containing block does (CSS Overflow 4 5.3.1). Or nobody sees it,
+    /// for its anchor is not seen (`anchors.isOutOfSight`).
     pub fn isSuppressed(self: *const Tree, index: Index) bool {
+        if (self.anchors.unseen != 0 and anchors_mod.isOutOfSight(self, index)) return true;
         if (self.suppressed.count() == 0) return false;
         var at = index;
         while (at != none) : (at = self.containingBlock(at)) {
@@ -3616,6 +3699,7 @@ pub const Builder = struct {
                 self.tree.styles.release(self.allocator, computed);
                 continue;
             }
+            defer self.tree.styles.release(self.allocator, computed);
             // On a copy of its own: the computed style may be another
             // element's too.
             var blockified = rootStyle(computed);
@@ -3623,11 +3707,10 @@ pub const Builder = struct {
             blockified.writing_mode = flow.lines;
             blockified.direction = flow.direction;
             const is_turned = self.tree.lines_of.root.lines != .horizontal_tb or self.tree.lines_of.body.lines != .horizontal_tb;
+            if (is_turned) try self.tree.keepNear(self.allocator, true, true);
             const style = try self.tree.styles.intern(self.allocator, &blockified);
-            self.tree.styles.release(self.allocator, computed);
             self.tree.page = .of(style.writing_mode);
             self.tree.has_turned = is_turned;
-            if (is_turned) try self.tree.keepNear(self.allocator, true, true);
             self.space = self.tree.page;
             self.tree.root = try self.element(none, child, .element, style);
             break;
@@ -3662,7 +3745,9 @@ pub const Builder = struct {
         return kept.root;
     }
 
+    /// A box more as the last one in `parent`. It takes the caller's reference on its style, and gives that back where there is no memory for it.
     pub fn append(self: *Builder, parent: Index, box: Box) Allocator.Error!Index {
+        errdefer self.tree.styles.release(self.allocator, box.style);
         const index = try self.tree.add(self.allocator, box);
         if (parent != none) self.tree.link(parent, index);
         return index;
@@ -3813,6 +3898,9 @@ pub const Builder = struct {
     /// `element` without its children.
     noinline fn elementAlone(self: *Builder, parent: Index, node: LayoutNode, node_kind: platform.LayoutNodeKind, own_style: *const LayoutStyle, inside: *Inside) Allocator.Error!Index {
         var style = own_style;
+        // (Until a box has it.)
+        var is_held = true;
+        errdefer if (is_held) self.tree.styles.release(self.allocator, own_style);
         var local: []const u8 = "";
         var html = false;
         var space: platform.LayoutNamespace = .other;
@@ -3867,6 +3955,7 @@ pub const Builder = struct {
         const is_seated = own_style.writing_mode != .horizontal_tb or !self.space.isNone();
         if (is_seated) style = try self.seat(own_style, self.space, role, replaced);
         defer if (is_seated) self.tree.styles.release(self.allocator, own_style);
+        is_held = false;
         var kind, var out_of_flow = kindOf(style, replaced, if (named == .br) .line_break else if (role == .word_break) .word_break else if (role.isButton() or role == .alternative or role == .ticked) .button else if (role == .legend and self.isRendered(parent, style)) .legend else .other, floats);
         // (Each child of an element of a formula stands in its place there, as a flex item does whose display the source has said so of: CSS Display 3 2.7.)
         if (!floats and kind == .atomic_inline and self.tree.get(parent).style.display.inner == .math) kind = .block;
@@ -4310,6 +4399,7 @@ pub const Builder = struct {
                 return self.skipRest(run);
             },
             .contents => {
+                errdefer self.tree.styles.release(self.allocator, read);
                 run.style = try self.placed(read);
                 run.holds = true;
                 return;
@@ -4509,6 +4599,7 @@ pub const Builder = struct {
                         }
                         if (kind == .element) {
                             try self.tree.contents.put(self.allocator, child.id, .{ .level = self.tree.levelNode(parent), .skips = style.details and !style.details_open });
+                            if (style.anchors != null or self.tree.anchors.boxless.count() != 0) try anchors_mod.hearBoxless(self.tree, self.allocator, child.id, style);
                             met.* = .{ .style = try self.placed(style), .kind = kind };
                             return .contents;
                         }
@@ -4531,7 +4622,11 @@ pub const Builder = struct {
                     if (marker != null) _ = try self.tree.setMarker(self.allocator, parent, marker);
                     return .passed;
                 }
-                if (columns_alone and (Part.ofDisplay(&style.display) != .column or (kind == .element and try self.isNoPart(child)))) {
+                const is_no_part = columns_alone and (Part.ofDisplay(&style.display) != .column or (kind == .element and self.isNoPart(child) catch |err| {
+                    self.tree.styles.release(self.allocator, style);
+                    return err;
+                }));
+                if (is_no_part) {
                     self.tree.styles.release(self.allocator, style);
                     self.noBox(child);
                     return .passed;

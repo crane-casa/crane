@@ -31,6 +31,8 @@ const generated_text = @import("style/generated_text.zig");
 const available_images = @import("style/available_images.zig");
 const resource_loading = @import("style/resource_loading.zig");
 const refcount = @import("refcount.zig");
+const view_transitions = @import("view_transitions.zig");
+const font_loading = @import("style/font_loading.zig");
 const style_engine = @import("style/engine.zig");
 const svg_fragments = @import("svg_fragments.zig");
 const svg_resources = @import("style/svg_resources.zig");
@@ -49,6 +51,50 @@ const Source = layout_source.Source;
 const dl = platform.display_list;
 
 pub const Error = style_engine.Error || error{TooLarge};
+
+/// What a list has beside its own memory that is kept while the page goes on (view_transition_pictures.zig): the files of its pictures, which nobody decodes until it is drawn, and the fonts of its
+/// letters. In the list a picture that waits is one pixel.
+pub const Held = struct {
+    allocator: Allocator,
+    files: std.ArrayList(File) = .empty,
+    fonts: std.AutoArrayHashMapUnmanaged(*font_loading.LoadedFont, void) = .empty,
+
+    /// `time`: for how long it had been played.
+    pub const File = struct { image: u32, file: *available_images.Encoded, as_stored: bool, time: u64 };
+
+    const pixel: [4]u8 = @splat(0);
+
+    pub fn init(allocator: Allocator) Held {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *Held) void {
+        self.clear();
+        self.files.deinit(self.allocator);
+        self.fonts.deinit(self.allocator);
+        self.* = undefined;
+    }
+
+    /// For a list that is begun again.
+    pub fn clear(self: *Held) void {
+        for (self.files.items) |*one| one.file.release();
+        dropping.all(&self.files);
+        for (self.fonts.keys()) |font| font.release();
+        dropping.all(&self.fonts);
+    }
+
+    fn add(self: *Held, file: *const available_images.Encoded, as_stored: bool, to: *dl.Builder) error{ OutOfMemory, TooLarge }!u32 {
+        try self.files.ensureUnusedCapacity(self.allocator, 1);
+        const image = try to.picture(.{ .width = 1, .height = 1, .pixels = &pixel });
+        self.files.appendAssumeCapacity(.{ .image = image, .file = @constCast(file).retain(), .as_stored = as_stored, .time = file.playedFor() });
+        return image;
+    }
+
+    pub fn holdFont(self: *Held, font: *font_loading.LoadedFont) Allocator.Error!void {
+        const entry = try self.fonts.getOrPut(self.allocator, font);
+        if (!entry.found_existing) _ = font.retain();
+    }
+};
 
 /// What the making of one picture has: from its beginning to its end, and as long as its list is there.
 pub const Picturing = struct {
@@ -82,6 +128,8 @@ pub const Picturing = struct {
     canvases: std.ArrayList(*Instance) = .empty,
     /// It is between two rounds, where a document can be made.
     is_reading: bool = false,
+    /// The list is kept longer than this: what that needs goes here.
+    held: ?*Held = null,
     /// In the middle of a layout no drawing is read as a document: each is the picture that a decoder makes of it (float_shapes.zig).
     only_pixels: bool = false,
     /// The pictures that files bring with them, by the element that has each, or by the address in the style: held.
@@ -385,14 +433,41 @@ pub const Picturing = struct {
         const entry = try (if (self.as_stored) &self.stored else &self.images).getOrPut(self.keep, file);
         if (entry.found_existing) return entry.value_ptr.*;
         entry.value_ptr.* = null;
-        const its = file.decodeNow(self.keep, self.as_stored) catch |err| switch (err) {
+        if (self.held) |held| {
+            entry.value_ptr.* = try held.add(file, self.as_stored, to);
+            return entry.value_ptr.*;
+        }
+        // ("For animated raster image formats (...), the first frame of the animation sequence is used", CSS Shapes 1 4. Chrome 159 has that; Firefox 162 and Safari 27.3 the one that is seen as the lines
+        // are laid out.)
+        const its = (if (self.only_pixels) file.decodeFirst(self.keep, self.as_stored) else file.decodeNow(self.keep, self.as_stored)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return null,
         };
+        entry.value_ptr.* = try decodedTo(&its, to);
+        return entry.value_ptr.*;
+    }
+
+    fn decodedTo(its: *const platform.DecodedImage, to: *dl.Builder) error{ OutOfMemory, TooLarge }!?u32 {
         const pixels = @constCast(its.pixels.slice());
         if (pixels.len == 0 or pixels.len < @as(usize, its.width) * its.height * 4) return null;
-        entry.value_ptr.* = try listed(its.width, its.height, pixels, false, to);
-        return entry.value_ptr.*;
+        return try listed(its.width, its.height, pixels, false, to);
+    }
+
+    /// All that `list` draws, where `held` has what is missing in it.
+    pub fn insert(self: *Picturing, list: *const dl.List, held: *const Held, scratch: Allocator, to: *dl.Builder) error{ OutOfMemory, TooLarge }!void {
+        const others = try scratch.alloc(dl.Builder.Other, held.files.items.len);
+        for (others, held.files.items) |*other, *one| {
+            // (Its own address stands for it: the same file may be there as it is now.)
+            const entry = try self.images.getOrPut(self.keep, one);
+            if (!entry.found_existing) {
+                entry.value_ptr.* = null;
+                if (one.file.decodeAt(self.keep, one.as_stored, one.time)) |its| {
+                    entry.value_ptr.* = try decodedTo(&its, to);
+                } else |err| if (err == error.OutOfMemory) return error.OutOfMemory;
+            }
+            other.* = .{ .image = one.image, .by = entry.value_ptr.* };
+        }
+        try to.insert(list, others);
     }
 
     /// Its number in the list, which has `pixels` from here on.
@@ -412,6 +487,9 @@ pub const Picturing = struct {
     }
 };
 
+/// The old or the new image of a captured element.
+pub const Captured = struct { of: *const view_transitions.Captured, part: view_transitions.Part };
+
 /// Whose box it is, and what is asked of it.
 pub const Asked = struct {
     source: *Source,
@@ -423,6 +501,8 @@ pub const Asked = struct {
     to: *dl.Builder,
     /// Goes with the answer.
     scratch: Allocator,
+    /// Of `::view-transition-old` and `-new`: whose image it is.
+    image: ?Captured = null,
     /// How many px of `what`, which are the page's, one of the style's own is (layout_source.zig `zoomOf`).
     zoom: f64 = 1,
 
@@ -511,7 +591,41 @@ pub const Asked = struct {
     /// A drawing as an image, as large as `at` (SVG 2 2.6.4): a page of its own, which shows nothing beyond that.
     fn drawPicture(context: ?*anyopaque, of: *const anyopaque, to: *dl.Builder, at: dl.Rect) box_picture.Error!void {
         const self: *const Asked = @ptrCast(@alignCast(context.?));
+        if (self.image) |*image| if (of == @as(*const anyopaque, image)) return self.drawCaptured(image, to, at);
         return self.picturing.drawFile(@ptrCast(@alignCast(of)), self.source.allocator, self.scratch, self.what.letters, to, at);
+    }
+
+    /// The image of a captured element where `at` is (CSS View Transitions 1 7.7): the old one from the list that was made then, and the new one as the element is now. What reaches out of its border
+    /// box is seen all the same.
+    fn drawCaptured(self: *const Asked, image: *const Captured, to: *dl.Builder, at: dl.Rect) box_picture.Error!void {
+        const box = image.of.imageBox(image.part);
+        if (!(box.width > 0 and box.height > 0)) return;
+        try to.add(.transform, .{ .a = number(at.width / box.width), .b = 0, .c = 0, .d = number(at.height / box.height), .e = at.x, .f = at.y });
+        const element = if (image.part == .old) null else image.of.newElement();
+        // 1. Of the document element it is "the region of document (including its canvas background and any top layer content) that intersects the snapshot containing block". That canvas is opaque in
+        // the page of a tab, and what is under the picture is not seen through it; the one of a document in an iframe is not (`pageCanvas`).
+        // (APPROXIMATION: it is for a screenshot too that asks for nothing under the page.)
+        const is_page = if (element) |own| isRootElement(own) else image.of.old_is_root;
+        if (is_page) {
+            const all: dl.Rect = .{ .x = 0, .y = 0, .width = number(box.width), .height = number(box.height) };
+            try to.add(.clip_rect, .{ .shape = .{ .rect = all } });
+            if (documentOf(self.node) == self.picturing.document) try to.add(.fill_rect, .{ .rect = all, .paint = .of((try self.canvasUnder(image, element)) orelse .white) });
+        }
+        if (image.part == .old) {
+            if (image.of.old_picture) |*picture| try picture.draw(self.picturing, self.scratch, to);
+        } else if (element) |own| if (self.picturing.browser) |browser| if (documentOf(own)) |document| {
+            _ = platform.elementList(browser, layout_source.nodeId(document), layout_source.nodeId(own), to) catch return error.OutOfMemory;
+        };
+        if (is_page) try to.pop();
+        try to.pop();
+    }
+
+    /// The color that the canvas of the page has without a background (`pageCanvas`) in `image`, whose `element` is the document element now.
+    fn canvasUnder(self: *const Asked, image: *const Captured, element: ?*Instance) Error!?dl.Color {
+        const root = element orelse return if (image.of.old_picture) |*picture| picture.its.canvas else null;
+        const held = (try self.source.readStyleOf(root, null)) orelse return null;
+        defer held.release();
+        return pageCanvas(held.style);
     }
 };
 
@@ -776,6 +890,12 @@ fn isContained(style: *const ComputedStyle) bool {
 // What is in a replaced element.
 
 fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
+    if (asked.image) |*image| {
+        const box = image.of.imageBox(image.part);
+        const it = asked.styled(style);
+        const ratio: ?f64 = if (box.width > 0 and box.height > 0) box.width / box.height else null;
+        return show(asked, &it, .{ .picture = .{ .width = box.width, .height = box.height, .ratio = ratio, .what = .{ .drawing = image } } });
+    }
     if (asked.pseudo != null) return generated(asked, style);
     if (if (generated_pictures.isTakenBy(asked.node)) generated_pictures.alone(style) else null) |item| {
         const it = asked.styled(style);
@@ -800,7 +920,7 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     if (data.name.is(.html, "video")) return filePicture(asked, style, image_sources.posterOf(asked.node) orelse return, attributeOf(data, "poster"));
     if (data.name.is(.html, "input")) return filePicture(asked, style, image_sources.buttonPicture(asked.node) orelse return missing(asked, style, image_sources.buttonInstead(asked.node)), attributeOf(data, "src"));
     const is_image = data.name.is(.html, "img");
-    if (is_image) if (image_sources.imageFile(asked.node)) |shown| if (shown.is_drawing or shown.encoded.isSeenOtherwise(asked.picturing.as_stored)) {
+    if (is_image) if (image_sources.imageFile(asked.node)) |shown| if (shown.is_drawing or asked.picturing.held != null or shown.encoded.isSeenOtherwise(asked.picturing.as_stored)) {
         var it = asked.styled(style);
         // (A drawing without a size has none for `object-fit` either, though the element is 300 by 150 px by it.)
         if (shown.is_drawing) return show(asked, &it, .{ .picture = Picturing.drawn(try asked.picturing.drawingFile(shown.encoded, shown.url, documentOf(asked.node) orelse return) orelse return) orelse return });
@@ -832,7 +952,7 @@ fn show(asked: *const Asked, it: *const box_picture.Asked, image: box_picture.Im
     const part = if (natural.width != null and natural.height != null) layout_source.viewOf(asked.node, it.style, natural.width.?, natural.height.?) else null;
     // (An `object`, an `embed` and an image button have no such rule in html.css, and nothing of theirs is seen outside of them in Chrome 160, Firefox 162 or Safari 27.3.)
     const is_free = if (element_data.of(asked.node)) |data| data.name.is(.html, "img") or data.name.is(.html, "canvas") or data.name.is(.html, "video") else false;
-    return it.object(image, if (part) |own| .{ .x = @floatCast(own.x), .y = @floatCast(own.y), .width = @floatCast(own.width), .height = @floatCast(own.height) } else null, is_free);
+    return it.object(image, if (part) |own| .{ .x = @floatCast(own.x), .y = @floatCast(own.y), .width = @floatCast(own.width), .height = @floatCast(own.height) } else null, if (asked.image != null) .beyond else if (is_free) .by_style else .none);
 }
 
 fn attributeOf(data: anytype, name: []const u8) []const u8 {
@@ -870,7 +990,14 @@ fn missing(asked: *const Asked, style: *const ComputedStyle, instead: image_sour
 pub fn shapeImage(asked: *const Asked, style: *const ComputedStyle) Error!void {
     const it = asked.styled(style);
     const image = try box_picture.Image.of(&it, style.get(.shape_outside)) orelse return;
-    return image.draw(&it, rectOf(asked.what.box));
+    const target = rectOf(asked.what.box);
+    // (The pixels that it has, and nothing between them: smoothed, a larger one would reach over its own edge. CSS Shapes 1 4 says nothing of it; so do Chrome 159 and Firefox 162, and Safari 27.3
+    // has the smooth one.)
+    if (image == .picture and image.picture.what == .pixels) {
+        const own = image.picture.what.pixels;
+        return it.to.add(.image, .{ .image = own.image, .source = .of(0, 0, @floatFromInt(own.width), @floatFromInt(own.height)), .target = target, .sampling = .nearest });
+    }
+    return image.draw(&it, target);
 }
 
 /// The gradient or the colour that is all of the `content` of a pseudo-element: it has no size, moves nothing (generated_pictures.zig `ofContent`), and fills the box as large as that is, in Chrome 160,
@@ -1330,7 +1457,8 @@ fn highlighted(asked: *const Asked) Error!void {
         if (layer.is_selection and !selects(asked.source, asked.node)) continue;
         const held = (try asked.source.readStyleOf(asked.node, layer.name)) orelse continue;
         defer held.release();
-        color = over(if (layer.is_selection and !held.style.flags.has_own_look) systemColor(held.style, .highlight) else box_picture.color.used(held.style, .background_color), color);
+        const plain = if (held.style.flags.has_own_look) null else layer.plain;
+        color = over(if (plain) |colors| systemColor(held.style, colors[0]) else box_picture.color.used(held.style, .background_color), color);
     }
     if (color.alpha == 0) return;
     const what = asked.what;
@@ -1358,7 +1486,7 @@ pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, ele
 
 /// The same of the text in the field `field`, of which the bytes `selected` are selected.
 pub fn fieldParts(source: *Source, picturing: *Picturing, scratch: Allocator, field: *Instance, selected: [2]u32, out: *platform.TextLook) Error!void {
-    return partsBy(source, picturing, scratch, field, &.{.{ .name = "selection", .is_selection = true }}, &.{.{ .layer = 0, .from = selected[0], .to = selected[1] }}, out);
+    return partsBy(source, picturing, scratch, field, &.{.{ .name = "selection", .is_selection = true, .plain = highlight_paint.selection_colors }}, &.{.{ .layer = 0, .from = selected[0], .to = selected[1] }}, out);
 }
 
 fn partsBy(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance, layers: []const highlight_paint.Highlights.Layer, marks: []const highlight_paint.Highlights.Part, out: *platform.TextLook) Error!void {
@@ -1389,15 +1517,15 @@ fn partsBy(source: *Source, picturing: *Picturing, scratch: Allocator, element: 
             any = true;
             var background = box_picture.color.used(style, .background_color);
             // What no rule says anything of has the system's colours (CSS Pseudo-Elements 4 3.3.1).
-            const is_plain = layer.is_selection and !style.flags.has_own_look;
-            if (is_plain) {
-                background = systemColor(style, .highlight);
-                part.look.color = systemColor(style, .highlighttext);
+            const plain = if (style.flags.has_own_look) null else layer.plain;
+            if (plain) |colors| {
+                background = systemColor(style, colors[0]);
+                part.look.color = systemColor(style, colors[1]);
             }
             part.background = over(background, part.background);
             // 3.2: "Vendor-prefixed properties such as -webkit-text-fill-color are not applicable to the highlight pseudo-elements." (The letters have no outline then either, whatever they have beside
             // it: Chrome 160, Firefox 162 and Safari 27.3.)
-            if (!is_plain and !style.flags.highlight_current_color) part.look.color = box_picture.color.used(style, .color);
+            if (plain == null and !style.flags.highlight_current_color) part.look.color = box_picture.color.used(style, .color);
             if (!layer.is_selection or style.flags.has_own_look) part.look.stroke = 0;
             try addLines(picturing, scratch, style, element);
             try shadowsOf(picturing, scratch, style);

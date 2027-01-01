@@ -3207,3 +3207,59 @@ kind = user-ruling
 why = 19 -> 18 in generation 306 (main 4f51260b5), as in generation 304: "A iframe should report its RT entry when the response is done and before it is completely loaded", lost in none of three re-runs: the test asks for a number greater than its own time and got the same one, the fault of the test that is reported as web-platform-tests/wpt#67213 (GitHub #2187).
 date = 2026-12-31
 decision = as for generation 284, main's ruling train-244 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[crane/om1-math-function-reification.html]
+generation = 308
+kind = user-ruling
+why = 7 -> 5 in generation 308 (main 8cbfb9454): a declared math function of a style's map is a sum, also where one value is left of it (CSS Typed OM 5.6, step 3), and the two subtests want a single value. They are Crane's own and are changed with the next hand-in (GitHub #2455).
+date = 2027-01-01
+decision = main's ruling web1-20: the specification's rule, in place of Q95
+
+[editing/other/empty-elements-insertion.html]
+generation = 308
+kind = user-ruling
+why = 5 -> 4 in generation 308 (main 8cbfb9454): a press at the middle of an empty element goes to what is at that point, since boxes are placed by their anchors. The subtest is "Insert text into the unstyled inline element", and by the public results of web-platform-tests Chrome 159, Firefox 162 and Safari 27.3 each fail that one (GitHub #1749).
+date = 2027-01-01
+decision = main, January 1, 2027, under the user's standing word of 2026-12-03: what brings Crane to what browsers do, and fails in Chrome 159, Firefox 162 and Safari 27.3 alike
+
+[screen-orientation/lock-basic.html]
+generation = 308
+kind = user-ruling
+why = 1 -> 0 in generation 308 (main 8cbfb9454): a driver's click on an element of a fullscreen page is refused, for the root element is found at its place. A fault of Crane's that is being repaired (GitHub #2561).
+date = 2027-01-01
+decision = main, January 1, 2027, 7:06 AM ET: repaired forward
+
+[screen-orientation/orientation-reading.html]
+generation = 308
+kind = user-ruling
+why = 5 -> 4 in generation 308 (main 8cbfb9454): the same fault as in lock-basic.html, by the page's own words: "the element is under <html>" (GitHub #2561).
+date = 2027-01-01
+decision = main, January 1, 2027, 7:06 AM ET: repaired forward
+
+[fetch/api/abort/general.any.js]
+generation = 309
+kind = user-ruling
+why = 243 -> 241 in generation 309 (main 236ce8c10): "Underlying connection is closed when aborting after receiving response - no-cors" in its window, worker and shared worker pages, lost in none of three re-runs, each for a known cause of its own. The window and the shared worker page read "closed": the body is refused, the connection closes, and the server knew it before the test looked (web-platform-tests/wpt#66863, GitHub #376). The worker page read nothing where the server had said "open": the race of the web tests' own server (web-platform-tests/wpt#67022, GitHub #738).
+date = 2027-01-01
+decision = as for generation 288, main's ruling train-248 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[long-animation-frame/loaf-stream.html]
+generation = 309
+kind = user-ruling
+why = 3 -> 2 in generation 309 (main 236ce8c10): "LoAF script: StreamPromise.resolve resolve-promise", lost in one of three re-runs: it passes only when the body of its fetch has come by the time the page begins to read it, the fault of the test that is reported as web-platform-tests/wpt#67143 (GitHub #1255).
+date = 2027-01-01
+decision = main, January 1, 2027: the fault of the test, as in the generations before it; under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[navigation-timing/prefetch-transfer-size-executor.html]
+generation = 309
+kind = user-ruling
+why = 1 -> 0 in generation 309 (main 236ce8c10): it came to no end once, and passed in each of three re-runs: the reply of its executor page races that page's own navigation, the fault of the test that is reported as web-platform-tests/wpt#66537 (GitHub #405).
+date = 2027-01-01
+decision = main, January 1, 2027, 10:10 AM ET: chance, its records read; under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[resource-timing/iframe-sequence-of-events.html]
+generation = 309
+kind = user-ruling
+why = 19 -> 18 in generation 309 (main 236ce8c10), as in generation 306: "A iframe should report its RT entry when the response is done and before it is completely loaded", lost in one of three re-runs: the test asks for a number greater than its own time and got the same one, the fault of the test that is reported as web-platform-tests/wpt#67213 (GitHub #2187).
+date = 2027-01-01
+decision = as for generation 284, main's ruling train-244 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation

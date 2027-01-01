@@ -106,6 +106,11 @@ pub fn isNewTabPage(url: []const u8) bool {
     return std.ascii.eqlIgnoreCase(page, "newtab") or std.ascii.eqlIgnoreCase(page, "new-tab-page");
 }
 
+/// Whether `url` names a page of the browser's own, one that it has or not.
+pub fn isOwnPage(url: []const u8) bool {
+    return chromePageOf(url) != null;
+}
+
 /// Which page of the browser's own `url` names: `chrome://<page>`, or `chrome://<page>/`, whatever its
 /// query and fragment. Null: `url` is no such address.
 fn chromePageOf(url: []const u8) ?[]const u8 {

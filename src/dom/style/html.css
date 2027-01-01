@@ -349,7 +349,7 @@ thead, tbody, tfoot, tr { border-color: inherit; }
 /* 15.3.8 Tables */
 @namespace "http://www.w3.org/1999/xhtml";
 
-:is(table, thead, tbody, tfoot, tr) > form { display: none !important; }
+:is(table, thead, tbody, tfoot, tr) > form:-internal-in-html-document { display: none !important; }
 
 /* 15.3.10 Form controls */
 @namespace "http://www.w3.org/1999/xhtml";
@@ -489,7 +489,9 @@ button, input:is([type=reset i], [type=button i], [type=submit i]) {
  background-color: ButtonFace;
  cursor: default;
 }
+/* (As large as that with any padding and border, and with `appearance: none`: these are its `width` and `height`. So in Chrome 160; 64 by 32 in Firefox 162 and 44 by 23 in Safari 27.3.) */
 input[type=color i] {
+ inline-size: 50px; block-size: 27px;
  border: 1px solid ButtonBorder;
  color: ButtonText;
  background-color: ButtonFace;
@@ -938,8 +940,8 @@ select:-internal-list-box {
 }
 
 /* CSS View Transitions 2 §7: the global view transition user agent style
- * sheet, at the user-agent origin. Its @keyframes and
- * ::view-transition-group-children() (not parsed yet) are left out. */
+ * sheet, at the user-agent origin. ::view-transition-group-children() (not
+ * parsed yet) is left out. */
 :root {
  view-transition-name: root;
 }
@@ -981,6 +983,19 @@ select:-internal-list-box {
  animation-iteration-count: inherit;
  animation-direction: inherit;
  animation-play-state: inherit;
+}
+
+@keyframes -ua-view-transition-fade-out {
+ to { opacity: 0; }
+}
+
+@keyframes -ua-view-transition-fade-in {
+ from { opacity: 0; }
+}
+
+@keyframes -ua-mix-blend-mode-plus-lighter {
+ from { mix-blend-mode: plus-lighter; }
+ to { mix-blend-mode: plus-lighter; }
 }
 
 /* CSS Color Adjustment 1 §3.2: SVG elements default to preserving parent color

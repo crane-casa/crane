@@ -425,6 +425,16 @@ fn isTopLevel(document: *runtime.Instance) bool {
     return parent == window;
 }
 
+/// Whether a service worker has `document`'s page: who hears of the icons of its load is settled
+/// before its load event (GitHub #2375, #2486). The page's first worker, which a load listener
+/// registers and which claims the page, hears of no icon that it does not know: a listener may
+/// take so long that the worker has the page before the load is over. Chrome 160 asks sooner,
+/// and none of its workers heard of one in 59 loads.
+pub fn hasWorker(document: *runtime.Instance) bool {
+    const global = globalOf(document.ctx) orelse return false;
+    return dom.service_worker_clients.routeForGlobal(global) != null;
+}
+
 /// Called from `Document` `completeLoading` right after `loadEventFired`,
 /// `pageshow`, `completely_loaded = true`, `frameStoppedLoading`, and
 /// `queueNavigationTimingEntry`.
@@ -437,17 +447,16 @@ fn isTopLevel(document: *runtime.Instance) bool {
 /// delivery in `resource-timing/connection-reuse*.html`) run before the
 /// background `/favicon.ico` fetch can check out the origin's idle keep-alive
 /// connection from the pool.
-pub fn onDocumentLoaded(document: *runtime.Instance) void {
+///
+/// `has_worker` is what `hasWorker` said before the load event.
+pub fn onDocumentLoaded(document: *runtime.Instance, has_worker: bool) void {
     if (!document.ctx.hasEngine()) return;
     if (!isTopLevel(document)) return;
     if (!about_blank_loads_icons and isAboutDocument(document)) return;
 
     const load = getOrCreateLoad(document) orelse return;
     load.allow_default_fallback = true;
-    // The icons are asked for as the page is now (GitHub #2375): the page's first worker,
-    // which claims it a moment later, hears of no icon that it does not know. Chrome 160
-    // asks sooner, and none of its workers heard of one in 59 loads.
-    load.has_worker = if (globalOf(document.ctx)) |global| dom.service_worker_clients.routeForGlobal(global) != null else false;
+    load.has_worker = has_worker;
     queueRefreshTask(load);
 }
 

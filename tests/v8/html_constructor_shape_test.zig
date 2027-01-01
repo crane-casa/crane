@@ -158,14 +158,15 @@ test "the [HTMLConstructor] table is the 77 interfaces HTML and its applicable s
 /// webkitdirectory (63 -> 64) and HTMLVideoElement disablePictureInPicture and
 /// requestPictureInPicture() (11 -> 13) with GH #227, and HTMLElement's scrollParent
 /// is an operation, as CSSOM View has it now, with GH #223 (153). HTMLCanvasElement
-/// transferControlToOffscreen() came back with GH #243 (7 -> 8). Three lost the names that a page on a computer has not
+/// transferControlToOffscreen() came back with GH #243 (7 -> 8), and HTMLInputElement webkitEntries with GH #273 (64 -> 65). Three lost the names that a page on a computer has not
 /// (GH #145, src/webidl/codegen/unshipped_members.zig): HTMLElement the touch events' four handlers, onfencedtreeclick, onsnapchanged
 /// and onsnapchanging (153 -> 146), HTMLBodyElement onorientationchange and onportalactivate (30 -> 28), HTMLFrameSetElement
 /// onportalactivate (25 -> 24). HTMLPortalElement, back on the Window since the
 /// user's ruling of 2026-12-09 (#30's table emptied), is pinned 8 -> 4: its
 /// old pin (413578b8/8) less its stub members src, referrerPolicy,
 /// activate() and postMessage() (#216); onmessage, onmessageerror,
-/// constructor and @@toStringTag keep their kinds, attributes and order.
+/// constructor and @@toStringTag keep their kinds, attributes and order. HTMLElement
+/// has oncontentvisibilityautostatechange with GH #2539 (146 -> 147).
 const prototype_shapes = "{" ++
     "'HTMLAnchorElement':'1a15d3f7/28'," ++
     "'HTMLAreaElement':'3727badd/26'," ++
@@ -183,7 +184,7 @@ const prototype_shapes = "{" ++
     "'HTMLDialogElement':'85c45e20/9'," ++
     "'HTMLDirectoryElement':'1f1b9d0d/3'," ++
     "'HTMLDivElement':'8c4c7915/3'," ++
-    "'HTMLElement':'05fee9be/146'," ++
+    "'HTMLElement':'60831ec3/147'," ++
     "'HTMLEmbedElement':'770c2ddc/9'," ++
     "'HTMLFencedFrameElement':'79735475/2'," ++
     "'HTMLFieldSetElement':'8e103add/13'," ++
@@ -198,7 +199,7 @@ const prototype_shapes = "{" ++
     "'HTMLHtmlElement':'a4a8752e/3'," ++
     "'HTMLIFrameElement':'2bc1d5c3/24'," ++
     "'HTMLImageElement':'0bc3edcf/30'," ++
-    "'HTMLInputElement':'c02113ae/64'," ++
+    "'HTMLInputElement':'1fd084b2/65'," ++
     "'HTMLInstallElement':'b559e791/5'," ++
     "'HTMLLIElement':'9d39cf04/4'," ++
     "'HTMLLabelElement':'acfbbe3d/5'," ++

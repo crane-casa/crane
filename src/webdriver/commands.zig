@@ -553,6 +553,8 @@ fn routeRemote(method: std.http.Method, rest: []const []const u8) ?RemoteRoute {
             if (method == .POST and is(u8, rest[0], "permissions")) return .{ .command = .set_permission };
         },
         2 => {
+            // The Reporting API's extension command (7.1).
+            if (method == .POST and is(u8, rest[0], "reporting") and is(u8, rest[1], "generate_test_report")) return .{ .command = .generate_test_report };
             if (method == .POST and is(u8, rest[0], "frame") and is(u8, rest[1], "parent")) return .{ .command = .switch_to_parent_frame };
             if (method == .GET and is(u8, rest[0], "element") and is(u8, rest[1], "active")) return .{ .command = .get_active_element };
             if (method == .POST and is(u8, rest[0], "execute") and is(u8, rest[1], "sync")) return .{ .command = .execute_script };
@@ -644,6 +646,8 @@ test "the remote end commands' URI templates route (W3C WebDriver 11.6-11.7, 12.
         .{ .method = .POST, .rest = &.{"actions"}, .command = .perform_actions },
         .{ .method = .DELETE, .rest = &.{"actions"}, .command = .release_actions },
         .{ .method = .POST, .rest = &.{"permissions"}, .command = .set_permission },
+        .{ .method = .POST, .rest = &.{ "reporting", "generate_test_report" }, .command = .generate_test_report },
+        .{ .method = .GET, .rest = &.{ "reporting", "generate_test_report" }, .command = null },
         .{ .method = .GET, .rest = &.{"element"}, .command = null },
         .{ .method = .POST, .rest = &.{ "element", "active" }, .command = null },
         .{ .method = .POST, .rest = &.{ "shadow", "s1", "shadow" }, .command = null },
@@ -665,6 +669,8 @@ fn refusal(allocator: Allocator, session: *const Session, err: SessionError) !Co
         // chromedriver's words for it.
         error.TabCrashed => errorResponse(allocator, .unknown_error, "tab crashed"),
         error.Timeout => errorResponse(allocator, .timeout, "The browser did not do it in time"),
+        error.NoPage => errorResponse(allocator, .unknown_error, session.failure orelse "no page came"),
+        error.InsecureCertificate => errorResponse(allocator, .insecure_certificate, session.failure orelse "the certificate is not trusted"),
         error.InvalidUrl => errorResponse(allocator, .invalid_argument, "Invalid URL"),
         error.NoSuchAlert => errorResponse(allocator, .no_such_alert, "No user prompt is open"),
         error.ElementNotInteractable => errorResponse(allocator, .element_not_interactable, "The open prompt takes no text"),

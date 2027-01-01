@@ -12,6 +12,7 @@ const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const SVGGraphicsElement = @import("interfaces").SVGGraphicsElement;
 const SVGFitToViewBox = @import("mixins").SVGFitToViewBox;
+const SVGZoomAndPan = @import("mixins").SVGZoomAndPan;
 const DOMStringMap = @import("interfaces").DOMStringMap;
 const CSSOMString = @import("typedefs").CSSOMString;
 const HTMLCollection = @import("interfaces").HTMLCollection;
@@ -55,8 +56,8 @@ const GetHTMLOptions = @import("dictionaries").GetHTMLOptions;
 const DOMMatrix2DInit = @import("dictionaries").DOMMatrix2DInit;
 const SVGPoint = @import("interfaces").SVGPoint;
 const SVGMatrix = @import("interfaces").SVGMatrix;
-const ScrollToOptions = @import("dictionaries").ScrollToOptions;
 const ScrollResult = @import("dictionaries").ScrollResult;
+const ScrollToOptions = @import("dictionaries").ScrollToOptions;
 const DOMRectReadOnly = @import("interfaces").DOMRectReadOnly;
 const DOMQuad = @import("interfaces").DOMQuad;
 const HTMLSlotElement = @import("interfaces").HTMLSlotElement;
@@ -102,6 +103,7 @@ pub const SVGSVGElement = struct {
         pub const ParentInterface = SVGGraphicsElement;
         pub const MixinTypes = &.{
             SVGFitToViewBox,
+            SVGZoomAndPan,
         };
         pub const extended_attributes = .{
             .{ .name = "Exposed", .value = .{ .identifier = "Window" } },
@@ -121,6 +123,7 @@ pub const SVGSVGElement = struct {
             .{ "currentTranslate", "get_currentTranslate", null },
             .{ "viewBox", "get_viewBox", null },
             .{ "preserveAspectRatio", "get_preserveAspectRatio", null },
+            .{ "zoomAndPan", "get_zoomAndPan", "set_zoomAndPan" },
         });
 
         /// [SameObject] attributes whose child the owner keeps (in its State, its rare
@@ -162,6 +165,13 @@ pub const SVGSVGElement = struct {
             .{ "getCurrentTime", "call_getCurrentTime", 0 },
             .{ "setCurrentTime", "call_setCurrentTime", 1 },
         });
+
+        /// Constants binding hints for V8Interface (JS name, getter fn name)
+        pub const constants = .{
+            .{ "SVG_ZOOMANDPAN_UNKNOWN", "get_SVG_ZOOMANDPAN_UNKNOWN" },
+            .{ "SVG_ZOOMANDPAN_DISABLE", "get_SVG_ZOOMANDPAN_DISABLE" },
+            .{ "SVG_ZOOMANDPAN_MAGNIFY", "get_SVG_ZOOMANDPAN_MAGNIFY" },
+        };
 
         /// Methods defined/overridden by this interface
         pub const own_methods = .{
@@ -321,6 +331,7 @@ pub const SVGSVGElement = struct {
             .{ "currentTranslate", "get_currentTranslate", null },
             .{ "viewBox", "get_viewBox", null },
             .{ "preserveAspectRatio", "get_preserveAspectRatio", null },
+            .{ "zoomAndPan", "get_zoomAndPan", "set_zoomAndPan" },
         });
 
         /// Properties to define lazily (rarely accessed) - ONLY own properties
@@ -351,7 +362,29 @@ pub const SVGSVGElement = struct {
         },
     );
 
+    // ========================================
+    // Constants (static getters)
+    // ========================================
+
+    /// WebIDL constant: const unsigned short SVG_ZOOMANDPAN_UNKNOWN = 0;
+    pub fn get_SVG_ZOOMANDPAN_UNKNOWN() u16 {
+        return 0;
+    }
+
+    /// WebIDL constant: const unsigned short SVG_ZOOMANDPAN_DISABLE = 1;
+    pub fn get_SVG_ZOOMANDPAN_DISABLE() u16 {
+        return 1;
+    }
+
+    /// WebIDL constant: const unsigned short SVG_ZOOMANDPAN_MAGNIFY = 2;
+    pub fn get_SVG_ZOOMANDPAN_MAGNIFY() u16 {
+        return 2;
+    }
+
     const delegates = .{
+        .get_SVG_ZOOMANDPAN_DISABLE = &get_SVG_ZOOMANDPAN_DISABLE,
+        .get_SVG_ZOOMANDPAN_MAGNIFY = &get_SVG_ZOOMANDPAN_MAGNIFY,
+        .get_SVG_ZOOMANDPAN_UNKNOWN = &get_SVG_ZOOMANDPAN_UNKNOWN,
         .get_currentScale = if (implemented.get_currentScale) &get_currentScale else null,
         .get_currentTranslate = if (implemented.get_currentTranslate) &get_currentTranslate else null,
         .get_height = if (implemented.get_height) &get_height else null,
@@ -360,8 +393,10 @@ pub const SVGSVGElement = struct {
         .get_width = if (implemented.get_width) &get_width else null,
         .get_x = if (implemented.get_x) &get_x else null,
         .get_y = if (implemented.get_y) &get_y else null,
+        .get_zoomAndPan = if (implemented.get_zoomAndPan) &get_zoomAndPan else null,
 
         .set_currentScale = if (implemented.set_currentScale) &set_currentScale else null,
+        .set_zoomAndPan = if (implemented.set_zoomAndPan) &set_zoomAndPan else null,
 
         .call_animationsPaused = if (implemented.call_animationsPaused) &call_animationsPaused else null,
         .call_checkEnclosure = if (implemented.call_checkEnclosure) &call_checkEnclosure else null,
@@ -612,6 +647,9 @@ pub const SVGSVGElement = struct {
         return value;
     }
 
+    pub const get_zoomAndPan = mixins.SVGZoomAndPan.get_zoomAndPan;
+    pub const set_zoomAndPan = mixins.SVGZoomAndPan.set_zoomAndPan;
+
     pub fn call_getEnclosureList(instance: *runtime.Instance, rect: *runtime.Instance, referenceElement: ?*runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.call_getEnclosureList) @compileError("SVGSVGElementImpl declares no call_getEnclosureList: SVGSVGElement.getEnclosureList is not implemented");
 
@@ -802,6 +840,8 @@ pub const SVGSVGElement = struct {
         .get_currentTranslate = @hasDecl(SVGSVGElementImpl, "get_currentTranslate"),
         .get_viewBox = mixins.SVGFitToViewBox.implemented.get_viewBox,
         .get_preserveAspectRatio = mixins.SVGFitToViewBox.implemented.get_preserveAspectRatio,
+        .get_zoomAndPan = mixins.SVGZoomAndPan.implemented.get_zoomAndPan,
+        .set_zoomAndPan = mixins.SVGZoomAndPan.implemented.set_zoomAndPan,
         .call_getEnclosureList = @hasDecl(SVGSVGElementImpl, "call_getEnclosureList"),
         .call_getElementById = @hasDecl(SVGSVGElementImpl, "call_getElementById"),
         .call_setCurrentTime = @hasDecl(SVGSVGElementImpl, "call_setCurrentTime"),

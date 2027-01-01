@@ -331,19 +331,6 @@ pub const BrowserHost = struct {
     /// Browser without a BrowserHost, and for tests that read its bounds.
     pub const TabScriptAbort = ScriptAbort;
 
-    /// How long a navigation the browser starts - the address bar
-    /// (`navigate`), the reload and back/forward buttons (`reload`,
-    /// `traverseHistory`), DevTools' Page.navigate, the console's `.open` -
-    /// waits for its tab's running script before stopping it (GH #130,
-    /// #220). The command goes between tasks (TaskSink.postUrgent), so it
-    /// waits only for the task running now; a script that holds the thread
-    /// this long is stopped - its tab's, never another's - and the
-    /// navigation goes on. Firefox cancels the content script of a tab the
-    /// user navigates away from (dom.ipc.cancel_content_js_when_navigating),
-    /// and Chrome's cross-site navigation leaves the busy renderer behind
-    /// (tmp/probes/hungtab/result-chrome-2.txt); every tab of a Browser
-    /// shares its thread ([ruling busynav1-1]).
-    pub const navigate_hang_ms: i64 = 1000;
     /// How long after one look at a tab that is on its way to another page the next one is: a script of the page
     /// that is left may begin to stand behind the navigation's start (`followTab`; DevTools' Server.watchNavigate).
     pub const follow_ms: i64 = 250;
@@ -487,6 +474,13 @@ pub const BrowserHost = struct {
         const network = (self.scope orelse return false).existing(@import("fetch").network.NetworkContext) orelse return false;
         network.setPrivacyControl(asked);
         return true;
+    }
+
+    /// Browser.setGamepads, on the calling thread and at once. error.BrowserGone: the Browser has ended. Any thread.
+    pub fn setGamepads(self: *BrowserHost, pads: []const platform.GamepadState) (@import("html").gamepads.SupplyError || error{BrowserGone})!void {
+        self.lockEnd();
+        defer self.unlockEnd();
+        return @import("html").gamepads.supply(self.scope orelse return error.BrowserGone, pads);
     }
 
     /// What its pages do is written down by `recorder` (dom.trace) from here on; null: by nobody. BORROWED: the one who
@@ -752,6 +746,17 @@ pub const BrowserHost = struct {
         return pending.leave(tab, how);
     }
 
+    /// Its tab is another process's from now on, and its page goes on where nobody sees it (runtime.BrowserScope.unseen): a dialog that it
+    /// stands in is answered no. Any thread: a script runs.
+    pub fn goUnseen(self: *BrowserHost) void {
+        self.lockEnd();
+        defer self.unlockEnd();
+        const scope = self.scope orelse return;
+        scope.unseen.store(true, .release);
+        const pending = @import("html").simple_dialogs.pendingOf(scope) orelse return;
+        _ = pending.dialogAnswer().call(false, "");
+    }
+
     /// The simple dialog open now, copied into `allocator` (WebDriver's Get
     /// Alert Text, its unhandled prompt behaviour), or null. Any thread.
     pub fn userPromptOf(self: *BrowserHost, allocator: std.mem.Allocator) !?@import("html").simple_dialogs.Info {
@@ -787,7 +792,7 @@ pub const BrowserHost = struct {
     /// urgent (TaskSink.postUrgent), so it runs at the loop's next task
     /// boundary, as a browser's own navigation command never waits behind
     /// the page's queued tasks (GH #220); and watched - a script that holds
-    /// the thread past `navigate_hang_ms` is stopped, if it is `tab`'s
+    /// the thread past `BrowserConfig.busy_ms` is stopped, if it is `tab`'s
     /// (`abortTabScript`), and asked again while the Browser's thread keeps
     /// the abort undecided, as DevTools' Page.navigate does (Server.
     /// watchNavigate).
@@ -886,12 +891,12 @@ pub const BrowserHost = struct {
         }
     }
 
-    /// Wait for `done` up to `navigate_hang_ms`; past it, stop tab `tab`'s
+    /// Wait for `done` up to `BrowserConfig.busy_ms`; past it, stop tab `tab`'s
     /// running script, and ask again every `abort_renew_ms` while the
     /// abort stays undecided, for at most `abort_renew_for_ms`. Returns once
     /// `done` is set or the renewals are over.
     fn watchHang(self: *BrowserHost, done: *Signal, tab: Browser.TabId) void {
-        if (waitSignal(done, navigate_hang_ms)) return;
+        if (waitSignal(done, self.config.busy_ms)) return;
         self.abortTabScript(tab);
         var renewed_ms: i64 = 0;
         while (renewed_ms < abort_renew_for_ms) : (renewed_ms += abort_renew_ms) {
@@ -1209,7 +1214,7 @@ pub const BrowserHost = struct {
     /// Wait for `waiter` as long as its tab is on its way, for `timeout_ms` at most, and look after the page that is left:
     /// one of its scripts may begin to run without end once the navigation has started, where `watchHang` looks no more, and
     /// the next page then comes to a thread that never takes it. A look goes ahead of what the page has
-    /// queued; where it has not got there in `navigate_hang_ms`, that page's script is stopped, and none of the
+    /// queued; where it has not got there in `BrowserConfig.busy_ms`, that page's script is stopped, and none of the
     /// page that has come, nor of one that stays. (A dialog that opens there has answered `waiter`.) What is left of `timeout_ms`.
     fn followTab(self: *BrowserHost, waiter: *ReadinessWait, timeout_ms: u64) u64 {
         const document = (waiter.before orelse return timeout_ms).document_generation;
@@ -1224,7 +1229,7 @@ pub const BrowserHost = struct {
             wait_ms = 0;
             while (true) {
                 left = timeLeft(started, timeout_ms);
-                if (left == 0 or waitSignal(&waiter.done, @min(left, @as(u64, navigate_hang_ms)))) return left;
+                if (left == 0 or waitSignal(&waiter.done, @min(left, @as(u64, self.config.busy_ms)))) return left;
                 if (look.done.isSet()) break;
                 self.abortDocumentScript(waiter.tab, document);
                 var renewed_ms: i64 = 0;

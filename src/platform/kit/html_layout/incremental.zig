@@ -133,7 +133,12 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: *const
     // (Nobody has said where the lines are of what was laid out while there were no columns:
     // columns.zig.)
     if (pass.tree.has_columns and !had_columns or pass.tree.has_run_ins or pass.tree.arranged != arranged) return error.Whole;
-    for (try table_borders.resolveAll(pass.tree, allocator, scratch)) |index| try pass.markLayout(index);
+    for (try table_borders.resolveAll(pass.tree, allocator, scratch)) |index| {
+        try pass.markLayout(index);
+        // (Its container adds its borders to what is in it, as it does those that its own style says: `restyle`.)
+        const up = pass.tree.get(index).parent;
+        if (up != none and pass.tree.get(up).isItemContainer()) try pass.markLayout(up);
+    }
     // The fragments of the boxes that went, before the new ones' are added.
     try pass.tree.compactFragments(allocator);
     var fresh: block.Fresh = try .init(scratch, pass.tree);
@@ -143,6 +148,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: *const
     try pass.markAcross();
     if (pass.tree.containers_moved) try pass.markNested();
     if (pass.tree.has_turned and pass.rooms_moved) try pass.markRooms();
+    if (pass.tree.percent_tables.count() != 0 and pass.rooms_moved) try pass.markPercentTables();
     try pass.layOutRoots();
     try block.layoutPositioned(&pass.ctx);
     rechecks.placed += pass.ctx.placed;
@@ -1494,6 +1500,9 @@ const Pass = struct {
                     .as_before => {},
                     .came_or_went => {
                         if (self.ranOutOfMemory()) return;
+                        // An element around it that is hidden now takes it along, once its own report is read: nothing counts in one, so a text
+                        // with a counter is none already (GitHub #2581).
+                        if (try self.isUndecided(index)) return;
                         std.debug.panic("html_layout: styleChanged answered unchanged for a pseudo-element whose text came or went", .{});
                     },
                     .other => std.debug.panic("html_layout: styleChanged answered unchanged for a pseudo-element whose text changed", .{}),
@@ -1939,6 +1948,8 @@ const Pass = struct {
         const old = tree.get(index).style;
         const on_edge = block.endsOnEdge(tree, index);
         tree.get(index).style = new;
+        // (Its texts take their style from it, and are known by the old one.)
+        defer tree.styles.release(self.allocator, old);
         try self.restyledPart(index, old, new);
         // (What a text area's lines are made of is more than how wide a text is: white space, hyphens.)
         if (old.fits_contents or new.fits_contents or tree.get(index).replaced == .select and !style_mod.sameText(old, new)) tree.relabel(index);
@@ -1962,7 +1973,6 @@ const Pass = struct {
         }
         const aligns_anew = old.aligns_blocks != new.aligns_blocks or (new.aligns_blocks and old.text_align != new.text_align);
         if (tree.has_turned and turned.saysRoom(old, new)) self.rooms_moved = true;
-        tree.styles.release(self.allocator, old);
         if (moves_only) return;
         try self.markLayout(index);
         // An atomic inline's line reads its style besides its size - its
@@ -2051,8 +2061,8 @@ const Pass = struct {
                 if (has_collapsed or !style_mod.sameStyle(&value, was)) {
                     const anonymous = try tree.styles.intern(self.allocator, &value);
                     tree.get(child).style = anonymous;
+                    defer tree.styles.release(self.allocator, was);
                     try self.restyledPart(child, was, anonymous);
-                    tree.styles.release(self.allocator, was);
                 }
                 if (lays_out) try self.marks(child);
                 try self.restyleLevel(child, old, new, lays_out);
@@ -2153,7 +2163,14 @@ const Pass = struct {
                 if (other.id == 0 or !self.isMadeWith(index, self.reader.parent(other))) continue;
                 slot.* = .none;
                 const at = tree.of(other) orelse continue;
-                if (!try self.checked.add(self.scratch, other.id) or !try self.check(at)) continue;
+                if (!try self.checked.add(self.scratch, other.id)) continue;
+                const is_another = try self.check(at);
+                // (The document's first size container may have come of that: from then on no box that is in its old place has anything read for it, `stands`, nor is it linked again.)
+                if (!leaves_none and self.leavesNone()) {
+                    if (is_another) try self.remade.put(self.scratch, other);
+                    return self.goneFrom(index);
+                }
+                if (!is_another) continue;
                 try self.remade.put(self.scratch, other);
                 again = true;
             }
@@ -2556,6 +2573,17 @@ const Pass = struct {
         }
     }
 
+    /// What is around a table that was laid out may be another box now, or one of another kind: where the percentages of its columns count because of that, or count no more, how wide it is at
+    /// the most is asked again, and what is around it up to who asked is laid out again (`table.isByPercent`).
+    noinline fn markPercentTables(self: *Pass) Error!void {
+        const tree = self.tree;
+        for (tree.percent_tables.keys(), tree.percent_tables.values()) |index, *is_inside| {
+            if (table.isInContainer(tree, index) == is_inside.*) continue;
+            is_inside.* = !is_inside.*;
+            try self.markLayout(index);
+        }
+    }
+
     /// The lines of a turned box go as far as the boxes around it say, where nothing there is so high for sure (`turned.roomAround`): one of which they say
     /// something else now is laid out again.
     noinline fn markRooms(self: *Pass) Error!void {
@@ -2652,6 +2680,13 @@ const Pass = struct {
             const restricted = self.ctx.restricted;
             if (block.wasPressed(box)) self.ctx.restricted = box.parent;
             defer self.ctx.restricted = restricted;
+            // (The paddings in percent of a table or a fieldset whose lines run in another way than those around it are of what the box around it is in, and not of that one: turned.zig `layout`, which
+            // says so here.)
+            const sides = self.ctx.sides;
+            defer self.ctx.sides = sides;
+            if (box.html_role == .turned and style_mod.hasPercentSides(box.style)) if (tree.itemOf(x)) |item| {
+                self.ctx.sides = .{ .box = x, .of = item.measured.available_width };
+            };
             _ = try block.layoutBlockLevel(&self.ctx, x, available, if (box.flags.mode_shrink) .shrink else .normal);
             // Something in it has a percentage of the height of an item around it, which
             // nothing had until now: what is in that was laid out when it was measured, with

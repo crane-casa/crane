@@ -822,7 +822,7 @@ const Run = struct {
             try selector_buffer.appendSlice(allocator, "::");
             try selector_buffer.appendSlice(allocator, p);
         }
-        try css_events.attach(animation, .animation, element, selector_buffer.items, w.name);
+        try css_events.attach(animation, .animation, element, selector_buffer.items, .{ .text = w.name });
         const set = try ensureSet(element);
         try set.list.ensureUnusedCapacity(allocator, 1);
         const state = try allocator.create(CssAnimation);
@@ -977,9 +977,10 @@ const Group = struct {
     /// takes precedence".
     fn put(self: *Group, allocator: Allocator, name: []const u8, value: []const u8, exact: keyframes_mod.Property.Exact) Allocator.Error!void {
         const property: keyframes_mod.Property = try .of(allocator, name, value, exact);
-        for (self.properties.items) |*p| if (std.mem.eql(u8, p.name, name)) {
-            p.deinit(allocator);
-            p.* = property;
+        for (self.properties.items, 0..) |p, i| if (std.mem.eql(u8, p.name, name)) {
+            // (Behind the others, one of which may be for the same side: `Keyframe.in_order`.)
+            self.properties.orderedRemove(i).deinit(allocator);
+            self.properties.appendAssumeCapacity(property);
             return;
         };
         errdefer property.deinit(allocator);
@@ -1187,7 +1188,7 @@ pub fn buildKeyframes(allocator: Allocator, rule: *const Rule, default_easing: T
 
     try list.frames.ensureTotalCapacity(allocator, groups.items.len + 2);
     for (groups.items) |*g| {
-        var frame: keyframes_mod.Keyframe = .{ .offset = if (g.range == null) g.offset else null, .computed_offset = g.offset, .range = g.range, .composite = g.composite };
+        var frame: keyframes_mod.Keyframe = .{ .offset = if (g.range == null) g.offset else null, .computed_offset = g.offset, .range = g.range, .composite = g.composite, .in_order = true };
         frame.easing = try parseEasing(allocator, g.easing, default_easing);
         // The values move to the keyframe.
         frame.properties = g.properties;
@@ -1242,7 +1243,7 @@ fn generatedFrame(allocator: Allocator, groups: []Group, animated: []const []con
         return null;
     }
     // "Create" it.
-    var frame: keyframes_mod.Keyframe = .{ .offset = offset, .computed_offset = offset, .composite = default_composite };
+    var frame: keyframes_mod.Keyframe = .{ .offset = offset, .computed_offset = offset, .composite = default_composite, .in_order = true };
     errdefer frame.deinit(allocator);
     frame.easing = try parseEasing(allocator, default_easing, .{ .text = "ease" });
     for (missing.items) |name| {

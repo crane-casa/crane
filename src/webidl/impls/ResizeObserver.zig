@@ -621,12 +621,14 @@ fn createEntry(realm: runtime.Context, target: *runtime.Instance, zooms: *dom.zo
     // all zero for a target with no layout box (Blink's ResizeObserverEntry
     // for an element with no LayoutObject) and for an inline one.
     const place: platform.Rect = if (box) |b| b.content else .{};
+    // (A rectangle of the page: in a vertical text its width is the block size.)
+    const width, const height = if (vertical) .{ content_box.block_size, content_box.inline_size } else .{ content_box.inline_size, content_box.block_size };
     const rect = interfaces.DOMRectReadOnly.call_constructor(
         realm,
         webidl.Opt(f64).passed(place.x),
         webidl.Opt(f64).passed(place.y),
-        webidl.Opt(f64).passed(content_box.inline_size),
-        webidl.Opt(f64).passed(content_box.block_size),
+        webidl.Opt(f64).passed(width),
+        webidl.Opt(f64).passed(height),
     ) catch return null;
     const rect_generation = runtime.SlabAllocator.generationOf(rect);
     const entry = interfaces.ResizeObserverEntry.initWith(realm.allocator, realm, .{

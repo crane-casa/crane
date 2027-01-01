@@ -178,6 +178,7 @@ pub const MathMLElement = struct {
             .{ "onwebkitanimationstart", "get_onwebkitanimationstart", "set_onwebkitanimationstart" },
             .{ "onwebkittransitionend", "get_onwebkittransitionend", "set_onwebkittransitionend" },
             .{ "onwheel", "get_onwheel", "set_onwheel" },
+            .{ "oncontentvisibilityautostatechange", "get_oncontentvisibilityautostatechange", "set_oncontentvisibilityautostatechange" },
             .{ "onanimationstart", "get_onanimationstart", "set_onanimationstart" },
             .{ "onanimationiteration", "get_onanimationiteration", "set_onanimationiteration" },
             .{ "onanimationend", "get_onanimationend", "set_onanimationend" },
@@ -444,6 +445,7 @@ pub const MathMLElement = struct {
             .{ "onwebkitanimationstart", "get_onwebkitanimationstart", "set_onwebkitanimationstart" },
             .{ "onwebkittransitionend", "get_onwebkittransitionend", "set_onwebkittransitionend" },
             .{ "onwheel", "get_onwheel", "set_onwheel" },
+            .{ "oncontentvisibilityautostatechange", "get_oncontentvisibilityautostatechange", "set_oncontentvisibilityautostatechange" },
             .{ "onanimationstart", "get_onanimationstart", "set_onanimationstart" },
             .{ "onanimationiteration", "get_onanimationiteration", "set_onanimationiteration" },
             .{ "onanimationend", "get_onanimationend", "set_onanimationend" },
@@ -524,6 +526,7 @@ pub const MathMLElement = struct {
         .get_onclick = if (implemented.get_onclick) &get_onclick else null,
         .get_onclose = if (implemented.get_onclose) &get_onclose else null,
         .get_oncommand = if (implemented.get_oncommand) &get_oncommand else null,
+        .get_oncontentvisibilityautostatechange = if (implemented.get_oncontentvisibilityautostatechange) &get_oncontentvisibilityautostatechange else null,
         .get_oncontextlost = if (implemented.get_oncontextlost) &get_oncontextlost else null,
         .get_oncontextmenu = if (implemented.get_oncontextmenu) &get_oncontextmenu else null,
         .get_oncontextrestored = if (implemented.get_oncontextrestored) &get_oncontextrestored else null,
@@ -635,6 +638,7 @@ pub const MathMLElement = struct {
         .set_onclick = if (implemented.set_onclick) &set_onclick else null,
         .set_onclose = if (implemented.set_onclose) &set_onclose else null,
         .set_oncommand = if (implemented.set_oncommand) &set_oncommand else null,
+        .set_oncontentvisibilityautostatechange = if (implemented.set_oncontentvisibilityautostatechange) &set_oncontentvisibilityautostatechange else null,
         .set_oncontextlost = if (implemented.set_oncontextlost) &set_oncontextlost else null,
         .set_oncontextmenu = if (implemented.set_oncontextmenu) &set_oncontextmenu else null,
         .set_oncontextrestored = if (implemented.set_oncontextrestored) &set_oncontextrestored else null,
@@ -1093,6 +1097,9 @@ pub const MathMLElement = struct {
     pub const get_onwheel = mixins.GlobalEventHandlers.get_onwheel;
     pub const set_onwheel = mixins.GlobalEventHandlers.set_onwheel;
 
+    pub const get_oncontentvisibilityautostatechange = mixins.GlobalEventHandlers.get_oncontentvisibilityautostatechange;
+    pub const set_oncontentvisibilityautostatechange = mixins.GlobalEventHandlers.set_oncontentvisibilityautostatechange;
+
     pub const get_onanimationstart = mixins.GlobalEventHandlers.get_onanimationstart;
     pub const set_onanimationstart = mixins.GlobalEventHandlers.set_onanimationstart;
 
@@ -1303,6 +1310,7 @@ pub const MathMLElement = struct {
     pub const direct_set_onwebkitanimationstart = mixins.GlobalEventHandlers.direct_set_onwebkitanimationstart;
     pub const direct_set_onwebkittransitionend = mixins.GlobalEventHandlers.direct_set_onwebkittransitionend;
     pub const direct_set_onwheel = mixins.GlobalEventHandlers.direct_set_onwheel;
+    pub const direct_set_oncontentvisibilityautostatechange = mixins.GlobalEventHandlers.direct_set_oncontentvisibilityautostatechange;
     pub const direct_set_onanimationstart = mixins.GlobalEventHandlers.direct_set_onanimationstart;
     pub const direct_set_onanimationiteration = mixins.GlobalEventHandlers.direct_set_onanimationiteration;
     pub const direct_set_onanimationend = mixins.GlobalEventHandlers.direct_set_onanimationend;
@@ -1335,7 +1343,7 @@ pub const MathMLElement = struct {
     pub const direct_set_onbeforexrselect = mixins.GlobalEventHandlers.direct_set_onbeforexrselect;
 
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
-    pub const legacy_treat_non_object_as_null = .{ "set_onabort", "set_onauxclick", "set_onbeforeinput", "set_onbeforematch", "set_onbeforetoggle", "set_onblur", "set_oncancel", "set_oncanplay", "set_oncanplaythrough", "set_onchange", "set_onclick", "set_onclose", "set_oncommand", "set_oncontextlost", "set_oncontextmenu", "set_oncontextrestored", "set_oncopy", "set_oncuechange", "set_oncut", "set_ondblclick", "set_ondrag", "set_ondragend", "set_ondragenter", "set_ondragleave", "set_ondragover", "set_ondragstart", "set_ondrop", "set_ondurationchange", "set_onemptied", "set_onended", "set_onerror", "set_onfocus", "set_onformdata", "set_oninput", "set_oninvalid", "set_onkeydown", "set_onkeypress", "set_onkeyup", "set_onload", "set_onloadeddata", "set_onloadedmetadata", "set_onloadstart", "set_onmousedown", "set_onmouseenter", "set_onmouseleave", "set_onmousemove", "set_onmouseout", "set_onmouseover", "set_onmouseup", "set_onpaste", "set_onpause", "set_onplay", "set_onplaying", "set_onprogress", "set_onratechange", "set_onreset", "set_onresize", "set_onscroll", "set_onscrollend", "set_onsecuritypolicyviolation", "set_onseeked", "set_onseeking", "set_onselect", "set_onslotchange", "set_onstalled", "set_onsubmit", "set_onsuspend", "set_ontimeupdate", "set_ontoggle", "set_onvolumechange", "set_onwaiting", "set_onwebkitanimationend", "set_onwebkitanimationiteration", "set_onwebkitanimationstart", "set_onwebkittransitionend", "set_onwheel", "set_onanimationstart", "set_onanimationiteration", "set_onanimationend", "set_onanimationcancel", "set_onsnapchanged", "set_onsnapchanging", "set_ontransitionrun", "set_ontransitionstart", "set_ontransitionend", "set_ontransitioncancel", "set_onfencedtreeclick", "set_oninstallresult", "set_onpointerover", "set_onpointerenter", "set_onpointerdown", "set_onpointermove", "set_onpointerrawupdate", "set_onpointerup", "set_onpointercancel", "set_onpointerout", "set_onpointerleave", "set_ongotpointercapture", "set_onlostpointercapture", "set_onselectstart", "set_onselectionchange", "set_ontouchstart", "set_ontouchend", "set_ontouchmove", "set_ontouchcancel", "set_onbeforexrselect" };
+    pub const legacy_treat_non_object_as_null = .{ "set_onabort", "set_onauxclick", "set_onbeforeinput", "set_onbeforematch", "set_onbeforetoggle", "set_onblur", "set_oncancel", "set_oncanplay", "set_oncanplaythrough", "set_onchange", "set_onclick", "set_onclose", "set_oncommand", "set_oncontextlost", "set_oncontextmenu", "set_oncontextrestored", "set_oncopy", "set_oncuechange", "set_oncut", "set_ondblclick", "set_ondrag", "set_ondragend", "set_ondragenter", "set_ondragleave", "set_ondragover", "set_ondragstart", "set_ondrop", "set_ondurationchange", "set_onemptied", "set_onended", "set_onerror", "set_onfocus", "set_onformdata", "set_oninput", "set_oninvalid", "set_onkeydown", "set_onkeypress", "set_onkeyup", "set_onload", "set_onloadeddata", "set_onloadedmetadata", "set_onloadstart", "set_onmousedown", "set_onmouseenter", "set_onmouseleave", "set_onmousemove", "set_onmouseout", "set_onmouseover", "set_onmouseup", "set_onpaste", "set_onpause", "set_onplay", "set_onplaying", "set_onprogress", "set_onratechange", "set_onreset", "set_onresize", "set_onscroll", "set_onscrollend", "set_onsecuritypolicyviolation", "set_onseeked", "set_onseeking", "set_onselect", "set_onslotchange", "set_onstalled", "set_onsubmit", "set_onsuspend", "set_ontimeupdate", "set_ontoggle", "set_onvolumechange", "set_onwaiting", "set_onwebkitanimationend", "set_onwebkitanimationiteration", "set_onwebkitanimationstart", "set_onwebkittransitionend", "set_onwheel", "set_oncontentvisibilityautostatechange", "set_onanimationstart", "set_onanimationiteration", "set_onanimationend", "set_onanimationcancel", "set_onsnapchanged", "set_onsnapchanging", "set_ontransitionrun", "set_ontransitionstart", "set_ontransitionend", "set_ontransitioncancel", "set_onfencedtreeclick", "set_oninstallresult", "set_onpointerover", "set_onpointerenter", "set_onpointerdown", "set_onpointermove", "set_onpointerrawupdate", "set_onpointerup", "set_onpointercancel", "set_onpointerout", "set_onpointerleave", "set_ongotpointercapture", "set_onlostpointercapture", "set_onselectstart", "set_onselectionchange", "set_ontouchstart", "set_ontouchend", "set_ontouchmove", "set_ontouchcancel", "set_onbeforexrselect" };
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
@@ -1506,6 +1514,8 @@ pub const MathMLElement = struct {
         .set_onwebkittransitionend = mixins.GlobalEventHandlers.implemented.set_onwebkittransitionend,
         .get_onwheel = mixins.GlobalEventHandlers.implemented.get_onwheel,
         .set_onwheel = mixins.GlobalEventHandlers.implemented.set_onwheel,
+        .get_oncontentvisibilityautostatechange = mixins.GlobalEventHandlers.implemented.get_oncontentvisibilityautostatechange,
+        .set_oncontentvisibilityautostatechange = mixins.GlobalEventHandlers.implemented.set_oncontentvisibilityautostatechange,
         .get_onanimationstart = mixins.GlobalEventHandlers.implemented.get_onanimationstart,
         .set_onanimationstart = mixins.GlobalEventHandlers.implemented.set_onanimationstart,
         .get_onanimationiteration = mixins.GlobalEventHandlers.implemented.get_onanimationiteration,

@@ -95,6 +95,8 @@ pub const InternalState = struct {
     /// The document whose style engine applies it, with its generation.
     sheet_document: ?*runtime.Instance = null,
     sheet_document_generation: u64 = 0,
+    /// What its document has the sheet in, for the next link to it (dom.document_resources): a reference, and one of its users.
+    sheet_resource: ?*dom_module.document_resources.Entry = null,
 };
 
 /// In this interface's own State, by value (runtime.OwnState).
@@ -212,6 +214,8 @@ fn fetchAndProcess(element: *runtime.Instance) void {
     // can resume a parser script, which must see the new sheet's membership.
     const previous_load = internal.load;
     internal.load = .none;
+    // Whoever sets the address of a link again asks for the sheet anew, as in all three browsers.
+    const is_again = !previous_load.isNone() or internal.sheet != null;
     defer if (!previous_load.isNone()) style_sheet_loading.cancel(element, previous_load);
     // A link that no longer creates a stylesheet link loses its sheet; one
     // that fetches again keeps it until the new one arrives (the stylesheet
@@ -241,6 +245,7 @@ fn fetchAndProcess(element: *runtime.Instance) void {
             if (std.ascii.eqlIgnoreCase(priority, "low")) break :blk .low;
             break :blk .auto;
         },
+        .sheet_may_be_at_hand = !is_again,
     };
     switch (kind) {
         .none => {},
@@ -587,6 +592,10 @@ fn sheetArrived(element: *runtime.Instance, arrived: *const dom_module.style.hoo
     internal.sheet = record;
     internal.sheet_document = document;
     internal.sheet_document_generation = runtime.SlabAllocator.generationOf(document);
+    if (arrived.resource) |resource| {
+        internal.sheet_resource = resource.retain();
+        dom_module.document_resources.sheetCame(document, resource);
+    }
     if (engine) |its| its.addOwner(document, record) catch {};
 }
 
@@ -594,12 +603,14 @@ fn sheetArrived(element: *runtime.Instance, arrived: *const dom_module.style.hoo
 fn removeSheet(internal: *InternalState) void {
     const record = internal.sheet orelse return;
     internal.sheet = null;
-    if (internal.sheet_document) |document| {
-        if (runtime.SlabAllocator.generationOf(document) == internal.sheet_document_generation) {
-            if (dom_module.style.engine.engineOf(document)) |engine| engine.removeOwner(document, record);
-        }
-    }
+    const live = if (internal.sheet_document) |document| (if (runtime.SlabAllocator.generationOf(document) == internal.sheet_document_generation) document else null) else null;
+    if (live) |document| if (dom_module.style.engine.engineOf(document)) |engine| engine.removeOwner(document, record);
     internal.sheet_document = null;
+    if (internal.sheet_resource) |resource| {
+        internal.sheet_resource = null;
+        dom_module.document_resources.sheetWent(live, resource);
+        resource.release();
+    }
     // CSSOM "remove a CSS style sheet" step 2: its owner node goes. Script
     // may still hold the sheet's object, and that the sheet.
     record.detach();
@@ -719,7 +730,7 @@ fn blocksRendering(element: *runtime.Instance, document: *runtime.Instance, indi
     // elements of an HTML parser whose associated Document is doc".
     return switch (indicated) {
         .element => |target| dom_module.document_rendering.onParserStack(document, target),
-        .none, .top_of_the_document => true,
+        .none, .top_of_the_document, .text => true,
     };
 }
 

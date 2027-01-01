@@ -100,6 +100,11 @@ pub fn of(realm: runtime.Context) ?*platform.BrowserPlatform {
     return state.browser;
 }
 
+/// The same, of the Browser of `scope`.
+pub fn in(scope: *runtime.BrowserScope) ?*platform.BrowserPlatform {
+    return (scope.existing(PlatformState) orelse return null).browser;
+}
+
 /// How the platform's layout reads the documents of `realm`'s Browser. Null as `of`, and with no renderer.
 pub fn layoutSourceOf(realm: runtime.Context) ?*dom.layout_source.Source {
     return layoutSourceIn(realm.browserScope() orelse return null);
@@ -235,7 +240,7 @@ pub fn installHooks() void {
         .value = &environmentValue,
         .revision = &environmentRevision,
     });
-    dom.style.hooks.install(.{ .layout_changed = &layoutChanged, .layout_of = &@import("layout_reads.zig").forStyles, .line_ends = &@import("layout_reads.zig").lineEnds, .layout_number = &@import("layout_reads.zig").currentLayout, .text_metrics = &textMetrics });
+    dom.style.hooks.install(.{ .layout_changed = &layoutChanged, .layout_box_changed = &layoutBoxChanged, .layout_of = &@import("layout_reads.zig").forStyles, .line_ends = &@import("layout_reads.zig").lineEnds, .layout_number = &@import("layout_reads.zig").currentLayout, .text_metrics = &textMetrics });
 }
 
 /// Protocol 6.9 textMetrics, for the lengths that are made of a font's figures (dom.style.font_figures; GitHub #1207).
@@ -256,8 +261,20 @@ fn layoutChanged(document: *runtime.Instance, node: *runtime.Instance, reason: p
     } else {
         const browser = of(document.ctx) orelse return false;
         const child_id: platform.LayoutNode = if (child) |c| dom.layout_source.nodeId(c) else .none;
-        return platform.invalidateLayout(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(node), reason, child_id);
+        const id = dom.layout_source.nodeId(document);
+        // (What is told of the document element is told of the boxes that show a view transition: each is a pseudo-element of that.)
+        if (reason == .style or reason == .transform) if (dom.layout_source.TransitionBoxes.of(document, node, reason == .style)) |found| {
+            var boxes = found;
+            while (boxes.next()) |box| _ = platform.invalidateLayout(browser, id, box, reason, .none);
+        };
+        return platform.invalidateLayout(browser, id, dom.layout_source.nodeId(node), reason, child_id);
     }
+}
+
+/// The same of one box of `document`, which is no node's own (dom.layout_source.pseudoChanged).
+fn layoutBoxChanged(document: *runtime.Instance, box: platform.LayoutNode, reason: platform.InvalidationReason) void {
+    if (platform.capabilities.layout == .unsupported) return;
+    _ = platform.invalidateLayout(of(document.ctx) orelse return, dom.layout_source.nodeId(document), box, reason, .none);
 }
 
 /// An unloading document cleanup step (HTML 7.5.x "unload" / "destroy a

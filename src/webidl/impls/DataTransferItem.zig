@@ -221,10 +221,13 @@ pub fn call_getAsFileSystemHandle(instance: *runtime.Instance) anyerror!runtime.
     return error.NotImplemented;
 }
 
-// not yet: #273
+/// Operation: webkitGetAsEntry (File and Directory Entries API 6)
 pub fn call_webkitGetAsEntry(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    _ = instance;
-    return null;
+    // 1-2. Null in neither the read/write nor the read-only mode.
+    const found = representedItem(instance) orelse return null;
+    if (found.store.mode == .protected) return null;
+    // 3-5.
+    return @import("fs").entries.ofItem(instance.ctx, found.store, found.item.id);
 }
 
 /// Operation: getAsFile.

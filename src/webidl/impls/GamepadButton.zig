@@ -1,58 +1,49 @@
-//! Implementation for GamepadButton interface
+//! GamepadButton (specs/w3c/gamepad.md, "GamepadButton Interface"): a button of a Gamepad, which changes its values
+//! (html.gamepads).
 
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
-const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
+const gamepads = @import("html").gamepads;
 const GamepadButton = interfaces.GamepadButton;
 
 pub const State = GamepadButton.State;
 
-pub const ImplError = error{
-    NotImplemented,
-};
+pub const ImplError = error{InvalidStateError};
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
+/// [[pressed]], [[touched]] and [[value]].
+pub const InternalState = gamepads.Button;
 
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
+/// The slots, which the GamepadButton owns from here.
+pub const construction_args = .{"button"};
+
+pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
+    _ = .{ allocator, StateType };
+    if (@hasField(@TypeOf(args), "button")) instance.getState(State).own._internal = args.button;
 }
 
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    const state = instance.getState(State);
+    const button = state.own._internal orelse return;
+    state.own._internal = null;
+    button.deinit();
 }
 
-/// Getter for pressed
+fn slots(instance: *runtime.Instance) ImplError!*InternalState {
+    return (instance.stateAs(State) orelse return error.InvalidStateError).own._internal orelse error.InvalidStateError;
+}
+
+/// "Return this.[[pressed]]."
 pub fn get_pressed(instance: *runtime.Instance) anyerror!bool {
-    _ = instance;
-    return error.NotImplemented;
+    return (try slots(instance)).state.pressed;
 }
 
-/// Getter for touched
+/// "Return this.[[touched]]."
 pub fn get_touched(instance: *runtime.Instance) anyerror!bool {
-    _ = instance;
-    return error.NotImplemented;
+    return (try slots(instance)).state.touched;
 }
 
-/// Getter for value
+/// "Return this.[[value]]."
 pub fn get_value(instance: *runtime.Instance) anyerror!f64 {
-    _ = instance;
-    return error.NotImplemented;
+    return (try slots(instance)).state.value;
 }

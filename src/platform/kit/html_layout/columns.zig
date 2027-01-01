@@ -1988,7 +1988,7 @@ const Moving = struct {
             if (holder) |own| {
                 try self.taken.put(self.scratch, index, 0);
                 if (filling.partedAround(own)) |across| if (try self.goesOnAcross(index, own, across)) continue;
-                if (!filling.isInAcross(index, own) and self.isInFlow(own)) if (try filling.unitAround(own)) |around_it| {
+                if (!filling.isInAcross(index, own) and self.isInFlow(own) and !self.isInTall(own)) if (try filling.unitAround(own)) |around_it| {
                     try self.goesOn(index, own, around_it);
                     continue;
                 };
@@ -2021,6 +2021,12 @@ const Moving = struct {
     fn isInFlow(self: *const Moving, index: Index) bool {
         if (self.filling.rows.items.len == 0) return false;
         return if (self.positionedAround(index)) |at| self.taken.contains(at) else true;
+    }
+
+    /// Whether box `index` is one that is on several sheets of paper as it is, parted by none, or is in such a one: what it holds goes on there with it (sheets.zig `Copies`).
+    fn isInTall(self: *const Moving, index: Index) bool {
+        const sheets = self.tree.sheets orelse return false;
+        return sheets.tallAround(self.tree, index) != null;
     }
 
     /// The nearest positioned box around box `index` in the container, or that itself.
@@ -2338,8 +2344,8 @@ fn boundsOf(rects: []const Rect) Rect {
     return out;
 }
 
-/// What is in every container of `tree` goes to its column. Out of memory it stays where the one
-/// column has it.
+/// What is in every container of `tree` goes to its column. Out of memory it is where the one column has it, and the
+/// layout is none that anybody may keep.
 pub noinline fn share(tree: *Tree, general: Allocator) Allocator.Error!void {
     var arena: Arena = .init(general);
     defer arena.deinit();
@@ -2367,6 +2373,7 @@ fn shareIn(tree: *Tree, general: Allocator, arena: *Arena, index: Index) Allocat
     }
     _ = arena.reset(.retain_capacity);
     const scratch = arena.allocator();
+    if (tree.sheets) |sheets| if (sheets.container == index) sheets.fill();
     var filling: Filling = undefined;
     try filling.init(tree, scratch, index, .{}, null);
     _ = try filling.all(&kept.contents, kept.rows);

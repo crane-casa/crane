@@ -43,6 +43,8 @@ pub const Hooks = struct {
     /// The layout's answer: whether it reads the node's child list, or the
     /// Text's data, again before it answers anything from it (#1125).
     layout_changed: ?*const fn (document: *runtime.Instance, node: *runtime.Instance, reason: @import("platform").InvalidationReason, child: ?*runtime.Instance) bool = null,
+    /// The same of one box, which a pseudo-element has (dom.layout_source.pseudoChanged).
+    layout_box_changed: ?*const fn (document: *runtime.Instance, box: @import("platform").LayoutNode, reason: @import("platform").InvalidationReason) void = null,
     /// HTML's: what the font is like that the document's layout measures the
     /// text of a family with (platform.textMetrics; font_figures.zig).
     text_metrics: ?*const fn (document: *runtime.Instance, family: []const u8, generic: platform.LayoutGenericFamily, request: platform.FontRequest) ?platform.FontMetrics = null,
@@ -191,6 +193,11 @@ pub fn layoutChanged() @FieldType(Hooks, "layout_changed") {
     return hooks.read().layout_changed;
 }
 
+/// ... and of one of a box that no node names.
+pub fn layoutBoxChanged() @FieldType(Hooks, "layout_box_changed") {
+    return hooks.read().layout_box_changed;
+}
+
 /// Whether the layout knows a font of the family `name`, one that is installed.
 pub fn knowsFamily(document: *runtime.Instance, name: []const u8) bool {
     const f = hooks.read().text_metrics orelse return false;
@@ -269,6 +276,8 @@ pub const Arrived = struct {
     /// the sheet's own fetches follow (SheetRecord).
     encoding: ?*const css.rules.stylesheet_encoding.Encoding = null,
     referrer_policy: @import("fetch").internal.ReferrerPolicy = .empty,
+    /// Of a link's own sheet: what its document has it in (dom.document_resources). BORROWED.
+    resource: ?*@import("fetch").internal.document_resources.Entry = null,
 
     /// What the sheet is made with, but for what its element says of it.
     pub fn options(self: *const Arrived) sheet.SheetRecord.Options {

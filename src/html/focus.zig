@@ -27,6 +27,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const engine = @import("engine");
 const interfaces = @import("interfaces");
 const dictionaries = @import("dictionaries");
 const webidl = @import("webidl");
@@ -173,7 +174,11 @@ fn isFocusableByDefault(element: *Instance) bool {
     // that are valid links are focusable" (Chrome 157.0.8103.78, Firefox
     // 159.0.1 and Safari 27.2 focus such a link with no tabindex: WebDriver
     // probe, 2026-11-24, lane a11y1; crane/a11y1-svg-link-focus.html).
-    if (named(element, "a")) return dom.element_data.isHyperlink(dom.element_data.of(element) orelse return false);
+    if (named(element, "a")) {
+        if (!dom.element_data.isHyperlink(dom.element_data.of(element) orelse return false)) return false;
+        // One that the user edits is text: a press on it leaves the focus with the editor, and Tab goes past it (Chrome, Firefox and Safari).
+        return isEditingHost(element) or (@import("execcommand/common.zig").editingHostOf(element) catch null) == null;
+    }
     if (element.stateAs(interfaces.HTMLOptionElement.State) != null) return @import("forms/select_picker.zig").optionFocusable(element);
     if (form_associated.isSelect(element)) return !(@import("forms/select_picker.zig").isListbox(element) and @import("forms/select_picker.zig").baseAppearance(element));
     if (form_associated.isButton(element) or form_associated.isTextArea(element)) return true;
@@ -710,6 +715,10 @@ const Chain = struct {
         return if (self.len == 0) null else self.items[self.len - 1];
     }
 
+    fn holds(self: *const Chain, object: *Instance) bool {
+        return std.mem.indexOfScalar(*Instance, self.items[0..self.len], object) != null;
+    }
+
     fn isLive(self: *const Chain, index: usize) bool {
         return runtime.SlabAllocator.generationOf(self.items[index]) == self.generations[index];
     }
@@ -927,7 +936,8 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
         }
         // focus() step 4, here (`focusInView`).
         if (reveal) |how| if (entry == new_focus_target) {
-            const seen = scrolling.reveal(entry, how);
+            // (Of an editor its caret: one that is higher than the window is at its caret when its user begins to write, and where that is seen nothing moves.)
+            const seen: scrolling.Revealed = if (@import("caret_view.zig").revealIn(entry, how)) .whole else scrolling.reveal(entry, how);
             @import("field_caret.zig").focused(entry, if (seen == .in_part) how else null);
         };
         // Steps 4.2-4.4, as 2.2-2.4.
@@ -1159,7 +1169,7 @@ fn takeFocus(new_focus_target_in: *Instance, fallback_target: ?*Instance, trigge
     // Step 3: a navigable container focuses its content navigable's document.
     var resolved = target;
     if (isElement(target) and isNavigableContainer(target)) {
-        if (contentDocumentOf(target)) |document| resolved = document;
+        if (contentDocumentOf(target)) |document| resolved = areaIn(document);
     }
     // Step 4: "If new focus target is a focusable area and its DOM anchor is
     // inert, then return."
@@ -1169,6 +1179,7 @@ fn takeFocus(new_focus_target_in: *Instance, fallback_target: ?*Instance, trigge
     // focus, the one it designates, which the browsers move all the same
     // (`designatedFocusedArea`).
     const focused = designatedFocusedArea(document);
+    if (trigger == .click and isElement(resolved)) notePressFocused(document);
     // Step 5: already the currently focused area.
     if (focused == resolved) return;
     // Step 6: "Let old chain be the current focus chain of the top-level
@@ -1178,8 +1189,16 @@ fn takeFocus(new_focus_target_in: *Instance, fallback_target: ?*Instance, trigge
     const new_chain = focusChain(resolved);
     // Step 8.
     // A frame of another origin may move the page around it for its user alone.
-    const reveal: ?scrolling.Reveal = if (in_view and isElement(resolved)) .{ .x = .if_needed, .y = .if_needed, .enough_across = 0, .across_origins = trigger == .keyboard } else null;
+    const reveal: ?scrolling.Reveal = if (in_view and isElement(resolved)) .{ .x = .if_needed, .y = .if_needed, .enough_across = 0, .across_origins = trigger == .keyboard, .behavior = .auto } else null;
     focusUpdateSteps(old_chain, new_chain, resolved, trigger, hasSystemFocus(document), reveal);
+}
+
+/// What gets the focus where `document`, a navigable's, does: the element in it that has the focus keeps it, and else its viewport does. (By HTML the
+/// viewport takes it from that: who calls window.focus() so that the page has the focus, would take it out of the field that its user is in. Chrome 159,
+/// Firefox 161 and Safari 27.3 leave it there: docs/deviations.md.)
+pub fn areaIn(document: *Instance) *Instance {
+    const area = designatedAreaOf(document) orelse return document;
+    return if (isNavigableContainer(area) or !isFocusableArea(area)) document else area;
 }
 
 /// HTML "unfocusing steps" for `old_focus_target`.
@@ -1285,23 +1304,48 @@ fn focusMethodSteps(this: *Instance, document: *Instance, focus_visible: ?bool, 
     // Firefox 160 3/3). Selection.collapse's own editable focus step
     // focuses it; step 2 then finds it focused.
     @import("selection_focus.zig").caretOnFocus(element);
+    decideFocusVisible(element, document, focus_visible);
     // Step 2: "Run the focusing steps for this", with step 4, "If
     // options["preventScroll"] is false, then scroll a target into view given
     // this" (`focusInView`).
     takeFocus(element, null, .other, !prevent_scroll);
-    // Step 3: "If options["focusVisible"] is true, or does not exist but in
-    // an implementation-defined way the user agent determines it would be
-    // best to do so, then indicate focus." Nothing is drawn, but
-    // :focus-visible matches where focus is indicated (Selectors 4 §11.3),
-    // so a given focusVisible decides it for this element - until the next
-    // focus() or user input - over the heuristic (matchesFocusVisible;
-    // Chrome, Firefox and Safari: html/interaction/focus/processing-model/
-    // focusVisible.html).
-    if (traversableOf(document)) |traversable| {
-        const decided: @TypeOf(traversable.focus_visible) = if (focus_visible) |visible| .{ .element = element, .generation = runtime.SlabAllocator.generationOf(element), .visible = visible } else null;
-        if (!sameDecision(traversable.focus_visible, decided)) focusVisibleMoved(document, traversable);
-        traversable.focus_visible = decided;
+}
+
+/// The focus() method's step 3: "If options["focusVisible"] is true, or does
+/// not exist but in an implementation-defined way the user agent determines it
+/// would be best to do so, then indicate focus." Nothing is drawn, but
+/// :focus-visible matches where focus is indicated (Selectors 4 9.4), so a given
+/// focusVisible decides it for the element - until the next focus() or user
+/// input - over the heuristic (matchesFocusVisible; Chrome, Firefox and Safari:
+/// html/interaction/focus/processing-model/focusVisible.html). Before the focus
+/// moves, whose listeners see it.
+fn decideFocusVisible(element: *Instance, document: *Instance, given: ?bool) void {
+    const traversable = traversableOf(document) orelse return;
+    var decided: @TypeOf(traversable.focus_visible) = null;
+    if (given orelse if (goesOnShown(document, traversable)) true else null) |visible| {
+        // One that cannot have the focus leaves it where it is.
+        const area = if (isFocusableArea(element)) element else getFocusableArea(element, .other) orelse return;
+        decided = .{ .element = area, .generation = runtime.SlabAllocator.generationOf(area), .visible = visible };
     }
+    if (!sameDecision(traversable.focus_visible, decided)) focusVisibleMoved(document, traversable);
+    traversable.focus_visible = decided;
+}
+
+/// Whether what a script focuses is shown although a pointer was pressed last: "if the previously-focused element indicated focus, and a script causes focus to move elsewhere, indicate focus
+/// on the newly focused element" and the other way round (Selectors 4 9.4), after a press that gave the focus to nothing. Where nothing has it, a script begins anew and is shown; so it
+/// is in Chrome 159, Firefox 162 and Safari 27.3 (css/selectors/focus-visible-script-focus-002, -003, -006, -007, -016 and -017). What a press focused is not shown, and a
+/// script that goes on from there is not either, whether that was a field or lost the focus in between (-008 to -011 and -018 to -020).
+fn goesOnShown(document: *Instance, traversable: *dom.browser_state.BrowsingContext) bool {
+    const modality = traversable.input_modality orelse return false;
+    if (!modality.pointer or modality.focused) return false;
+    const area = designatedFocusedArea(document);
+    return !isElement(area) or matchesFocusVisible(area);
+}
+
+/// The press that was noted last (`noteInputModality`) gives the focus to an element of `document`.
+fn notePressFocused(document: *Instance) void {
+    const traversable = traversableOf(topLevelDocumentOf(document)) orelse return;
+    if (traversable.input_modality) |*modality| modality.focused = modality.pointer;
 }
 
 fn sameDecision(a: anytype, b: @TypeOf(a)) bool {
@@ -1336,7 +1380,7 @@ fn focusVisibleMoved(document: *Instance, traversable: *dom.browser_state.Browsi
     if (!isElement(area)) return;
     const its = nodeDocument(area) orelse return;
     dom.style.designations.focusVisibleMoved(its, area);
-    dom.update_the_rendering.changed(its);
+    dom.update_the_rendering.stateChanged(its);
 }
 
 /// dom.style.designations: the focus has left the frame that shows `document`, or has come to it.
@@ -1345,30 +1389,38 @@ fn focusVisibleMoved(document: *Instance, traversable: *dom.browser_state.Browsi
 pub fn focusCrossed(document: *Instance) void {
     const traversable = traversableOf(topLevelDocumentOf(document)) orelse return;
     traversable.focus_visible_revision +%= 1;
-    dom.update_the_rendering.changed(document);
+    dom.update_the_rendering.stateChanged(document);
 }
 
-/// HTML "allow focus steps". The focus-without-user-activation feature's
-/// default allowlist is 'self' (HTML 2.2), inherited through every ancestor.
-/// A cross-origin document can instead use its own transient activation.
-/// Follow the newer spec; Blink's Element::EnqueueAutofocus also rejects a
-/// cross-origin ancestor. Declared policies await the Document/iframe policy
-/// implementation (PERMISSIONS POLICY, rows 70/79; row111 Q3).
+/// HTML "allow focus steps", for what a script asks of `document`: whether it may move the focus there.
+///
+/// The default allowlist of "focus-without-user-activation" is 'self' (HTML 2.2), as in Safari: a frame of another site takes the focus from nobody
+/// who types, where the page has not given it leave (Chrome 159 and Firefox 161 let it).
+///
+/// Two departures, as in Chrome 160 (docs/deviations.md): it is the document that asks whose leave counts, and not `document`; and one that the focus is in
+/// already, for its user or for the page that called focus() at its frame, moves it there as it likes.
 pub fn allowFocusSteps(document: *Instance) bool {
-    // Step 1: the effective default policy, with no declared policy yet.
-    const allowed = ancestors: {
-        var current = document;
-        while (containerOf(current)) |container| {
-            const parent = nodeDocument(container) orelse break :ancestors false;
-            if (!@import("autofocus.zig").sameOrigin(document, parent)) break :ancestors false;
-            current = parent;
-        }
-        break :ancestors true;
-    };
-    if (allowed) return true;
-    // Steps 2–3: activation is observed, not consumed.
-    const window = windowOf(document) orelse return false;
-    return @import("user_activation.zig").hasTransientActivation(window);
+    const asker = askerOf() orelse document;
+    // Step 1: "If target is allowed to use the "focus-without-user-activation" feature, then return true."
+    if (dom.policy_containers.allowedToUseWith(asker, .focus_without_user_activation, .{ .report = false }) catch false) return true;
+    // Step 2: "If target's relevant global object has transient activation, then return true." It is observed, not consumed.
+    if (windowOf(asker)) |window| if (@import("user_activation.zig").hasTransientActivation(window)) return true;
+    if (holdsFocus(asker)) return true;
+    // Step 3. (The use that the policy has refused is reported.)
+    return dom.policy_containers.allowedToUse(asker, .focus_without_user_activation) catch false;
+}
+
+/// The document whose script runs; null where none does.
+fn askerOf() ?*Instance {
+    const realm = engine.incumbentRealm() orelse return null;
+    const window = dom.global_settings.liveGlobalOf(realm) orelse return null;
+    if (window.stateAs(interfaces.Window.State) == null) return null;
+    return interfaces.Window.get_document(window) catch null;
+}
+
+/// Whether the focus is in `document`, or in a frame that is in it.
+fn holdsFocus(document: *Instance) bool {
+    return focusChain(designatedFocusedArea(document)).holds(document);
 }
 
 /// The HTMLOrSVGElement blur() method steps (6.6.6): "The user agent should
@@ -1551,7 +1603,8 @@ fn isInFocusChain(element: *Instance, document: *Instance) bool {
 /// heuristic, as the selector's definition allows): a focused element
 /// matches when it takes text input, or when the last user interaction in
 /// its top-level traversable was not a pointer press - keyboard focus, and
-/// script focus with no pointer interaction before it.
+/// script focus with no pointer interaction before it. What a script focuses
+/// after a press is `goesOnShown`'s.
 pub fn matchesFocusVisible(element: *Instance) bool {
     if (!matchesFocus(element)) return false;
     const document = nodeDocument(element) orelse return true;
@@ -1836,18 +1889,19 @@ pub fn willEditByUser(element: *Instance) void {
 }
 
 /// Take `element`'s pending edit: whether the user changed its value (it
-/// now differs from what it was when the edit began).
-fn takePendingEdit(element: *Instance) bool {
-    const table = pendingEditsOf(element) orelse return false;
+/// now differs from what it was when the edit began), or it is again what it
+/// was. Null: there is none.
+fn takePendingEdit(element: *Instance) ?enum { changed, as_before } {
+    const table = pendingEditsOf(element) orelse return null;
     const generation = runtime.SlabAllocator.generationOf(element);
     for (table.items[0..table.count], 0..) |edit, index| {
         if (edit.element != @as(*anyopaque, element) or edit.generation != generation) continue;
         std.mem.copyForwards(PendingEdits.Edit, table.items[index .. table.count - 1], table.items[index + 1 .. table.count]);
         table.count -= 1;
-        const now = valueHash(element) orelse return false;
-        return now != edit.original_hash;
+        const now = valueHash(element) orelse return null;
+        return if (now != edit.original_hash) .changed else .as_before;
     }
-    return false;
+    return null;
 }
 
 /// Focus update steps step 2.1 for `entry`: "If entry is an input element,
@@ -1865,9 +1919,13 @@ pub fn commitUserEdit(entry: *Instance) void {
     if (!form_associated.isInput(entry) and !form_associated.isTextArea(entry)) return;
     // A date and time control has said its changes, but for what is typed into its part still.
     if (@import("forms/date_parts.zig").leave(entry)) return;
-    if (!takePendingEdit(entry)) return;
-    // HTML focus update step 2.1: commit user validity before change.
+    const edit = takePendingEdit(entry) orelse return;
+    // HTML focus update step 2.1: commit user validity before change. For a
+    // field that has its old value again too, which the text leaves out: one
+    // that was filled in and emptied is where its user should hear that it is
+    // needed (Chrome, Firefox and Safari; docs/deviations.md, GitHub #1726).
     dom.form_controls.setUserValidity(entry, true) catch {};
+    if (edit == .as_before) return;
     form_associated.fireSimpleEvent(entry, "change", .{ .bubbles = true }) catch {};
 }
 

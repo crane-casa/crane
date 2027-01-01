@@ -66,10 +66,9 @@ pub const GenerationCause = enum(u4) {
     color_schemes,
     /// The page's default language (HTML 4.2.5.3's pragma).
     language,
-    /// The dynamic view transition style sheet (setViewTransitionSheet).
-    view_transition,
     /// A slot assignment change with no room for the slot version
-    /// (moveSlotVersion's fallback).
+    /// (moveSlotVersion's fallback), or a state that designates another element
+    /// with none for its ways (designatesAnother's).
     slot_fallback,
     /// The frame that the document is in was hidden or shown (observeFrame).
     frame_shown,
@@ -110,7 +109,6 @@ pub const Cause = enum(u8) {
     registered_property,
     color_schemes,
     language,
-    view_transition,
     slot_fallback,
     frame_shown,
     /// The generation moved with no cause recorded (a move before the

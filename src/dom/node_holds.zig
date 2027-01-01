@@ -1369,6 +1369,9 @@ pub const ListNodes = struct {
 pub const TreeLists = struct {
     allocator: Allocator,
     entries: std.ArrayListUnmanaged(Entry) = .empty,
+    /// How many there were when the last collection was over, or when they were last gone through, and whether there was no room since then.
+    seen: usize = 0,
+    was_full: bool = false,
     /// The nodes that stay until the Browser ends, because there was no memory to hold them (`holdEach`).
     kept_for_good: u64 = 0,
 
@@ -1393,12 +1396,15 @@ pub const TreeLists = struct {
         self.entries.deinit(self.allocator);
     }
 
-    /// Remember `list`, whose nodes are `nodes`, of `document`. The lists that have ended are taken out each time that there is no room, so an
-    /// entry costs a look or two; and of a document that has `many`, after each collection and while the page rests: 26,000 were 600 KB
-    /// (GitHub #2424).
+    /// Remember `list`, whose nodes are `nodes`, of `document`. A full array first drops the lists that have ended, and grows while more than
+    /// half of it stands, so an entry costs a look or two. Its room is as much as the page needs between two collections, and goes when it
+    /// needs so much no more: `collectionOver`, `rest`.
     fn add(self: *TreeLists, document: *NodeBase, list: *runtime.Instance, nodes: *ListNodes) Allocator.Error!void {
-        if (self.entries.items.len == self.entries.capacity) {
-            try self.takeOutEnded();
+        const capacity = self.entries.capacity;
+        if (self.entries.items.len == capacity) {
+            self.takeOutEnded();
+            self.was_full = true;
+            if (2 * self.entries.items.len >= capacity) try self.entries.ensureTotalCapacityPrecise(self.allocator, @max(16, 2 * capacity));
             if (self.entries.capacity >= many) tree_ordered_map.makeIndexFor(self, document);
         }
         self.entries.appendAssumeCapacity(.{ .list = list, .generation = runtime.SlabAllocator.generationOf(list), .nodes = nodes });
@@ -1406,9 +1412,11 @@ pub const TreeLists = struct {
 
     /// So many entries are worth an index, by which the event loop finds them (query_index.collectionOver, `releaseAll`).
     const many = 1024;
+    /// Room for so few is left where it is.
+    const few = 64;
 
-    /// The entries of the lists that have ended go, and room that so few do not need. There is room for one more then.
-    pub noinline fn takeOutEnded(self: *TreeLists) Allocator.Error!void {
+    /// The entries of the lists that have ended go.
+    noinline fn takeOutEnded(self: *TreeLists) void {
         var stand: usize = 0;
         for (self.entries.items) |entry| {
             if (entry.standing() == null) continue;
@@ -1416,14 +1424,35 @@ pub const TreeLists = struct {
             stand += 1;
         }
         self.entries.shrinkRetainingCapacity(stand);
-        const room = @max(16, 2 * stand);
-        if (self.entries.capacity > 2 * room) {
-            var smaller = try std.ArrayListUnmanaged(Entry).initCapacity(self.allocator, room);
-            smaller.appendSliceAssumeCapacity(self.entries.items);
-            self.entries.deinit(self.allocator);
-            self.entries = smaller;
-        }
-        try self.entries.ensureTotalCapacityPrecise(self.allocator, room);
+        self.seen = stand;
+    }
+
+    /// A collection is over. Where few lists have come since the last one, those that have ended go, with the room: a loop had made
+    /// 26,000, and that were 600 KB (GitHub #2424). One that goes on needs it again at once, and is not made to let it grow anew after each
+    /// collection (GitHub #2479).
+    pub fn collectionOver(self: *TreeLists) void {
+        const capacity = self.entries.capacity;
+        const came = if (self.was_full) capacity else self.entries.items.len - self.seen;
+        self.was_full = false;
+        self.seen = self.entries.items.len;
+        if (capacity > few and 4 * came < capacity) self.letRoomGo(2 * came);
+    }
+
+    /// The page rests.
+    pub fn rest(self: *TreeLists) void {
+        self.was_full = false;
+        if (self.entries.capacity > few) self.letRoomGo(0) else self.takeOutEnded();
+    }
+
+    /// The lists that have ended go, and the room but for `least` and for twice those that stand.
+    fn letRoomGo(self: *TreeLists, least: usize) void {
+        self.takeOutEnded();
+        const room = @max(16, least, 2 * self.entries.items.len);
+        if (self.entries.capacity <= room) return;
+        var smaller = std.ArrayListUnmanaged(Entry).initCapacity(self.allocator, room) catch return;
+        smaller.appendSliceAssumeCapacity(self.entries.items);
+        self.entries.deinit(self.allocator);
+        self.entries = smaller;
     }
 
     /// An element is about to leave a tree of `document`, or a tree the document itself: each list that counts on one holds each of its
@@ -1444,6 +1473,7 @@ pub const TreeLists = struct {
             }
         }
         self.entries.clearRetainingCapacity();
+        self.seen = 0;
     }
 
     /// Debug: `child`, about to be unlinked from `parent`, is in no tree that a list counts on.

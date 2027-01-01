@@ -94,6 +94,8 @@ pub const Change = struct {
     also: []const []const u8 = &.{},
     /// Whether it has to do with what a Crane without processes for its pages leaves out.
     in_both_forms: bool = false,
+    /// Whether the build of its commit knows -Danalyzed-tests.
+    analyzed_tests: bool = false,
 };
 
 pub const Check = struct {
@@ -111,6 +113,17 @@ fn isOfProcesses(path: []const u8) bool {
         for ([_][]const u8{ "process/", "browser/", "devtools/", "platform/" }) |d| if (std.mem.startsWith(u8, below, d)) return true;
     };
     return false;
+}
+
+/// The lists that tests of the tools hold against the tree, and the programs that have these tests. A change of such a list alone had
+/// no job that reads it: on January 1, 2027 two were handed in with a folder that no list had, and sent back by the landing's own checks.
+const held_lists = [_][]const u8{ "tools/merge_gate_ab_dirs.txt", "tests/wpt_0_1_worklist.txt", "tests/wpt_0_1_crashtests.txt", "tools/wpt_subset.py", "tests/wpt_guard.txt", "tests/wpt_reference_guard.txt" };
+const list_suites = [_][]const u8{ "ab_dirs", "config", "selection", "guard_list", "reference_list" };
+
+fn isHeldList(path: []const u8) bool {
+    return for (held_lists) |l| {
+        if (std.mem.eql(u8, l, path)) break true;
+    } else false;
 }
 
 /// The jobs of a change. The ones that take longest are first: they begin first where not all find room.
@@ -131,9 +144,20 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
         try out.append(arena, .{
             .name = try std.fmt.allocPrint(arena, "tests-{s}", .{d}),
             .kind = .directory,
-            // Behind the first command, for its caches: half as long again, up to four and a half minutes.
-            .command = if (of_processes) try std.fmt.allocPrint(arena, "{s} && zig build check-tests -Dspec={s} -Dplatform-without=page_processes -j4 --summary line", .{ own, d }) else own,
+            // Behind the first command, for its caches. The analysis alone: for the code and the link of these programs
+            // a proof took five minutes more for each directory, and nobody ran them (GitHub #2603).
+            .command = if (of_processes) try std.fmt.allocPrint(arena, "{s} && zig build check-tests {s}-Dspec={s} -Dplatform-without=page_processes -j4 --summary line", .{ own, if (change.analyzed_tests) "-Danalyzed-tests " else "", d }) else own,
         });
+    }
+    const has_lists = for (change.paths) |p| {
+        if (isHeldList(p)) break true;
+    } else false;
+    if (has_lists) {
+        var command: std.ArrayList(u8) = .empty;
+        try command.appendSlice(arena, "zig build test-tools");
+        for (list_suites) |suite| try command.print(arena, " -Dtest-filter='{s}.test.*'", .{suite});
+        try command.appendSlice(arena, " -Dlaunch-seed=random -j4 --summary line");
+        try out.append(arena, .{ .name = "lists", .kind = .build, .command = command.items });
     }
     const only_documents = for (change.paths) |p| {
         if (!reaches.isDocument(p)) break false;
@@ -192,6 +216,13 @@ fn turned(arena: Allocator, red: []const results.Failure, passed: []const []cons
     var out: std.ArrayList([]const u8) = .empty;
     for (red) |f| if (f.kind == .@"test") for (f.names) |name| for (passed) |p| if (std.mem.eql(u8, p, name)) try addOnce(arena, &out, name);
     return out.items;
+}
+
+/// The files that a command, or the log of a job, repeats the tests of.
+fn verifyFilesOf(text: []const u8) ?[]const u8 {
+    const word = "-Dverify-files=";
+    const at = (std.mem.find(u8, text, word) orelse return null) + word.len;
+    return text[at .. std.mem.findAnyPos(u8, text, at, " \n") orelse text.len];
 }
 
 /// How many tests the launcher says that it had in the program `suite`: those that passed,
@@ -322,10 +353,15 @@ fn endLeftOver(r: *const Run, place: []const u8, commits: []const []const u8) !v
 }
 
 /// Has every job done that did not pass at this commit before, and waits for all.
-fn finish(r: *const Run, asked: []Asked) !void {
+///
+/// `titles` are those of the tests that the change brings now: what an earlier call repeated may lack some of them.
+fn finish(r: *const Run, asked: []Asked, titles: []const []const u8) !void {
     for (asked) |*a| {
         const passed = switch (try r.jobs.state(r.arena, a.ask)) {
-            .ended => |code| code == 0 or (a.check.kind == .red and try isAnswer(r.arena, try r.jobs.log(r.arena, a.ask), code)),
+            .ended => |code| if (code != 0)
+                a.check.kind == .red and try isAnswer(r.arena, try r.jobs.log(r.arena, a.ask), code)
+            else
+                a.check.kind != .repeated or (try differences(r.arena, titles, try results.verified(r.arena, try r.jobs.log(r.arena, a.ask))))[0].len == 0,
             .running => true,
             .absent => false,
         };
@@ -468,7 +504,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         for (change.paths) |p| if (!reaches.isText(p)) return refuse(r, "--rides: {s} is no text that nothing but its round has to look at", .{p});
         var o = options;
         o.no_red = options.no_red orelse "text alone";
-        try handIn(r, change_name, branch, tip, file, o, if (try git.isAncestor(arena, base, r.settings.main)) null else base, &.{}, &.{}, at orelse Io.Clock.real.now(r.io).toSeconds());
+        try handIn(r, change_name, branch, tip, file, o, if (try git.isAncestor(arena, base, r.settings.main)) null else base, &.{}, &.{}, &.{}, at orelse Io.Clock.real.now(r.io).toSeconds());
         try r.say("lander: {s} {s} is handed in, and lands with the next round", .{ change_name, tip[0..9] });
         return 0;
     }
@@ -480,6 +516,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         change.in_both_forms = true;
         break;
     };
+    change.analyzed_tests = std.mem.find(u8, (try reaches.textAt(arena, git, tip, "build.zig")) orelse "", "\"analyzed-tests\"") != null;
     const checks = try plan(arena, change);
     const asked = try arena.alloc(Asked, checks.len);
     const place = std.fs.path.basename(root);
@@ -519,7 +556,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
             },
         };
     }
-    try finish(r, asked);
+    try finish(r, asked, titles.items);
 
     // What they said.
     var bad: usize = 0;
@@ -527,7 +564,9 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     for (asked) |*a| if (a.check.kind == .repeated) {
         passed = try results.verified(arena, a.log);
     };
+    var passed_count = passed.len;
     var turned_names: []const []const u8 = &.{};
+    var known: std.ArrayList([]const u8) = .empty;
     for (asked) |*a| {
         const job = results.parseJob(a.log) catch null;
         const found = try results.failures(arena, a.log, a.exit);
@@ -540,18 +579,23 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
             bad += 1;
             try r.say("== red: at {s} no test failed that passes now: {s}", .{ a.ask.commit[0..9], try logOf(r, a) });
             try results.write(r.out, found);
-        } else if (found.len > 0 or a.exit != 0) {
+        } else if ((found.len > 0 or a.exit != 0) and !try isKnown(r, a, found, &known)) {
             bad += 1;
             try r.say("== {s}: {s}", .{ a.check.name, try logOf(r, a) });
             try results.write(r.out, found);
         } else switch (a.check.kind) {
             .repeated => {
                 const lacking, const unknown = try differences(arena, titles.items, passed);
-                if (lacking.len + unknown.len == 0) continue;
+                // A kept job was asked for the files that the change had then; what landed since is no longer among them.
+                const fell_away = unknown.len > 0 and !std.mem.eql(u8, verifyFilesOf(a.log) orelse verifyFilesOf(a.check.command).?, verifyFilesOf(a.check.command).?);
+                if (lacking.len == 0 and (unknown.len == 0 or fell_away)) {
+                    passed_count -= @intCast(unknown.len);
+                    continue;
+                }
                 bad += 1;
                 try r.say("== repeated: not the tests that the files have: {s}", .{try logOf(r, a)});
                 for (lacking) |t| try r.say("  it did not run: {s}", .{t});
-                for (unknown) |t| try r.say("  no file has it: {s}", .{t});
+                if (!fell_away) for (unknown) |t| try r.say("  no file has it: {s}", .{t});
             },
             .directory => {
                 const directory = a.check.name["tests-".len..];
@@ -568,15 +612,19 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         }
     }
     if (bad > 0) {
-        try r.say("lander: {s} {s}: {d} of {d} jobs failed", .{ change_name, tip[0..9], bad, asked.len });
+        try r.say("lander: {s} {s}: {d} of {d} jobs failed; the same command at this commit asks for what failed alone", .{ change_name, tip[0..9], bad, asked.len });
         return 1;
+    }
+    for (known.items) |k| {
+        const name, const issue = std.mem.cutScalar(u8, k, '\t').?;
+        try r.say("known: {s}: {s}", .{ name, issue });
     }
     const file = options.message orelse {
         try r.say("lander: {s} {s}: {d} jobs passed; with --message=<file> it is handed in", .{ change_name, tip[0..9], asked.len });
         return 0;
     };
     const stands_on: ?[]const u8 = if (try git.isAncestor(arena, base, r.settings.main)) null else base;
-    try handIn(r, change_name, branch, tip, file, options, stands_on, asked, turned_names, at orelse Io.Clock.real.now(r.io).toSeconds());
+    try handIn(r, change_name, branch, tip, file, options, stands_on, asked, turned_names, known.items, at orelse Io.Clock.real.now(r.io).toSeconds());
     if (r.settings.drop.len > 0) {
         var places: std.ArrayList([]const u8) = .empty;
         // An earlier call of the same change may have been the one that started them.
@@ -591,7 +639,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         change_name,
         tip[0..9],
         asked.len,
-        passed.len,
+        passed_count,
         if (red != null) try std.fmt.allocPrint(arena, ", {d} seen to fail at {s}", .{ turned_names.len, red.?[0..9] }) else "",
         if (stands_on) |s| try std.fmt.allocPrint(arena, ", compared with {s} {s}, which main has to have first", .{ below.name, s[0..9] }) else "",
     });
@@ -621,7 +669,33 @@ pub const Paper = struct {
     rides: bool = false,
     /// `Options.web`.
     web: []const u8 = "",
+    /// What failed in a run of the proof and passed alone in it, and had an issue already: "<test>\t#<issue>".
+    known: []const []const u8 = &.{},
 };
+
+/// Whether nothing failed in `a` but tests that stand in the landing program's `known.txt` with their issue, and that passed
+/// alone right behind; they go into `into`. In the week before January 1, 2027 four proofs of changes that had nothing to do with
+/// such a test ended by one, and each lane proved the whole again. One that fails alone too may be the change's own doing.
+fn isKnown(r: *const Run, a: *const Asked, found: []const results.Failure, into: *std.ArrayList([]const u8)) !bool {
+    // The tests that the change brings are to pass each time, and what stands behind the tests in a command has not run.
+    if (found.len == 0 or a.check.kind == .repeated or std.mem.find(u8, a.check.command, " && ") != null) return false;
+    const text = Io.Dir.cwd().readFileAlloc(r.io, try std.fs.path.join(r.arena, &.{ r.settings.state, "known.txt" }), r.arena, .unlimited) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => return err,
+    };
+    var names: std.ArrayList([]const u8) = .empty;
+    for (found) |several| for (try results.apart(r.arena, several)) |f| {
+        if (!results.passedAlone(f)) return false;
+        var lines_ = std.mem.tokenizeAny(u8, text, "\r\n");
+        const line = while (lines_.next()) |l| {
+            const name, const issue = std.mem.cutScalar(u8, l, '\t') orelse continue;
+            if (std.mem.startsWith(u8, issue, "#") and std.mem.eql(u8, name, f.names[0])) break l;
+        } else return false;
+        try names.append(r.arena, line);
+    };
+    try into.appendSlice(r.arena, names.items);
+    return true;
+}
 
 /// Whether a message may be the one of `branch`: its first line names no other one. Whoever joins the change
 /// writes the branch and the commit into that line, so another change's words would land under its name.
@@ -639,9 +713,9 @@ pub fn writePaper(arena: Allocator, io: Io, git: Git, settings: *const Settings,
     if ((try git.run(arena, &.{ "update-ref", "-m", "lander: handed in", try std.fmt.allocPrint(arena, "refs/heads/ready/{s}", .{paper.change}), paper.commit })) == null) return error.ReadyNotMoved;
 }
 
-fn handIn(r: *const Run, change: []const u8, branch: []const u8, tip: []const u8, message: []const u8, options: Options, base: ?[]const u8, asked: []const Asked, tests: []const []const u8, now: i64) !void {
+fn handIn(r: *const Run, change: []const u8, branch: []const u8, tip: []const u8, message: []const u8, options: Options, base: ?[]const u8, asked: []const Asked, tests: []const []const u8, known_tests: []const []const u8, now: i64) !void {
     const arena = r.arena;
-    var paper: Paper = .{ .change = change, .branch = branch, .commit = tip, .message = message, .at = now, .no_red = options.no_red, .base = base, .rides = options.rides, .web = options.web };
+    var paper: Paper = .{ .change = change, .branch = branch, .commit = tip, .message = message, .at = now, .no_red = options.no_red, .base = base, .rides = options.rides, .web = options.web, .known = known_tests };
     var logs: std.ArrayList([]const u8) = .empty;
     var times: std.ArrayList(change_times.Record) = .empty;
     const known = try change_times.parse(arena, Io.Dir.cwd().readFileAlloc(r.io, r.settings.events, arena, .unlimited) catch |err| switch (err) {
@@ -724,8 +798,17 @@ test "a change's jobs come from its files" {
         const without = try plan(arena, .{ .paths = &.{path}, .also = &.{"browser"} });
         try testing.expectEqualStrings(both, without[0].command);
     }
+    // Nobody runs the second form here: its analysis says whether it compiles.
+    const analyzed = try plan(arena, .{ .paths = &.{"src/devtools/x.zig"}, .also = &.{"dom"}, .analyzed_tests = true });
+    try testing.expectEqualStrings("zig build test-launch -Dspec=dom -Dlaunch-seed=random -j4 --summary line && zig build check-tests -Danalyzed-tests -Dspec=dom -Dplatform-without=page_processes -j4 --summary line", analyzed[0].command);
     try testing.expectEqualStrings("zig build test-browser -Dlaunch-seed=random -j4 --summary line", (try plan(arena, .{ .paths = &.{"src/browser/AGENTS.md"}, .also = &.{"browser"} }))[0].command);
     try testing.expectEqualStrings("tests-storage check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/storage/x/y.zig"} })));
+    // A list that the tools' tests hold against the tree is asked for, though no code changed.
+    for ([_][]const u8{ "tools/merge_gate_ab_dirs.txt", "tests/wpt_0_1_worklist.txt", "tools/wpt_subset.py", "tests/wpt_guard.txt", "tests/wpt_reference_guard.txt" }) |path| {
+        const list = try plan(arena, .{ .paths = &.{ path, "src/dom/node.zig" } });
+        try testing.expectEqualStrings("tests-dom tests-html lists check", try listOf(arena, list));
+        try testing.expect(std.mem.find(u8, list[2].command, "-Dtest-filter='ab_dirs.test.*'") != null and std.mem.find(u8, list[2].command, "-Dtest-filter='config.test.*'") != null);
+    }
     try testing.expectEqualStrings("tests-html check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/platform/kit/html_layout/block.zig"} })));
 }
 
@@ -779,6 +862,7 @@ const Lane = struct {
                 .events = try std.fmt.allocPrint(arena, "{s}/../{s}-out/events.jsonl", .{ here, sub_path }),
                 .ready = try std.fmt.allocPrint(arena, "{s}/../{s}-out/ready", .{ here, sub_path }),
                 .runs = try std.fmt.allocPrint(arena, "{s}/../{s}-out/runs", .{ here, sub_path }),
+                .state = try std.fmt.allocPrint(arena, "{s}/../{s}-out/state", .{ here, sub_path }),
                 .checkouts = try std.fmt.allocPrint(arena, "{s}/../{s}-out/checkouts", .{ here, sub_path }),
                 .job = &.{},
                 .message_check = &.{ "test", "-s", "{file}" },
@@ -895,6 +979,87 @@ test "a change that passes is handed in: its branch, a paper for whoever lands i
     for (1..5) |n| try testing.expect(std.mem.endsWith(u8, trees.next().?, &.{ '-', 'p', '0' + @as(u8, @intCast(n)) }));
     try testing.expectEqual(null, trees.next());
     try testing.expectEqual(1, std.mem.count(u8, (try lane.repository.git.run(arena, &.{ "worktree", "list" })).?, "\n") + 1);
+}
+
+test "a test that has an issue and passed alone ends no proof, and the paper names it; one that failed alone too does" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const known = "b_test.test.an icon is fetched in a worker";
+    const other = "b_test.test.nobody has asked for it";
+    for ([_]struct { name: []const u8, word: []const u8, alone: []const u8, handed_in: bool }{
+        .{ .name = known, .word = "FLAKY", .alone = "pass pass", .handed_in = true },
+        .{ .name = known, .word = "FAIL", .alone = "fail fail", .handed_in = false },
+        .{ .name = known, .word = "FLAKY", .alone = "pass fail", .handed_in = false },
+        .{ .name = other, .word = "FLAKY", .alone = "pass pass", .handed_in = false },
+    }) |case| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var lane: Lane = try .init(arena, &tmp.sub_path);
+        defer lane.deinit();
+        try Io.Dir.cwd().createDirPath(testing.io, lane.settings.state);
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/known.txt", .{lane.settings.state}), .data = known ++ "\t#2486\n" ++ other ++ "\twithout an issue\n" });
+        const said = try std.fmt.allocPrint(arena,
+            \\test-launch
+            \\+- test tests-csp 2 pass, 1 fail (3 total)
+            \\test_launcher: tests-csp: seed 0x1, batch 1: PASS 2 SKIP 0 FAIL 0 FLAKY 1; wall 1 s
+            \\error: '{s}' failed:
+            \\       {s} {s} (first run: timeout, batch 1 position 0, seed 0x1; alone: {s})
+            \\failed command: x
+            \\
+            \\Build Summary: 3/5 steps succeeded (1 failed); 2/3 tests passed (1 failed)
+        , .{ case.name, case.word, case.name, case.alone });
+        var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{
+            .{ .name = "tests-csp", .exit = 1, .log = try lane.log(lane.tip, 1, said) },
+            .{ .name = "check", .log = try lane.log(lane.tip, 0, "") },
+            .{ .name = "repeated", .log = try lane.log(lane.tip, 0, both_pass) },
+            .{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, one_fails) },
+        } };
+        defer fake.deinit();
+        errdefer std.debug.print("{s} {s}, alone {s}:\n{s}\n", .{ case.word, case.name, case.alone, lane.text.written() });
+        try testing.expectEqual(@as(u8, if (case.handed_in) 0 else 1), try lane.prove_(&fake, .{ .red = "HEAD~1", .message = try lane.message() }));
+        if (case.handed_in) {
+            try lane.expectSaid("known: " ++ known ++ ": #2486");
+            const paper = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/x.json", .{lane.settings.ready}), arena, .unlimited);
+            try testing.expect(std.mem.find(u8, paper, known ++ "\\t#2486") != null);
+        } else {
+            // What passed is kept, which nobody knew who proved the whole again.
+            try lane.expectSaid("1 of 4 jobs failed; the same command at this commit asks for what failed alone");
+            try testing.expectEqual(null, try lane.repository.git.commit(arena, "ready/x"));
+        }
+    }
+}
+
+test "what a kept job repeated is asked for no more than the change has now, and once more where it lacks a file" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    const gone = "VERIFY PASS gone_test.test.it has landed since: batched 10/10 in one process, alone 5/5\n" ++ both_pass;
+    const command = "crane-remote: command: zig build test-verify -Dverify-files={s} -j4 --summary line\n{s}";
+    for ([_]struct { files: []const u8, said: []const u8, more: usize, ends: u8 }{
+        // Another branch brought that file to main between the two calls.
+        .{ .files = "tests/csp/a_test.zig,tests/csp/gone_test.zig", .said = gone, .more = 0, .ends = 0 },
+        .{ .files = "tests/csp/gone_test.zig", .said = "VERIFY PASS gone_test.test.it has landed since: batched 10/10 in one process, alone 5/5", .more = 1, .ends = 1 },
+        // The files are the same, and a test ran that none of them has: whoever reads the names reads them wrong.
+        .{ .files = "tests/csp/a_test.zig", .said = gone, .more = 0, .ends = 1 },
+    }) |case| {
+        var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{
+            .{ .name = "tests-csp", .log = try lane.log(lane.tip, 0, both_ran) },
+            .{ .name = "check", .log = try lane.log(lane.tip, 0, "") },
+            .{ .name = "repeated", .log = try lane.log(lane.tip, 0, try std.fmt.allocPrint(arena, command, .{ case.files, case.said })) },
+            .{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, one_fails) },
+        } };
+        defer fake.deinit();
+        errdefer std.debug.print("{s}:\n{s}\n", .{ case.files, lane.text.written() });
+        _ = try lane.prove_(&fake, .{ .red = "HEAD~1" });
+        try testing.expectEqual(4, fake.started.items.len);
+        try testing.expectEqual(case.ends, try lane.prove_(&fake, .{ .red = "HEAD~1" }));
+        try testing.expectEqual(4 + case.more, fake.started.items.len);
+    }
 }
 
 test "a message without a branch in its first line is nobody else's: whoever joins the change writes it there" {

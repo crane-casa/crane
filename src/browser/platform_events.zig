@@ -115,6 +115,8 @@ pub const PlatformEvents = struct {
     loop: ?*EventLoop = null,
     /// The loop's TaskSink, a reference, while the loop is attached.
     sink: ?*runtime.TaskSink = null,
+    /// A `gamepads_changed` is on its way to the window's loop.
+    gamepads_wait: std.atomic.Value(bool) = .init(false),
 
     pub fn init(allocator: std.mem.Allocator) PlatformEvents {
         return .{ .allocator = allocator };
@@ -185,6 +187,7 @@ pub const PlatformEvents = struct {
             .screen_changed => self.postScreen(event.tab, event.screen),
             .position => self.postPosition(event.watch, event.position),
             .preferences_changed => self.postPreferences(),
+            .gamepads_changed => self.postGamepads(),
             // Not turned into steps yet (docs/platform-protocol.md 7; no
             // platform posts them).
             else => {},
@@ -334,6 +337,28 @@ pub const PlatformEvents = struct {
         const update = self.allocator.create(PositionUpdate) catch return;
         update.* = .{ .allocator = self.allocator, .scope = scope, .watch = watch, .position = position };
         _ = held.post(.{ .run = PositionUpdate.run, .drop = PositionUpdate.drop, .data = update, .source = .geolocation });
+    }
+
+    /// `gamepads_changed`: one task for the window's loop, which reads the
+    /// platform's list and brings the pages to it (html.gamepads.changed;
+    /// GitHub #276). One is enough however many lists came before it runs: it
+    /// reads the last. Any thread.
+    fn postGamepads(self: *PlatformEvents) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        const sink = if (self.sink) |held| held.retain() else null;
+        std.Io.Threaded.mutexUnlock(&self.mutex);
+        const held = sink orelse return;
+        defer held.release();
+        const scope = self.scope orelse return;
+        if (self.gamepads_wait.swap(true, .acq_rel)) return;
+        _ = held.post(.{ .run = gamepadsChanged, .drop = dropNothing, .data = scope, .source = .gamepad });
+    }
+
+    fn gamepadsChanged(data: ?*anyopaque) void {
+        const scope: *runtime.BrowserScope = @ptrCast(@alignCast(data.?));
+        // First: a list that comes from here on is told anew.
+        if (of(scope)) |events| events.gamepads_wait.store(false, .release);
+        html.gamepads.changed(scope);
     }
 
     /// `visibility_changed(tab, visibility)`: one task for the window's
@@ -497,10 +522,15 @@ const PreferencesChange = struct {
 
 /// An input of every document's media values and layout moved that the
 /// platform owns: the Browser's layout inputs counter moves (Navigables.
-/// layout_inputs). On the window agent's thread, the list's.
+/// layout_inputs), and each tab is given a rendering opportunity, in which the
+/// MediaQueryLists of its documents tell their listeners (HTML "update the
+/// rendering" step 10). On the window agent's thread, the list's.
 fn layoutInputsMoved(scope: *runtime.BrowserScope) void {
     const navigables = dom.browser_state.existingNavigablesIn(scope) orelse return;
     navigables.layout_inputs +%= 1;
+    for (navigables.live.items) |navigable| if (navigable.parent == null) if (navigable.getActiveDocument()) |document| {
+        dom.update_the_rendering.requestFrame(@ptrCast(@alignCast(document)));
+    };
 }
 
 /// A platform geolocation watch update, on its way to the window's loop.

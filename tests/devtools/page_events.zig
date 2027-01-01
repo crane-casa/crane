@@ -410,12 +410,17 @@ pub const Fixture = struct {
     /// Whether the Browser shares its Profile with every renderer of its context; else it
     /// has its state alone, as an embedder's that gives none.
     shares: bool = true,
-    /// Each page has a process of its own (GitHub #691): the server's pages, and none of `host`. Null: as the run has them (`inProcesses`).
+    /// Each page has a process of its own (GitHub #691): the server's pages, and none of `host`. Null: as the run has them (`inProcesses`). On a
+    /// platform without such processes `start` skips the test that asks for them.
     own_processes: ?bool = null,
     /// The server's options of the same names.
     unread_limit: ?usize = null,
     /// How long a page that closes has for its handlers: a test whose handlers all return gives them as long as it waits itself, for a machine that is busy.
     close_wait_ms: ?i64 = null,
+    /// How long a page has that its client takes elsewhere (page_ways.zig).
+    limits: page_ways.Limits = .{},
+    /// Who stands between the browser and the first page's process, with `own_processes`.
+    between: ?devtools.remote_renderer.Program.Between = null,
     /// How many threads, or processes, the pages may have. A page that stands in a dialog has every other of its thread stand too.
     renderer_limit: u32 = 2,
     pipe: ?ServerOptions.Pipe = null,
@@ -447,6 +452,8 @@ pub const Fixture = struct {
     names: std.StringArrayHashMapUnmanaged([]const u8) = .empty,
 
     pub fn start(self: *Fixture, config: browser_mod.BrowserConfig, pages: []const Page) !void {
+        // Asked here, for every test that wants them: one that did not ask itself ended its process in a build without them (GitHub #2484).
+        if (comptime platform.capabilities.page_processes == .unsupported) if (self.inProcesses()) return error.SkipZigTest;
         // (What the pages of several processes share is their Profile's.)
         if (self.inProcesses() and !self.shares) return error.SkipZigTest;
         const allocator = self.gpa.allocator();
@@ -458,6 +465,7 @@ pub const Fixture = struct {
         errdefer self.profile.release();
         var own = config;
         if (self.shares) own.profile = self.profile;
+        if (@hasField(browser_mod.BrowserConfig, "busy_ms")) @field(own, "busy_ms") = @intCast(self.limits.busy_ms);
         self.host = try browser_mod.BrowserHost.start(allocator, own);
         errdefer self.host.stop();
         self.tab = try self.host.createTab(.{});
@@ -465,12 +473,13 @@ pub const Fixture = struct {
         if (self.inProcesses()) {
             self.looker = try .start(allocator);
             self.page_arguments = .{ devtools.renderer_process.argument, self.looker.told };
-            options.page_processes = page_ways.program(true, .{ .arguments = &self.page_arguments });
+            options.page_processes = if (self.between) |between| page_ways.startedBehind(between, .{ .arguments = &self.page_arguments }) else page_ways.program(true, .{ .arguments = &self.page_arguments });
         }
         errdefer if (self.inProcesses()) self.looker.stop();
         if (@hasField(ServerOptions, "unread_limit")) if (self.unread_limit) |limit| {
             @field(options, "unread_limit") = limit;
         };
+        self.limits.put(&options);
         if (self.close_wait_ms) |wait| {
             options.close_wait_ms = wait;
             // What its handlers send has as long to leave.
@@ -682,7 +691,7 @@ pub const Fixture = struct {
             }
         }.at;
         if (std.mem.eql(u8, short, "lifecycleEvent")) {
-            if (Is.one(text(message, "name"), &.{ "networkAlmostIdle", "networkIdle" })) return null;
+            if (Is.one(text(message, "name"), &.{ "networkAlmostIdle", "networkIdle", "firstPaint", "firstContentfulPaint" })) return null;
             return try std.fmt.allocPrint(arena, "lifecycle {s} {s} {s}", .{ text(message, "name"), try self.name('L', text(message, "loaderId")), try self.name('F', text(message, "frameId")) });
         }
         if (std.mem.eql(u8, short, "frameNavigated"))

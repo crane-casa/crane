@@ -440,6 +440,7 @@ pub fn installHooks() void {
     // cache stores it (dom.deferred_fetches).
     @import("dom").unloading_cleanup.install(&@import("dom").deferred_fetches.terminate);
     @import("dom").bfcache.installStoreStep(&@import("dom").deferred_fetches.storeInCache);
+    @import("dom").bfcache.installStoreStep(&@import("dom").document_resources.storeInCache);
     // Other types reach a window's container through this hook.
     @import("dom").navigable_container.install(.{ .of = &containerOf });
     // A frame's host binds the Window to the global its realm made here.
@@ -459,6 +460,7 @@ pub fn installHooks() void {
         .local_storage = &localStorageOf,
         .session_storage = &sessionStorageOf,
         .has_internal = &windowHasInternal,
+        .hears_of_resize = &hearsOfResize,
     });
     // A hyperlink's or form's target that names no frame: the popups this
     // window keeps, or a new one (the rules for choosing a navigable).
@@ -1427,12 +1429,27 @@ pub fn replaceBrowsingContext(instance: *runtime.Instance, bc_ptr: *anyopaque) v
 /// the size that the frame has now, which the resize steps compare with
 /// (`resizeStep`), and starts the watch.
 fn listenersChanged(target: *runtime.Instance) void {
-    if (!isWindow(target)) return;
-    const internal = getInternal(target) orelse return;
-    const heard = @import("dom").event_listener_types.hasListenersOfType(target, "resize");
+    // (Or those of its VisualViewport, `get_visualViewport`.)
+    const window = if (isWindow(target)) target else if (target.stateAs(interfaces.VisualViewport.State) != null) @import("dom").global_settings.liveGlobalOf(target.ctx) orelse return else return;
+    const internal = getInternal(window) orelse return;
+    const heard = hearsOfResize(window);
     if (heard == internal.resize_heard) return;
     internal.resize_heard = heard;
     if (heard) if (internal.document) |document| @import("dom").update_the_rendering.requestFrame(document);
+}
+
+/// dom.window_globals: whether `window` or its VisualViewport has a listener of `resize`.
+fn hearsOfResize(window: *runtime.Instance) bool {
+    const types = @import("dom").event_listener_types;
+    if (types.hasListenersOfType(window, "resize")) return true;
+    return types.hasListenersOfType(visualViewportOf(window) orelse return false, "resize");
+}
+
+/// The VisualViewport that a script has asked `window` for.
+fn visualViewportOf(window: *runtime.Instance) ?*runtime.Instance {
+    const own = &(window.stateAs(State) orelse return null).own;
+    const visual = own.cached_visualViewport orelse return null;
+    return if (@import("dom").same_object_cache.liveChild(visual, own.cached_visualViewport_generation)) visual else null;
 }
 
 /// dom.window_globals: the Window stops owning the top-level browsing
@@ -2302,7 +2319,10 @@ pub fn get_screen(instance: *runtime.Instance) anyerror!*runtime.Instance {
 /// generated [SameObject] cache, as Screen is.
 pub fn get_visualViewport(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return try interfaces.VisualViewport.init(internal.allocator, instance.ctx);
+    const visual = try interfaces.VisualViewport.init(internal.allocator, instance.ctx);
+    // (As a frame's Window is, `replaceBrowsingContext`.)
+    if (internal.browsing_context.parent != null) @import("dom").event_listener_changes.watch(visual) catch {};
+    return visual;
 }
 
 // ============================================================================
@@ -2492,9 +2512,7 @@ fn resizeStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
 
 /// (Nobody listens to one that no script has asked for.)
 fn visualViewportMoved(window: *runtime.Instance) void {
-    const state = window.getState(State);
-    const visual = state.own.cached_visualViewport orelse return;
-    if (@import("dom").same_object_cache.liveChild(visual, state.own.cached_visualViewport_generation)) @import("dom").navigables.fireSimpleEvent(visual, "resize");
+    if (visualViewportOf(window)) |visual| @import("dom").navigables.fireSimpleEvent(visual, "resize");
 }
 
 /// The viewport size this run of the resize steps compares, or null when it
@@ -2672,6 +2690,9 @@ fn tabWindowRect(internal: *InternalState) ?html_core.window.browsing_context.Wi
 /// rendering opportunity; else this Window's own fields do.
 fn moveOrResize(instance: *runtime.Instance, internal: *InternalState, rect: html_core.window.browsing_context.WindowRect) void {
     _ = instance;
+    // A window that a script opened has the place and the size that it was given from here on, if no host said them: its viewport follows, and it hears of that.
+    const shown = internal.browsing_context;
+    if (shown.parent == null and shown.window_rect == null and shown.opener != null) shown.window_rect = currentWindowRect(internal);
     if (internal.browsing_context.requestWindowRect(rect)) {
         // A headless window's size is its viewport: the resize steps run at
         // the next rendering opportunity.
@@ -3383,7 +3404,7 @@ fn deliverPostedMessage(data: ?*anyopaque) void {
 
     // Steps 8.4-8.5. A value that will not deserialize is a messageerror.
     const message = posted.message.deserialize(target.ctx) catch {
-        fireMessageEvent(target, "messageerror", runtime.JSValue.jsUndefined, posted.origin, posted.origin_record, source);
+        fireMessageEvent(target, "messageerror", runtime.JSValue.jsNull, posted.origin, posted.origin_record, source);
         return;
     };
 
@@ -3409,12 +3430,12 @@ fn deliverWithTransfer(target: *runtime.Instance, message: *@import("dom").port_
     const holders = message.takeHolders();
     defer message.allocator.free(holders);
     var received = dom.transferables.receiveAll(target.ctx, holders, allocator) catch {
-        fireTransferEvent(target, "messageerror", runtime.JSValue.jsUndefined, origin, source, &.{});
+        fireTransferEvent(target, "messageerror", runtime.JSValue.jsNull, origin, source, &.{});
         return;
     };
     defer received.deinit();
     const data = engine.structuredDeserializeWithOptions(target.ctx, message.serialized, .{ .array_buffers = message.array_buffers, .transferred = received.values, .shared_memory = message.shared_memory, .attachments = message.attachments }) catch {
-        fireTransferEvent(target, "messageerror", runtime.JSValue.jsUndefined, origin, source, &.{});
+        fireTransferEvent(target, "messageerror", runtime.JSValue.jsNull, origin, source, &.{});
         return;
     };
     defer data.release();
@@ -3543,12 +3564,11 @@ pub fn direct_matchMedia(window: *const runtime.Instance, query: *@import("dom")
 /// that settles when the scroll completes.
 ///
 /// The position is clamped to the viewport's scrolling area by the renderer
-/// (steps 7-8; with no layout capability only at its origin), and every
-/// scroll is instant: the promise resolves with a non-interrupted
-/// ScrollResult (dom.scroll_promises).
+/// (steps 7-8; with no layout capability only at its origin), and a smooth
+/// scroll takes its frames (dom.smooth_scrolls).
 pub fn call_scroll(instance: *runtime.Instance, options: webidl.Opt(dictionaries.ScrollToOptions)) anyerror!runtime.JSValue {
     const opts: dictionaries.ScrollToOptions = if (options.wasPassed()) options.getValue() else .{ .base = .{} };
-    return scrollViewportTo(instance, opts.left, opts.top);
+    return scrollViewportTo(instance, opts.left, opts.top, opts.base.behavior);
 }
 
 /// Operation: scroll(x, y)
@@ -3557,7 +3577,7 @@ pub fn call_scroll(instance: *runtime.Instance, options: webidl.Opt(dictionaries
 /// left dictionary member of options have the value x. Let the top
 /// dictionary member of options have the value y."
 pub fn call_scroll__1(instance: *runtime.Instance, x: f64, y: f64) anyerror!runtime.JSValue {
-    return scrollViewportTo(instance, x, y);
+    return scrollViewportTo(instance, x, y, null);
 }
 
 /// Operation: scrollTo(options) - "When the scrollTo() method is invoked,
@@ -3581,43 +3601,62 @@ fn normalizeNonFinite(value: f64) f64 {
 /// scroll()'s steps from x and y (null: the current position on that axis):
 /// the viewport's scroll position becomes (x, y), and the result is a
 /// promise resolved in the current realm.
-fn scrollViewportTo(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime.JSValue {
+fn scrollViewportTo(instance: *runtime.Instance, left: ?f64, top: ?f64, behavior: ?enums.ScrollBehavior) !runtime.JSValue {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
+    const smooth_scrolls = @import("dom").smooth_scrolls;
+    const call = smooth_scrolls.openCall(instance);
     // A window whose navigable has gone has no viewport: "If there is no
     // viewport, return a resolved Promise and abort the remaining steps."
     if (!internal.closed) {
         // Steps 3-4: an absent member keeps the current position on its axis.
         const current = viewportScroll(internal);
-        const x = if (left) |value| normalizeNonFinite(value) else current[0];
-        const y = if (top) |value| normalizeNonFinite(value) else current[1];
         // Steps 7-12: clamped to the scrolling area, and no scroll when the
         // position stays.
-        if (setViewportScroll(internal, x, y)) scrolled(internal, .script);
+        performViewportScroll(instance, left orelse current[0], top orelse current[1], .script, .of(behavior));
     }
     // CSSOM View 3.1 "perform a scroll" steps 3-7: the promise this call
-    // returns, resolved with a non-interrupted ScrollResult in a DOM
-    // manipulation task - every path, a window with no viewport left too
-    // (dom.scroll_promises, [ruling codegen1-5]).
-    return @import("dom").scroll_promises.settled(instance);
+    // returns, resolved with a ScrollResult in a DOM manipulation task -
+    // every path, a window with no viewport left too (dom.scroll_promises,
+    // [ruling codegen1-5]).
+    return smooth_scrolls.promiseOf(instance, call);
 }
 
-/// The viewport was moved, for `by`: it is counted, and its document hears of it.
-fn scrolled(internal: *InternalState, by: @import("dom").window_globals.Scroller) void {
+fn counted(internal: *InternalState, by: @import("dom").window_globals.Scroller) void {
     switch (by) {
         .nobody => {},
         .script => internal.scrolls.script +%= 1,
         .user => internal.scrolls.user +%= 1,
     }
+}
+
+/// The viewport was moved, for `by`: it is counted, and its document hears of it.
+fn scrolled(internal: *InternalState, by: @import("dom").window_globals.Scroller) void {
+    counted(internal, by);
     if (internal.document) |doc| @import("dom").scroll_events.queueViewportScroll(doc);
 }
 
 /// dom.window_globals.perform_scroll: CSSOM View "perform a scroll" of this
-/// window's viewport to (`x`, `y`) - instant, clamped to the scrolling area
-/// as scroll() clamps it (`setViewportScroll`); a window with no viewport
-/// left (closed) keeps its position.
-fn performViewportScroll(window: *runtime.Instance, x: f64, y: f64, by: @import("dom").window_globals.Scroller) void {
+/// window's viewport to (`x`, `y`) - clamped to the scrolling area as scroll()
+/// clamps it (`setViewportScroll`); a window with no viewport left (closed)
+/// keeps its position.
+fn performViewportScroll(window: *runtime.Instance, x: f64, y: f64, by: @import("dom").window_globals.Scroller, behavior: @import("dom").smooth_scrolls.Behavior) void {
     const internal = getInternal(window) orelse return;
     if (internal.closed) return;
+    if (internal.document) |document| {
+        const smooth_scrolls = @import("dom").smooth_scrolls;
+        // "Abort any ongoing smooth scroll for box."
+        smooth_scrolls.end(document, null);
+        if (smooth_scrolls.isWanted(document, null, behavior)) {
+            const html = @import("html");
+            const old = viewportScroll(internal);
+            const from: @import("platform").Point = .{ .x = old[0], .y = old[1] };
+            const rest = html.scroll_snap.restingPlace(document, from, .{ .x = normalizeNonFinite(x), .y = normalizeNonFinite(y) }, .to);
+            if (html.scrolling.setOut(document, null, from, rest)) |goes| {
+                if (goes) counted(internal, by);
+                return;
+            }
+        }
+    }
     if (setViewportScroll(internal, normalizeNonFinite(x), normalizeNonFinite(y))) scrolled(internal, by);
 }
 
@@ -3817,7 +3856,7 @@ pub fn call_showOpenFilePicker(instance: *runtime.Instance, options: webidl.Opt(
 /// position to it scrolls nowhere on that axis.
 pub fn call_scrollBy(instance: *runtime.Instance, options: webidl.Opt(dictionaries.ScrollToOptions)) anyerror!runtime.JSValue {
     const opts: dictionaries.ScrollToOptions = if (options.wasPassed()) options.getValue() else .{ .base = .{} };
-    return scrollViewportBy(instance, opts.left orelse 0, opts.top orelse 0);
+    return scrollViewportBy(instance, opts.left orelse 0, opts.top orelse 0, opts.base.behavior);
 }
 
 /// Operation: scrollBy(x, y)
@@ -3826,10 +3865,10 @@ pub fn call_scrollBy(instance: *runtime.Instance, options: webidl.Opt(dictionari
 /// left dictionary member of options have the value x. Let the top
 /// dictionary member of options have the value y." Then as scrollBy(options).
 pub fn call_scrollBy__1(instance: *runtime.Instance, x: f64, y: f64) anyerror!runtime.JSValue {
-    return scrollViewportBy(instance, x, y);
+    return scrollViewportBy(instance, x, y, null);
 }
 
-fn scrollViewportBy(instance: *runtime.Instance, dx: f64, dy: f64) !runtime.JSValue {
+fn scrollViewportBy(instance: *runtime.Instance, dx: f64, dy: f64, behavior: ?enums.ScrollBehavior) !runtime.JSValue {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const current = viewportScroll(internal);
     var to = [2]f64{ current[0] + normalizeNonFinite(dx), current[1] + normalizeNonFinite(dy) };
@@ -3838,7 +3877,7 @@ fn scrollViewportBy(instance: *runtime.Instance, dx: f64, dy: f64) !runtime.JSVa
         const rest = @import("html").scroll_snap.restingPlace(document, .{ .x = current[0], .y = current[1] }, .{ .x = to[0], .y = to[1] }, .by);
         to = .{ rest.x, rest.y };
     };
-    return scrollViewportTo(instance, to[0], to[1]);
+    return scrollViewportTo(instance, to[0], to[1], behavior);
 }
 
 // spec: "The captureEvents() and releaseEvents() methods must do nothing" (HTML 16.3.3).
@@ -3888,8 +3927,9 @@ pub fn call_focus(instance: *runtime.Instance) anyerror!void {
     // false, then return."
     if (!focus.allowFocusSteps(document)) return;
     // 4. "Run the focusing steps with current": a navigable's focus target
-    // is its active document (the focusing steps' step 2).
-    focus.focusingSteps(document, null, .other);
+    // is its active document (the focusing steps' step 2), or what has the
+    // focus in it.
+    focus.focusingSteps(focus.areaIn(document), null, .other);
     // 5. A top-level traversable's notification to the user: Crane draws
     // nothing.
 }
@@ -4327,23 +4367,17 @@ pub fn call_close(instance: *runtime.Instance) anyerror!void {
     if (bc.parent != null or bc.is_closed) return;
     // "3. If thisTraversable's is closing is true, then return."
     if (bc.is_closing or internal.closed) return;
-    // Steps 4-6. Not modelled, stated: step 6's second condition - the
-    // incumbent global's browsing context familiar with browsingContext.
+    // Steps 4-6, with the first condition of step 6.
     if (!bc.isScriptClosable()) return;
     // Step 5: "Let sourceSnapshotParams be the result of snapshotting source
-    // snapshot params given thisTraversable's active document." Step 6's
-    // third condition: "the incumbent global object's navigable is allowed
-    // by sandboxing to navigate thisTraversable, given sourceSnapshotParams".
+    // snapshot params given the incumbent global object's associated
+    // Document." Step 6's second and third condition: its browsing context is
+    // "familiar with" browsingContext, and it is "allowed by sandboxing to
+    // navigate thisTraversable": who may not navigate it may not close it.
     if (windowOfRealm(engine.incumbentRealm())) |incumbent| {
-        if (getInternal(incumbent)) |incumbent_internal| {
-            if (internal.document) |document| {
-                const flags = @import("dom").document_scripts.activeSandboxingFlags(document);
-                if (!html_core.navigation.sandbox_navigation.allowedBySandboxingToNavigate(incumbent_internal.browsing_context, bc, .{
-                    .sandboxing_flags = flags,
-                    .has_transient_activation = @import("html").user_activation.hasTransientActivation(instance),
-                })) return;
-            }
-        }
+        if (getInternal(incumbent)) |incumbent_internal| if (incumbent_internal.document) |source| {
+            if (@import("html").user_activation.navigationDisallowed(source, bc)) return;
+        };
     }
     // Step 6.1: "Set thisTraversable's is closing to true."
     bc.is_closing = true;
@@ -4861,6 +4895,8 @@ fn popupByName(window: *runtime.Instance, name: []const u8) ?NamedPopup {
 /// observer (dom.auxiliary_navigables.create). Null when none can be made.
 fn newTopLevelTraversable(window: *runtime.Instance, target: []const u8, opening: @import("dom").auxiliary_navigables.Opening, is_popup: bool, current_window: *runtime.Instance, first_url: []const u8) error{OutOfMemory}!?struct { integration: *html_core.IFrameIntegration, window: *runtime.Instance } {
     const internal = getInternal(window) orelse return null;
+    // Nobody sees the page any more, and nobody would see that one.
+    if (window.ctx.browserScope()) |scope| if (scope.unseen.load(.acquire)) return null;
     const allocator = internal.allocator;
     const auxiliary_navigables = @import("dom").auxiliary_navigables;
     const noopener = opening != .opener;
@@ -4909,7 +4945,7 @@ fn newTopLevelTraversable(window: *runtime.Instance, target: []const u8, opening
         const browser_state = @import("dom").browser_state;
         if (internal.browsing_context.tabScope()) |opener_tab| if (opener_tab.get(.session_storage, web_storage.TraversableStorageShed)) |source| {
             if (created_bc.tabScope()) |new_tab| if (new_tab != opener_tab) {
-                if (browser_state.sessionStorageShedIn(new_tab)) |copy| {
+                if (browser_state.sessionStorageShedIn(new_tab, scope)) |copy| {
                     web_storage.web_storage.cloneSessionStorage(source, copy) catch {};
                 }
             };
@@ -5413,6 +5449,7 @@ pub fn held_call_getComputedStyle(instance: *runtime.Instance, elt: *runtime.Ins
 /// ident list is the universal selector atom is kPseudoIdInvalid).
 fn pseudoElementName(allocator: std.mem.Allocator, text: []const u8, buffer: []u8) ?[]const u8 {
     const selector = @import("selector");
+    if (endsWithSpace(text)) return null;
     var list = selector.parse(allocator, text) catch return null;
     defer list.deinit();
     if (list.selectors.len != 1) return null;
@@ -5441,6 +5478,27 @@ fn pseudoElementName(allocator: std.mem.Allocator, text: []const u8, buffer: []u
     @memcpy(buffer[found.len + 1 ..][0..argument.len], argument);
     buffer[total - 1] = ')';
     return buffer[0..total];
+}
+
+/// Whether `text` has a space behind its last token, which no <pseudo-element-selector> ends with (and a selector may): "::before " names nothing, in Chrome 160, Firefox 162 and Safari 27.3
+/// too (WPT css/cssom/getComputedStyle-pseudo.html). One that ends an escape is a part of it.
+fn endsWithSpace(text: []const u8) bool {
+    if (!std.ascii.isWhitespace(text[text.len - 1])) return false;
+    var tokens = @import("css").tokenizer.Tokenizer.init(text);
+    // (Within an argument that the end of the text closes a space is one of that: "::highlight( name ".)
+    var depth: usize = 0;
+    var is_space = false;
+    while (true) {
+        const token = tokens.next();
+        switch (token.token_type) {
+            .eof => return is_space and depth == 0,
+            // (A function's own parenthesis is a token behind its name.)
+            .left_paren => depth += 1,
+            .right_paren => depth -|= 1,
+            else => {},
+        }
+        is_space = token.token_type == .whitespace;
+    }
 }
 
 /// Fetch §5.6, fetchLater() method steps.

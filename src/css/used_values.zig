@@ -171,14 +171,18 @@ fn asks(style: *const ComputedStyle, l: Longhand) bool {
     return switch (partOf(physical)) {
         .none => false,
         .width, .height => !isOfContainer(style.get(physical)),
-        .margin, .padding => margin: {
+        .margin => margin: {
             const value = style.get(physical);
-            break :margin !isLength(value) and !isOfContainer(value);
+            break :margin (!isLength(value) or fallsBack(style)) and !isOfContainer(value);
+        },
+        .padding => padding: {
+            const value = style.get(physical);
+            break :padding (!isLength(value) or mayIgnore(style, value)) and !isOfContainer(value);
         },
         .inset => inset: {
             const position = style.keyword(.position);
             const value = style.get(physical);
-            if (position == .static or isLength(value) or isOfContainer(value)) break :inset false;
+            if (position == .static or (isLength(value) and !fallsBack(style)) or isOfContainer(value)) break :inset false;
             // CSS Position 3 2: `position` applies to all elements "except
             // table-column-group and table-column".
             if (display.box == .internal and (display.internal == .table_column or display.internal == .table_column_group)) break :inset false;
@@ -188,10 +192,7 @@ fn asks(style: *const ComputedStyle, l: Longhand) bool {
             break :inset style.relativeAutoInset(l) == null;
         },
         // (A limit is what it is computed to, but for one that is by an anchor: CSS Anchor Positioning 1 5.1.)
-        .limit => of: {
-            const value = style.get(physical);
-            break :of value == .calculation and value.calculation.asksAnchor();
-        },
+        .limit => asksAnchor(style, l) or fallsBack(style),
         .transform => of: {
             const value = style.get(l);
             break :of value == .transform_list and value.transform_list.needsBox();
@@ -220,6 +221,25 @@ pub fn asksForTracks(style: *const ComputedStyle, l: Longhand) bool {
     return value != .grid_tracks or !value.grid_tracks.subgrid or !style.flags.subgrid_ineligible;
 }
 
+/// Whether the value of `l` in `style` has an `anchor()` or an `anchor-size()` in it.
+pub fn asksAnchor(style: *const ComputedStyle, l: Longhand) bool {
+    const value = style.get(style.physical(l));
+    return value == .calculation and value.calculation.asksAnchor();
+}
+
+/// Whether the box may be placed by another style than this one, which only the layout knows (CSS Anchor Positioning 1 6.5: "the resulting styles ... affect computed
+/// values").
+fn fallsBack(style: *const ComputedStyle) bool {
+    const position = style.keyword(.position);
+    return (position == .absolute or position == .fixed) and style.get(.position_try_fallbacks) == .try_fallbacks;
+}
+
+/// Whether the element is a control that has its own look, which may have no padding whatever the page says: a check (GitHub #2571; "0px" in Chrome 160, Firefox 162 and Safari
+/// 27.3).
+fn mayIgnore(style: *const ComputedStyle, padding: values.Value) bool {
+    return padding.length.value != 0 and style.keyword(.appearance) != .none;
+}
+
 fn isLength(value: values.Value) bool {
     return value == .length and value.length.unit == .px;
 }
@@ -242,7 +262,8 @@ pub fn valueOf(style: *const ComputedStyle, l: Longhand, box: *const UsedBox) ?f
         .width => if (box.inline_box) null else box.width + sides(style, box, 1),
         .height => if (box.inline_box) null else box.height + sides(style, box, 0),
         .margin => |side| box.margin[side],
-        .padding => |side| box.padding[side],
+        // (What it asked for, unless it has none.)
+        .padding => |side| if (isLength(style.get(style.physical(l))) and box.padding[side] != 0) null else box.padding[side],
         .inset => |side| box.inset[side],
     };
 }
@@ -257,6 +278,8 @@ pub fn serializeLimit(style: *const ComputedStyle, l: Longhand, box: *const Used
     const limit = &box.limits[which];
     if (!limit.is_known) return false;
     if (!limit.is_there) {
+        // (As it is computed to: `auto` is that of an item.)
+        if (style.get(style.physical(l)) == .keyword) return false;
         try out.appendSlice(allocator, if (which < 2) "0px" else "none");
         return true;
     }

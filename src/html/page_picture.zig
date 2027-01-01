@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const dom = @import("dom");
+const dropping = @import("dropping");
 const interfaces = @import("interfaces");
 const invariant = @import("invariant");
 const platform = @import("platform");
@@ -71,14 +72,30 @@ pub fn awaitsImage(document: *runtime.Instance) bool {
 
 /// What is seen of `document` in `area`, a part of its page in the coordinates of its viewport; null where no window shows it, or no renderer draws it. error.TooLarge where that is more than a list may
 /// have (`display_list.Budget`).
-pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator) (Allocator.Error || platform.Error || error{TooLarge})!?Picture {
-    const made = try make(document, .{ .area = area }, allocator) orelse return null;
+pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator) (Allocator.Error || platform.Error || error{ TooLarge, BadList })!?Picture {
+    return seen(document, .{ .area = area }, allocator);
+}
+
+/// The picture of `element` of `document` alone, which is captured in a view transition (protocol 6.9 `elementList`): its border box begins at 0, 0. It is kept while the page goes on, and what it needs of
+/// that goes into `held`.
+pub fn ofElement(document: *runtime.Instance, element: *runtime.Instance, held: *dom.box_paint.Held, allocator: Allocator) (Allocator.Error || platform.Error || error{ TooLarge, BadList })!?Picture {
+    return seen(document, .{ .element = .{ .node = element, .held = held } }, allocator);
+}
+
+/// One that is no paper.
+fn seen(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Allocator.Error || platform.Error || error{ TooLarge, BadList })!?Picture {
+    const made = make(document, asked, allocator) catch |err| switch (err) {
+        // (Nobody takes sheets here.)
+        error.GivenUp, error.WriteFailed => |other| invariant.unexpected(other, @src()),
+        else => |other| return other,
+    } orelse return null;
     return made[0];
 }
 
 /// What a list is of: a part of the page, or all of it on sheets of paper (page_print.zig), of which more is said than what is seen.
 pub const Asked = union(enum) {
     area: platform.Rect,
+    element: struct { node: *runtime.Instance, held: *dom.box_paint.Held },
     paper: struct {
         sheet: platform.PrintSheet,
         has_backgrounds: bool,
@@ -86,12 +103,134 @@ pub const Asked = union(enum) {
         budget: *platform.display_list.Budget,
         /// Whether a window shows the document: none does what is printed in the margins (print_margins.zig), and no script asks that for a box.
         is_shown: bool = true,
+        /// Who takes the sheets as they are written. The picture has none of them then, and what its lists were of: fonts, and pixels.
+        taker: ?Taker = null,
     },
 };
 
-/// How many bytes a picture or a print of a page may take for what is seen of it: BrowserConfig.picture_memory_limit, written once, as the Browser begins.
+/// Who takes the sheets of a paper, some at a time.
+pub const Taker = struct {
+    context: *anyopaque,
+    /// All sheets are told, and nothing is written. Whether they are to be.
+    begin: *const fn (context: *anyopaque, all: *const platform.PrintedSheets) Failure!bool,
+    /// `list` has `count` sheets from `first` on, and is let go of after this.
+    take: *const fn (context: *anyopaque, first: u32, count: u32, list: *const platform.display_list.List) Failure!void,
+    wants: *const fn (context: *anyopaque, n: u32) bool,
+
+    pub const Failure = Allocator.Error || error{ TooLarge, BadList, GivenUp, WriteFailed };
+    /// As many as are in one list.
+    pub const at_once = 32;
+};
+
+/// Between `printList` and a `Taker`: the list is finished for it each time, and begun anew.
+const Taking = struct {
+    document: *runtime.Instance,
+    asked: Asked,
+    allocator: Allocator,
+    to: *platform.display_list.Builder,
+    picturing: *dom.box_paint.Picturing,
+    marks: *dom.print_marks.Marks,
+    /// How many headings there are of the sheets that were taken.
+    headings: usize = 0,
+    /// Where the last of the sheets ends.
+    size: platform.Size = .{ .width = 1, .height = 1 },
+    is_begun: bool = false,
+    /// The first sheet that is not taken yet.
+    next: u32 = 0,
+    /// Something is to be read first that the next sheets show (`Picturing.readDrawings`), which nobody can do while they are written: these and all behind them are written once to find what else there is,
+    /// and then the page is laid out again for them.
+    is_trial: bool = false,
+    failure: Taker.Failure!void = {},
+
+    fn from(context: ?*anyopaque) *Taking {
+        return @ptrCast(@alignCast(context));
+    }
+
+    /// `sheet`, which asks this.
+    fn sheetOf(self: *Taking, sheet: platform.PrintSheet) platform.PrintSheet {
+        var out = sheet;
+        out.context, out.look, out.tell, out.told = .{ self, if (sheet.look != null) look else null, tell, told };
+        out.at_once, out.written, out.wanted = .{ Taker.at_once, written, wanted };
+        return out;
+    }
+
+    fn look(context: ?*anyopaque, n: u32, sheet: *const platform.PrintedSheet, to: *platform.PrintPage) callconv(.c) void {
+        const own = &from(context).asked.paper.sheet;
+        own.look.?(own.context, n, sheet, to);
+    }
+
+    fn tell(context: ?*anyopaque, n: u32, sheet: *const platform.PrintedSheet) callconv(.c) void {
+        const self = from(context);
+        const own = &self.asked.paper.sheet;
+        self.size = .{ .width = @max(self.size.width, sheet.area.x + sheet.area.width), .height = @max(self.size.height, sheet.area.y + sheet.area.height) };
+        if (own.tell) |ask| ask(own.context, n, sheet);
+    }
+
+    fn told(context: ?*anyopaque, all: *const platform.PrintedSheets) callconv(.c) bool {
+        const self = from(context);
+        if (self.is_begun) return true;
+        const taker = &self.asked.paper.taker.?;
+        self.is_begun = taker.begin(taker.context, all) catch |err| begun: {
+            self.failure = err;
+            break :begun false;
+        };
+        return self.is_begun;
+    }
+
+    fn wanted(context: ?*anyopaque, n: u32) callconv(.c) bool {
+        const self = from(context);
+        const taker = &self.asked.paper.taker.?;
+        return n >= self.next and taker.wants(taker.context, n);
+    }
+
+    fn written(context: ?*anyopaque, first: u32, count: u32) callconv(.c) platform.PrintSheet.Next {
+        const self = from(context);
+        return self.take(first, count) catch |err| {
+            self.failure = err;
+            return .ends;
+        };
+    }
+
+    fn take(self: *Taking, first: u32, count: u32) Taker.Failure!platform.PrintSheet.Next {
+        const taker = &self.asked.paper.taker.?;
+        self.is_trial = self.is_trial or self.picturing.waits;
+        if (self.is_trial) {
+            try self.beginAnew(self.to.images.items);
+            dropping.from(&self.marks.headings, self.headings);
+            return .goes_on;
+        }
+        self.headings = self.marks.headings.items.len;
+        {
+            var list = try self.to.finish(.{ .x = @floatCast(self.size.width), .y = @floatCast(self.size.height) });
+            defer list.deinit();
+            try taker.take(taker.context, first, count, &list.list);
+            try self.beginAnew(list.list.images);
+        }
+        self.next = first + count;
+        return .goes_on;
+    }
+
+    /// The next list, after one with `images`. Those that are `picturing`'s are in it from the start, each under its number there: their pixels are decoded once for all sheets.
+    fn beginAnew(self: *Taking, images: []const platform.display_list.Image) Taker.Failure!void {
+        var next = builderFor(self.document, self.asked, self.allocator);
+        errdefer next.deinit();
+        for ([_]*@TypeOf(self.picturing.images){ &self.picturing.images, &self.picturing.stored }) |numbers| {
+            var it = numbers.valueIterator();
+            while (it.next()) |number| if (number.*) |own| {
+                number.* = try next.picture(images[own]);
+            };
+        }
+        self.to.deinit();
+        self.to.* = next;
+    }
+};
+
+/// What a picture or a print of a page may have, as its host says: written once, as the Browser begins.
 pub const MemoryLimit = struct {
+    /// How many bytes for what is seen of it: BrowserConfig.picture_memory_limit.
     bytes: ?usize = null,
+    /// How many a print may have of a disk: BrowserConfig.print_file_limit.
+    of_file: ?u64 = null,
 
     pub fn init(_: Allocator) MemoryLimit {
         return .{};
@@ -102,31 +241,40 @@ pub const MemoryLimit = struct {
 
 /// What the lists that are made for `document` at a time may have together.
 pub fn budgetFor(document: *runtime.Instance) platform.display_list.Budget {
-    var out: platform.display_list.Budget = .{};
-    const scope = document.ctx.browserScope() orelse return out;
-    if (scope.existing(MemoryLimit)) |limit| if (limit.bytes) |bytes| {
-        out.bytes = bytes;
-    };
-    return out;
+    return .{ .bytes = bytesIn(document.ctx.browserScope() orelse return .{}) };
+}
+
+/// How many bytes that is in the Browser of `scope`.
+pub fn bytesIn(scope: *runtime.BrowserScope) usize {
+    const limit = scope.existing(MemoryLimit) orelse return (platform.display_list.Budget{}).bytes;
+    return limit.bytes orelse (platform.display_list.Budget{}).bytes;
+}
+
+/// How many bytes a print of a page of the Browser of `scope` may have of a disk: 1 GB where the host says nothing, which is what the downloads of a browser context may have too
+/// (`--max-download-bytes`), and what a print could be when it was held in memory.
+pub fn fileBytesIn(scope: *runtime.BrowserScope) u64 {
+    const limit = scope.existing(MemoryLimit) orelse return 1 << 30;
+    return limit.of_file orelse 1 << 30;
 }
 
 fn builderFor(document: *runtime.Instance, asked: Asked, allocator: Allocator) platform.display_list.Builder {
     var out: platform.display_list.Builder = .init(allocator);
     switch (asked) {
-        .area => out.own = budgetFor(document),
+        .area, .element => out.own = budgetFor(document),
         .paper => |paper| out.budget = paper.budget,
     }
     return out;
 }
 
 /// The list, and of paper how many sheets it has and what else is said of them, which the picture keeps.
-pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Allocator.Error || platform.Error || error{TooLarge})!?struct { Picture, platform.PrintedSheets, dom.print_marks.Marks } {
+pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Allocator.Error || platform.Error || Taker.Failure)!?struct { Picture, platform.PrintedSheets, dom.print_marks.Marks } {
     if (platform.capabilities.layout == .unsupported) return null;
     const is_shown = asked != .paper or asked.paper.is_shown;
     if (is_shown and !isShown(document)) return null;
     const browser = (if (is_shown) layout_reads.shownDocument(document, .place) else platform_state.of(document.ctx)) orelse return null;
     const source = platform_state.layoutSourceOf(document.ctx) orelse return null;
-    source.pictures_made +%= 1;
+    // (One that is kept for a view transition is none that anybody has asked for.)
+    if (asked != .element) source.pictures_made +%= 1;
     // (A page in a page's picture is the outer one's: its own element asks for it.)
     if (source.picturing != null) return null;
     const id = dom.layout_source.nodeId(document);
@@ -134,6 +282,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
     errdefer keep.deinit();
     var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host, .browser = browser, .documentIn = &focus.contentDocumentOf, .document = document };
     var marks: dom.print_marks.Marks = .{ .keep = keep.allocator(), .has_backgrounds = false };
+    if (asked == .element) picturing.held = asked.element.held;
     if (asked == .paper) {
         marks.has_backgrounds = asked.paper.has_backgrounds;
         marks.is_page = is_shown;
@@ -145,6 +294,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
     var to = builderFor(document, asked, allocator);
     defer to.deinit();
     var printed: platform.PrintedSheets = .{};
+    var taking: Taking = .{ .document = document, .asked = asked, .allocator = allocator, .to = &to, .picturing = &picturing, .marks = &marks };
     var sizes_known = dom.style.engine.asksForContainers(document);
     while (true) {
         {
@@ -154,8 +304,10 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
             defer if (scope) |open| open.close();
             switch (asked) {
                 .area => |area| if (!(platform.displayList(browser, id, area, &to) catch |err| return if (to.isFull()) error.TooLarge else err)) return null,
+                .element => |one| if (!(platform.elementList(browser, id, dom.layout_source.nodeId(one.node), &to) catch |err| return if (to.isFull()) error.TooLarge else err)) return null,
                 .paper => |paper| {
-                    printed = platform.printList(browser, id, paper.sheet, &to) catch |err| return if (to.isFull()) error.TooLarge else err;
+                    printed = platform.printList(browser, id, if (paper.taker == null) paper.sheet else taking.sheetOf(paper.sheet), &to) catch |err| return if (to.isFull()) error.TooLarge else err;
+                    try taking.failure;
                     if (printed.count == 0) return null;
                 },
             }
@@ -163,24 +315,35 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
         // (The pictures that are drawings are read when the page is known to show them, and then it is written once more. So it is where a style that only a picture asks for, a highlight's, is the first
         // one that asks how large a container is, for the layout says that.)
         const has_read = picturing.readDrawings();
+        if (taking.is_begun) {
+            if (!taking.is_trial) break;
+            taking.is_trial = false;
+            continue;
+        }
         const asks = !sizes_known and dom.style.engine.asksForContainers(document);
         if (!has_read and !asks) break;
         if (asks and is_shown) _ = isShown(document);
         sizes_known = sizes_known or asks;
         to.deinit();
         to = builderFor(document, asked, allocator);
+        if (asked == .element) asked.element.held.clear();
+        // (Its images had their numbers from the list that is gone.)
+        dropping.all(&picturing.images);
+        dropping.all(&picturing.stored);
         marks.headings = .empty;
     }
     if (asked == .paper) try marks.countNodes(document);
     const size: platform.Size = switch (asked) {
         .area => |area| .{ .width = area.width, .height = area.height },
+        // (Nobody draws it by itself.)
+        .element => .{ .width = 1, .height = 1 },
         .paper => |paper| paper: {
             const all = paper.sheet.step * printed.times * @as(f64, @floatFromInt(printed.count));
             const along = paper.sheet.width * printed.times;
             break :paper if (printed.is_vertical) .{ .width = all, .height = along } else .{ .width = along, .height = all };
         },
     };
-    const list = to.finish(.{ .x = @floatCast(size.width), .y = @floatCast(size.height) }) catch return error.OutOfMemory;
+    const list = try to.finish(.{ .x = @floatCast(size.width), .y = @floatCast(size.height) });
     return .{ .{ .list = list, .keep = keep, .canvas = if (asked == .paper) null else picturing.canvas }, printed, marks };
 }
 

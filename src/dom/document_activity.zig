@@ -46,7 +46,7 @@ const builtin = @import("builtin");
 const std = @import("std");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
-const Hook = @import("hook.zig").Hook;
+const Known = @import("hook.zig").Known;
 
 /// A document's activity, as the event loop classifies a task's document.
 pub const Activity = enum {
@@ -69,10 +69,10 @@ pub const Implementation = struct {
 };
 
 // process-wide: function pointers Document installs once at process start (crane.Process), the same for every instance
-var implementation: Hook(?Implementation) = .init(null);
+var implementation: Known(Implementation) = .init(null);
 
 /// Called by Document's installHooks, once, at process start (process_start.zig).
-pub fn install(impl: Implementation) void {
+pub fn install(comptime impl: Implementation) void {
     implementation.install(impl);
 }
 

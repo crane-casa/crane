@@ -37,6 +37,9 @@ pub const Encoded = available_images.Encoded;
 pub const ImageSource = struct {
     width: u32,
     height: u32,
+    /// How large the picture is meant to be where its file says a resolution (platform.ImageMetadata.seen_width; HTML 4.8.4.3 "preferred
+    /// density-corrected dimensions"): its rectangles are given in that. 0 by 0: as large as its pixels.
+    seen: [2]u32 = .{ 0, 0 },
     /// `width * height * 4` bytes - or none, for a bitmap nothing stores (a
     /// canvas with no rendering context): transparent black.
     pixels: []const u8,
@@ -115,7 +118,7 @@ pub const Later = struct {
         self.prepare();
         // (`empty`: its header is good, and nothing behind it was a pixel.)
         if (!image.decodeNow(self.scope) or image.pixels.len == 0 or image.empty) return null;
-        return .{ .width = image.width, .height = image.height, .pixels = image.pixels, .alpha = .straight, .space = if (image.space == .display_p3) .display_p3 else .srgb, .origin_clean = image.cors_same_origin, .drawing = image.drawing, .file = if (image.converted or image.space != .srgb) image.encoded else null };
+        return .{ .width = image.width, .height = image.height, .seen = image.seen, .pixels = image.pixels, .alpha = .straight, .space = if (image.space == .display_p3) .display_p3 else .srgb, .origin_clean = image.cors_same_origin, .drawing = image.drawing, .file = if (image.converted or image.space != .srgb) image.encoded else null };
     }
 };
 
@@ -125,7 +128,7 @@ pub fn usabilityOf(own: *available_images.Image, scope: *runtime.BrowserScope, s
     const later: Later = .{ .image = image, .scope = scope, .steps = &Later.own };
     // A canvas draws the pixels now: decoded here when nothing has yet. A decode that failed outright draws nothing.
     if (when == .now) return if (later.source()) |source| .{ .good = source } else .bad;
-    return .{ .good = .{ .width = image.width, .height = image.height, .pixels = &.{}, .alpha = .straight, .origin_clean = image.cors_same_origin, .later = later } };
+    return .{ .good = .{ .width = image.width, .height = image.height, .seen = own.seen, .pixels = &.{}, .alpha = .straight, .origin_clean = image.cors_same_origin, .later = later } };
 }
 
 /// HTML "check the usability of the image argument" (4.12.5.1.9), with the
@@ -572,7 +575,8 @@ pub fn installImageElement(
 }
 
 /// A picture's file and its URL, whose fragment may say what of it is shown (svg_view.zig). BORROWED.
-pub const File = struct { encoded: *available_images.Encoded, url: []const u8, is_drawing: bool, size: [2]u32 };
+/// `request`: a number that the element's request for it has, and no other of the element's.
+pub const File = struct { encoded: *available_images.Encoded, url: []const u8, is_drawing: bool, size: [2]u32, request: u64 };
 
 /// The file of an img element's image; null for one that shows none, or that was made of pixels.
 pub fn imageFile(image: *runtime.Instance) ?File {

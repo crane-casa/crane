@@ -386,6 +386,11 @@ void crane_c_on_event(void *context, const crane_event_t *event) {
         copy_text(copy.message, sizeof copy.message, &copy.has_message, event->message);
         copy_text(copy.extra, sizeof copy.extra, &copy.has_extra, event->extra);
     }
+    if (event->struct_size >= offsetof(crane_event_t, gamepad_effect) + sizeof event->gamepad_effect) {
+        copy.gamepad = event->gamepad;
+        copy.has_effect = event->gamepad_effect != NULL;
+        if (copy.has_effect) copy.effect = *event->gamepad_effect;
+    }
 
     pthread_mutex_lock(&events->mutex);
     if (events->count < MAX_EVENTS) events->items[events->count++] = copy;
@@ -501,6 +506,7 @@ const char *crane_c_event_name(uint32_t kind) {
     case CRANE_EVENT_CRASHED: return "CRASHED";
     case CRANE_EVENT_NETWORK_ALMOST_IDLE: return "NETWORK_ALMOST_IDLE";
     case CRANE_EVENT_NETWORK_IDLE: return "NETWORK_IDLE";
+    case CRANE_EVENT_GAMEPAD_EFFECT: return "GAMEPAD_EFFECT";
     }
     return "(an unknown event)";
 }

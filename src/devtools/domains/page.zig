@@ -744,6 +744,15 @@ pub fn createIsolatedWorld(session: *PageSession, params: P.createIsolatedWorld.
     return .{ .executionContextId = id };
 }
 
+/// A report of the type "test" for the tab's main frame: Reporting 7.1, as WebDriver's command of it
+/// makes one.
+pub fn generateTestReport(session: *PageSession, params: P.generateTestReport.Params) !P.generateTestReport.Result {
+    const bc = frames.frameNamed(session, null) orelse return session.fail("No frame for given id found");
+    const window = frames.windowOf(bc) orelse return session.fail("No frame for given id found");
+    try @import("dom").reporting.generateTest(window, params.message, params.group);
+    return .{};
+}
+
 /// HTML navigate the frame (the tab's main frame by default) as the
 /// browser's UI does, answered when the navigation is ready to commit: its
 /// loaderId, or errorText for a navigation that fails or does not begin,
@@ -1351,7 +1360,11 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
     const s = state(session);
     switch (milestone.event) {
         // Settled replies first: they need no frame to exist any more.
-        .ready_to_commit => |ready| return answerPending(session, milestone.navigation_id, ready.outcome, ready.error_text),
+        .ready_to_commit => |ready| {
+            // (Crane's own WebDriver server hears why no page comes of a reload or of a step of the history too, which no command of this protocol says.)
+            if (ready.outcome == .network_error and navigable == session.tab and session.link.is_local) session.emit(@import("crane_webdriver.zig").NoPage, .{ .errorText = failureOf(ready.error_text) });
+            return answerPending(session, milestone.navigation_id, ready.outcome, ready.error_text);
+        },
         .aborted => {
             unschedule(session, navigable, milestone.navigation_id);
             return answerPending(session, milestone.navigation_id, .network_error, "net::ERR_ABORTED");
@@ -1511,6 +1524,14 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
             const bc = frames.navigable(session, navigable) orelse return;
             if (s.enabled and navigable == session.tab) session.emit(P.loadEventFired, .{ .timestamp = frames.monotonicSeconds() });
             if (s.lifecycle_events) emitLifecycle(session, bc, "load");
+        },
+        // (PaintTiming::SetFirstPaintPresentation and its like for the content.)
+        .painted => |painted| if (s.lifecycle_events) {
+            const bc = frames.navigable(session, navigable) orelse return;
+            emitLifecycleAt(session, bc, switch (painted.what) {
+                .first => "firstPaint",
+                .contentful => "firstContentfulPaint",
+            }, painted.at_ns);
         },
         // The engine's detector (LocalFrame::NetworkBecameAlmostIdle /
         // NetworkBecameIdle -> InspectorPageAgent::LifecycleEvent), stamped
@@ -1728,6 +1749,10 @@ fn explanationOf(reason: @import("html").navigation.not_restored_reasons.Reason)
     };
 }
 
+fn failureOf(error_text: []const u8) []const u8 {
+    return if (error_text.len != 0) error_text else "net::ERR_FAILED";
+}
+
 /// Answer the Page.navigate waiting for navigation `navigation_id`, if any.
 fn answerPending(session: *PageSession, navigation_id: u64, outcome: @import("html").navigation.observer.ReadyOutcome, error_text: []const u8) void {
     if (navigation_id == 0) return;
@@ -1746,7 +1771,7 @@ fn answerPending(session: *PageSession, navigation_id: u64, outcome: @import("ht
             // isDownload always present, as Chrome's PageHandler::Navigate
             // answers.
             .document => pending.reply.ok(.{ .frameId = frame_id.slice(), .loaderId = loader_id.slice(), .isDownload = false }),
-            .network_error => pending.reply.ok(.{ .frameId = frame_id.slice(), .loaderId = loader_id.slice(), .errorText = if (error_text.len > 0) error_text else "net::ERR_FAILED", .isDownload = false }),
+            .network_error => pending.reply.ok(.{ .frameId = frame_id.slice(), .loaderId = loader_id.slice(), .errorText = failureOf(error_text), .isDownload = false }),
             // A 204/205: no document, the navigation ends without one.
             .no_document => pending.reply.ok(.{ .frameId = frame_id.slice(), .loaderId = loader_id.slice(), .errorText = "net::ERR_ABORTED", .isDownload = false }),
             .download => pending.reply.ok(.{ .frameId = frame_id.slice(), .loaderId = loader_id.slice(), .errorText = "net::ERR_ABORTED", .isDownload = true }),

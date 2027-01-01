@@ -16,21 +16,59 @@
 const std = @import("std");
 const hook = @import("hook.zig");
 const runtime = @import("runtime");
+const node_holds = @import("node_holds.zig");
 
 /// One element type's activation behaviour.
 pub const Behavior = struct {
     /// The interface that each target it is for has: no other target is asked `has`. A click asks of every node on its path, and
     /// eight calls to be told no were 100 instructions a node (GitHub #947). Null: any may have it.
     only_of: ?*const runtime.VTable = null,
-    /// Whether `target` is of this type AND has activation behaviour now.
+    /// Whether `target` is of this type: whether it has something to do with a click `run` finds, once the click's listeners have run.
     has: *const fn (target: *runtime.Instance) bool,
     /// The activation behaviour, given the event and the node it was dispatched at - which the event's own target is not
     /// when that node is in a shadow tree: the dispatch leaves the target retargeted, or null.
-    run: *const fn (target: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) void,
+    /// Whether it ends the click: it has done what it is there for. Else the next one around it has its turn (`Way`).
+    run: *const fn (target: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) bool,
     /// Legacy-pre-activation behaviour, run before the event's listeners.
     legacy_pre_activation: ?*const fn (target: *runtime.Instance) void = null,
     /// Legacy-canceled-activation behaviour, run when the event was cancelled.
     legacy_canceled_activation: ?*const fn (target: *runtime.Instance) void = null,
+};
+
+/// The elements that a click may activate, from its target outward: those on its path that are of a type with a behaviour.
+///
+/// DOM 2.9 has one activation target, chosen before any listener runs, and HTML has each button and each input be one, so that a button which does nothing ends the click on the link around it. No
+/// browser does: the click goes from its target outward, once its listeners have run, until an element has done something with it (whatwg/html#10032; docs/deviations.md). What a checkbox and a radio
+/// button do before the listeners (legacy-pre-activation) is the one's that the text chooses.
+pub const Way = struct {
+    /// The first `len` of them. (Every dispatch has one of these.)
+    places: [most]node_holds.RefHold = undefined,
+    len: usize = 0,
+
+    /// (A link in a label in a link is three.)
+    const most = 8;
+
+    pub fn add(self: *Way, target: *runtime.Instance) void {
+        if (self.len == most or of(target) == null) return;
+        self.places[self.len] = .{};
+        self.places[self.len].set(target);
+        self.len += 1;
+    }
+
+    pub fn release(self: *Way) void {
+        for (self.places[0..self.len]) |*place| place.release();
+        self.len = 0;
+    }
+
+    /// `event`, dispatched at `target`, has run its listeners, and none prevented it.
+    pub fn run(self: *Way, event: *runtime.Instance, target: *runtime.Instance) void {
+        for (self.places[0..self.len]) |*place| {
+            // (One before it may have taken it away.)
+            const element = place.get() orelse continue;
+            const behavior = of(element) orelse continue;
+            if (behavior.run(element, event, target)) return;
+        }
+    }
 };
 
 const max_behaviors = 16;
@@ -71,14 +109,16 @@ test "a target has the behaviour whose brand check accepts it, installed once" {
         fn has(_: *runtime.Instance) bool {
             return true;
         }
-        fn run(_: *runtime.Instance, _: *runtime.Instance, _: *runtime.Instance) void {
+        fn run(_: *runtime.Instance, _: *runtime.Instance, _: *runtime.Instance) bool {
             runs += 1;
+            return true;
         }
     };
     // The test's own empty table, given back whole at its end: this test's
     // always-true brand check must not stay for the process's later tests.
     const override = behaviors.overrideForTest(.empty);
     defer override.restore();
+    defer Test.runs = 0;
     // Never dereferenced: nothing installed reads the target.
     var target: runtime.Instance = undefined;
     try std.testing.expect(of(&target) == null);
@@ -86,7 +126,7 @@ test "a target has the behaviour whose brand check accepts it, installed once" {
     install(.{ .has = &Test.has, .run = &Test.run });
     try std.testing.expectEqual(@as(usize, 1), behaviors.get().len);
     const behavior = of(&target) orelse return error.TestExpectedBehavior;
-    behavior.run(&target, &target, &target);
+    try std.testing.expect(behavior.run(&target, &target, &target));
     try std.testing.expectEqual(@as(usize, 1), Test.runs);
 }
 
@@ -101,17 +141,20 @@ test "behaviours that share a check stay two, and the first installed answers: a
         fn has(_: *runtime.Instance) bool {
             return true;
         }
-        fn run(_: *runtime.Instance, _: *runtime.Instance, _: *runtime.Instance) void {
+        fn run(_: *runtime.Instance, _: *runtime.Instance, _: *runtime.Instance) bool {
             runs += 1;
+            return true;
         }
-        fn later(_: *runtime.Instance, _: *runtime.Instance, _: *runtime.Instance) void {
+        fn later(_: *runtime.Instance, _: *runtime.Instance, _: *runtime.Instance) bool {
             runs += 10;
+            return true;
         }
     };
+    defer Test.runs = 0;
     var target: runtime.Instance = undefined;
     install(.{ .has = &Test.has, .run = &Test.run });
     install(.{ .has = &Test.has, .run = &Test.later });
     const behavior = of(&target) orelse return error.TestExpectedBehavior;
-    behavior.run(&target, &target, &target);
+    try std.testing.expect(behavior.run(&target, &target, &target));
     try std.testing.expectEqual(@as(usize, 1), Test.runs);
 }

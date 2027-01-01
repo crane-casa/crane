@@ -1,60 +1,37 @@
-//! Implementation for FileSystemFileHandle interface
+//! Implementation for FileSystemFileHandle interface (File System 2.3; src/fs/handles.zig).
+//!
+//! Spec: https://fs.spec.whatwg.org/#api-filesystemfilehandle
 
-const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
 const webidl = @import("webidl");
-const FileSystemFileHandle = interfaces.FileSystemFileHandle;
+const handles = @import("fs").handles;
 
-pub const State = FileSystemFileHandle.State;
-
-pub const ImplError = error{
-    NotImplemented,
-};
-
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
+pub const State = interfaces.FileSystemFileHandle.State;
 pub const InternalState = struct {};
 
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Operation: getFile
+/// Operation: getFile (2.3.1)
 pub fn call_getFile(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    return handles.getFile(instance);
 }
 
-/// Operation: createWritable
+/// Operation: createWritable (2.3.2)
 pub fn call_createWritable(instance: *runtime.Instance, options: webidl.Opt(dictionaries.FileSystemCreateWritableOptions)) anyerror!runtime.JSValue {
-    _ = instance;
-    _ = options;
-    return error.NotImplemented;
+    return handles.createWritable(instance, options.was_passed and options.value.keepExistingData orelse false);
 }
 
-/// Operation: createSyncAccessHandle
+/// Operation: createSyncAccessHandle (2.3.3), in a dedicated worker alone
 pub fn call_createSyncAccessHandle(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    return handles.createSyncAccessHandle(instance);
+}
+
+/// The serialization steps (2.2).
+pub fn serializationSteps(value: *runtime.Instance, serialized: *runtime.SerializationRecord) !void {
+    return handles.serialize(value, serialized);
+}
+
+/// The deserialization steps (2.2).
+pub fn deserializationSteps(serialized: *runtime.DeserializationRecord, value: *runtime.Instance, target_realm: runtime.Context) !void {
+    return handles.deserialize(serialized, value, .file, target_realm);
 }

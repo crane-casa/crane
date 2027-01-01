@@ -139,10 +139,10 @@ fn hasActivationBehavior(target: *runtime.Instance) bool {
     return form_associated.isButton(target);
 }
 
-/// "A button element element's activation behavior given event".
-fn runActivationBehavior(element: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) void {
+/// "A button element element's activation behavior given event". One that submits or resets its form ends the click, and no other does: what a popover or a command does is done, and the click goes on.
+fn runActivationBehavior(element: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) bool {
     // 1. If element is disabled, then return.
-    if (form_associated.isDisabled(element)) return;
+    if (form_associated.isDisabled(element)) return false;
     // 2. (Its node document is not fully active: there is no navigable for a
     // submission to reach, which the submission itself checks.)
     // 3. If element has a form owner:
@@ -153,7 +153,7 @@ fn runActivationBehavior(element: *runtime.Instance, event: *runtime.Instance, d
             dom.form_submission.submit(owner, element, userInvolvement(event)) catch |err| {
                 log.warn("form not submitted: {}", .{err});
             };
-            return;
+            return true;
         }
         switch (form_associated.buttonType(element)) {
             // 3.2. The Reset Button state resets the form owner.
@@ -161,23 +161,25 @@ fn runActivationBehavior(element: *runtime.Instance, event: *runtime.Instance, d
                 dom.form_submission.reset(owner) catch |err| {
                     log.warn("form not reset: {}", .{err});
                 };
-                return;
+                return true;
             },
             // 3.3. The Auto state (with a command or commandfor): nothing.
-            .auto => return,
+            .auto => return false,
             else => {},
         }
     }
     // 2, for what is left.
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
-    if (!dom.document_activity.fullyActive(document, runtime.SlabAllocator.generationOf(document))) return;
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
+    if (!dom.document_activity.fullyActive(document, runtime.SlabAllocator.generationOf(document))) return false;
     // 4. Let target be element's commandfor-associated element.
     const target = (get_commandForElement(element) catch null) orelse {
         // 6. Otherwise, run the popover target attribute activation behavior.
-        return @import("html").popover.targetAttributeActivation(element, dispatched_at);
+        @import("html").popover.targetAttributeActivation(element, dispatched_at);
+        return false;
     };
     // 5. If target is not null: run the command, valid for it or not.
     runCommand(element, target) catch |err| log.warn("command not run: {}", .{err});
+    return false;
 }
 
 const DialogCommand = enum { show_modal, close, request_close };

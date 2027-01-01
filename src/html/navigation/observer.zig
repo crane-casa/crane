@@ -258,6 +258,12 @@ pub const Event = union(enum) {
     dom_content_loaded: struct { document: DocumentRef },
     /// A document's load fired (HTML "the end" step 9).
     load: struct { document: DocumentRef },
+    /// Something of the document was first seen, and something of its content (Paint Timing 5.3.2; dom.paint_timing), at the moment `at_ns` on the Browser's
+    /// clock. Each once for the document's life, in this order (CDP lifecycleEvent firstPaint and firstContentfulPaint, and the trace events of these names).
+    painted: struct { document: DocumentRef, what: enum { first, contentful }, at_ns: i64 },
+    /// A larger text or picture of it was first seen than each before (Largest Contentful Paint 4.2; dom.largest_paint), the `index`th, counted from 1. Told only
+    /// where a script or a client asked for the largest paint of the page. `element`: BORROWED for the call.
+    largest_painted: struct { document: DocumentRef, element: *anyopaque, size: u32, index: u32, is_picture: bool, at_ns: i64 },
     /// The document's network has been almost quiet - no more than two of
     /// its fetches in flight, its icon's aside - for 500 ms (idleness.zig, Blink's
     /// IdlenessDetector: LocalFrame::NetworkBecameAlmostIdle; CDP

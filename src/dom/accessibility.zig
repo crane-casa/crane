@@ -145,7 +145,7 @@ fn implicitRole(allocator: Allocator, node: *Instance, options: Options) anyerro
     if (!options.is_focusable(node)) if (parent(node)) |p| {
         if (requiredNativeChild(localName(p), tag) and eq(try role(allocator, p, options), "none")) return "none";
     };
-    if (oneOf(tag, .{ "a", "area" })) return if (attribute(node, "href") != null) "link" else "generic";
+    if (oneOf(tag, .{ "a", "area" })) return if (attribute(node, "href") != null or (eq(tag, "a") and hearsPresses(node))) "link" else "generic";
     if (oneOf(tag, .{ "header", "footer", "aside" })) {
         var ancestor = parent(node);
         while (ancestor) |p| : (ancestor = parent(p)) {
@@ -1270,6 +1270,17 @@ pub const Names = struct {
         return self.computation.accessibilityParent(node);
     }
 };
+
+/// Whether a page's script hears at `node` itself that it is pressed. An `a` that has no `href` and does so is a link, as in Chrome 160 and Firefox 162: a person or a
+/// client that looks for what there is to press finds it there. HTML-AAM has it `generic` (docs/deviations.md; GitHub #2574). The types are the ones of 24 for
+/// which Chrome 160 has a link.
+pub fn hearsPresses(node: *Instance) bool {
+    const listeners = @import("event_listener_types.zig");
+    inline for (.{ "click", "mousedown", "mouseup", "DOMActivate" }) |event_type| {
+        if (listeners.hears(node, listeners.known(event_type))) return true;
+    }
+    return false;
+}
 
 test "computed roles reject abstract and invalid tokens and canonicalize synonyms" {
     try std.testing.expect(canonicalRole("widget") == null);
