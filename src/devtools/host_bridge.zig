@@ -102,6 +102,9 @@ const StubHost = struct {
         _ = .{ self, tab, how };
         return false;
     }
+    pub fn goUnseen(self: *StubHost) void {
+        _ = self;
+    }
     pub fn postSessionMessageBesideDialogs(self: *StubHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn, _: ReadyFn) bool {
         return self.post(ctx, run, drop);
     }
@@ -112,7 +115,6 @@ const StubHost = struct {
         return self.post(ctx, run, drop);
     }
     // No host, no watch: nothing waits on these.
-    pub const navigate_hang_ms: i64 = 0;
     pub const follow_ms: i64 = 0;
     pub const abort_renew_ms: i64 = 0;
     pub const abort_renew_for_ms: i64 = 0;
@@ -151,12 +153,9 @@ pub fn postSessionMessageUrgent(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn
     return host.postSessionMessageUrgent(ctx, run, drop);
 }
 
-/// How long a navigation waits for its tab's running script before
-/// stopping it, and how its undecided abort is renewed: BrowserHost's
-/// (GH #130, #220).
-pub const navigate_hang_ms: i64 = BrowserHost.navigate_hang_ms;
 /// How long after one look at a tab that is on its way the next one is (BrowserHost.follow_ms).
 pub const follow_ms: i64 = BrowserHost.follow_ms;
+/// How an abort that is undecided is renewed: BrowserHost's (GH #130, #220).
 pub const abort_renew_ms: i64 = BrowserHost.abort_renew_ms;
 pub const abort_renew_for_ms: i64 = BrowserHost.abort_renew_for_ms;
 pub const abort_takes_ms: i64 = BrowserHost.abort_takes_ms;
@@ -432,6 +431,11 @@ pub const DialogLeave = browser.host_events.DialogLeave;
 /// `tab` is left as `how` says, from ANY thread: the dialog that it stands in, if it is in the way of that, is answered no.
 pub fn leaveUserPrompt(host: *BrowserHost, tab: TabId, how: DialogLeave) void {
     _ = host.leaveUserPrompt(tab, how);
+}
+
+/// `host`'s tab is another process's from now on, and its page goes on where nobody sees it, from ANY thread (BrowserHost.goUnseen).
+pub fn goUnseen(host: *BrowserHost) void {
+    host.goUnseen();
 }
 
 /// Dismiss the simple dialog open in the Browser, if any (any thread): the

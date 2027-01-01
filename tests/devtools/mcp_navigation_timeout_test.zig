@@ -28,6 +28,7 @@ const give_up = @import("give_up");
 
 const Harness = @import("mcp1_harness.zig").Harness;
 const Site = @import("mcp_timeout_site.zig").Site;
+const page_ways = @import("page_ways.zig");
 
 /// The timeout each call names: its answer names it back ("Navigation
 /// timeout of 1000 ms exceeded"), which shows the call's own timeout ended
@@ -122,6 +123,8 @@ test "navigate_page to a page whose script never returns answers by its timeout,
     try testing.expect(!r.is_error);
     try testing.expect(std.mem.startsWith(u8, r.text, goto_timeout_line));
     try r.since.expectAtLeast(navigate_floor_ms, "navigate_page's two timeouts");
+    // (Its page has its time before that, which is not what this is about: GitHub #2559.)
+    page_ways.setLimits(h.server, .{ .leave_ms = 1, .busy_ms = 1 });
     try expectNavigates(&h, site);
 }
 

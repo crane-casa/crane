@@ -13,6 +13,6 @@
 **Fix**:
 1. Keep the interrupt one-shot and decide inside it, by the entry realm's tab. A request that finds another tab's script is dropped, and so is any left when the thread next runs between tasks (the settle task).
 2. Back closeTarget with the close itself: the tab's page sessions are marked `closing`, and their queued messages are dropped where they would run (browser_side.MessageTask). This is also Chrome's outcome: a closed tab's detached session never runs its commands.
-3. Ask Page.navigate's abort only once the tab's script has held the thread past a bound (Server.navigate_hang_ms, 1 s). A marker goes ahead of the navigate; if the marker has not run by then, the thread is held.
+3. Ask Page.navigate's abort only once the tab's script has held the thread past a bound (the server's `busy_ms`, 8 s). A marker goes ahead of the navigate; if the marker has not run by then, the thread is held.
 
 **Takeaway**: **On a thread several tabs share, an interrupt is a request for "the script running now", not for a tab: pair it with a check where that tab's queued work starts, and never let it carry over to the tab's next script.**
