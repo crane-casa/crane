@@ -58,12 +58,18 @@ pub const Counter = switch (builtin.os.tag) {
         /// million in the next.
         pub fn read(self: Counter, when: When) ?u64 {
             if (when == .end) for (0..100) |_| {
-                var info: TaskInfo = undefined;
-                if (proc_pidinfo(self.pid, PROC_PIDTASKINFO, 0, &info, @sizeOf(TaskInfo)) != @sizeOf(TaskInfo) or info.running_threads == 0) break;
+                if (self.runningThreads() == 0) break;
                 std.Thread.yield() catch break;
             };
             const usage = counters.proc.usageOf(self.pid) orelse return null;
             return if (usage.instructions == 0) null else usage.instructions;
+        }
+
+        /// How many of its threads run or could. 0 where nobody can say.
+        pub fn runningThreads(self: Counter) u31 {
+            var info: TaskInfo = undefined;
+            if (proc_pidinfo(self.pid, PROC_PIDTASKINFO, 0, &info, @sizeOf(TaskInfo)) != @sizeOf(TaskInfo)) return 0;
+            return @intCast(@max(info.running_threads, 0));
         }
 
         pub fn close(_: Counter) void {}

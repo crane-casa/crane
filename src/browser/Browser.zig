@@ -1039,6 +1039,10 @@ pub const Browser = struct {
         if (config.downloads) |own| try downloads.setOwn(own, null);
         // And its file chooser hook (html.navigation.file_chooser).
         navigables.file_chooser = .{ .context = browser, .opening = fileChooserOpening };
+        // And the vibrations that a page plays on the embedder's gamepads (html.gamepads).
+        if (comptime platform.capabilities.gamepad != .unsupported) {
+            if (html_mod.platform_state.in(scope)) |own| platform.hearGamepadEffects(own, &.{ .context = browser, .call = gamepadEffect });
+        }
         // And its first-touch hook for frames on their initial about:blank.
         navigables.frame_touched = .{ .context = browser, .touched = frameTouched };
         // And its fetch observer (fetch.network.observer: this thread's slot
@@ -1170,6 +1174,9 @@ pub const Browser = struct {
         self.awaiting_first_page.deinit(self.allocator);
         self.awaiting_first_page = .empty;
         // What the pages' end tells the host from here on reaches nobody.
+        if (comptime platform.capabilities.gamepad != .unsupported) {
+            if (@import("html").platform_state.in(self.scope)) |own| platform.hearGamepadEffects(own, null);
+        }
         self.listeners.deinit(self.allocator);
         self.listeners = .{};
         // Destroy current context if any
@@ -2784,6 +2791,14 @@ pub const Browser = struct {
         network.setPrivacyControl(asked);
     }
 
+    /// The gamepads that the embedder has for its pages, all of them, as they stand now (GitHub #276): what the list before had and
+    /// this one has not is disconnected. An embedder calls it at the pace at which it reads its devices; a list that says
+    /// nothing new costs its comparison. `host_events.Event.gamepad_effect` is what the pages want of them.
+    /// error.InvalidArgument: a value out of its range, more than there is room for, or a device twice. Any thread, while the Browser lives.
+    pub fn setGamepads(self: *Browser, pads: []const platform.GamepadState) html_mod.gamepads.SupplyError!void {
+        return html_mod.gamepads.supply(self.scope, pads);
+    }
+
     /// What it is now.
     pub fn globalPrivacyControl(self: *Browser) bool {
         const network = self.scope.of(@import("fetch").network.NetworkContext) catch return false;
@@ -3386,6 +3401,12 @@ pub const Browser = struct {
     fn fileChooserOpening(context: *anyopaque, opening: *const html_mod.navigation.file_chooser.Opening) void {
         const self: *Browser = @ptrCast(@alignCast(context));
         self.listeners.emit(.{ .file_chooser_opening = opening });
+    }
+
+    /// platform.GamepadEffectListener: the embedder moves the motors.
+    fn gamepadEffect(context: ?*anyopaque, device: u64, effect: ?*const platform.GamepadEffect) callconv(.c) void {
+        const self: *Browser = @ptrCast(@alignCast(context.?));
+        self.listeners.emit(.{ .gamepad_effect = .{ .device = device, .effect = effect } });
     }
 
     /// The inspector client's runIfWaitingForDebugger: group `group` is a

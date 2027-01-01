@@ -220,6 +220,7 @@ pub const in_scope_categories: []const TestCategory = &.{
     .{ .name = "permissions", .description = "Permissions API" },
     .{ .name = "geolocation", .description = "W3C Geolocation API" },
     .{ .name = "gpc", .description = "Global Privacy Control" },
+    .{ .name = "gamepad", .description = "Gamepad" },
     .{ .name = "storage", .description = "the Storage standard" },
     .{ .name = "fs", .description = "File System: the files of a site" },
     .{ .name = "file-system-access", .description = "the files of a site, and no person's own" },

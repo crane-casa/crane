@@ -75,9 +75,8 @@ pub fn get_control(instance: *runtime.Instance) anyerror!?*runtime.Instance {
 // Activation behaviour
 // ============================================================================
 
-/// A label without a control does nothing with a click, and what is around it has it: a button whose text is in a label (WPT html/semantics/popovers/label-in-invoker.html).
 fn hasActivationBehavior(target: *runtime.Instance) bool {
-    return target.stateAs(State) != null and form_associated.labeledControl(target) != null;
+    return target.stateAs(State) != null;
 }
 
 /// Whether `node` is interactive content: a (with href), audio and video
@@ -105,7 +104,7 @@ fn isInteractiveContent(node: *runtime.Instance) bool {
 /// event targeted at an interactive content descendant or anything inside
 /// one; otherwise the focus and then a click for the labeled control, of the
 /// user's where the label's is (GitHub #998).
-fn runActivationBehavior(label: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) void {
+fn runActivationBehavior(label: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) bool {
     // The node the click was dispatched at (dom.activation.Behavior.run), not
     // the event's target, which is a shadow host once the dispatch of a click
     // inside a shadow tree is over. From it to the label in the flat tree,
@@ -116,13 +115,16 @@ fn runActivationBehavior(label: *runtime.Instance, event: *runtime.Instance, dis
     var node: ?*runtime.Instance = dispatched_at;
     while (node) |n| : (node = form_associated.flatParentOf(n)) {
         if (n == label) break;
-        if (isInteractiveContent(n)) return;
+        // (That ends it: a button in a label in a link does not follow the link, WPT dom/events/Event-dispatch-single-activation-behavior.html. So it is in Firefox, and Chrome follows.)
+        if (isInteractiveContent(n)) return true;
     }
-    const control = form_associated.labeledControl(label) orelse return;
+    // (Without one that a click does anything to, it is for what is around the label: a button whose text is in one, WPT html/semantics/popovers/label-in-invoker.html.)
+    const control = form_associated.labeledControl(label) orelse return false;
+    if (form_associated.isDisabled(control)) return false;
     // A click the control's own subtree received is the control's.
     var inside: ?*runtime.Instance = dispatched_at;
     while (inside) |n| : (inside = form_associated.flatParentOf(n)) {
-        if (n == control) return;
+        if (n == control) return false;
     }
     // HTML 4.10.4 leaves activation to platform behavior. Blink's
     // HTMLLabelElement::DefaultEventHandlerInternal and current Gecko's
@@ -140,5 +142,6 @@ fn runActivationBehavior(label: *runtime.Instance, event: *runtime.Instance, dis
     // Focus listeners may remove the control, repoint the label and run GC.
     // TODO(refcount step 7): hold a counted reference across both steps,
     // as the engines do; meanwhile click the original only if still live.
-    click.fireAt(control_ref.get() orelse return);
+    if (control_ref.get()) |live| click.fireAt(live);
+    return true;
 }

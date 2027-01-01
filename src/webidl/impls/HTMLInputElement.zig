@@ -1233,12 +1233,17 @@ fn legacyCanceledActivation(instance: *runtime.Instance) void {
     }
 }
 
-/// "The activation behavior for input elements element, given event".
-fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) void {
+/// "The activation behavior for input elements element, given event". A checkbox and a radio button end the click, and a button that submits or resets its form; no other does.
+fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) bool {
     const input_type = typeOf(instance);
     // 1. Not mutable (disabled; readonly where it applies), and neither a
     // checkbox nor a radio button: nothing.
-    if (!isMutable(instance, input_type) and input_type != .checkbox and input_type != .radio) return;
+    if (!isMutable(instance, input_type) and input_type != .checkbox and input_type != .radio) return false;
+    const ends = switch (input_type) {
+        .checkbox, .radio => true,
+        .submit, .image, .reset => form_associated.formOwner(instance) != null,
+        else => false,
+    };
     // 2. The input activation behavior of the state.
     switch (input_type) {
         .checkbox, .radio => {
@@ -1249,16 +1254,16 @@ fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, 
                 // the pre-activation state with the post-click state. The
                 // spec's unconditional steps below omit that condition.
                 const internal = stateOf(instance);
-                if (internal.saved_checkedness == internal.checkedness) return;
+                if (internal.saved_checkedness == internal.checkedness) return true;
             }
             // 1. If the element is not connected, then return.
-            if (!(interfaces.Node.get_isConnected(instance) catch false)) return;
+            if (!(interfaces.Node.get_isConnected(instance) catch false)) return true;
             // Firefox 158 + Safari 27 (integrator Q24 probe, 2026-10-27)
             // mark user validity for successful scripted activation too;
             // Chrome 156 differs. WebKit didDispatchClick reaches
             // dispatchFormControlChangeEvent without a trusted-event gate.
             // Cancellation has already run legacyCanceledActivation instead.
-            setUserValidity(instance, true) catch return;
+            setUserValidity(instance, true) catch return true;
             // 2. Fire input, bubbling and composed. 3. Fire change, bubbling.
             _ = dom.fire_event.fire(instance, "input", .{ .bubbles = true, .composed = true }) catch |err| {
                 log.warn("input event not fired: {}", .{err});
@@ -1274,7 +1279,7 @@ fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, 
             // activated the control while explicitly selecting a coordinate,
             // then set the element's selected coordinate to that coordinate.")
             if (input_type == .image) if (getInternal(instance)) |internal| {
-                (internal.restOf() catch return).selected_coordinate = coordinateOf(event);
+                (internal.restOf() catch return true).selected_coordinate = coordinateOf(event);
             };
             if (form_associated.formOwner(instance)) |owner| dom.form_submission.submit(owner, instance, userInvolvement(event)) catch |err| {
                 log.warn("form not submitted: {}", .{err});
@@ -1291,9 +1296,10 @@ fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, 
         else => {},
     }
     // 3. If element has a form owner and element's type attribute is not in the Button state, then return.
-    if (input_type != .button and form_associated.formOwner(instance) != null) return;
+    if (input_type != .button and form_associated.formOwner(instance) != null) return ends;
     // 4. Run the popover target attribute activation behavior.
     @import("html").popover.targetAttributeActivation(instance, dispatched_at);
+    return ends;
 }
 
 /// Where in the button the click that activates it is: its offset, as in Chrome

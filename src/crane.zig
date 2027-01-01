@@ -42,6 +42,8 @@ pub const TabId = browser.Browser.TabId;
 pub const Readiness = browser.BrowserHost.Readiness;
 pub const NavigateOptions = browser.BrowserHost.NavigateOptions;
 pub const EvaluateOptions = browser.Browser.EvaluateOptions;
+/// A gamepad of the embedder's, as it stands now (`Browser.setGamepads`).
+pub const GamepadState = platform.GamepadState;
 
 /// Default timeout for `Browser.eval`, in milliseconds.
 pub const default_eval_timeout_ms: u64 = 30_000;
@@ -202,6 +204,13 @@ pub const Browser = struct {
     /// return the active document's final URL (caller owns the returned slice).
     pub fn navigateWithOptions(self: *Browser, target_url: []const u8, options: NavigateOptions) ![]u8 {
         return self.host.navigate(self.allocator, self.tab, target_url, options);
+    }
+
+    /// The gamepads that the browser's pages have, all of them, as they stand now: what the list before had and this one has not is
+    /// disconnected. Crane reads no device itself; call it at the pace at which you read yours, from any thread. What the pages
+    /// want of their motors a listener hears (`browser.host_events.Event.gamepad_effect`).
+    pub fn setGamepads(self: *Browser, pads: []const GamepadState) !void {
+        return self.host.setGamepads(pads);
     }
 
     /// Evaluate JavaScript in the active tab with default options and timeout.

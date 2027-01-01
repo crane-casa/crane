@@ -182,6 +182,13 @@ pub const Reader = struct {
         return room[0..@min(room.len, ask(self.source.context, node, boxes, width, lines, room.ptr, @intCast(room.len)))];
     }
 
+    /// What `shown` covers in `look` (LayoutSource.lettersInk); null where nobody knows.
+    pub fn lettersInk(self: Reader, look: *const platform.LayoutStyle, shown: []const u8) ?platform.Rect {
+        const ask = self.source.lettersInk orelse return null;
+        var out: platform.Rect = .{};
+        return if (ask(self.source.context, look, .from(shown), &out)) out else null;
+    }
+
     /// Where words begin in `letters` that another is right before (LayoutSource.wordsIn), into `out`, in the scratch; false where nobody knows the words of its language.
     pub fn wordsIn(self: Reader, letters: []const u8, out: *std.ArrayList(u32)) Allocator.Error!bool {
         const ask = self.source.wordsIn orelse return false;

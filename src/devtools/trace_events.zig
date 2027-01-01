@@ -57,6 +57,14 @@ pub fn onMilestone(side: *BrowserSide, milestone: *const host_bridge.Milestone) 
             moments(side, bc, &.{ .dom_complete, .load_event_start, .load_event_end });
             if (on(side, .mark_load)) |recorder| recorder.mark(.{ .mark_load = .{ .frame = bc.id, .page = bc.getTop().id } }, nowNs());
         },
+        .painted => |painted| {
+            const bc = frameOf(side, milestone.navigable_id) orelse return;
+            const navigation = if (frames.of(browser)) |known| known.loaderOf(bc) else 0;
+            switch (painted.what) {
+                .first => if (on(side, .first_paint)) |recorder| recorder.mark(.{ .first_paint = .{ .frame = bc.id, .navigation = navigation } }, painted.at_ns),
+                .contentful => if (on(side, .first_contentful_paint)) |recorder| recorder.mark(.{ .first_contentful_paint = .{ .frame = bc.id, .navigation = navigation } }, painted.at_ns),
+            }
+        },
         .navigable_destroyed => if (on(side, .frame_deleted)) |recorder| recorder.mark(.{ .frame_deleted = .{ .frame = milestone.navigable_id } }, nowNs()),
         else => {},
     }

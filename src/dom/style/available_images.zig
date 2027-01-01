@@ -244,6 +244,11 @@ pub const Encoded = struct {
         return self.decodeBy(allocator, .srgb, platform.monotonicNow().ns / std.time.ns_per_ms -| self.came_at, as_stored);
     }
 
+    /// The same of an animated picture's first frame, whichever one is seen now.
+    pub fn decodeFirst(self: *const Encoded, allocator: Allocator, as_stored: bool) platform.ImageError!platform.DecodedImage {
+        return self.decodeBy(allocator, .srgb, 0, as_stored);
+    }
+
     fn decodeBy(self: *const Encoded, allocator: Allocator, colors: platform.ImageLimits.Colors, time: u64, as_stored: bool) platform.ImageError!platform.DecodedImage {
         var limits = image_limits;
         limits.colors = colors;

@@ -68,21 +68,21 @@ fn hasSummaryActivation(target: *runtime.Instance) bool {
         std.mem.eql(u8, names.namespace orelse "", "http://www.w3.org/1999/xhtml");
 }
 
-fn runSummaryActivation(summary: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) void {
+fn runSummaryActivation(summary: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) bool {
     // Step 1: summary-for-its-parent-details steps 1-4. Only the first
     // summary child of a details element can toggle it; other children
     // before that summary do not matter. Chrome/Firefox agree (Safari
     // still misses two nested activation cases).
-    const parent = (interfaces.Node.get_parentNode(summary) catch null) orelse return;
-    if (!isDetails(parent)) return;
+    const parent = (interfaces.Node.get_parentNode(summary) catch null) orelse return false;
+    if (!isDetails(parent)) return false;
     var child = interfaces.Node.get_firstChild(parent) catch null;
     while (child) |node| : (child = interfaces.Node.get_nextSibling(node) catch null) {
         if (hasSummaryActivation(node)) {
-            if (node != summary) return;
+            if (node != summary) return false;
             break;
         }
     }
-    if (child == null) return;
+    if (child == null) return false;
 
     // Browsers-over-spec deviation: HTML's summary activation steps omit
     // this exclusion. interactive-content.html at WPT cc74d2669f passes
@@ -98,11 +98,11 @@ fn runSummaryActivation(summary: *runtime.Instance, event: *runtime.Instance, _:
         if (!std.mem.eql(u8, names.namespace orelse "", "http://www.w3.org/1999/xhtml")) continue;
         const name = names.local_name;
         for ([_][]const u8{ "button", "details", "embed", "iframe", "label", "select", "textarea" }) |interactive_name| {
-            if (std.mem.eql(u8, name, interactive_name)) return;
+            if (std.mem.eql(u8, name, interactive_name)) return false;
         }
         if (std.mem.eql(u8, name, "input")) {
             const input_type = interfaces.Element.call_getAttributeNS(node, null, runtime.DOMString.initInterned("type")) catch null;
-            if (input_type == null or !std.ascii.eqlIgnoreCase(input_type.?.asSlice(), "hidden")) return;
+            if (input_type == null or !std.ascii.eqlIgnoreCase(input_type.?.asSlice(), "hidden")) return false;
             continue;
         }
         const attribute: []const u8 = if (std.mem.eql(u8, name, "a"))
@@ -113,7 +113,7 @@ fn runSummaryActivation(summary: *runtime.Instance, event: *runtime.Instance, _:
             "usemap"
         else
             continue;
-        if (interfaces.Element.call_hasAttributeNS(node, null, runtime.DOMString.initInterned(attribute)) catch false) return;
+        if (interfaces.Element.call_hasAttributeNS(node, null, runtime.DOMString.initInterned(attribute)) catch false) return false;
     }
 
     // Steps 2-3: set/remove the parent's open attribute through the DOM
@@ -123,6 +123,7 @@ fn runSummaryActivation(summary: *runtime.Instance, event: *runtime.Instance, _:
     } else {
         dom_module.element_attributes.set(parent, "open", "", .{}) catch {};
     }
+    return true;
 }
 
 /// Constructor implementation

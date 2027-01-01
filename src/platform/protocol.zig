@@ -2593,6 +2593,10 @@ pub const LayoutStyle = extern struct {
     /// `text-box-edge` (6.3), of which `auto` is `text`.
     text_box_over: TextEdge = .text,
     text_box_under: TextEdge = .text,
+    /// `initial-letter` (CSS Inline 3 7.3) of a ::first-letter: as high as so many lines, 0 where it is `normal`; and so many lines go down with it, 0 where that is the same number without its
+    /// fraction (`drop`), 1 for `raise`.
+    initial_size: f32 = 0,
+    initial_sink: u32 = 0,
     /// `overflow-anchor: none` (CSS Scroll Anchoring 1 3): neither the box nor what is in it keeps the place that a scroll container around it is scrolled to, and as a
     /// scroll container it is not held.
     overflow_anchor_none: bool = false,
@@ -3607,6 +3611,10 @@ pub const LayoutSource = extern struct {
     ///
     /// Asked for a layout, once the float has its size. That it is another one says the style. Optional: every line goes around the margin box.
     floatShape: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, width: f64, lines: ShapeLines, out: [*]ShapeRow, capacity: u32) callconv(.c) u32 = null,
+    /// What the letters of `text`, as they are shown, cover on a line in `style`: the rectangle around their outlines, from where the text begins on the baseline to the right and down, in `out`; of no size
+    /// where nobody sees any. Asked for an initial letter in a font of the page's own, or of the machine's, whose outlines the layout has not read: it is as large as what is seen of it (CSS Inline 3
+    /// 7.5.5). False, or null: nobody knows it.
+    lettersInk: ?*const fn (context: ?*anyopaque, style: *const LayoutStyle, text: Str, out: *Rect) callconv(.c) bool = null,
     /// The foreignObject elements that the drawing of `svg`, an svg element with a box,
     /// shows, in the order that it paints them in (SVG 2 12.1; GitHub #1117): the count,
     /// as `children` has it. Each is a block container in the box of `svg`, with the
@@ -5336,7 +5344,21 @@ pub const FontLimits = extern struct {
 };
 
 /// A feature of a font: its four letters, big-endian, and 0 for off, 1 for on, or which of several forms it is to have.
-pub const FontFeature = extern struct { tag: u32, value: u32 };
+///
+/// And one that is none, `of_language`: its value is the tag of the language whose rules the text has, where the font has some of its own for that (`FontLetters.languages`).
+pub const FontFeature = extern struct {
+    tag: u32,
+    value: u32,
+
+    /// (No feature has such a name: that is of letters.)
+    pub const of_language: u32 = 0;
+
+    /// The language that `features` say; 0: what the font does for any.
+    pub fn languageIn(features: []const FontFeature) u32 {
+        for (features) |feature| if (feature.tag == of_language) return feature.value;
+        return 0;
+    }
+};
 
 /// A face's slope, as the font reports it (OS/2 fsSelection ITALIC and
 /// OBLIQUE): CSS Fonts 4 2.4's font-style.
@@ -5463,6 +5485,8 @@ pub const FontLetters = struct {
     has_sizes: bool = false,
     /// It has letters of its own for each of the features of small capitals that were asked for (`smcp`, `c2sc`, `pcap`, `c2pc`, `unic`).
     has_small_capitals: bool = false,
+    /// The languages that it has rules of their own for, by their tags (OpenType 1.9.1, "Language system tags"), whatever script these are of.
+    languages: []const u32 = &.{},
 
     pub const Functions = struct {
         at: *const fn (context: *anyopaque, axes: FontAxes) error{OutOfMemory}!*const FontAdvances,
@@ -6648,15 +6672,82 @@ pub const DeviceResponse = extern struct {
     data: Bytes = .{},
 };
 
+/// One button of a gamepad, as GamepadButton has it: how far it is pressed, from 0 to 1, whether that is pressed - a switch says
+/// so itself, and of an analog one its provider knows from where on - and whether it is touched (as pressed, where nothing
+/// feels a touch).
+pub const GamepadButtonState = extern struct {
+    value: f64 = 0,
+    pressed: bool = false,
+    touched: bool = false,
+};
+
+/// The layout of a gamepad's buttons and axes: GamepadMappingType.
+pub const GamepadMapping = enum(u8) { none, standard };
+
+/// What a gamepad can be asked to do to a hand: GamepadHapticEffectType.
+pub const GamepadEffects = extern struct {
+    dual_rumble: bool = false,
+    trigger_rumble: bool = false,
+};
+
+/// A finger on one of a gamepad's touch surfaces, its place from -1 to 1 across and down.
+pub const GamepadTouch = extern struct {
+    /// The same one for as long as the finger stays.
+    id: u32 = 0,
+    surface: u32 = 0,
+    x: f64 = 0,
+    y: f64 = 0,
+};
+
+/// A touch surface, in units of its device; 0 by 0 where it does not say.
+pub const GamepadTouchSurface = extern struct {
+    width: u32 = 0,
+    height: u32 = 0,
+};
+
+/// A gamepad that is connected, and how it stands now. Its provider has brought it to the specification's terms: buttons and axes
+/// in the order of `mapping`, an axis from -1 to 1 (left and up are -1), a button from 0 to 1.
 pub const GamepadState = extern struct {
-    index: u32,
-    connected: bool,
-    id: [64]u8 = @as([64]u8, @splat(0)),
-    timestamp: Instant = .{ .ns = 0 },
-    axes: [8]f64 = @as([8]f64, @splat(0)),
+    /// Its provider's name for it, the same for as long as it is connected.
+    device: u64,
+    /// What a page reads as its `id`: the product, never the one piece of it (no serial number). UTF-8, `id_length` bytes.
+    id: [256]u8 = @splat(0),
+    id_length: u32 = 0,
+    mapping: GamepadMapping = .none,
+    effects: GamepadEffects = .{},
     axis_count: u32 = 0,
-    buttons: [32]f64 = @as([32]f64, @splat(0)),
     button_count: u32 = 0,
+    /// No page reads the touches yet: no browser has `Gamepad.touches`.
+    touch_count: u32 = 0,
+    touch_surface_count: u32 = 0,
+    axes: [32]f64 = @splat(0),
+    /// A flight stick may say that it has 128.
+    buttons: [128]GamepadButtonState = @splat(.{}),
+    touches: [16]GamepadTouch = @splat(.{}),
+    touch_surfaces: [4]GamepadTouchSurface = @splat(.{}),
+};
+
+/// GamepadHapticEffectType.
+pub const GamepadEffectKind = enum(u8) { dual_rumble, trigger_rumble };
+
+/// A vibration that a page asked for: GamepadEffectParameters. The magnitudes are from 0 to 1.
+pub const GamepadEffect = extern struct {
+    kind: GamepadEffectKind,
+    /// Milliseconds: both together are no more than 5,000.
+    start_delay: u32 = 0,
+    duration: u32 = 0,
+    strong_magnitude: f64 = 0,
+    weak_magnitude: f64 = 0,
+    left_trigger: f64 = 0,
+    right_trigger: f64 = 0,
+};
+
+/// Who moves the motors of the gamepads that the embedder supplies (`hearGamepadEffects`).
+pub const GamepadEffectListener = extern struct {
+    context: ?*anyopaque,
+    /// Play `effect` on `device` from now on, in place of the one that it plays; null: be still. BORROWED for the call. On the
+    /// thread that asked for it, the Browser's.
+    call: *const fn (context: ?*anyopaque, device: u64, effect: ?*const GamepadEffect) callconv(.c) void,
 };
 
 /// The chooser: requestDevice / requestPort / Bluetooth requestDevice.
@@ -6689,10 +6780,36 @@ pub inline fn deviceRequest(handle: *DeviceHandle, request: *const DeviceRequest
     return impl.deviceRequest(handle, request, reply);
 }
 
-/// Gamepad API snapshot into `out`; the count written.
+/// The gamepads that are connected now, as many as `out` has room for; the answer is how many there are. Any thread.
 pub inline fn gamepads(browser: *BrowserPlatform, out: []GamepadState) usize {
     comptime gate(.gamepad, "gamepads");
     return impl.gamepads(browser, out);
+}
+
+/// The embedder's gamepads, all of them, as they are now: what `gamepads` answers from here on. What differs from the last list is
+/// told as `gamepads_changed`. BORROWED for the call. Any thread.
+pub inline fn supplyGamepads(browser: *BrowserPlatform, pads: []const GamepadState) Error!void {
+    comptime gate(.gamepad, "supplyGamepads");
+    return impl.supplyGamepads(browser, pads);
+}
+
+/// Play `effect` on `device`, in place of the one that it plays. False: it has no such device, or nobody moves its motors. Crane
+/// counts the time itself, and says nothing at the end.
+pub inline fn playGamepadEffect(browser: *BrowserPlatform, device: u64, effect: *const GamepadEffect) bool {
+    comptime gate(.gamepad, "playGamepadEffect");
+    return impl.playGamepadEffect(browser, device, effect);
+}
+
+/// `device` is to be still now.
+pub inline fn stopGamepadEffect(browser: *BrowserPlatform, device: u64) void {
+    comptime gate(.gamepad, "stopGamepadEffect");
+    return impl.stopGamepadEffect(browser, device);
+}
+
+/// Who hears of the effects that pages play on the embedder's gamepads; null: nobody. It is copied. The Browser's thread.
+pub inline fn hearGamepadEffects(browser: *BrowserPlatform, listener: ?*const GamepadEffectListener) void {
+    comptime gate(.gamepad, "hearGamepadEffects");
+    return impl.hearGamepadEffects(browser, listener);
 }
 
 // ---- 6.10.10 Payments, credentials, sharing, input and UI ----
@@ -7505,7 +7622,8 @@ pub const PlatformEventKind = enum(u16) {
     sensor_reading,
     orientation,
     device_event,
-    gamepad_connected,
+    /// `gamepads` has a new answer.
+    gamepads_changed,
     battery_changed,
     idle_changed,
     pressure_changed,
@@ -7525,7 +7643,7 @@ pub const NotificationAction = enum(u8) { click, close };
 pub const PlatformEvent = extern struct {
     kind: PlatformEventKind,
     tab: TabId = 0,
-    /// online_changed, capture_muted, gamepad_connected: the new value.
+    /// online_changed, capture_muted: the new value.
     flag: bool = false,
     screen: ScreenInfo = std.mem.zeroes(ScreenInfo),
     preferences: UserPreferences = .{},
@@ -7548,8 +7666,6 @@ pub const PlatformEvent = extern struct {
     sensor: ?*SensorHandle = null,
     /// device_event.
     device: ?*DeviceHandle = null,
-    /// gamepad_connected.
-    index: u32 = 0,
     /// window_rect_changed, virtual_keyboard_geometry.
     rect: Rect = .{},
     /// Readings, messages and payloads (sensor values, push data, key session

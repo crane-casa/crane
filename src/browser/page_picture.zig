@@ -134,6 +134,8 @@ pub const Settling = struct {
     still_since: ?i64 = null,
     /// It is seen as it stands from then on, but for its images, until `images_until`.
     until: i64,
+    /// Nothing is waited for but the smooth scrolls (`ofScrolls`).
+    scrolls_alone: bool = false,
     images_until: ?i64 = null,
 
     const look_ms = 4;
@@ -150,6 +152,14 @@ pub const Settling = struct {
         if (self.timer != 0) return self;
         allocator.destroy(self);
         return null;
+    }
+
+    /// The same for the smooth scrolls alone (dom.smooth_scrolls): null where there is none.
+    pub fn ofScrolls(browser: *Browser, id: u64, allocator: Allocator, context: *anyopaque, then: *const fn (context: *anyopaque) void) Allocator.Error!?*Settling {
+        if (!scrolls(browser, id)) return null;
+        const self = try of(browser, id, allocator, context, then) orelse return null;
+        self.scrolls_alone = true;
+        return self;
     }
 
     /// Nobody is to be called.
@@ -170,6 +180,7 @@ pub const Settling = struct {
     }
 
     fn isOver(self: *Settling, now: i64) bool {
+        if (self.scrolls_alone) return now >= self.until or !scrolls(self.browser, self.id);
         if (self.images_until == null and now < self.until) {
             if (self.moves()) {
                 self.still_since = null;
@@ -210,7 +221,12 @@ pub const Settling = struct {
             _ = html.page_picture.isShown(document);
             if (dom.animations.registry.restWithin(document, soon_ms) > 0) return true;
         }
-        return false;
+        return scrolls(self.browser, self.id);
+    }
+
+    /// Whether a box of the tab is on its way.
+    fn scrolls(browser: *Browser, id: u64) bool {
+        return dom.smooth_scrolls.anyInTab(shownIn(browser, id) orelse return false);
     }
 };
 

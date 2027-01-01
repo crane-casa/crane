@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const css = @import("css");
+const font_languages = @import("font_languages.zig");
 const Allocator = std.mem.Allocator;
 const ResourceSelection = @import("engine.zig").ResourceSelection;
 const Stream = css.properties.Stream;
@@ -113,6 +114,12 @@ pub const LoadedFont = struct {
     const Featured = struct { features: []const platform.FontFeature, letters: ?*platform.FontLetters };
     /// (A page has two or three such texts in a font. What asks for one more gets the font's own letters.)
     const most_featured = 24;
+
+    /// Whether it has rules of their own for `language`, a tag of OpenType's.
+    pub fn knows(self: *const LoadedFont, language: u32) bool {
+        const letters = self.letters orelse return false;
+        return std.mem.indexOfScalar(u32, letters.languages, language) != null;
+    }
 
     /// The letters that the font has for a style with `features` (font_features.zig). The file is read again for each such list, once.
     pub fn lettersWith(self: *LoadedFont, features: []const platform.FontFeature) Allocator.Error!?*platform.FontLetters {
@@ -548,7 +555,7 @@ pub const Face = struct {
 };
 
 fn descriptorDefault(comptime name: []const u8) []const u8 {
-    return if (std.mem.eql(u8, name, "font-family")) "" else if (std.mem.eql(u8, name, "unicode-range")) "U+0-10FFFF" else if (std.mem.eql(u8, name, "font-display")) "auto" else "normal";
+    return if (std.mem.eql(u8, name, "font-family")) "" else if (std.mem.eql(u8, name, "unicode-range")) "U+0-10FFFF" else if (std.mem.eql(u8, name, "font-display")) "auto" else if (std.mem.eql(u8, name, "size-adjust")) "100%" else "normal";
 }
 
 fn documentOfRealm(realm: runtime.Context) ?*runtime.Instance {
@@ -3527,6 +3534,8 @@ pub const Set = struct {
     /// What the layout got for its styles, and the version of the fonts by which it was made (`fontsMoved`).
     layout_fonts: @import("layout_fonts.zig").Known = .{},
     fonts_version: u64 = 0,
+    /// The fonts' own rules for languages, as of `version` of the fonts: whether there are any, and the tag of the last language that was asked for, one that some font knows, or 0.
+    languages: struct { version: ?u64 = null, any: bool = false, last: [16]u8 = undefined, last_len: u8 = 0xFF, tag: u32 = 0 } = .{},
     /// How many hold back what the layout is told of the faces that come and go (`holdNews`), and what it is to be told since.
     news_held: u32 = 0,
     news: News = .{},
@@ -3550,6 +3559,44 @@ pub const Set = struct {
     pub fn init(owner: *runtime.Instance, document: ?*runtime.Instance) Set {
         return .{ .owner = owner, .generation = runtime.SlabAllocator.generationOf(owner), .realm = owner.ctx, .allocator = owner.ctx.allocator, .document = if (document) |doc| InstanceLink.to(doc) else null };
     }
+    /// Whether a font of the set has rules of their own for some language: else nobody has to know what a text is in.
+    pub fn knowsLanguages(self: *Set) bool {
+        const known = &self.languages;
+        if (known.version != self.fonts_version) known.* = .{ .version = self.fonts_version, .any = for (self.members.items) |*member| {
+            const font = fontOf(member) orelse continue;
+            if (font.letters) |letters| if (letters.languages.len != 0) break true;
+        } else false };
+        return known.any;
+    }
+
+    /// The tag by which a font of the set knows the language of a text in `style`; 0: none does.
+    pub fn languageTag(self: *Set, style: *const css.computed_style.ComputedStyle, language: []const u8) u32 {
+        if (!self.knowsLanguages()) return 0;
+        if (font_languages.overrideOf(style)) |tag| return if (self.knows(tag)) tag else 0;
+        const known = &self.languages;
+        if (known.last_len == language.len and std.mem.eql(u8, known.last[0..known.last_len], language)) return known.tag;
+        const tag = for (font_languages.tagsOf(language)) |tag| {
+            if (tag != 0 and self.knows(tag)) break tag;
+        } else 0;
+        if (language.len <= known.last.len) {
+            @memcpy(known.last[0..language.len], language);
+            known.last_len = @intCast(language.len);
+            known.tag = tag;
+        }
+        return tag;
+    }
+
+    fn fontOf(member: *const Member) ?*const LoadedFont {
+        if (!member.face.isLive()) return null;
+        return (hooks.fontFaceOf(member.face.instance) orelse return null).font;
+    }
+
+    fn knows(self: *const Set, language: u32) bool {
+        return for (self.members.items) |*member| {
+            if (fontOf(member)) |font| if (font.knows(language)) break true;
+        } else false;
+    }
+
     pub fn ownerLive(self: *const Set) bool {
         return self.realm.hasEngine() and runtime.SlabAllocator.generationOf(self.owner) == self.generation;
     }
@@ -3596,7 +3643,7 @@ pub const Set = struct {
         kept.destroy(self.allocator);
     }
 
-    /// What the first face of the family `name` that is there says of itself, for `request`, and how high its lines are; `absent` where no face of that name is
+    /// What the face of the family `name` that is there and is asked first (its last rule's, CSS Fonts 4 5.2) says of itself, for `request`, and how high its lines are; `absent` where no face of that name is
     /// loaded that has `letter`, a space (CSS Fonts 4 5.1, "first available font") or a "0", and `undeclared` where there is none at all. `zero`: how wide the "0" is that was
     /// asked for, in ems, where that is not as the font says of itself, and whether it goes by the font size (`layout_fonts.zeroOf`).
     pub fn figuresOf(self: *Set, name: []const u8, request: MatchRequest, view: css.font_request.View, letter: enum { space, zero }) Allocator.Error!union(enum) {
@@ -3608,7 +3655,11 @@ pub const Set = struct {
         const described = try self.takeDescribed();
         defer self.giveDescribed(described);
         const at = Described.indexIn(described.families, name) orelse return .undeclared;
-        for (described.choose(&described.families[at], request)) |place| {
+        const places = described.choose(&described.families[at], request);
+        var left = places.len;
+        while (left > 0) {
+            left -= 1;
+            const place = places[left];
             if (!textIntersects(described.faces[place].ranges, if (letter == .space) " " else "0")) continue;
             const face = described.faceAt(place) orelse continue;
             const font = face.font orelse {
@@ -4142,6 +4193,8 @@ pub const Set = struct {
             }
             self.queueEvent(.loading);
         }
+        // The texts that waited for it are seen.
+        if (face.status == .loaded) if (self.liveDocument()) |document| @import("../paint_timing.zig").mayShow(document);
         // The next family of the texts that chose it, or the next face of its own, may have been asked for by nobody.
         if (face.status == .failure or face.status == .loaded and face.lacks()) {
             self.othersMayBeNeeded(face);

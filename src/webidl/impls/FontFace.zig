@@ -162,6 +162,13 @@ pub fn call_constructor(instance: *runtime.Instance, family: typedefs.CSSOMStrin
         },
         else => return err,
     };
+    if (dict.sizeAdjust) |value| face.setDescriptorValue(.size_adjust, "size-adjust", value.asSlice()) catch |err| switch (err) {
+        error.SyntaxError => {
+            try face.emptyDescriptor("size-adjust");
+            invalid = true;
+        },
+        else => return err,
+    };
     if (dict.lineGapOverride) |value| face.setDescriptorValue(.line_gap_override, "line-gap-override", value.asSlice()) catch |err| switch (err) {
         error.SyntaxError => {
             try face.emptyDescriptor("line-gap-override");
@@ -279,6 +286,13 @@ pub fn get_lineGapOverride(instance: *runtime.Instance) anyerror!typedefs.CSSOMS
 }
 pub fn set_lineGapOverride(instance: *runtime.Instance, value: typedefs.CSSOMString) anyerror!void {
     try (try faceOf(instance)).setDescriptorValue(.line_gap_override, "line-gap-override", value.asSlice());
+}
+
+pub fn get_sizeAdjust(instance: *runtime.Instance) anyerror!typedefs.CSSOMString {
+    return descriptor(instance, "size-adjust");
+}
+pub fn set_sizeAdjust(instance: *runtime.Instance, value: typedefs.CSSOMString) anyerror!void {
+    try (try faceOf(instance)).setDescriptorValue(.size_adjust, "size-adjust", value.asSlice());
 }
 
 pub fn get_status(instance: *runtime.Instance) anyerror!enums.FontFaceLoadStatus {

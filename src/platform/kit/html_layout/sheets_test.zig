@@ -184,10 +184,36 @@ test "what the page holds is on the sheet that it comes to, and from below on th
     try expect("<div t=a style=\"position:absolute;top:250px;height:10px;width:10px\"></div><div t=b style=\"position:absolute;bottom:0;height:10px;width:10px\"></div><div t=c style=\"position:absolute;top:90px;height:30px;width:10px\"></div>", "a=2:0,50,10,10 b=0:0,90,10,10 c=0:0,90,10,10 c=1:0,0,10,20 3");
 }
 
+test "a box that is placed by an anchor stands beside it on whatever sheet that is" {
+    const beside = "<div t=x style=\"position:absolute;position-anchor:--a;left:anchor(right);top:anchor(top);width:10px;height:10px\"></div>";
+    const anchor = "anchor-name:--a;width:50px;height:40px";
+    // Behind a margin that a break keeps, and behind a break that the page does not ask for.
+    try expect("<div t=b style=\"height:30px;margin-bottom:10px\"></div><div t=a style=\"break-before:page;margin-top:15px;" ++ anchor ++ "\"></div>" ++ beside, "b=0:0,0,200,30 a=1:0,15,50,40 x=1:50,15,10,10 2");
+    try expect("<div t=b style=\"height:80px\"></div><div t=a style=\"break-inside:avoid;" ++ anchor ++ "\"></div>" ++ beside, "b=0:0,0,200,80 a=1:0,0,50,40 x=1:50,0,10,10 2");
+    // On the first one, and by its end.
+    try expect("<div t=a style=\"" ++ anchor ++ "\"></div><div t=b style=\"height:80px\"></div><div t=x style=\"position:absolute;position-anchor:--a;left:anchor(left);top:anchor(bottom);width:10px;height:10px\"></div>", "a=0:0,0,50,40 b=0:0,40,200,60 b=1:0,0,200,20 x=0:0,40,10,10 2");
+    // In a box that goes on as it is, whose second sheet has no gap above it.
+    try expect("<div t=b style=\"display:inline-block;width:50px;height:250px;vertical-align:top\"><div style=\"height:150px\"></div><div t=a style=\"" ++ anchor ++ "\"></div></div>" ++ beside, "b=0:0,0,50,100 b=1:0,0,50,100 a=1:0,50,50,40 b=2:0,0,50,50 x=1:50,50,10,10 3");
+    // What is said again on each sheet is said no oftener for it.
+    const style = "style=\"padding:0;height:30px\"";
+    try expect("<table style=\"border-spacing:0;width:100px\"><thead t=h><tr><td style=\"padding:0;height:20px\"></td></tr></thead><tbody><tr style=\"break-inside:avoid\"><td t=b " ++ style ++ "></td></tr><tr style=\"break-inside:avoid\"><td t=c " ++ style ++ "></td></tr><tr style=\"break-inside:avoid\"><td t=d " ++ style ++ "></td></tr></tbody></table><div t=a style=\"" ++ anchor ++ "\"></div>" ++ beside, "h=0:0,0,100,20 h=1:0,0,100,20 b=0:0,20,100,30 c=0:0,50,100,30 d=1:0,20,100,30 a=1:0,50,50,40 x=1:50,50,10,10 2");
+}
+
 test "a fixed box is on every sheet, and what is higher than one goes on from one to the next" {
     try expect("<div t=f style=\"position:fixed;top:5px;width:10px;height:10px\"><div t=g style=\"height:5px\"></div></div><div t=a style=\"height:150px\"></div>", "a=0:0,0,200,100 a=1:0,0,200,50 f=0:0,5,10,10 g=0:0,5,10,5 f=1:0,5,10,10 g=1:0,5,10,5 2");
     // Nothing is above it on its first one, and what is behind it stands below its end.
     try expect("<div t=a style=\"height:10px\"></div><div t=b style=\"display:inline-block;width:10px;height:250px;vertical-align:top\"></div><div t=c style=\"height:10px\"></div>", "a=0:0,0,200,10 c=3:0,50,200,10 b=1:0,0,10,100 b=2:0,0,10,100 b=3:0,0,10,50 4");
+}
+
+test "a positioned box goes on from sheet to sheet with what it is in, where that is parted by none (GitHub #2520)" {
+    const high = "style=\"display:inline-block;position:relative;width:50px;height:250px;vertical-align:top\"";
+    // Chrome 160, Firefox 162 and Safari 27.3 have the first one and the last two so, on sheets of 384 by 192 px.
+    try expect("<div t=a " ++ high ++ "><div t=b style=\"position:absolute;top:0;left:0;width:10px;height:100%\"></div></div>", "a=0:0,0,50,100 b=0:0,0,10,100 a=1:0,0,50,100 b=1:0,0,10,100 a=2:0,0,50,50 b=2:0,0,10,50 3");
+    try expect("<div t=a " ++ high ++ "><div t=b style=\"position:absolute;top:120px;left:0;width:10px;height:20px\"></div></div>", "a=0:0,0,50,100 a=1:0,0,50,100 b=1:0,20,10,20 a=2:0,0,50,50 3");
+    try expect("<div t=a " ++ high ++ "><div t=b style=\"position:relative;height:200px\"><div t=c style=\"position:absolute;top:0;left:0;width:10px;height:100%\"></div></div></div>", "a=0:0,0,50,100 b=0:0,0,50,100 c=0:0,0,10,100 a=1:0,0,50,100 b=1:0,0,50,100 c=1:0,0,10,100 a=2:0,0,50,50 3");
+    try expect("<div t=a " ++ high ++ "><div t=c style=\"height:110px\"></div><div t=b style=\"position:absolute;width:10px;height:120px\"></div></div>", "a=0:0,0,50,100 c=0:0,0,50,100 a=1:0,0,50,100 c=1:0,0,50,10 b=1:0,10,10,90 a=2:0,0,50,50 b=2:0,0,10,30 3");
+    // One that the page holds is parted by itself, and once on each.
+    try expect("<div t=a style=\"display:inline-block;width:50px;height:250px;vertical-align:top\"><div t=b style=\"position:absolute;width:10px;height:150px\"></div></div>", "a=0:0,0,50,100 a=1:0,0,50,100 a=2:0,0,50,50 b=0:0,0,10,100 b=1:0,0,10,50 3");
 }
 
 test "the header of a table is on each sheet that the table goes on on" {

@@ -130,10 +130,14 @@ pub const SVGImageElement = struct {
 
         /// Method binding hints for V8Interface (JS name, Zig function name, arity) - ONLY own instance methods,
         /// and only those implemented (GH #216: webidl.exposure)
-        pub const methods = webidl.exposure.operations(implemented, .{});
+        pub const methods = webidl.exposure.operations(implemented, .{
+            .{ "decode", "call_decode", 0 },
+        });
 
         /// Methods defined/overridden by this interface
-        pub const own_methods = .{};
+        pub const own_methods = .{
+            "decode",
+        };
 
         /// Methods inherited from parent/mixins (rely on V8 prototype chain)
         pub const inherited_methods = .{
@@ -306,6 +310,8 @@ pub const SVGImageElement = struct {
 
         .set_crossOrigin = if (implemented.set_crossOrigin) &set_crossOrigin else null,
         .set_referrerPolicy = if (implemented.set_referrerPolicy) &set_referrerPolicy else null,
+
+        .call_decode = if (implemented.call_decode) &call_decode else null,
 
         .deinit = &deinit,
     };
@@ -525,6 +531,19 @@ pub const SVGImageElement = struct {
         return value;
     }
 
+    /// Extended attributes: [NewObject]
+    pub fn call_decode(instance: *runtime.Instance) anyerror!runtime.JSValue {
+        if (comptime !implemented.call_decode) @compileError("SVGImageElementImpl declares no call_decode: SVGImageElement.decode is not implemented");
+        // [NewObject] - Caller owns the returned object
+        return try SVGImageElementImpl.call_decode(instance);
+    }
+
+    /// WebIDL: operations whose return type is a promise - an exception in
+    /// their steps becomes a rejected promise.
+    pub const promise_returning = .{
+        "call_decode",
+    };
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
@@ -540,5 +559,6 @@ pub const SVGImageElement = struct {
         .get_referrerPolicy = @hasDecl(SVGImageElementImpl, "get_referrerPolicy"),
         .set_referrerPolicy = @hasDecl(SVGImageElementImpl, "set_referrerPolicy"),
         .get_href = mixins.SVGURIReference.implemented.get_href,
+        .call_decode = @hasDecl(SVGImageElementImpl, "call_decode"),
     };
 };

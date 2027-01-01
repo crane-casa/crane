@@ -11,10 +11,8 @@
 269 WebTransport: implement the API (35 members all three browsers ship)
 270 Media capture and recording: MediaStream, MediaStreamTrack and MediaRecorder (about 44 members all three browsers ship)
 272 Encrypted Media Extensions: implement the API (22 members all three browsers ship)
-273 File System API and Entries API: implement the handles and entries (36 members all three browsers ship)
 274 SVG: implement the hidden geometry and text members (19 members all three browsers ship)
 275 Media Session, Push and Notifications: implement the hidden members (34 members all three browsers ship)
-276 CSSOM View and Gamepad: VisualViewport, CaretPosition and the Gamepad API (24 members all three browsers ship)
 277 Small APIs all three browsers ship: Picture-in-Picture, Wake Lock, LCP, media capabilities, scroll timelines and others (about 40 members)
 1216 IdleDetector, and emulateIdleState() that drives it
 1465 Some twenty APIs have their names in the window and nothing behind them

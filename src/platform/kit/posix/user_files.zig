@@ -23,6 +23,7 @@
 
 const std = @import("std");
 const sorting = @import("sorting");
+const dropping = @import("dropping");
 const platform = @import("platform");
 const host = @import("host");
 
@@ -129,7 +130,7 @@ pub const Table = struct {
             found.items[kept] = item;
             kept += 1;
         }
-        found.shrinkRetainingCapacity(kept);
+        dropping.from(&found, kept);
         const out = try arena.alloc(platform.PickedFile, found.items.len);
         var added: usize = 0;
         errdefer for (out[0..added]) |picked| self.release(picked.token);

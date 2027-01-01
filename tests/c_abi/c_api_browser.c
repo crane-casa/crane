@@ -606,6 +606,91 @@ CRANE_C_CASE(browser_global_privacy_control) {
     return 0;
 }
 
+CRANE_C_CASE(browser_gamepads) {
+    /* crane_browser_set_gamepads and CRANE_EVENT_GAMEPAD_EFFECT (GitHub #276). */
+    crane_c_events *events = crane_c_recorder(t);
+    CHECK(events != NULL);
+    crane_browser_options_t options = crane_c_recorded_options(events);
+    crane_browser_t *b = NULL;
+    CHECK_OK(crane_c_browser(t, &options, &b));
+    crane_tab_id tab = 0;
+    CHECK_OK(crane_c_open(b, "data:text/html,<title>g</title>", &tab));
+
+    double axes[2] = {0, -1};
+    crane_gamepad_button_t buttons[3] = {{0, false, false}, {0.5, false, true}, {0, false, false}};
+    crane_gamepad_touch_t touch = {.id = 1, .surface = 0, .x = 0.5, .y = -0.5};
+    crane_gamepad_touch_surface_t surface = {.width = 1920, .height = 942};
+    crane_gamepad_t pads[2];
+    memset(pads, 0, sizeof pads);
+    for (int i = 0; i < 2; i++) pads[i].struct_size = sizeof pads[i], pads[i].device = 100 + (uint64_t)i;
+    pads[1].id = "A pad";
+    pads[1].mapping = CRANE_GAMEPAD_MAPPING_STANDARD;
+    pads[1].axes = axes;
+    pads[1].axis_count = 2;
+    pads[1].buttons = buttons;
+    pads[1].button_count = 3;
+    pads[1].touches = &touch;
+    pads[1].touch_count = 1;
+    pads[1].touch_surfaces = &surface;
+    pads[1].touch_surface_count = 1;
+    pads[1].dual_rumble = true;
+    CHECK_OK(crane_browser_set_gamepads(b, pads, 2));
+    CHECK_EVAL(b, tab, "navigator.getGamepads().length", "{\"type\":\"number\",\"value\":0}");
+    buttons[2].pressed = true;
+    buttons[2].value = 1;
+    CHECK_OK(crane_c_eval(b, tab, "globalThis.came = new Promise(done => addEventListener('gamepadconnected', e => e.gamepad.index && done(e.gamepad))); 1", 0, NULL, 0));
+    CHECK_OK(crane_browser_set_gamepads(b, pads, 2));
+    char json[256];
+    CHECK_OK(crane_c_eval(b, tab, "came.then(p => [p.id, p.mapping, p.axes, p.buttons.map(b => `${b.value} ${b.pressed} ${b.touched}`), p.vibrationActuator.effects].join('|'))",
+                          CRANE_EVAL_AWAIT_PROMISE, json, sizeof json));
+    CHECK_STR(json, "{\"type\":\"string\",\"value\":\"A pad|standard|0,-1|0 false false,0.5 false true,1 true false|dual-rumble\"}");
+
+    /* The page's vibration, and its end. */
+    CHECK_OK(crane_c_eval(b, tab, "const motor = navigator.getGamepads()[1].vibrationActuator; motor.playEffect('dual-rumble', {duration: 3000, startDelay: 10, strongMagnitude: 1, weakMagnitude: 0.25}); motor.reset()",
+                          CRANE_EVAL_AWAIT_PROMISE, json, sizeof json));
+    CHECK_STR(json, "{\"type\":\"string\",\"value\":\"complete\"}");
+    long played = crane_c_wait(events, CRANE_EVENT_GAMEPAD_EFFECT, 0, 0);
+    CHECK_MSG(played >= 0, "no CRANE_EVENT_GAMEPAD_EFFECT");
+    crane_c_event e = crane_c_event_at(events, (size_t)played);
+    CHECK_U64(e.gamepad, 101);
+    CHECK(e.has_effect);
+    CHECK_U64(e.effect.struct_size, sizeof e.effect);
+    CHECK_U64(e.effect.kind, CRANE_GAMEPAD_EFFECT_DUAL_RUMBLE);
+    CHECK_U64(e.effect.duration_ms, 3000);
+    CHECK_U64(e.effect.start_delay_ms, 10);
+    CHECK(e.effect.strong_magnitude == 1 && e.effect.weak_magnitude == 0.25 && e.effect.left_trigger == 0);
+    long still = crane_c_wait(events, CRANE_EVENT_GAMEPAD_EFFECT, 0, (size_t)played + 1);
+    CHECK_MSG(still >= 0, "no CRANE_EVENT_GAMEPAD_EFFECT for the stop");
+    e = crane_c_event_at(events, (size_t)still);
+    CHECK_U64(e.gamepad, 101);
+    CHECK(!e.has_effect);
+
+    /* What is none; and the list stays as it was. */
+    axes[0] = 2;
+    CHECK_STATUS(crane_browser_set_gamepads(b, pads, 2), CRANE_ERR_INVALID_ARGUMENT);
+    axes[0] = 0;
+    pads[1].mapping = 7;
+    CHECK_STATUS(crane_browser_set_gamepads(b, pads, 2), CRANE_ERR_INVALID_ARGUMENT);
+    pads[1].mapping = CRANE_GAMEPAD_MAPPING_STANDARD;
+    pads[1].button_count = 129;
+    CHECK_STATUS(crane_browser_set_gamepads(b, pads, 2), CRANE_ERR_INVALID_ARGUMENT);
+    pads[1].button_count = 3;
+    pads[1].device = pads[0].device;
+    CHECK_STATUS(crane_browser_set_gamepads(b, pads, 2), CRANE_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(crane_browser_set_gamepads(b, NULL, 1), CRANE_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(crane_browser_set_gamepads(NULL, pads, 2), CRANE_ERR_INVALID_ARGUMENT);
+    CHECK_EVAL(b, tab, "navigator.getGamepads().length", "{\"type\":\"number\",\"value\":2}");
+
+    /* An older embedder's struct says no motors. Then none is left. */
+    pads[1].device = 101;
+    pads[0].struct_size = (uint32_t)offsetof(crane_gamepad_t, dual_rumble);
+    CHECK_OK(crane_browser_set_gamepads(b, pads, 1));
+    CHECK_OK(crane_browser_set_gamepads(b, NULL, 0));
+    CHECK_OK(crane_c_eval(b, tab, "new Promise(done => { const ask = () => navigator.getGamepads().length ? setTimeout(ask, 1) : done('none'); ask(); })", CRANE_EVAL_AWAIT_PROMISE, json, sizeof json));
+    CHECK_STR(json, "{\"type\":\"string\",\"value\":\"none\"}");
+    return 0;
+}
+
 /* What a page of the embedder's Browser gets of another server of this
  * machine (Local Network Access, GitHub #1168). */
 static int local_answer(crane_c_test *t, const crane_browser_options_t *options, crane_c_server *page, crane_c_server *data, const char *want) {

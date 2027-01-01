@@ -114,7 +114,9 @@ fn seedText(l: *Lander, arena: Allocator, commit: []const u8, n: round_.Note, is
 
 /// What a test printed, without the lines about a machine's files.
 fn publicLines(w: *Io.Writer, lines: []const []const u8) !void {
-    for (lines) |line| if (std.mem.find(u8, line, "/home/") == null and std.mem.find(u8, line, "/Users/") == null) try w.print("{s}\n", .{std.mem.trimEnd(u8, line, " \r")});
+    for (lines) |line| if (for ([_][]const u8{ "/home/", "/Users/", "/dev/shm/", "/private/", "/var/folders/" }) |place| {
+        if (std.mem.find(u8, line, place) != null) break false;
+    } else true) try w.print("{s}\n", .{std.mem.trimEnd(u8, line, " \r")});
 }
 
 /// Why a landing has to wait: one of its tests failed by chance in another tree already,
@@ -226,6 +228,7 @@ fn noteOf(arena: Allocator, name: []const u8, log: []const u8) !round_.Note {
     return .{ .kind = .chance, .check = "tests", .log = log, .failure = .{ .kind = .@"test", .step = "test tests-fetch", .names = try arena.dupe([]const u8, &.{name}), .lines = &.{
         "CHANCE wait_test.test.a slot waits (first run: fail, batch 3 position 1, seed 0xab; alone: pass pass; alone again: 20 of 20)",
         "       opened /home/somebody/crane-work/x",
+        "       Executable binary set to \"/dev/shm/caches/o/1/tests-fetch\".",
         "       expected 1, found 2",
     } } };
 }
@@ -256,7 +259,7 @@ test "a test that failed by chance: the text of its issue at once, and the secon
         return error.NotSaid;
     };
     // It is public: no machine, no person.
-    for ([_][]const u8{ "/home/", "/runs/" }) |words| try testing.expect(std.mem.find(u8, text, words) == null);
+    for ([_][]const u8{ "/home/", "/runs/", "/dev/shm/" }) |words| try testing.expect(std.mem.find(u8, text, words) == null);
 
     // Three days later, on another tree.
     try d.handIn("one", "main", "src/a.zig", "1", 7);
