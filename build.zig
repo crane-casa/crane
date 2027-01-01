@@ -11229,7 +11229,7 @@ pub fn build(b: *std.Build) void {
 
     lintsSideBySide(b, lints_step, quietly);
 
-    nothingHoldsTheOutput(b, &.{ test_step, launch.step, launch.verify.step, lints_step });
+    nothingHoldsTheOutput(b, &.{ launch.step, launch.verify.step, lints_step });
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
