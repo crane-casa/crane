@@ -65,7 +65,7 @@ pub const Painter = struct {
     /// Those that are to be painted yet (`outlinesBefore`), the ones of the innermost layer last.
     /// The blocks whose contents are not painted yet (`replacedBefore`).
     replaced_blocks: std.ArrayList(Outlined) = .empty,
-    /// The markers beside list items that are not painted yet (`markersBefore`), by the flow that they are in, those of the innermost one last.
+    /// The markers beside list items, and the signs and bars of formulas, that are not painted yet (`markersBefore`), by the flow that they are in, those of the innermost one last.
     markers: std.ArrayList(Markers) = .empty,
     /// Of each box how many stand before it in the tree, once a marker waits.
     places_in_tree: []const u32 = &.{},
@@ -436,7 +436,7 @@ pub const Painter = struct {
     }
 
     /// The marker beside a list item is painted with the texts, over the backgrounds of the blocks behind the item, as in Chrome, Firefox and Safari; and right before what stands behind the item in the
-    /// tree, so that who reads the texts as they were painted, as the readers of a document do, has it before those of the item. `next` is painted now; null: nothing more is.
+    /// tree, so that who reads the texts as they were painted, as the readers of a document do, has it before those of the item. So are the root signs of a formula, and its bars, before what is in the root. `next` is painted now; null: nothing more is.
     fn markersBefore(self: *Painter, next: ?Index) Error!void {
         while (self.markers.items.len != 0) {
             const last = &self.markers.items[self.markers.items.len - 1];
@@ -450,7 +450,7 @@ pub const Painter = struct {
             while (last.done < last.items.items.len) : (last.done += 1) {
                 const item = last.items.items[last.done];
                 if (self.places_in_tree[item] > place) return;
-                try self.markerOf(item);
+                try if (self.tree.get(item).html_role == .formula) self.signs(item) else self.markerOf(item);
             }
             _ = self.markers.pop();
         }
@@ -806,7 +806,7 @@ pub const Painter = struct {
         // (Nor of a pseudo-element with `display: contents`.)
         if (box.style.display.box == .contents) return;
         try self.decorate(index, .box);
-        if (box.html_role == .formula) try self.signs(index);
+        if (box.html_role == .formula and hasSigns(self.tree, index)) try self.markerWaits(index);
         if (self.row) |*row| if (row.now + 1 != row.middles.len) return;
         if (self.caret) |*caret| if (caret.where != .in_text and caret.node.id == box.node.id) try self.caretBeside(index, caret);
         if (self.tree.sheets != null and box.node_kind == .element) try self.leads(index);
@@ -1602,13 +1602,20 @@ pub const Painter = struct {
         return self.to.add(.clip_path, .{ .path = try self.to.endPath() });
     }
 
-    /// The bar of a fraction or of a root, and the root sign, of element `index` of a formula: in the colour of its text (MathML Core 3.3.2.1, 3.3.3.1). (By 3.1.4 they are over what is in it, where
-    /// nothing else is: a part of the formula that is moved into one is over that here.)
+    /// Whether element `index` of a formula has a sign or a bar that is none of its text. (The sign of an operator stands in the place of its text, and is drawn with that.)
+    fn hasSigns(tree: *const Tree, index: Index) bool {
+        const record = tree.formulaOf(index) orelse return false;
+        return record.bar != null or record.operator.sign != null and record.facts.kind != .operator;
+    }
+
+    /// The bar of a fraction or of a root, and the root sign, of element `index` of a formula (`hasSigns`): in the colour of its text (MathML Core 3.3.2.1, 3.3.3.1). (By 3.1.4 they are over what is in
+    /// it. Here they are over the backgrounds of that, and under its letters, which they do not touch.)
     noinline fn signs(self: *Painter, index: Index) Error!void {
-        const record = self.tree.formulaOf(index) orelse return;
-        // (That of an operator stands in the place of its text, and is drawn with that.)
+        const record = self.tree.formulaOf(index).?;
         const root: ?*const @import("math_fonts.zig").Sign = if (record.facts.kind != .operator) (if (record.operator.sign) |*own| own else null) else null;
-        if (root == null and record.bar == null) return;
+        const held = try self.under(index);
+        const is_clipped = scroll_mod.shows(self.tree, index, self.tree.sizeOf(index)) != null;
+        try self.open(if (is_clipped) try std.mem.concat(self.scratch(), Held, &.{ held, &.{.{ .kind = .clip, .box = index }} }) else held);
         const box = self.tree.get(index);
         var look: platform.TextLook = .{};
         if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, box.node, &look)) return;

@@ -1527,7 +1527,7 @@ pub const Writer = struct {
         const all = try self.scratch.alloc(Placed, sign.pieces.len);
         const x = line.left + sign.from_text[0];
         const y = line.top + line.baseline + sign.from_text[1];
-        // (Who copies the text has the character once.)
+        // (Who copies the text has the character once: the last piece says it, and the others stand before the same character as that.)
         for (all, sign.pieces, 0..) |*placed, *piece, i| placed.* = .{
             .font = its,
             .drawing = drawing,
@@ -1536,7 +1536,7 @@ pub const Writer = struct {
             .x = x + piece.x,
             .y = y + piece.y,
             .character = sign.character,
-            .shown = if (i == 0) std.mem.trim(u8, shown, " \t\n\r\x0c") else "",
+            .shown = if (i + 1 == all.len) std.mem.trim(u8, shown, " \t\n\r\x0c") else "",
             .line = 0,
             .along = 0,
             .level = y,
