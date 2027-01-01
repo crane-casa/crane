@@ -154,6 +154,8 @@ const Open = struct {
     is_gone: bool = false,
     /// A handle's: when it wrote last. Null: never.
     written_ms: ?i64 = null,
+    /// Under `FileStore.mutex`: it has its part of the file's lock.
+    has_lock: bool = true,
     /// OWNED. Null: nobody gives it up.
     holder: ?Holder = null,
 
@@ -543,7 +545,6 @@ pub const FileStore = struct {
 
     /// The stream's closeAlgorithm (2.5): the file has the stream's content from now on, and the lock is released - that too where it fails.
     pub fn closeStream(self: *FileStore, browser: *platform.BrowserPlatform, id: Id) Error!void {
-        defer self.settle(id, false);
         lock(&self.queue);
         defer unlock(&self.queue);
         const open = self.takeOpen(id) orelse return error.NotFound;
@@ -638,47 +639,45 @@ pub const FileStore = struct {
     }
 
     /// Nobody has the open file `id` any more: a stream's abortAlgorithm, a handle's close(), or what had it is gone. A stream's text is nobody's,
-    /// what a handle wrote is the file's. Its lock is free for every step that is asked for behind this. Any thread.
+    /// what a handle wrote is the file's. Its lock is free for every step that is asked for behind this. One that was asked for before it, and
+    /// waits for the word of the process that had it (`makeWay`), waits on: whether that page was given up for him its answer says, which may come
+    /// behind this. Any thread.
     pub fn letGo(self: *FileStore, id: Id) void {
-        self.endOpen(id);
-        self.settle(id, false);
-    }
-
-    fn endOpen(self: *FileStore, id: Id) void {
-        const open = self.takeOpen(id) orelse return;
-        if (open.written_ms != null) if (self.sequence) |sequence| if (!sequence.onSequence()) if (self.allocator.create(CloseJob)) |job| {
-            job.* = .{ .files = self, .open = open };
+        // Whoever looks finds it open with its lock, or neither: one that finds the lock alone has nobody to ask for it (`makeWay`).
+        if (self.takeUnwritten(id)) |open| return self.releaseOpen(open);
+        if (self.sequence) |sequence| if (!sequence.onSequence()) if (self.allocator.create(CloseJob)) |job| {
+            job.* = .{ .files = self, .id = id };
             return sequence.post(&job.job);
         } else |_| {};
-        self.endHandle(open);
+        self.endWritten(id);
     }
 
     const CloseJob = struct {
         job: sequence_mod.Job = .{ .run = run, .drop = drop },
         files: *FileStore,
-        open: *Open,
+        id: Id,
 
         fn run(job: *sequence_mod.Job) void {
             const self: *CloseJob = @fieldParentPtr("job", job);
-            self.files.endHandle(self.open);
+            self.files.endWritten(self.id);
             self.files.allocator.destroy(self);
         }
 
         fn drop(job: *sequence_mod.Job) void {
             const self: *CloseJob = @fieldParentPtr("job", job);
-            self.files.releaseOpen(self.open);
+            if (self.files.takeOpen(self.id)) |open| self.files.releaseOpen(open);
             self.files.allocator.destroy(self);
         }
     };
 
-    /// The reference that `opens` had goes. The file's row learns what a handle has written, and then its lock is released.
-    fn endHandle(self: *FileStore, open: *Open) void {
-        defer self.releaseOpen(open);
-        const written = open.written_ms orelse return;
-        if (open.is_gone) return;
+    /// The file's row learns what the handle `id` has written, and then the handle and its lock go, all in one step of the queue.
+    fn endWritten(self: *FileStore, id: Id) void {
         lock(&self.queue);
         defer unlock(&self.queue);
-        self.updateRow(open, written) catch |err| log.warn("the size of a site's file was not written down ({s})", .{@errorName(err)});
+        const open = self.takeOpen(id) orelse return;
+        defer self.releaseOpen(open);
+        if (open.is_gone) return;
+        self.updateRow(open, open.written_ms.?) catch |err| log.warn("the size of a site's file was not written down ({s})", .{@errorName(err)});
     }
 
     fn updateRow(self: *FileStore, open: *Open, written: i64) Error!void {
@@ -753,15 +752,15 @@ pub const FileStore = struct {
         if (self.takeAnswered(id, false)) |answered| answered.tell();
     }
 
-    /// Whoever had `id` open has gone, or is given up. Any thread.
+    /// Whoever had `id` open has gone with all that he was asked, or is given up. Any thread.
     pub fn holderGone(self: *FileStore, id: Id) void {
-        self.endOpen(id);
-        self.settle(id, true);
+        self.letGo(id);
+        self.settle(id);
     }
 
-    /// `id` is open no more, so nobody asks for it again: all who wait for it hear whether it is free for them.
-    fn settle(self: *FileStore, id: Id, is_free: bool) void {
-        while (self.takeAnswered(id, is_free)) |answered| answered.tell();
+    /// `id` is open no more, so nobody asks for it again: all who wait for it hear that it is free.
+    fn settle(self: *FileStore, id: Id) void {
+        while (self.takeAnswered(id, true)) |answered| answered.tell();
     }
 
     const Answered = struct {
@@ -787,10 +786,36 @@ pub const FileStore = struct {
         return null;
     }
 
+    /// The reference that `opens` has. Its lock goes when the caller lets that go.
     fn takeOpen(self: *FileStore, id: Id) ?*Open {
         lock(&self.mutex);
         defer unlock(&self.mutex);
         return (self.opens.fetchSwapRemove(id) orelse return null).value;
+    }
+
+    /// `takeOpen` of what no handle has written into, with its lock. Null: it is another, or none.
+    fn takeUnwritten(self: *FileStore, id: Id) ?*Open {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        const open = self.opens.get(id) orelse return null;
+        if (open.written_ms != null) return null;
+        _ = self.opens.swapRemove(id);
+        // (An operation that is under way keeps it until it is done.)
+        if (open.refs == 1) self.releaseLock(open);
+        return open;
+    }
+
+    /// "Release the lock" (2.1). `mutex` is held.
+    fn releaseLock(self: *FileStore, open: *Open) void {
+        if (!open.has_lock) return;
+        open.has_lock = false;
+        if (self.locks.getPtr(open.file)) |held| switch (held.*) {
+            .shared => |*count| {
+                count.* -= 1;
+                if (count.* == 0) _ = self.locks.swapRemove(open.file);
+            },
+            .exclusive => _ = self.locks.swapRemove(open.file),
+        };
     }
 
     /// `of` is open from here on, with a copy of `site` and `name` and a reference to its content, and has its lock. Its number. `queue` is held, and
@@ -838,14 +863,7 @@ pub const FileStore = struct {
         {
             lock(&self.mutex);
             defer unlock(&self.mutex);
-            // "Release the lock".
-            if (self.locks.getPtr(open.file)) |held| switch (held.*) {
-                .shared => |*count| {
-                    count.* -= 1;
-                    if (count.* == 0) _ = self.locks.swapRemove(open.file);
-                },
-                .exclusive => _ = self.locks.swapRemove(open.file),
-            };
+            self.releaseLock(open);
             if (open.use == .stream and !open.is_gone) if (self.sites.getPtr(open.site)) |site| {
                 site.open -|= size;
             };
