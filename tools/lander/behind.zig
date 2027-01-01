@@ -247,7 +247,7 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
         const day = if (c.daily or (c.twice and is_afternoon)) try land.dayOf(arena, l.now) else p.day;
         if (c.daily and std.mem.eql(u8, p.day, day)) return false;
         if (c.twice and !p.again and !isBehind(chain, p, night) and (!is_afternoon or std.mem.eql(u8, p.day, day))) return false;
-        const newest = (if (c.daily) lastGood(chain, passes, .but_daily) else if (isAhead(chain, p, night, undone)) night else pick(chain, passes, p, l.checks, c.within <= soon, undone)) orelse return false;
+        const newest = (if (c.daily) lastGood(chain, passes, .but_daily) else if (isAhead(chain, p, night, undone)) night else pick(chain, passes, p, l.checks, c.within <= soon or c.twice, undone)) orelse return false;
         if (hasUndone(undone, chain, newest)) return false;
         // Every other one takes what is newer than its last one.
         if (c.daily and try l.git.isAncestor(arena, newest, p.passed[p.passed.len - 1])) return false;
