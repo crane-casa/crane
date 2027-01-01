@@ -1933,6 +1933,8 @@ const Pass = struct {
         const old = tree.get(index).style;
         const on_edge = block.endsOnEdge(tree, index);
         tree.get(index).style = new;
+        // (Its texts take their style from it, and are known by the old one.)
+        defer tree.styles.release(self.allocator, old);
         try self.restyledPart(index, old, new);
         // (What a text area's lines are made of is more than how wide a text is: white space, hyphens.)
         if (old.fits_contents or new.fits_contents or tree.get(index).replaced == .select and !style_mod.sameText(old, new)) tree.relabel(index);
@@ -1954,7 +1956,6 @@ const Pass = struct {
         }
         const aligns_anew = old.aligns_blocks != new.aligns_blocks or (new.aligns_blocks and old.text_align != new.text_align);
         if (tree.has_turned and turned.saysRoom(old, new)) self.rooms_moved = true;
-        tree.styles.release(self.allocator, old);
         if (moves_only) return;
         try self.markLayout(index);
         // An atomic inline's line reads its style besides its size - its
@@ -2043,8 +2044,8 @@ const Pass = struct {
                 if (has_collapsed or !style_mod.sameStyle(&value, was)) {
                     const anonymous = try tree.styles.intern(self.allocator, &value);
                     tree.get(child).style = anonymous;
+                    defer tree.styles.release(self.allocator, was);
                     try self.restyledPart(child, was, anonymous);
-                    tree.styles.release(self.allocator, was);
                 }
                 if (lays_out) try self.marks(child);
                 try self.restyleLevel(child, old, new, lays_out);
@@ -2145,7 +2146,14 @@ const Pass = struct {
                 if (other.id == 0 or !self.isMadeWith(index, self.reader.parent(other))) continue;
                 slot.* = .none;
                 const at = tree.of(other) orelse continue;
-                if (!try self.checked.add(self.scratch, other.id) or !try self.check(at)) continue;
+                if (!try self.checked.add(self.scratch, other.id)) continue;
+                const is_another = try self.check(at);
+                // (The document's first size container may have come of that: from then on no box that is in its old place has anything read for it, `stands`, nor is it linked again.)
+                if (!leaves_none and self.leavesNone()) {
+                    if (is_another) try self.remade.put(self.scratch, other);
+                    return self.goneFrom(index);
+                }
+                if (!is_another) continue;
                 try self.remade.put(self.scratch, other);
                 again = true;
             }

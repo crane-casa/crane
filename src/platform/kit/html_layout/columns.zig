@@ -2346,8 +2346,8 @@ fn boundsOf(rects: []const Rect) Rect {
     return out;
 }
 
-/// What is in every container of `tree` goes to its column. Out of memory it stays where the one
-/// column has it.
+/// What is in every container of `tree` goes to its column. Out of memory it is where the one column has it, and the
+/// layout is none that anybody may keep.
 pub noinline fn share(tree: *Tree, general: Allocator) Allocator.Error!void {
     var arena: Arena = .init(general);
     defer arena.deinit();

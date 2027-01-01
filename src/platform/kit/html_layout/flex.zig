@@ -252,7 +252,9 @@ pub fn layOutAfter(ctx: *block.Context, index: Index) Allocator.Error!void {
 pub fn keepMeasure(ctx: *const block.Context, index: Index, offer: *const block.Available, width: f64, placed: bool) Allocator.Error!void {
     const box = ctx.tree.get(index);
     const record = ctx.tree.itemOf(index).?;
+    const above, const below = ctx.tree.captionsOf(index);
     return remember(ctx, index, .{
+        .captions = above + below,
         .available_width = offer.width,
         .available_height = offer.height orelse nan,
         .given_width = width,
@@ -349,7 +351,7 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
         tree.itemOf(index).?.measured_in = 0;
         ctx.measuring = measuring;
         const now = &tree.itemOf(index).?.measured;
-        if (now.width != measured.width or now.height != measured.height or now.contents != measured.contents or !box_tree.Item.same(now.baseline, measured.baseline)) return false;
+        if (now.width != measured.width or now.height != measured.height or now.contents != measured.contents or now.captions != measured.captions or !box_tree.Item.same(now.baseline, measured.baseline)) return false;
         if (lines) |was| if (!std.math.isNan(was.least) and try turned.linesOf(ctx, index) != null) {
             const asked = tree.itemOf(own).?;
             if (asked.least != was.least or asked.most != was.most) return false;
@@ -1043,8 +1045,8 @@ const Flex = struct {
         // A, or C and E: "its used flex basis in place of its main size, treating a
         // value of content as max-content".
         // (What says how high a table is says nothing of its captions, which its box has too: it is their wrapper, CSS Tables 3 2.)
-        const above, const below = if (across) .{ 0, 0 } else tree.captionsOf(item.box);
-        const captions: f64 = above + below;
+        // (As high as they were when it was measured: a caption with a height in percent may have another one since it was laid out in the height that the table got.)
+        const captions: f64 = if (across or tree.captions.count() == 0) 0 else if (tree.itemOf(item.box)) |record| record.measured.captions else 0;
         item.base = if (self.definiteBase(style, item)) |base| base + captions else switch (basis.kind) {
             .min_content => contents.least,
             .fit_content => contents.named(.fit_content, style_mod.roomToFit(style, basis, self.wholeOf(item, &.{basis}), extra, room, room)),
