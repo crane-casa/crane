@@ -461,3 +461,15 @@ test "a page that is more than a print may have is refused, whatever it is that 
         }
     }
 }
+
+test "a page whose list is written anew, for a highlight that asks how large a container is, is printed with its images" {
+    var fx: events.Fixture = .{};
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    const page = try start(&fx);
+    defer fx.stop();
+    const html = "<style>#c{container-type:inline-size;width:200px}::highlight(own){text-decoration:underline;text-decoration-thickness:1cqw}</style><img src='data:image/gif;base64,R0lGODlhAQABAIAAAP8AAP///yH5BAAAAAAALAAAAAABAAEAAAICRAEAOw=='><div id=c><p id=p>highlighted</p></div>";
+    try page.run(try page.format("document.documentElement.innerHTML={f};const range=new Range();range.selectNodeContents(document.getElementById('p'));CSS.highlights.set('own',new Highlight(range))", .{std.json.fmt(html, .{})}));
+    const pdf = try file(page, .{});
+    defer testing.allocator.free(pdf);
+    try testing.expectEqual(1, count(pdf, "/Subtype/Image"));
+}
