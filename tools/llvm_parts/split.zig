@@ -1227,7 +1227,7 @@ pub const Splitter = struct {
             is.* = i + 1 < values.len and values[@intCast(i + 1)] - values[@intCast(i)] <= choice.constants *| 32;
         };
         // The variables that a function names would be in both parts with it.
-        for (self.bodies.items) |b| if (self.named.items[b.of].private and b.size <= choice.small and !(self.touches.len > 0 and self.touches[b.of])) {
+        if (choice.small > 0) for (self.bodies.items) |b| if (self.named.items[b.of].private and b.size <= choice.small and !(self.touches.len > 0 and self.touches[b.of])) {
             const hot = choice.hot orelse {
                 self.lent[b.of] = true;
                 continue;
