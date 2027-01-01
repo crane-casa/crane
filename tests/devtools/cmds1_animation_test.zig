@@ -248,7 +248,14 @@ test "a client has the transition that it was told of, which no script had asked
         var watch: Watch = try .on(page);
         try page.run("t.offsetHeight; t.className = 'x'");
         const its = id(try watch.started("opacity"));
-        _ = try page.ok("HeapProfiler.collectGarbage", .{});
+        // The client has it and lets it go, and no script of the page has asked: it runs on.
+        for (0..2) |_| {
+            const held = cdp.stringAt(try page.ok("Animation.resolveAnimation", .{ .animationId = its }), "remoteObject.objectId").?;
+            _ = try page.ok("Runtime.releaseObject", .{ .objectId = held });
+            _ = try page.ok("HeapProfiler.collectGarbage", .{});
+            try page.expect("true", frames_pass);
+        }
+        _ = try page.ok("Animation.getCurrentTime", .{ .id = its });
 
         const object = cdp.stringAt(try page.ok("Animation.resolveAnimation", .{ .animationId = its }), "remoteObject.objectId").?;
         const found = try page.ok("Runtime.callFunctionOn", .{
