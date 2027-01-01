@@ -3980,8 +3980,8 @@ fn landerModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
 /// CLI, the release tool and their tests.
 /// What each root file of a program of Crane's names before anything else, so that its errors have
 /// their values from a list (tools/error_order.zig).
-fn errorOrder(b: *std.Build, target: std.Build.ResolvedTarget) std.Build.Module.Import {
-    return .{ .name = "error_order", .module = b.createModule(.{ .root_source_file = b.path("src/base/error_order.zig"), .target = target }) };
+fn errorOrder(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.builtin.OptimizeMode) std.Build.Module.Import {
+    return .{ .name = "error_order", .module = b.createModule(.{ .root_source_file = b.path("src/base/error_order.zig"), .target = target, .optimize = mode }) };
 }
 
 fn craneChannelModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: ?std.builtin.OptimizeMode) *std.Build.Module {
@@ -6751,7 +6751,7 @@ pub fn build(b: *std.Build) void {
 
     // Add all imports to crane-webdriver executable
     const crane_webdriver_imports = [_]std.Build.Module.Import{
-        errorOrder(b, target),
+        errorOrder(b, target, optimize),
         .{ .name = "runtime", .module = runtime_mod },
         .{ .name = "interfaces", .module = interfaces_mod },
         .{ .name = "namespaces", .module = namespaces_mod },
@@ -7034,7 +7034,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     const crane_cli_imports = [_]std.Build.Module.Import{
-        errorOrder(b, target),
+        errorOrder(b, target, optimize),
         .{ .name = "engine", .module = crane_graph.engine },
         .{ .name = "browser", .module = crane_graph.browser },
         .{ .name = "console", .module = crane_graph.console },
@@ -7125,7 +7125,7 @@ pub fn build(b: *std.Build) void {
             // Its modules follow their root in this.
             .strip = crane_release_modes.counting_console or strip_programs,
             .imports = &.{
-                errorOrder(b, target),
+                errorOrder(b, target, crane_release_modes.crane_modules),
                 .{ .name = "engine", .module = production_graph.engine },
                 .{ .name = "browser", .module = production_graph.browser },
                 .{ .name = "console", .module = production_graph.console },
@@ -7159,7 +7159,7 @@ pub fn build(b: *std.Build) void {
             .sanitize_c = production_build.modes.sanitize_c,
             .strip = strip_programs,
             .imports = &.{
-                errorOrder(b, target),
+                errorOrder(b, target, production_build.modes.crane_modules),
                 .{ .name = "runtime", .module = production_graph.runtime },
                 .{ .name = "interfaces", .module = production_graph.interfaces },
                 .{ .name = "namespaces", .module = production_graph.namespaces },
@@ -11485,7 +11485,7 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
         .{ .name = "interfaces", .module = graph.interfaces },
         .{ .name = "namespaces", .module = graph.namespaces },
         .{ .name = "fetch", .module = graph.fetch },
-        errorOrder(b, ctx.target),
+        errorOrder(b, ctx.target, config.modes.crane_modules),
         // Platform abstraction for timer backend
         .{ .name = "platform", .module = graph.platform },
         // HTML event loop and timer manager (core module without interfaces)
