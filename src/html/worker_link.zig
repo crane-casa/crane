@@ -49,6 +49,9 @@ pub const WorkerLink = struct {
     allocator: Allocator,
     refs: std.atomic.Value(u32) = .init(1),
     state: std.atomic.Value(State) = .init(.starting),
+    /// Whether the worker's thread is out of its script for good: its loop has ended, or never began. What is left
+    /// of the thread is Crane's own code, which comes to its end (`WorkerRegistry.joinThoseThatEnd`). Set by that thread.
+    is_out_of_script: std.atomic.Value(bool) = .init(false),
 
     /// Protects `agent`. Never held across a task or a script.
     agent_lock: std.Io.Mutex = .init,
@@ -147,6 +150,8 @@ pub const WorkerLink = struct {
     /// The worker's thread, until someone joins it (`join`): its owner, at
     /// the worker's end, or the Browser's end.
     thread: ?platform.Thread = null,
+    /// Whether there has been one. Under `thread_lock`.
+    had_thread: bool = false,
 
     /// `create` for a worker of `scope`'s Browser or Profile (null: a test's worker, with `allocator`).
     ///
@@ -446,6 +451,7 @@ pub const WorkerLink = struct {
         defer std.Io.Threaded.mutexUnlock(&self.thread_lock);
         invariant.assert(self.thread == null, @src());
         self.thread = thread;
+        self.had_thread = true;
     }
 
     /// Join the worker's thread, if no one has: blocks until it has ended.
@@ -465,6 +471,14 @@ pub const WorkerLink = struct {
     /// Whether the worker's thread has come to its end (`markEnded`).
     pub fn hasEnded(self: *const WorkerLink) bool {
         return self.state.load(.acquire) == .ended;
+    }
+
+    /// Whether the worker's thread has not come to its end, whoever joins it meanwhile: an outer worker does in its own end.
+    pub fn runs(self: *WorkerLink) bool {
+        if (self.hasEnded()) return false;
+        std.Io.Threaded.mutexLockUncancelable(&self.thread_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.thread_lock);
+        return self.had_thread;
     }
 
     /// Whether a thread is still waiting to be joined.

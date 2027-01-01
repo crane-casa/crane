@@ -132,7 +132,12 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: *const
     // (Nobody has said where the lines are of what was laid out while there were no columns:
     // columns.zig.)
     if (pass.tree.has_columns and !had_columns or pass.tree.has_run_ins or pass.tree.arranged != arranged) return error.Whole;
-    for (try table_borders.resolveAll(pass.tree, allocator, scratch)) |index| try pass.markLayout(index);
+    for (try table_borders.resolveAll(pass.tree, allocator, scratch)) |index| {
+        try pass.markLayout(index);
+        // (Its container adds its borders to what is in it, as it does those that its own style says: `restyle`.)
+        const up = pass.tree.get(index).parent;
+        if (up != none and pass.tree.get(up).isItemContainer()) try pass.markLayout(up);
+    }
     // The fragments of the boxes that went, before the new ones' are added.
     try pass.tree.compactFragments(allocator);
     var fresh: block.Fresh = try .init(scratch, pass.tree);
@@ -142,6 +147,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: *const
     try pass.markAcross();
     if (pass.tree.containers_moved) try pass.markNested();
     if (pass.tree.has_turned and pass.rooms_moved) try pass.markRooms();
+    if (pass.tree.percent_tables.count() != 0 and pass.rooms_moved) try pass.markPercentTables();
     try pass.layOutRoots();
     try block.layoutPositioned(&pass.ctx);
     rechecks.placed += pass.ctx.placed;
@@ -2539,6 +2545,17 @@ const Pass = struct {
         tree.containers_moved = false;
         for (tree.columns.keys(), tree.columns.values()) |index, *kept| {
             if (columns.countAround(tree, index) != kept.around) try self.markLayout(index);
+        }
+    }
+
+    /// What is around a table that was laid out may be another box now, or one of another kind: where the percentages of its columns count because of that, or count no more, how wide it is at
+    /// the most is asked again, and what is around it up to who asked is laid out again (`table.isByPercent`).
+    noinline fn markPercentTables(self: *Pass) Error!void {
+        const tree = self.tree;
+        for (tree.percent_tables.keys(), tree.percent_tables.values()) |index, *is_inside| {
+            if (table.isInContainer(tree, index) == is_inside.*) continue;
+            is_inside.* = !is_inside.*;
+            try self.markLayout(index);
         }
     }
 

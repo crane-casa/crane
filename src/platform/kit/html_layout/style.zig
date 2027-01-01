@@ -224,8 +224,21 @@ fn samePlacement(one: ?*const LayoutPlacement, other: ?*const LayoutPlacement) b
 pub fn sameAnchors(one: ?*const LayoutAnchors, other: ?*const LayoutAnchors) bool {
     const a = one orelse return other == null;
     const b = other orelse return false;
-    return a.default == b.default and std.meta.eql(a.default_name, b.default_name) and sameItems(a.aroundOf(), b.aroundOf()) and std.meta.eql(a.area, b.area) and a.order == b.order and sameItems(a.optionsOf(), b.optionsOf()) and a.implicit.id == b.implicit.id and
+    return a.default == b.default and std.meta.eql(a.default_name, b.default_name) and sameItems(a.aroundOf(), b.aroundOf()) and std.meta.eql(a.area, b.area) and a.order == b.order and sameOptions(a.optionsOf(), b.optionsOf()) and a.implicit.id == b.implicit.id and
         sameItems(a.namesOf(), b.namesOf()) and sameItems(a.scopesOf(), b.scopesOf()) and sameItems(a.questionsOf(), b.questionsOf());
+}
+
+fn sameOptions(a: []const LayoutAnchors.Option, b: []const LayoutAnchors.Option) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |*x, *y| {
+        var same = x.*;
+        same.style = y.style;
+        if (!std.meta.eql(same, y.*)) return false;
+        const one = x.style orelse if (y.style == null) continue else return false;
+        // counted recursion: the style of an option has no options of its own.
+        if (!sameStyle(one, y.style orelse return false)) return false;
+    }
+    return true;
 }
 
 /// A copy of `anchors`, all of it, for who keeps the style: `freeAnchors` lets it go.
@@ -241,9 +254,37 @@ pub fn copyAnchors(allocator: std.mem.Allocator, anchors: *const LayoutAnchors) 
     copy.question_count = anchors.question_count;
     if (anchors.around_count != 0) copy.around = (try allocator.dupe(LayoutAnchors.Name, anchors.aroundOf())).ptr;
     copy.around_count = anchors.around_count;
-    if (anchors.option_count != 0) copy.options = (try allocator.dupe(LayoutAnchors.Option, anchors.optionsOf())).ptr;
+    if (anchors.option_count == 0) return copy;
+    const options = try allocator.dupe(LayoutAnchors.Option, anchors.optionsOf());
+    for (options) |*option| option.style = null;
+    copy.options = options.ptr;
     copy.option_count = anchors.option_count;
+    for (options, anchors.optionsOf()) |*to, *from| if (from.style) |style| {
+        to.style = try copyOptionStyle(allocator, style);
+    };
     return copy;
+}
+
+/// The same of the style of an option: of what it says of the box, its lengths and its `anchors`.
+fn copyOptionStyle(allocator: std.mem.Allocator, style: *const LayoutStyle) std.mem.Allocator.Error!*const LayoutStyle {
+    const copy = try allocator.create(LayoutStyle);
+    copy.* = style.*;
+    copy.anchors = null;
+    copy.step_count = 0;
+    errdefer freeOptionStyle(allocator, copy);
+    if (style.step_count != 0) {
+        copy.steps = (try allocator.dupe(platform.LayoutStep, stepsOf(style))).ptr;
+        copy.step_count = style.step_count;
+    }
+    // counted recursion: the style of an option has no options of its own.
+    if (style.anchors) |anchors| copy.anchors = try copyAnchors(allocator, anchors);
+    return copy;
+}
+
+fn freeOptionStyle(allocator: std.mem.Allocator, style: *const LayoutStyle) void {
+    if (style.step_count != 0) allocator.free(stepsOf(style));
+    if (style.anchors) |anchors| freeAnchors(allocator, anchors);
+    allocator.destroy(style);
 }
 
 pub fn freeAnchors(allocator: std.mem.Allocator, anchors: *const LayoutAnchors) void {
@@ -251,6 +292,7 @@ pub fn freeAnchors(allocator: std.mem.Allocator, anchors: *const LayoutAnchors) 
     if (anchors.scope_count != 0) allocator.free(anchors.scopesOf());
     if (anchors.question_count != 0) allocator.free(anchors.questionsOf());
     if (anchors.around_count != 0) allocator.free(anchors.aroundOf());
+    for (anchors.optionsOf()) |*option| if (option.style) |style| freeOptionStyle(allocator, style);
     if (anchors.option_count != 0) allocator.free(anchors.optionsOf());
     allocator.destroy(anchors);
 }
@@ -380,6 +422,8 @@ pub fn hashStyle(style: *const LayoutStyle) u64 {
         hashArea(&hasher, &anchors.area);
         for (anchors.optionsOf()) |*option| {
             hashArea(&hasher, &option.area);
+            // counted recursion: the style of an option has no options of its own.
+            std.hash.autoHash(&hasher, .{ option.is_none, if (option.style) |its| hashStyle(its) else 0 });
             for (option.tactics[0..option.tactic_count]) |tactic| std.hash.autoHash(&hasher, tactic);
         }
         for ([_][]const LayoutAnchors.Name{ anchors.namesOf(), anchors.scopesOf(), anchors.aroundOf() }) |names| for (names) |name| std.hash.autoHash(&hasher, .{ name.name, name.tree });
