@@ -21,7 +21,7 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../">Crane WPT results</a></li><li aria-current="page"><code>file-<wbr>system-<wbr>access/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">30</span><code>file-<wbr>system-<wbr>access/</code></h1>
 <div class="figures" role="group" aria-label="file-system-access/">
-<p class="figures-main"><span class="fg-pass">0</span><span class="fg-of"> / 0</span> <span class="fg-label">WPT subtests passing</span></p>
+<p class="figures-main"><span class="fg-pass">46</span><span class="fg-of"> / 46</span> <span class="fg-label">WPT subtests passing</span></p>
 <dl class="figures-counts"><div><dt>Failed</dt><dd>0</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>3</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">3 without a result</span></p>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of file-system-access/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">3 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="0 clean, 0 with failures, 0 blocking, 0 with no subtests, 3 not run, of 3 files"><span class="m-unrun" style="width:100.000%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>0</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-unrun"></span>Not run</dt><dd>3</dd></div></dl>
+<div class="meter" role="img" aria-label="3 clean, 0 with failures, 0 blocking, 0 with no subtests, 0 not run, of 3 files"><span class="m-clean" style="width:100.000%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>3</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -39,34 +39,58 @@
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
-<details class="tf" id="getDirectory.https.any.js" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>getDirectory.<wbr>https.<wbr>any.<wbr>js</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="getDirectory.https.any.js" data-gate="clean" data-pass="8" data-of="8" data-failed="0"><summary><span class="tf-name"><code>getDirectory.<wbr>https.<wbr>any.<wbr>js</code></span><span class="tf-n"><b>8</b> / 8<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/file-system-access/getDirectory.https.any.js"><code>file-<wbr>system-<wbr>access/<wbr>getDirectory.<wbr>https.<wbr>any.<wbr>js</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<h3 class="run-head"><code>/file-system-access/getDirectory.https.any.html</code> <span class="gate">OK</span> <span class="fcount"><b>2</b> / 2</span></h3>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Call getFileHandle successfully</li><li>Call getDirectoryHandle successfully</li></ol></details>
+</div>
+<div class="run">
+<h3 class="run-head"><code>/file-system-access/getDirectory.https.any.serviceworker.html</code> <span class="gate">OK</span> <span class="fcount"><b>2</b> / 2</span></h3>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Call getFileHandle successfully</li><li>Call getDirectoryHandle successfully</li></ol></details>
+</div>
+<div class="run">
+<h3 class="run-head"><code>/file-system-access/getDirectory.https.any.sharedworker.html</code> <span class="gate">OK</span> <span class="fcount"><b>2</b> / 2</span></h3>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Call getFileHandle successfully</li><li>Call getDirectoryHandle successfully</li></ol></details>
+</div>
+<div class="run">
+<h3 class="run-head"><code>/file-system-access/getDirectory.https.any.worker.html</code> <span class="gate">OK</span> <span class="fcount"><b>2</b> / 2</span></h3>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Call getFileHandle successfully</li><li>Call getDirectoryHandle successfully</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="opaque-origin.https.window.js" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>opaque-<wbr>origin.<wbr>https.<wbr>window.<wbr>js</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="opaque-origin.https.window.js" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>opaque-<wbr>origin.<wbr>https.<wbr>window.<wbr>js</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/file-system-access/opaque-origin.https.window.js"><code>file-<wbr>system-<wbr>access/<wbr>opaque-<wbr>origin.<wbr>https.<wbr>window.<wbr>js</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>showDirectoryPicker() must be defined for data URI iframes.</li><li>FileSystemDirectoryHandle must be defined for data URI iframes.</li><li>navigator.storage.getDirectory() and showDirectoryPicker() must reject in a sandboxed iframe.</li><li>navigator.storage.getDirectory() and showDirectoryPicker() must reject in a sandboxed opened window.</li></ol></details>
+</div>
 </div>
 </details>
-<details class="tf" id="sandboxed_FileSystemDirectoryHandle-move.https.any.js" data-gate="unrun" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>sandboxed_<wbr>FileSystemDirectoryHandle-<wbr>move.<wbr>https.<wbr>any.<wbr>js</code></span><span class="tf-n"><span class="quiet">&mdash;</span><span class="tf-lbl"> not run</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-unrun">Not run</span></span></summary>
+<details class="tf" id="sandboxed_FileSystemDirectoryHandle-move.https.any.js" data-gate="clean" data-pass="34" data-of="34" data-failed="0"><summary><span class="tf-name"><code>sandboxed_<wbr>FileSystemDirectoryHandle-<wbr>move.<wbr>https.<wbr>any.<wbr>js</code></span><span class="tf-n"><b>34</b> / 34<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-unrun">Not run</span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/file-system-access/sandboxed_FileSystemDirectoryHandle-move.https.any.js"><code>file-<wbr>system-<wbr>access/<wbr>sandboxed_<wbr>FileSystemDirectoryHandle-<wbr>move.<wbr>https.<wbr>any.<wbr>js</code></a></dd></div>
 </dl>
-<p class="no-detail"><strong>No per-subtest data for this file.</strong> It has no result yet.</p>
+<div class="run">
+<h3 class="run-head"><code>/file-system-access/sandboxed_FileSystemDirectoryHandle-move.https.any.html</code> <span class="gate">OK</span> <span class="fcount"><b>17</b> / 17</span></h3>
+<details class="passing"><summary>17 passing subtests</summary><ol class="pass-list"><li>move(name) to rename an empty directory</li><li>move(&quot;&quot;) to rename an empty directory fails</li><li>move(name) to rename a non-empty directory</li><li>move(dir, name) to rename an empty directory</li><li>move(dir, name) to rename a non-empty directory</li><li>move(dir) to move an empty directory to a new directory</li><li>move(dir, name) to move an empty directory to a new directory</li><li>move(dir) to move a non-empty directory to a new directory</li><li>move(dir, name) to move a non-empty directory to a new directory</li><li>move(dir) can be called multiple times</li><li>move(dir, name) can be called multiple times</li><li>move(dir, name) with a name with invalid characters should fail</li><li>move(dir, &quot;&quot;) should fail</li><li>move(dir, name) to move a directory within itself fails</li><li>move(dir, name) to move a directory within itself and rename fails</li><li>move(dir) to move a directory within a descendent fails</li><li>move(dir, name) to move a directory within a descendent fails</li></ol></details>
+</div>
+<div class="run">
+<h3 class="run-head"><code>/file-system-access/sandboxed_FileSystemDirectoryHandle-move.https.any.worker.html</code> <span class="gate">OK</span> <span class="fcount"><b>17</b> / 17</span></h3>
+<details class="passing"><summary>17 passing subtests</summary><ol class="pass-list"><li>move(name) to rename an empty directory</li><li>move(&quot;&quot;) to rename an empty directory fails</li><li>move(name) to rename a non-empty directory</li><li>move(dir, name) to rename an empty directory</li><li>move(dir, name) to rename a non-empty directory</li><li>move(dir) to move an empty directory to a new directory</li><li>move(dir, name) to move an empty directory to a new directory</li><li>move(dir) to move a non-empty directory to a new directory</li><li>move(dir, name) to move a non-empty directory to a new directory</li><li>move(dir) can be called multiple times</li><li>move(dir, name) can be called multiple times</li><li>move(dir, name) with a name with invalid characters should fail</li><li>move(dir, &quot;&quot;) should fail</li><li>move(dir, name) to move a directory within itself fails</li><li>move(dir, name) to move a directory within itself and rename fails</li><li>move(dir) to move a directory within a descendent fails</li><li>move(dir, name) to move a directory within a descendent fails</li></ol></details>
+</div>
 </div>
 </details>
 </div>

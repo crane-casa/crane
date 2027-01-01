@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../html/"><code>html/</code></a></li><li><a href="../../../html/dom/"><code>dom/</code></a></li><li aria-current="page"><code>render-<wbr>blocking/</code></li></ol></nav>
 <h1 class="page-title"><code>html/<wbr>dom/<wbr>render-<wbr>blocking/</code></h1>
 <div class="figures" role="group" aria-label="html/dom/render-blocking/">
-<p class="figures-main"><span class="fg-pass">111</span><span class="fg-of"> / 125</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>14</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>70</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">123</span><span class="fg-of"> / 125</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>2</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>70</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>122</b> / 125 WPT subtests passing on the same files, <span class="blk">2 blocking</span>, <span class="quiet">1 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of html/dom/render-blocking/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">70 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="56 clean, 14 with failures, 0 blocking, 0 with no subtests, 0 not run, of 70 files"><span class="m-clean" style="width:80.000%"></span><span class="m-partial" style="width:20.000%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>56</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>14</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="68 clean, 2 with failures, 0 blocking, 0 with no subtests, 0 not run, of 70 files"><span class="m-clean" style="width:97.143%"></span><span class="m-partial" style="width:2.857%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>68</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>2</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -644,18 +644,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="parser-blocking-script.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>parser-<wbr>blocking-<wbr>script.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="parser-blocking-script.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>parser-<wbr>blocking-<wbr>script.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>2</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/dom/render-blocking/parser-blocking-script.html"><code>html/<wbr>dom/<wbr>render-<wbr>blocking/<wbr>parser-<wbr>blocking-<wbr>script.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-b5ee6fed7565"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rendering is blocked before render-blocking resources are loaded</span></summary><pre class="msg">step_wait_func: Timed out waiting on condition</pre></details><a class="self" href="#s-b5ee6fed7565" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Parser-blocking script is evaluated</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Rendering is blocked before render-blocking resources are loaded</li><li>Parser-blocking script is evaluated</li></ol></details>
 </div>
 </div>
 </details>
@@ -671,33 +668,27 @@
 </div>
 </div>
 </details>
-<details class="tf" id="parser-inserted-async-script.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>parser-<wbr>inserted-<wbr>async-<wbr>script.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="parser-inserted-async-script.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>parser-<wbr>inserted-<wbr>async-<wbr>script.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>2</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/dom/render-blocking/parser-inserted-async-script.html"><code>html/<wbr>dom/<wbr>render-<wbr>blocking/<wbr>parser-<wbr>inserted-<wbr>async-<wbr>script.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-ca0f1b9e764c"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rendering is blocked before render-blocking resources are loaded</span></summary><pre class="msg">step_wait_func: Timed out waiting on condition</pre></details><a class="self" href="#s-ca0f1b9e764c" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Parser-inserted render-blocking async script is evaluated</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Rendering is blocked before render-blocking resources are loaded</li><li>Parser-inserted render-blocking async script is evaluated</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="parser-inserted-defer-script.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>parser-<wbr>inserted-<wbr>defer-<wbr>script.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="parser-inserted-defer-script.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>parser-<wbr>inserted-<wbr>defer-<wbr>script.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>2</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/dom/render-blocking/parser-inserted-defer-script.html"><code>html/<wbr>dom/<wbr>render-<wbr>blocking/<wbr>parser-<wbr>inserted-<wbr>defer-<wbr>script.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-f838dfe9f1c6"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rendering is blocked before render-blocking resources are loaded</span></summary><pre class="msg">step_wait_func: Timed out waiting on condition</pre></details><a class="self" href="#s-f838dfe9f1c6" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Parser-inserted render-blocking defer script is evaluated</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Rendering is blocked before render-blocking resources are loaded</li><li>Parser-inserted render-blocking defer script is evaluated</li></ol></details>
 </div>
 </div>
 </details>
@@ -713,48 +704,39 @@
 </div>
 </div>
 </details>
-<details class="tf" id="parser-inserted-module-script.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>parser-<wbr>inserted-<wbr>module-<wbr>script.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="parser-inserted-module-script.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>parser-<wbr>inserted-<wbr>module-<wbr>script.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>2</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/dom/render-blocking/parser-inserted-module-script.html"><code>html/<wbr>dom/<wbr>render-<wbr>blocking/<wbr>parser-<wbr>inserted-<wbr>module-<wbr>script.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-76497fba6d6c"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rendering is blocked before render-blocking resources are loaded</span></summary><pre class="msg">step_wait_func: Timed out waiting on condition</pre></details><a class="self" href="#s-76497fba6d6c" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Parser-inserted render-blocking module script is evaluated</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Rendering is blocked before render-blocking resources are loaded</li><li>Parser-inserted render-blocking module script is evaluated</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="parser-inserted-style-element.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>parser-<wbr>inserted-<wbr>style-<wbr>element.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="parser-inserted-style-element.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>parser-<wbr>inserted-<wbr>style-<wbr>element.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>2</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/dom/render-blocking/parser-inserted-style-element.html"><code>html/<wbr>dom/<wbr>render-<wbr>blocking/<wbr>parser-<wbr>inserted-<wbr>style-<wbr>element.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-83fbf0c804a4"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rendering is blocked before render-blocking resources are loaded</span></summary><pre class="msg">step_wait_func: Timed out waiting on condition</pre></details><a class="self" href="#s-83fbf0c804a4" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Render-blocking stylesheet is applied</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Rendering is blocked before render-blocking resources are loaded</li><li>Render-blocking stylesheet is applied</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="parser-inserted-stylesheet-link.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>parser-<wbr>inserted-<wbr>stylesheet-<wbr>link.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="parser-inserted-stylesheet-link.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>parser-<wbr>inserted-<wbr>stylesheet-<wbr>link.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>2</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/dom/render-blocking/parser-inserted-stylesheet-link.html"><code>html/<wbr>dom/<wbr>render-<wbr>blocking/<wbr>parser-<wbr>inserted-<wbr>stylesheet-<wbr>link.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-a8df48a607ae"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rendering is blocked before render-blocking resources are loaded</span></summary><pre class="msg">step_wait_func: Timed out waiting on condition</pre></details><a class="self" href="#s-a8df48a607ae" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Render-blocking stylesheet is applied</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Rendering is blocked before render-blocking resources are loaded</li><li>Render-blocking stylesheet is applied</li></ol></details>
 </div>
 </div>
 </details>
@@ -767,39 +749,33 @@
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-3906b50c8568"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rendering is blocked before render-blocking resources are loaded</span></summary><pre class="msg">step_wait_func: Timed out waiting on condition</pre></details><a class="self" href="#s-3906b50c8568" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-3906b50c8568"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rendering is blocked before render-blocking resources are loaded</span></summary><pre class="msg">assert_true: expected true got false</pre></details><a class="self" href="#s-3906b50c8568" aria-label="Link to this subtest">&para;</a></li>
 </ol>
 <details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Render-blocking script is loaded and evaluated</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="remove-attr-style-keeps-blocking.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>remove-<wbr>attr-<wbr>style-<wbr>keeps-<wbr>blocking.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="remove-attr-style-keeps-blocking.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>remove-<wbr>attr-<wbr>style-<wbr>keeps-<wbr>blocking.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>2</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/dom/render-blocking/remove-attr-style-keeps-blocking.html"><code>html/<wbr>dom/<wbr>render-<wbr>blocking/<wbr>remove-<wbr>attr-<wbr>style-<wbr>keeps-<wbr>blocking.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-61fa87033b6e"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rendering is blocked before render-blocking resources are loaded</span></summary><pre class="msg">step_wait_func: Timed out waiting on condition</pre></details><a class="self" href="#s-61fa87033b6e" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Render-blocking stylesheet is applied</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Rendering is blocked before render-blocking resources are loaded</li><li>Render-blocking stylesheet is applied</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="remove-attr-stylesheet-link-keeps-blocking.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>remove-<wbr>attr-<wbr>stylesheet-<wbr>link-<wbr>keeps-<wbr>blocking.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="remove-attr-stylesheet-link-keeps-blocking.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>remove-<wbr>attr-<wbr>stylesheet-<wbr>link-<wbr>keeps-<wbr>blocking.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>2</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/dom/render-blocking/remove-attr-stylesheet-link-keeps-blocking.html"><code>html/<wbr>dom/<wbr>render-<wbr>blocking/<wbr>remove-<wbr>attr-<wbr>stylesheet-<wbr>link-<wbr>keeps-<wbr>blocking.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-7f2ea3cd60e8"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rendering is blocked before render-blocking resources are loaded</span></summary><pre class="msg">step_wait_func: Timed out waiting on condition</pre></details><a class="self" href="#s-7f2ea3cd60e8" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Render-blocking stylesheet is applied</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Rendering is blocked before render-blocking resources are loaded</li><li>Render-blocking stylesheet is applied</li></ol></details>
 </div>
 </div>
 </details>
@@ -864,63 +840,51 @@
 </div>
 </div>
 </details>
-<details class="tf" id="script-inserted-module-script.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>script-<wbr>inserted-<wbr>module-<wbr>script.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="script-inserted-module-script.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>script-<wbr>inserted-<wbr>module-<wbr>script.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>2</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/dom/render-blocking/script-inserted-module-script.html"><code>html/<wbr>dom/<wbr>render-<wbr>blocking/<wbr>script-<wbr>inserted-<wbr>module-<wbr>script.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-90dc5823392a"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rendering is blocked before render-blocking resources are loaded</span></summary><pre class="msg">step_wait_func: Timed out waiting on condition</pre></details><a class="self" href="#s-90dc5823392a" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Script-inserted render-blocking module script is evaluated</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Rendering is blocked before render-blocking resources are loaded</li><li>Script-inserted render-blocking module script is evaluated</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="script-inserted-script.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>script-<wbr>inserted-<wbr>script.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="script-inserted-script.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>script-<wbr>inserted-<wbr>script.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>2</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/dom/render-blocking/script-inserted-script.html"><code>html/<wbr>dom/<wbr>render-<wbr>blocking/<wbr>script-<wbr>inserted-<wbr>script.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-4623f6279eea"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rendering is blocked before render-blocking resources are loaded</span></summary><pre class="msg">step_wait_func: Timed out waiting on condition</pre></details><a class="self" href="#s-4623f6279eea" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Script-inserted render-blocking script is evaluated</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Rendering is blocked before render-blocking resources are loaded</li><li>Script-inserted render-blocking script is evaluated</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="script-inserted-style-element.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>script-<wbr>inserted-<wbr>style-<wbr>element.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="script-inserted-style-element.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>script-<wbr>inserted-<wbr>style-<wbr>element.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>2</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/dom/render-blocking/script-inserted-style-element.html"><code>html/<wbr>dom/<wbr>render-<wbr>blocking/<wbr>script-<wbr>inserted-<wbr>style-<wbr>element.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-9c2327fb1f9c"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rendering is blocked before render-blocking resources are loaded</span></summary><pre class="msg">step_wait_func: Timed out waiting on condition</pre></details><a class="self" href="#s-9c2327fb1f9c" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Render-blocking stylesheet is applied</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Rendering is blocked before render-blocking resources are loaded</li><li>Render-blocking stylesheet is applied</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="script-inserted-stylesheet-link.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>script-<wbr>inserted-<wbr>stylesheet-<wbr>link.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="script-inserted-stylesheet-link.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>script-<wbr>inserted-<wbr>stylesheet-<wbr>link.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>2</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/dom/render-blocking/script-inserted-stylesheet-link.html"><code>html/<wbr>dom/<wbr>render-<wbr>blocking/<wbr>script-<wbr>inserted-<wbr>stylesheet-<wbr>link.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-117f9cc46e9e"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rendering is blocked before render-blocking resources are loaded</span></summary><pre class="msg">step_wait_func: Timed out waiting on condition</pre></details><a class="self" href="#s-117f9cc46e9e" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Render-blocking stylesheet is applied</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Rendering is blocked before render-blocking resources are loaded</li><li>Render-blocking stylesheet is applied</li></ol></details>
 </div>
 </div>
 </details>

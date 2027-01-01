@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/css-contain/"><code>css-<wbr>contain/</code></a></li><li aria-current="page"><code>content-<wbr>visibility/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>contain/<wbr>content-<wbr>visibility/</code></h1>
 <div class="figures" role="group" aria-label="css/css-contain/content-visibility/">
-<p class="figures-main"><span class="fg-pass">281</span><span class="fg-of"> / 300</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>13</dd></div><div><dt>Timed out</dt><dd>1</dd></div><div><dt>Not run</dt><dd>5</dd></div><div><dt>Test files</dt><dd>129</dd></div><div class="blk"><dt>Blocking files</dt><dd>8</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">283</span><span class="fg-of"> / 300</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>11</dd></div><div><dt>Timed out</dt><dd>1</dd></div><div><dt>Not run</dt><dd>5</dd></div><div><dt>Test files</dt><dd>129</dd></div><div class="blk"><dt>Blocking files</dt><dd>6</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>12</b> / 12 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">125 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-contain/content-visibility/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">129 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="119 clean, 2 with failures, 8 blocking, 0 with no subtests, 0 not run, of 129 files"><span class="m-clean" style="width:92.248%"></span><span class="m-partial" style="width:1.550%"></span><span class="m-blocking" style="width:6.202%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>119</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>2</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>8</dd></div><p class="kinds"><b>7</b> NONE-PASSED, <b>1</b> TIMEOUT</p></dl>
+<div class="meter" role="img" aria-label="119 clean, 4 with failures, 6 blocking, 0 with no subtests, 0 not run, of 129 files"><span class="m-clean" style="width:92.248%"></span><span class="m-partial" style="width:3.101%"></span><span class="m-blocking" style="width:4.651%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>119</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>4</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>6</dd></div><p class="kinds"><b>5</b> NONE-PASSED, <b>1</b> TIMEOUT</p></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -226,18 +226,18 @@
 </div>
 </div>
 </details>
-<details class="tf" id="content-visibility-048.html" data-gate="none-passed" data-pass="0" data-of="2" data-failed="2"><summary><span class="tf-name"><code>content-<wbr>visibility-<wbr>048.<wbr>html</code></span><span class="tf-n"><b>0</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="content-visibility-048.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1"><summary><span class="tf-name"><code>content-<wbr>visibility-<wbr>048.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-contain/content-visibility/content-visibility-048.html"><code>css/<wbr>css-<wbr>contain/<wbr>content-<wbr>visibility/<wbr>content-<wbr>visibility-<wbr>048.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-ce82e6bbe5fb"><details><summary><span class="mark">FAIL</span><span class="sub-name">Fragment navigation with content-visibility; single text</span></summary><pre class="msg">assert_equals: expected &quot;text&quot; but got &quot;top&quot;</pre></details><a class="self" href="#s-ce82e6bbe5fb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e4702d790268"><details><summary><span class="mark">FAIL</span><span class="sub-name">Fragment navigation with content-visibility; range across blocks</span></summary><pre class="msg">assert_equals: expected &quot;text2&quot; but got &quot;top&quot;</pre></details><a class="self" href="#s-e4702d790268" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-e4702d790268"><details><summary><span class="mark">FAIL</span><span class="sub-name">Fragment navigation with content-visibility; range across blocks</span></summary><pre class="msg">assert_equals: expected &quot;text2&quot; but got &quot;unknown&quot;</pre></details><a class="self" href="#s-e4702d790268" aria-label="Link to this subtest">&para;</a></li>
 </ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Fragment navigation with content-visibility; single text</li></ol></details>
 </div>
 </div>
 </details>
@@ -559,7 +559,7 @@ from becoming skipped</span></summary><pre class="msg">assert_equals: #positione
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-2acb802732e6"><details><summary><span class="mark">FAIL</span><span class="sub-name">CSS Content Visibility: auto not skipped due to being an indirect influence on anchoring</span></summary><pre class="msg">assert_approx_equals: #positioned should be anchored because #anchor is on-screen. expected 44 +/- 1 but got -14.109375</pre></details><a class="self" href="#s-2acb802732e6" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-2acb802732e6"><details><summary><span class="mark">FAIL</span><span class="sub-name">CSS Content Visibility: auto not skipped due to being an indirect influence on anchoring</span></summary><pre class="msg">assert_false: The content-visibility subtree is not skipped even though it&#39;s offscreen. expected false got true</pre></details><a class="self" href="#s-2acb802732e6" aria-label="Link to this subtest">&para;</a></li>
 </ol>
 </div>
 </div>
@@ -698,18 +698,18 @@ from becoming skipped</span></summary><pre class="msg">assert_equals: #positione
 </div>
 </div>
 </details>
-<details class="tf" id="content-visibility-auto-text-fragment.html" data-gate="none-passed" data-pass="0" data-of="2" data-failed="2"><summary><span class="tf-name"><code>content-<wbr>visibility-<wbr>auto-<wbr>text-<wbr>fragment.<wbr>html</code></span><span class="tf-n"><b>0</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="content-visibility-auto-text-fragment.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1"><summary><span class="tf-name"><code>content-<wbr>visibility-<wbr>auto-<wbr>text-<wbr>fragment.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-contain/content-visibility/content-visibility-auto-text-fragment.html"><code>css/<wbr>css-<wbr>contain/<wbr>content-<wbr>visibility/<wbr>content-<wbr>visibility-<wbr>auto-<wbr>text-<wbr>fragment.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-1ebd089e57e5"><details><summary><span class="mark">FAIL</span><span class="sub-name">Fragment navigation with content-visibility; single text</span></summary><pre class="msg">assert_equals: expected &quot;text&quot; but got &quot;top&quot;</pre></details><a class="self" href="#s-1ebd089e57e5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b71f2e700784"><details><summary><span class="mark">FAIL</span><span class="sub-name">Fragment navigation with content-visibility; range across blocks</span></summary><pre class="msg">assert_equals: expected &quot;text2&quot; but got &quot;top&quot;</pre></details><a class="self" href="#s-b71f2e700784" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-b71f2e700784"><details><summary><span class="mark">FAIL</span><span class="sub-name">Fragment navigation with content-visibility; range across blocks</span></summary><pre class="msg">assert_equals: expected &quot;text2&quot; but got &quot;unknown&quot;</pre></details><a class="self" href="#s-b71f2e700784" aria-label="Link to this subtest">&para;</a></li>
 </ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Fragment navigation with content-visibility; single text</li></ol></details>
 </div>
 </div>
 </details>

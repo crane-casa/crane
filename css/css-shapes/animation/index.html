@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/css-shapes/"><code>css-<wbr>shapes/</code></a></li><li aria-current="page"><code>animation/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>shapes/<wbr>animation/</code></h1>
 <div class="figures" role="group" aria-label="css/css-shapes/animation/">
-<p class="figures-main"><span class="fg-pass">2,218</span><span class="fg-of"> / 2,224</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>6</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>7</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">2,224</span><span class="fg-of"> / 2,224</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div><dt>Failed</dt><dd>0</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>7</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">7 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-shapes/animation/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">7 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="6 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, of 7 files"><span class="m-clean" style="width:85.714%"></span><span class="m-partial" style="width:14.286%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>6</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="7 clean, 0 with failures, 0 blocking, 0 with no subtests, 0 not run, of 7 files"><span class="m-clean" style="width:100.000%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>7</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -87,23 +87,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="shape-outside-interpolation.html" data-gate="partial" data-pass="774" data-of="780" data-failed="6"><summary><span class="tf-name"><code>shape-<wbr>outside-<wbr>interpolation.<wbr>html</code></span><span class="tf-n"><b>774</b> / 780<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">6</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="shape-outside-interpolation.html" data-gate="clean" data-pass="780" data-of="780" data-failed="0"><summary><span class="tf-name"><code>shape-<wbr>outside-<wbr>interpolation.<wbr>html</code></span><span class="tf-n"><b>780</b> / 780<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-shapes/animation/shape-outside-interpolation.html"><code>css/<wbr>css-<wbr>shapes/<wbr>animation/<wbr>shape-<wbr>outside-<wbr>interpolation.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-c2c17a45b6f7"><details><summary><span class="mark">FAIL</span><span class="sub-name">CSS Transitions: property &lt;shape-outside&gt; from [polygon(0px 0px, 100px 0px, 100px 100px)] to [polygon(round 20px, 0px 0px, 100px 0px, 100px 100px)] at (0) should be [polygon(0px 0px, 100px 0px, 100px 100px)]</span></summary><pre class="msg">assert_equals: expected &quot;polygon ( 0px 0px , 100px 0px , 100px 100px ) &quot; but got &quot;polygon ( round 20px , 0px 0px , 100px 0px , 100px 100px ) &quot;</pre></details><a class="self" href="#s-c2c17a45b6f7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-eec8ac95328a"><details><summary><span class="mark">FAIL</span><span class="sub-name">CSS Transitions: property &lt;shape-outside&gt; from [polygon(0px 0px, 100px 0px, 100px 100px)] to [polygon(round 20px, 0px 0px, 100px 0px, 100px 100px)] at (0.5) should be [polygon(round 10px, 0px 0px, 100px 0px, 100px 100px)]</span></summary><pre class="msg">assert_equals: expected &quot;polygon ( round 10px , 0px 0px , 100px 0px , 100px 100px ) &quot; but got &quot;polygon ( round 20px , 0px 0px , 100px 0px , 100px 100px ) &quot;</pre></details><a class="self" href="#s-eec8ac95328a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-80ec93e4e4ff"><details><summary><span class="mark">FAIL</span><span class="sub-name">CSS Transitions with transition: all: property &lt;shape-outside&gt; from [polygon(0px 0px, 100px 0px, 100px 100px)] to [polygon(round 20px, 0px 0px, 100px 0px, 100px 100px)] at (0) should be [polygon(0px 0px, 100px 0px, 100px 100px)]</span></summary><pre class="msg">assert_equals: expected &quot;polygon ( 0px 0px , 100px 0px , 100px 100px ) &quot; but got &quot;polygon ( round 20px , 0px 0px , 100px 0px , 100px 100px ) &quot;</pre></details><a class="self" href="#s-80ec93e4e4ff" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-713462a69d30"><details><summary><span class="mark">FAIL</span><span class="sub-name">CSS Transitions with transition: all: property &lt;shape-outside&gt; from [polygon(0px 0px, 100px 0px, 100px 100px)] to [polygon(round 20px, 0px 0px, 100px 0px, 100px 100px)] at (0.5) should be [polygon(round 10px, 0px 0px, 100px 0px, 100px 100px)]</span></summary><pre class="msg">assert_equals: expected &quot;polygon ( round 10px , 0px 0px , 100px 0px , 100px 100px ) &quot; but got &quot;polygon ( round 20px , 0px 0px , 100px 0px , 100px 100px ) &quot;</pre></details><a class="self" href="#s-713462a69d30" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1ef3aeeb5d47"><details><summary><span class="mark">FAIL</span><span class="sub-name">CSS Animations: property &lt;shape-outside&gt; from [polygon(0px 0px, 100px 0px, 100px 100px)] to [polygon(round 20px, 0px 0px, 100px 0px, 100px 100px)] at (0.5) should be [polygon(round 10px, 0px 0px, 100px 0px, 100px 100px)]</span></summary><pre class="msg">assert_equals: expected &quot;polygon ( round 10px , 0px 0px , 100px 0px , 100px 100px ) &quot; but got &quot;polygon ( round 20px , 0px 0px , 100px 0px , 100px 100px ) &quot;</pre></details><a class="self" href="#s-1ef3aeeb5d47" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1b5bc4f84d1d"><details><summary><span class="mark">FAIL</span><span class="sub-name">Web Animations: property &lt;shape-outside&gt; from [polygon(0px 0px, 100px 0px, 100px 100px)] to [polygon(round 20px, 0px 0px, 100px 0px, 100px 100px)] at (0.5) should be [polygon(round 10px, 0px 0px, 100px 0px, 100px 100px)]</span></summary><pre class="msg">assert_equals: expected &quot;polygon ( round 10px , 0px 0px , 100px 0px , 100px 100px ) &quot; but got &quot;polygon ( round 20px , 0px 0px , 100px 0px , 100px 100px ) &quot;</pre></details><a class="self" href="#s-1b5bc4f84d1d" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<p class="omitted">774 passing subtests are not listed: this file has more than 500 subtests, so only those that did not pass are kept.</p>
+<p class="omitted">780 passing subtests are not listed: this file has more than 500 subtests, so only those that did not pass are kept.</p>
 </div>
 </div>
 </details>
