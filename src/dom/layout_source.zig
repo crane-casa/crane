@@ -480,7 +480,7 @@ pub const Source = struct {
     /// number, its values - is one read of the style engine (GitHub #847).
     fn heldStyleOf(self: *Source, id: LayoutNode, element: *Instance) style_engine.Error!?style_engine.HeldStyle {
         // held-style: the caller releases it
-        if (self.line.isOn()) return self.readStyleOf(element, null);
+        if (self.line.isOn() or (self.picturing != null and self.pass_depth == 0)) return self.readStyleOf(element, null);
         const pass = self.openPass() orelse {
             return style_engine.computedStyle(element, null);
         };
@@ -507,8 +507,17 @@ pub const Source = struct {
     }
 
     /// The computed style of `element`, or of its pseudo-element `pseudo`, held
-    /// for the caller: the one that is there, where it is current, else read.
+    /// for the caller: the one that is there, where it is current, else read. A
+    /// picture has it with the colors of a visited link, where it is in one.
     pub fn readStyleOf(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
+        const held = (try self.ownStyleOf(element, pseudo)) orelse return null;
+        // (No layout is made of these colors: a pass can be opened while a picture is made.)
+        if (self.picturing) |picturing| if (self.pass_depth == 0) if (picturing.seen) |*seen| return try seen.of(element, pseudo, held);
+        return held;
+    }
+
+    /// `readStyleOf`, as script has it.
+    fn ownStyleOf(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
         if (self.line.isOn()) if (try self.styleOnLine(element, pseudo)) |on_line| return on_line;
         return self.styleAnywhere(element, pseudo);
     }
@@ -541,9 +550,17 @@ pub const Source = struct {
     /// The style of the ::first-letter of `element`, which inherits from what the letter is in: the innermost element around it, or a pseudo-element of that one.
     fn styleOfLetter(self: *Source, element: *Instance) style_engine.Error!?style_engine.HeldStyle {
         const around = self.resolveRead(self.letters.get(idOf(element, .none).id) orelse return null) orelse return null;
-        const above = (try self.readStyleOf(around.node, if (around.pseudo == .none) null else pseudoName(around.pseudo))) orelse return null;
+        const above = (try self.ownStyleOf(around.node, if (around.pseudo == .none) null else pseudoName(around.pseudo))) orelse return null;
         defer above.release();
         return style_engine.styleUnder(element, pseudoName(.first_letter), above.style, self.openPass() != null);
+    }
+
+    /// What the pseudo-element `of` of `element` inherits from: the element, but for the marker of a ::before or an ::after and for a ::first-letter.
+    pub fn outerOf(self: *Source, element: *Instance, of: []const u8) struct { node: *Instance, pseudo: ?[]const u8 } {
+        for ([_]Pseudo{ .before_marker, .after_marker }) |nested| if (std.mem.eql(u8, of, pseudoName(nested))) return .{ .node = element, .pseudo = pseudoName(nested.itemOf().?) };
+        if (self.letters.count() != 0 and std.mem.eql(u8, of, pseudoName(.first_letter))) if (self.letters.get(idOf(element, .none).id)) |id| if (self.resolveRead(id)) |around|
+            return .{ .node = around.node, .pseudo = if (around.pseudo == .none) null else pseudoName(around.pseudo) };
+        return .{ .node = element, .pseudo = null };
     }
 
     /// The style that `element`, or its pseudo-element `pseudo`, has on the first line that is asked of; null where it is not in the block of that.

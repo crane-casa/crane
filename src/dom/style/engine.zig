@@ -8156,7 +8156,15 @@ pub fn authorDeclares(element: *runtime.Instance, names: []const []const u8) Err
 /// The style of `element`, or of its pseudo-element `pseudo`, with `parent` for what it inherits from: of what is in a ::first-line, which "inherits from the first-line", and of a ::first-letter,
 /// "in the innermost" element around the letter (CSS Pseudo 4 2.1.2, 2.2.2). Resolved at every call, and nothing keeps it. Null: no style, or a pseudo-element that no rule is for.
 pub fn styleUnder(element: *runtime.Instance, pseudo: ?[]const u8, parent: *const ComputedStyle, in_layout: bool) Error!?HeldStyle {
-    return styleWith(element, pseudo, parent, in_layout, null);
+    return styleWith(element, pseudo, parent, in_layout, null, null);
+}
+
+/// For a picture (visited_links.zig): the link that it shows as visited, and the style that a highlight inherits from.
+pub const Visited = struct { link: *const NodeBase, highlight_parent: ?*const ComputedStyle = null };
+
+/// `styleUnder`, where `visited.link` is visited. Nothing keeps it, and no script hears of it.
+pub fn visitedStyle(element: *runtime.Instance, pseudo: ?[]const u8, parent: *const ComputedStyle, visited: Visited) Error!?HeldStyle {
+    return styleWith(element, pseudo, parent, false, null, visited);
 }
 
 /// An `@position-try` rule as `position-try-fallbacks` names it: `name` as it is written, in the tree of nodes whose scope is `scope`.
@@ -8173,7 +8181,7 @@ pub fn fallbackStyle(element: *runtime.Instance, pseudo: ?[]const u8, fallback: 
     const cached = if ((parent orelse return null).cached) |*cached| cached else return null;
     const held = held_style.hold(element.ctx, cached.style);
     defer held.release();
-    return styleWith(element, pseudo, held.style, in_layout, fallback);
+    return styleWith(element, pseudo, held.style, in_layout, fallback, null);
 }
 
 /// The declarations of the rule: of that tree, or of the nearest one around it (CSS Scoping's tree-scoped references, as `counterStyleOf`).
@@ -8207,7 +8215,7 @@ fn positionTryIn(active: *const Active, sheets: []const ActiveSheet, name: []con
     return best;
 }
 
-fn styleWith(element: *runtime.Instance, pseudo: ?[]const u8, parent: *const ComputedStyle, in_layout: bool, fallback: ?Fallback) Error!?HeldStyle {
+fn styleWith(element: *runtime.Instance, pseudo: ?[]const u8, parent: *const ComputedStyle, in_layout: bool, fallback: ?Fallback, visited: ?Visited) Error!?HeldStyle {
     const node = instance_bridge.getNodeBase(element) orelse return null;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return null;
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
@@ -8236,11 +8244,16 @@ fn styleWith(element: *runtime.Instance, pseudo: ?[]const u8, parent: *const Com
     defer res.deinit();
     if (interfaces.Document.get_documentElement(document) catch null) |root| if (element_style.existingOf(root)) |of_root| if (of_root.cached) |*cached| res.takeRootMetrics(cached.style);
     var reads: selector_matching.StateReads = .{};
+    if (visited) |its| {
+        reads.visited = its.link;
+        res.highlight = if (pseudo) |name| isHighlightPseudo(name) else false;
+        res.highlight_parent = its.highlight_parent;
+    }
     defer if (res.sized) if (engine.rare) |rare| if (rare.containers) |containers| {
         containers.unkept = true;
     };
     try collectMatched(&res, element, node, state, pseudo, &reads);
-    if (pseudo != null and res.matched.items.len == 0) return null;
+    if (pseudo != null and res.matched.items.len == 0 and !res.highlight) return null;
     if (fallback) |its| if (positionTryOf(res.active, its)) |block| try res.matched.append(res.allocator, .{ .block = block, .source = .{ .origin = .position_try, .tree_scope = .{ .serial = its.scope } } });
     var providers: Providers = .of(&res, element, node, pseudo);
     var ctx = contextOf(&res, &providers, element, pseudo, parent, false);
@@ -8265,7 +8278,7 @@ fn styleWith(element: *runtime.Instance, pseudo: ?[]const u8, parent: *const Com
 /// (customizable-select/select-picker-pseudo-box-type.html).
 /// CSS Pseudo 4 §3.1's highlight pseudo-elements, as the style engine
 /// names them (`p`: the name, and ::highlight()'s argument).
-fn isHighlightPseudo(p: []const u8) bool {
+pub fn isHighlightPseudo(p: []const u8) bool {
     for ([_][]const u8{ "selection", "target-text", "search-text", "spelling-error", "grammar-error" }) |name| {
         if (std.mem.eql(u8, p, name)) return true;
     }
