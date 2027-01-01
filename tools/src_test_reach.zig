@@ -403,7 +403,7 @@ pub fn main(init: std.process.Init) !void {
         .fell => |f| try out.print("{s}: error: {d} test blocks run in no test step where the baseline records {d}: record the lower count (check-src-tests -- --update)\n", .{ f.path, f.now, f.was }),
     };
     if (problems.len != 0) {
-        try out.print("\ncheck-src-tests: {d} problem(s) (tools/src_test_reach.zig; {s})\n", .{ problems.len, baseline_path });
+        try out.print("\n{s}: {d} problem(s) (tools/src_test_reach.zig; {s})\n", .{ if (args.by_imports) "lint-src-tests" else "check-src-tests", problems.len, baseline_path });
         try out.flush();
         std.process.exit(1);
     }
