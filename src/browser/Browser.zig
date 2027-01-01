@@ -168,6 +168,12 @@ pub const BrowserConfig = struct {
     /// does as it ends. Then the tab goes without the rest of that. Half a second in Chrome too (render_frame_host_impl.cc kUnloadTimeout), a
     /// twentieth in WebKit (WebPageProxy.cpp tryCloseTimeoutDelay).
     close_wait_ms: u32 = 500,
+    /// How long a page's script may keep a tab from a navigation that the browser starts - the address bar (`BrowserHost.navigate`), the reload
+    /// and back/forward buttons (`reload`, `traverseHistory`), the console's `.open`: then it is stopped, if it is the tab's and never another's, and the
+    /// navigation goes on (GH #130, #220; GitHub #2559). The command goes between tasks (TaskSink.postUrgent), so it waits for the task that runs now and no other.
+    /// Chrome 160, Firefox 162 and Safari 27.3 have no end for a page of the same site: they wait for as long as its script takes, in a process or for a tab that
+    /// is its alone. Here every tab of a Browser shares its thread. DevTools' navigations have the same time (devtools `Options.busy_ms`).
+    busy_ms: u32 = 8_000,
     /// Initial URL to navigate to (optional)
     initial_url: ?[]const u8 = null,
     /// Enable debug logging

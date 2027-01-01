@@ -85,6 +85,10 @@ With `prompt_unload` the page is asked first: its `beforeunload` listeners run, 
 
 `.close_wait_ms` is the time, in milliseconds (500 by default).
 
+### Taking a busy tab elsewhere
+
+Every page of a Browser shares its thread. `BrowserHost.navigate`, `reload` and `traverseHistory` go between two tasks of the page, so they wait for a script that runs now. It has eight seconds (`.busy_ms`), and then it is stopped and the navigation goes on.
+
 ### Gamepads
 
 Crane reads no gamepad itself: the program that it is in has its own way to its devices, and gives the Browser the whole list, as its gamepads stand now, at the pace at which it reads them (`navigator.getGamepads()`, `gamepadconnected`). From any thread:
