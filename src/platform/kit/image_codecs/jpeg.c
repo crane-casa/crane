@@ -19,7 +19,7 @@ struct crane_jpeg {
     struct jpeg_source_mgr source;
     struct jpeg_progress_mgr progress;
     jmp_buf jump;
-    int created, warning, failure;
+    int created, warning, failure, keeps_inks;
     uint32_t rows;
     void *row;
 };
@@ -217,6 +217,19 @@ static int output_rows(struct crane_jpeg *self, unsigned char *pixels) {
         }
         if (count != 1) return CRANE_TRUNCATED;
         unsigned char *dst = pixels + (size_t)y * d->output_width * 4;
+        if (self->keeps_inks) {
+            /* (Adobe's programs write how much of the paper is left.) */
+            const unsigned char other = d->saw_Adobe_marker ? 255 : 0;
+            const size_t count = (size_t)d->output_width * 4;
+            if (d->data_precision == 8) {
+                const unsigned char *row = self->row;
+                for (size_t i = 0; i < count; ++i) dst[i] = row[i] ^ other;
+            } else {
+                for (size_t i = 0; i < count; ++i) dst[i] = sample(self, i) ^ other;
+            }
+            self->rows = y + 1;
+            continue;
+        }
         for (size_t x = 0; x < d->output_width; ++x) {
             size_t offset = x * d->output_components;
             if (d->out_color_space == JCS_CMYK) {
@@ -237,11 +250,16 @@ static int output_rows(struct crane_jpeg *self, unsigned char *pixels) {
     return CRANE_COMPLETE;
 }
 
+int crane_jpeg_has_inks(const struct crane_jpeg *self) {
+    return self->decoder.jpeg_color_space == JCS_CMYK || self->decoder.jpeg_color_space == JCS_YCCK;
+}
+void crane_jpeg_keep_inks(struct crane_jpeg *self) { self->keeps_inks = 1; }
+
 static int decode(struct crane_jpeg *self, unsigned char *pixels) {
     struct jpeg_decompress_struct *d = &self->decoder;
     if (setjmp(self->jump)) return self->failure;
     self->client.kernels = crane_jpeg_kernels();
-    if (d->jpeg_color_space == JCS_CMYK || d->jpeg_color_space == JCS_YCCK) d->out_color_space = JCS_CMYK;
+    if (crane_jpeg_has_inks(self)) d->out_color_space = JCS_CMYK;
     else if (d->data_precision != 8) d->out_color_space = JCS_RGB;
     else if (d->jpeg_color_space == JCS_GRAYSCALE) d->out_color_space = JCS_GRAYSCALE;
     else d->out_color_space = JCS_EXT_RGBA;
