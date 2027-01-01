@@ -235,6 +235,7 @@ zig build check-release-linkage -j2  # the release CLI loads only the system's l
 zig build crane-release -j2 -Dstrip-programs  # without debug information, for a machine that only runs it ("A crash of a stripped program", below)
 zig build crane-lib-release -j2      # libcrane.a + include/crane.h
 zig build crane-webdriver -j2        # the WebDriver browser (zig-out/bin/crane-webdriver)
+zig build crane-webdriver-release -j2 # the same as crane-release is built: optimized, in parts
 zig build test -j2                   # unit and integration tests, codegen-check, every boundary lint
 zig build wpt-runner -j2             # the production WPT runner (the same build as crane-release)
 ```
