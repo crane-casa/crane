@@ -264,15 +264,33 @@ pub const Painter = struct {
         return if (out.items.len > 1) out.items else null;
     }
 
-    /// The box at `at` in `order`, and the borders of the tables that end there: the first of `ends`.
-    fn oneOf(self: *Painter, order: []const Index, at: usize, ends: *[]const TableEnd) Error!void {
-        const index = order[at];
+    /// What waits for its turn, as far as that is before box `index`, which is at `at` in the order.
+    fn waitingBefore(self: *Painter, index: Index, at: usize) Error!void {
         if (self.parted.items.len != 0) try self.partsBefore(index, at);
         try self.replacedBefore(index);
         try self.markersBefore(index);
         try self.outlinesBefore(index);
+    }
+
+    /// The borders of the tables whose last box is before place `before`: of all, or of those that are in box `of` or not, and of the others nothing.
+    fn edgesOf(self: *Painter, ends: *[]const TableEnd, before: usize, which: union(enum) { all, of: Index, not_of: Index }) Error!void {
+        while (ends.len != 0 and ends.*[0].place < before) : (ends.* = ends.*[1..]) {
+            const end = &ends.*[0];
+            switch (which) {
+                .all => {},
+                .of => |box| if (!isIn(self.tree, end.part orelse end.table, box)) continue,
+                .not_of => |box| if (isIn(self.tree, end.part orelse end.table, box)) continue,
+            }
+            try self.tableEdges(end);
+        }
+    }
+
+    /// The box at `at` in `order`, and the borders of the tables that end there: the first of `ends`.
+    fn oneOf(self: *Painter, order: []const Index, at: usize, ends: *[]const TableEnd) Error!void {
+        const index = order[at];
+        try self.waitingBefore(index, at);
         try self.one(index);
-        while (ends.len != 0 and ends.*[0].place == at) : (ends.* = ends.*[1..]) try self.tableEdges(&ends.*[0]);
+        try self.edgesOf(ends, at + 1, if (self.copy) |*copy| .{ .of = copy.box } else .all);
     }
 
     /// The background of the page is on what is printed on of each sheet, and goes on from one to the next, as in Chrome 160 and Firefox 162. (Safari 27.3 has it on the paper around that too.)
@@ -298,6 +316,10 @@ pub const Painter = struct {
         const copies: sheets_mod.Copies = .{ .tree = self.tree, .sheets = sheets };
         var at: usize = 0;
         while (at < order.len) {
+            if (self.hasBackdropBehind(order[at]) and !self.tree.isSuppressed(order[at])) {
+                try self.waitingBefore(order[at], at);
+                try self.backdropBehind(order[at], &copies);
+            }
             if (copies.of(order[at])) |many| {
                 at = try self.eachOf(&copies, &many, order, at, ends);
             } else {
@@ -314,10 +336,7 @@ pub const Painter = struct {
         while (end < order.len) : (end += 1) if (copies.of(order[end])) |other| {
             if (other.box != many.box) break;
         } else break;
-        if (self.parted.items.len != 0) try self.partsBefore(order[at], at);
-        try self.replacedBefore(order[at]);
-        try self.markersBefore(order[at]);
-        try self.outlinesBefore(order[at]);
+        try self.waitingBefore(order[at], at);
         // (What waits for its turn behind all of these is there once.)
         const waiting = .{ self.parted, self.replaced_blocks, self.markers, self.outlines };
         defer self.parted, self.replaced_blocks, self.markers, self.outlines = waiting;
@@ -340,6 +359,10 @@ pub const Painter = struct {
             // (There may be ten thousand sheets, and a header on each.)
             if (self.tree.sheets != null) self.forget();
         }
+        // (A table around them has its borders once.)
+        self.copy = null;
+        ends.* = of_all;
+        try self.edgesOf(ends, end, .{ .not_of = many.box });
         return end;
     }
 
@@ -646,9 +669,9 @@ pub const Painter = struct {
     }
 
     fn tableEdges(self: *Painter, end: *const TableEnd) Error!void {
-        const part = end.part orelse return self.edgesIn(end.table, .all);
-        try self.open(try self.under(part));
-        return self.edgesIn(end.table, .{ .on = try self.placeOf(part) });
+        // (The last box in the table may be clipped by one in there, or seen through a group: they are not.)
+        try self.open(try self.under(end.part orelse end.table));
+        return self.edgesIn(end.table, if (end.part) |part| .{ .on = try self.placeOf(part) } else .all);
     }
 
     /// Of all cells of `table`, of those in a part of it, or what is on a rectangle.
@@ -782,7 +805,8 @@ pub const Painter = struct {
     fn one(self: *Painter, index: Index) Error!void {
         const box = self.tree.get(index);
         if (self.tree.isSuppressed(index)) return;
-        if (box.style.top_layer and (box.replaced != .no or box.style.content_visibility_hidden) and box.kind != .text) try self.backdropBehind(index);
+        // (On paper: `onSheets`.)
+        if (self.tree.sheets == null and self.hasBackdropBehind(index)) try self.backdropBehind(index, null);
         // (What is not seen itself may have something in it that is, which is another box.)
         const is_group = self.tree.isLayered(index);
         // (Nor has a drawing to be, for what is in it: each shape says it of itself.)
@@ -840,7 +864,8 @@ pub const Painter = struct {
     /// The ::backdrop of box `index` in the top layer, which has no boxes in it as others have (`img[popover]`, a video in fullscreen, `content-visibility: hidden`).
     ///
     /// APPROXIMATION: it is as large as the window, whatever the page says of its place, and no pointer meets it.
-    noinline fn backdropBehind(self: *Painter, index: Index) Error!void {
+    /// On paper it is on each sheet, whether the element is or not: it is fixed, and as large as the window.
+    noinline fn backdropBehind(self: *Painter, index: Index, copies: ?*const sheets_mod.Copies) Error!void {
         for (try self.reader.children(self.tree.get(index).node)) |child| {
             if (self.reader.kind(child) != .backdrop) continue;
             var values: platform.LayoutStyle = .{};
@@ -848,9 +873,20 @@ pub const Painter = struct {
             // (It is beside the element, whose own transform and opacity it has no part in.)
             try self.close(0);
             const window_: Rect = .{ .width = self.frame.viewport.width, .height = self.frame.viewport.height };
-            const opened = try self.askOf(child, .{ .part = .box, .box = window_, .whole = window_, .viewport = window_ });
-            for (0..opened) |_| try self.to.pop();
+            const what: platform.BoxToPaint = .{ .part = .box, .box = window_, .whole = window_, .viewport = window_ };
+            const count = if (copies) |own| own.sheets.?.count else 1;
+            for (0..count) |n| {
+                const moved_by = if (copies) |own| try self.addSheet(&own.one(.{ .box = index, .count = count }, @intCast(n))) else 0;
+                const opened = try self.askOf(child, what);
+                for (0..opened + moved_by) |_| try self.to.pop();
+            }
         }
+    }
+
+    /// Whether what box `index` has behind it in the top layer is in no box: nothing that it has in it is.
+    fn hasBackdropBehind(self: *const Painter, index: Index) bool {
+        const box = self.tree.get(index);
+        return box.style.top_layer and (box.replaced != .no or box.style.content_visibility_hidden) and box.kind != .text;
     }
 
     /// The backgrounds of the ::first-line of the blocks whose first line box `index` is on, under all that is on it: it is the first box there that is painted.

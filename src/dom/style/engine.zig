@@ -2484,7 +2484,7 @@ pub const StyleEngine = struct {
     }
 
     /// Whether a rule of the document's sheets is for a ::first-letter or a ::first-line.
-    fn stylesFirstText(self: *const StyleEngine) bool {
+    pub fn stylesFirstText(self: *const StyleEngine) bool {
         const active = if (self.active) |*a| a else return false;
         for (active.sheets.items) |*s| if (s.facts.first_text) return true;
         for (active.scopes.values()) |*scope| for (scope.sheets.items) |*s| if (s.facts.first_text) return true;
@@ -4277,6 +4277,13 @@ pub fn frameScheme(window: *runtime.Instance) Error!?frame_reads.Scheme {
 fn schemeOf(container: *runtime.Instance) Error!?frame_reads.Scheme {
     const held = (try repeatedStyle(container)) orelse return null;
     defer held.release();
+    // `normal`, in a page that supports none by its own word: what the page prefers goes on to the frame (csswg-drafts#7493; Chrome 159 and Firefox 161 asked, and Safari 27.3 by
+    // css-color-adjust/rendering/dark-color-scheme/color-scheme-iframe-preferred-nested.sub.html).
+    if (held.style.get(.color_scheme) != .color_scheme) {
+        const document = (interfaces.Node.get_ownerDocument(container) catch null) orelse return null;
+        const engine = hooks.engineOf(document) orelse return null;
+        if (engine.page_color_schemes.eql(.none)) return if ((if (engine.active) |*active| active.media else hooks.mediaValues(document)).prefers_color_scheme == .dark) .dark else .light;
+    }
     return if (held.style.flags.used_color_scheme == .dark) .dark else .light;
 }
 

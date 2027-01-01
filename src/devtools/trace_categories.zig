@@ -57,6 +57,7 @@ pub fn named(kind: Kind) Named {
         .load_moment => .{ .name = "", .categories = "blink.user_timing,rail", .phase = .mark },
         .first_paint => .{ .name = "firstPaint", .categories = "loading,rail," ++ timeline, .phase = .mark },
         .first_contentful_paint => .{ .name = "firstContentfulPaint", .categories = "loading,rail," ++ timeline, .phase = .mark },
+        .largest_contentful_paint => .{ .name = "largestContentfulPaint::Candidate", .categories = "loading,rail," ++ timeline, .phase = .mark },
         .frame_started_loading => .{ .name = "FrameStartedLoading", .categories = timeline, .phase = .instant },
         .commit_load => .{ .name = "CommitLoad", .categories = timeline, .phase = .complete },
         .mark_dom_content => .{ .name = "MarkDOMContent", .categories = timeline, .phase = .instant },

@@ -1534,6 +1534,30 @@ test "the sides in percent of a subgrid with other lines are of nothing while th
     }
 }
 
+test "a subgrid that answers how wide it is as it did before has told the grid around what it told it then (CSS Grid 2 9, GitHub #2551)" {
+    // The rows of `s` are in the column of `g`, which goes down. How long that is, is asked for more than one height of its row, and the lines in `s` break in another way in each.
+    for ([_][]const u8{ "margin:0 81px -20px 0", "margin:0" }) |margin| {
+        const html = try std.mem.concat(testing.allocator, u8, &.{
+            "<div style=\"float:left\"><div t=g style=\"display:grid;writing-mode:vertical-lr;width:20%\">",
+            "<div t=s style=\"writing-mode:horizontal-tb;display:grid;grid-template-rows:subgrid;",
+            margin,
+            "\"><div t=a style=\"font-size:10px\">AA BBB C DD EE</div></div></div></div>",
+        });
+        defer testing.allocator.free(html);
+        var page = try test_page.Page.init(html, "");
+        defer page.deinit();
+        for ([_]f64{ 10, 17, 10 }) |size| {
+            var whole = try test_page.Page.init(html, "");
+            defer whole.deinit();
+            for ([_]*test_page.Page{ &page, &whole }) |one| {
+                one.tree.at(one.node("a")).style.font_size = size;
+                _ = one.layout.invalidate(TestTree.document, .{ .id = one.node("a") }, .style, .none);
+            }
+            for ([_][]const u8{ "g", "s", "a" }) |name| try testing.expectEqual(try whole.rect(whole.node(name)), try page.rect(page.node(name)));
+        }
+    }
+}
+
 test "an item that stands by its first line is on one with what does so in the first row of a subgrid beside it, which fills its area (CSS Grid 2 9, 11.6)" {
     // (Chrome 160 and Safari 27.3's WebKit. Firefox 162 lines up the items of the two grids apart: `a` stays where it is.)
     try test_page.expectBrowser(&.{

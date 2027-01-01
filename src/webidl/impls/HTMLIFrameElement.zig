@@ -8079,9 +8079,11 @@ fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigat
         // Step 7: no new document. On initial insertion into an initial
         // about:blank document, the iframe load event steps still run.
         const initial = if (activeDocumentOf(integration)) |doc| document_lifecycle.isInitialAboutBlank(doc) else false;
-        if (record.initial_insertion and initial) {
-            if (integration.iframe_element) |element| return runIframeLoadEventSteps(@ptrCast(@alignCast(element)));
-        }
+        // (A frame element's load event is its "completely finish loading" step 5's: the-frame-element/frame-javascript-url-load-event.html.)
+        if (record.initial_insertion and initial) if (containerElement(integration)) |element| {
+            const is_frame = element.stateAs(State) != null or element.stateAs(interfaces.HTMLFrameElement.State) != null;
+            if (is_frame and contentNavigableLoadEventSteps(element)) return;
+        };
         endLoadDelayOfScript(integration);
         return;
     };
@@ -8116,6 +8118,9 @@ fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigat
     // document would cancel the navigation"); trusted-types/
     // trusted-types-navigation.html's report-only cases depend on it.
     if (integration.ongoing_navigation != .none) return;
+    // And so does a form that it has submitted into this navigable, which is planned yet (Chrome, Firefox and Safari: form-submission-0/
+    // jsurl-form-submit.tentative.html).
+    if (dom_module.form_submission.hasPlannedNavigationTo(integration.browsing_context.?)) return endLoadDelayOfScript(integration);
 
     // Steps 9-12: the new document's URL is the active entry's URL - a
     // javascript: URL is never a document's URL.
@@ -9511,7 +9516,8 @@ fn processFrameAttributes(element: *runtime.Instance, integration: *IFrameIntegr
     }
     // Step 4: "Navigate an iframe or frame given element, url, the empty
     // string, null, and initialInsertion."
-    navigateContainer(element, integration, url, null, null, initial_insertion);
+    // (Its `referrerpolicy` attribute, which HTML does not have, says nothing.)
+    navigateContainer(element, integration, url, null, .empty, initial_insertion);
 }
 
 /// The first navigation of a frame just made, when a traversal loaded its

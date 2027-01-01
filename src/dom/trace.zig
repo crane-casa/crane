@@ -86,6 +86,8 @@ pub const Event = union(enum) {
     /// Something of the page was first seen, and something of its content (dom.paint_timing).
     first_paint: InNavigation,
     first_contentful_paint: InNavigation,
+    /// ... and a larger part of it than each before. `node`: as a client's DOM commands call the element.
+    largest_contentful_paint: struct { frame: u64, navigation: u64, is_main: bool, node: i64, name: []const u8, size: u32, index: u32, is_picture: bool },
     frame_started_loading: InFrame,
     /// `page`: the frame that is the page's own.
     commit_load: struct { frame: u64, page: u64, name: []const u8, url: []const u8 },

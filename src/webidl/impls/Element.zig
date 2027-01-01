@@ -3992,7 +3992,10 @@ pub fn call_insertAdjacentHTML(instance: *runtime.Instance, position: runtime.DO
     };
     if (use_body) {
         const document = (try interfaces.Node.get_ownerDocument(instance)) orelse return error.InvalidStateError;
-        context = try interfaces.Document.call_createElementNS(document, runtime.DOMString.initInterned(infra.namespaces.HTML_NAMESPACE), runtime.DOMString.initInterned("body"), .notPassed());
+        // (With the registry of this, null too: its nodes are of the same tree. Step 4 names none; Chrome, Firefox and Safari:
+        // custom-elements/registries/Element-innerHTML.html, docs/deviations.md.)
+        const own = getInternal(instance) orelse return error.InvalidStateError;
+        context = try dom.custom_elements.create(.{ .document = document, .local_name = "body", .namespace = infra.namespaces.HTML_NAMESPACE, .registry = .{ .explicit = customElementRegistryOf(instance, own) } });
         temporary_body = context;
     }
 

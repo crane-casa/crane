@@ -51,6 +51,7 @@ const custom_reads = @import("custom_reads.zig");
 const registered_mod = @import("registered_properties.zig");
 const substitution = @import("substitution.zig");
 const pending_values = @import("pending_values.zig");
+const random_values = @import("random_values.zig");
 const Pending = pending_values.Pending;
 const owned_room = @import("owned_room.zig");
 const custom_store_cache = @import("custom_store_cache.zig");
@@ -1668,7 +1669,7 @@ const Builder = struct {
             if (deps.line_height) try self.ensureLineHeight();
         }
         const allocator = self.ctx.allocator;
-        const result = try self.computeSyntaxResult(allocator, &reg.syntax, text, taint, pending, .width, counts_trees);
+        const result = try self.computeSyntaxResult(allocator, name, &reg.syntax, text, taint, pending, .width, counts_trees);
         if (result.unavailable) {
             unavailable.* = true;
             return null;
@@ -1691,7 +1692,7 @@ const Builder = struct {
     /// context, serialized (owned by `allocator`); null when the syntax
     /// does not match.
     fn computeTyped(self: *Builder, allocator: Allocator, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending) Allocator.Error!?[]u8 {
-        return (try self.computeSyntaxResult(allocator, &reg.syntax, text, taint, pending, .width, self.counts_trees)).bytes;
+        return (try self.computeSyntaxResult(allocator, null, &reg.syntax, text, taint, pending, .width, self.counts_trees)).bytes;
     }
 
     // Q102: a synchronous return value, never a flag in custom storage.
@@ -1702,13 +1703,17 @@ const Builder = struct {
     /// context - `math_longhand`'s math (.width: the element's own) - its
     /// computed value serialized in `allocator`. `counts_trees`: whether
     /// sibling-index() and sibling-count() in it may count (`computationContext`).
-    fn computeSyntaxResult(self: *Builder, allocator: Allocator, definition: *const @import("syntax_definitions.zig").Definition, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending, math_longhand: Longhand, counts_trees: bool) Allocator.Error!TypedResult {
+    /// `name`: the custom property that it is the value of, by which a random()
+    /// without a key of its own has one (Values 5 9.4); null for a value that is none's.
+    fn computeSyntaxResult(self: *Builder, allocator: Allocator, name: ?[]const u8, definition: *const @import("syntax_definitions.zig").Definition, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending, math_longhand: Longhand, counts_trees: bool) Allocator.Error!TypedResult {
+        var scope: ?random_values.ParseScope = if (name) |property| if (std.mem.indexOfScalar(u8, text, '(') != null) try .init(allocator, text, property, .{}) else null else null;
+        defer if (scope) |*its| its.deinit();
         // A declaration's own url()s resolve against its base (the
         // pending value keeps them); a query value's are left as written.
         var value = (if (pending) |p|
-            try p.parseSyntax(allocator, definition, text, taint, self.ctx.url_resolver)
+            try p.parseSyntax(allocator, definition, text, taint, self.ctx.url_resolver, if (scope) |*its| its else null)
         else
-            try definition.parseValue(.{ .allocator = allocator, .tainted_ranges = taint }, text)) orelse return .{};
+            try definition.parseValue(.{ .allocator = allocator, .tainted_ranges = taint, .random_scope = if (scope) |*its| its else null }, text)) orelse return .{};
         defer value.deinit();
         var computed = try value.compute(allocator, .{
             .math = self.countingContext(math_longhand, counts_trees),
@@ -2462,7 +2467,7 @@ const Builder = struct {
                 if (deps.line_height) try self.ensureLineHeight();
             }
         }
-        const result = try self.computeSyntaxResult(allocator, definition, text, taint, null, calling orelse .width, self.counts_trees);
+        const result = try self.computeSyntaxResult(allocator, null, definition, text, taint, null, calling orelse .width, self.counts_trees);
         if (result.unavailable) return error.Unavailable;
         return result.bytes;
     }

@@ -1722,20 +1722,41 @@ pub inline fn queryIndexIn(caches: *QueryCaches, document: *runtime.Instance, no
     return caches.index.make(maps.allocator, document, counts.referencing_nodes);
 }
 
-/// `lists`, `document`'s, are many: the document has a query index from now on, for by it the event loop finds them
-/// (`letGoOfEndedLists`). Nothing is watched for that.
-pub fn makeIndexFor(lists: *TreeLists, document: *NodeBase) void {
-    const caches: *QueryCaches = @alignCast(@fieldParentPtr("tree_lists", lists));
-    if (caches.index.index != null) return;
-    const instance = document.registeredInstance() orelse return;
-    const counts = @import("refcount.zig").countsOfDocumentNode(document) orelse return;
-    _ = caches.index.make((documentMaps(instance) orelse return).allocator, instance, counts.referencing_nodes);
+/// Whether the document of `caches` has a query index, made here if it had none: by it the event loop finds what its searches keep
+/// (`collectionOver`, `rest`). Nothing is watched for that.
+pub fn hasIndexPlace(caches: *QueryCaches, document: *runtime.Instance, nodes: usize) bool {
+    if (caches.index.index != null) return true;
+    return caches.index.make((documentMaps(document) orelse return false).allocator, document, nodes) != null;
 }
 
-/// The document of `slot` lets go of the room for static lists that have ended: the page rests, or a collection is over.
-pub fn letGoOfEndedLists(slot: *query_index.Slot) void {
+/// `lists`, `document`'s, are many: the event loop has to find them.
+pub fn makeIndexFor(lists: *TreeLists, document: *NodeBase) void {
+    const instance = document.registeredInstance() orelse return;
+    const counts = @import("refcount.zig").countsOfDocumentNode(document) orelse return;
+    _ = hasIndexPlace(@alignCast(@fieldParentPtr("tree_lists", lists)), instance, counts.referencing_nodes);
+}
+
+/// A collection is over. The document of `index` lets go of the room for static lists that have ended, and of the answers that nobody has
+/// asked for since the last one.
+pub fn collectionOver(index: *query_index.Index) void {
+    const caches: *QueryCaches = @alignCast(@fieldParentPtr("index", index.slot));
+    caches.tree_lists.collectionOver();
+    if (caches.selectors.held.items.len == 0) return;
+    if (@import("selector_matching.zig").AnswersNow.of(index.root)) |now| caches.selectors.collectionOver(now) else caches.selectors.letAllGo();
+}
+
+/// The index of `slot`, a document's, goes, for the page rests: and with it the room for static lists that have ended, and what its searches
+/// hold.
+pub fn rest(slot: *query_index.Slot) void {
     const caches: *QueryCaches = @alignCast(@fieldParentPtr("index", slot));
-    caches.tree_lists.takeOutEnded() catch {};
+    caches.tree_lists.rest();
+    caches.selectors.letAllGo();
+}
+
+/// How many answers of `document`'s searches hold their arrays (tests).
+pub fn heldAnswers(document: *runtime.Instance) usize {
+    const maps = documentMaps(document) orelse return 0;
+    return (maps.query_caches orelse return 0).selectors.held.items.len;
 }
 
 /// `document`'s query index if it is right as it is (query_index.Slot.standing).
