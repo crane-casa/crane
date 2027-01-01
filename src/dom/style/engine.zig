@@ -8984,10 +8984,10 @@ const KeyframesLookup = struct {
 /// (GH #609; CSS Mixins 1 §3's <dashed-function>s).
 fn findKeyframes(res: *Resolution, node: *NodeBase, declaring_scope: u64, name: []const u8) ?animations.css_animations.Keyframes.Found {
     // The document's own sheets declare in scope 0: nothing is outside them.
-    if (declaring_scope == 0) return .{ .rule = keyframesIn(res, res.active.sheets.items, name) orelse return null };
+    if (declaring_scope == 0) return .{ .rule = keyframesIn(res, res.active.sheets.items, name) orelse userAgentKeyframes(res, name) orelse return null };
     var root = declaringTree(res, node, declaring_scope);
     while (true) {
-        if (root.node_type == NodeBase.DOCUMENT_NODE) return .{ .rule = keyframesIn(res, res.active.sheets.items, name) orelse return null };
+        if (root.node_type == NodeBase.DOCUMENT_NODE) return .{ .rule = keyframesIn(res, res.active.sheets.items, name) orelse userAgentKeyframes(res, name) orelse return null };
         if (res.active.scopeOf(root)) |scope| if (keyframesIn(res, scope.sheets.items, name)) |rule| return .{ .rule = rule, .tree_scope = scopeSerial(root) };
         if (!isShadowRoot(root)) return null;
         const host = interfaces.ShadowRoot.get_host(instanceOf(root) orelse return null) catch return null;
@@ -8995,6 +8995,15 @@ fn findKeyframes(res: *Resolution, node: *NodeBase, declaring_scope: u64, name: 
         while (next.parent_node) |p| next = p;
         root = next;
     }
+}
+
+/// A @keyframes rule of the user agent's: those of view transitions (CSS View Transitions 2 7, and the one that a transition writes for each of its groups), which any page may name too. Each
+/// name begins with `-ua-`.
+fn userAgentKeyframes(res: *Resolution, name: []const u8) ?*style_rules.Rule {
+    if (!std.mem.startsWith(u8, name, "-ua-")) return null;
+    if (res.engine.rare) |rare| if (rare.view_transition_sheet) |dynamic| for (dynamic.keyframes_rules.items) |entry| if (std.mem.eql(u8, entry.rule.prelude, name)) return entry.rule;
+    for ((ua_sheet.get() orelse return null).rules.keyframes_rules.items) |entry| if (std.mem.eql(u8, entry.rule.prelude, name)) return entry.rule;
+    return null;
 }
 
 /// The root of the tree whose scope serial is `declaring_scope`, which declares
@@ -13323,6 +13332,8 @@ pub fn setViewTransitionSheet(document: *runtime.Instance, text: ?[]const u8) Er
     const made: ?*Contents = if (text) |t| try Contents.parse(engine.allocator, t, .{ .user_agent = true }) else null;
     if (rare.view_transition_sheet) |old| old.destroy();
     rare.view_transition_sheet = made;
+    // Its rules have animations, which begin with no read.
+    if (made != null) engine.noteAnimationDeclaration(document);
     engine.moveGeneration(.view_transition);
 }
 

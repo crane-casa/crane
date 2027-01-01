@@ -1842,6 +1842,8 @@ fn disposition(realm: runtime.Context) Disposition {
     if (!dom_mod.document_activity.fullyActive(document, runtime.SlabAllocator.generationOf(document))) return .deferred;
     if ((interfaces.Document.get_visibilityState(document) catch return .deferred) == ._hidden_) return .deferred;
     if (dom_mod.document_rendering.isBlocked(document)) return .deferred;
+    // (So has HTML's step 3: "doc's rendering is suppressed for view transitions".)
+    if (dom_mod.view_transitions.isHeld(document)) return .deferred;
     return .ready;
 }
 
