@@ -91,6 +91,8 @@ pub const Implementation = struct {
     session_storage: ?*const fn (window: *runtime.Instance) anyerror!*runtime.Instance = null,
     /// Whether `window` has initialized Window internal state.
     has_internal: ?*const fn (window: *runtime.Instance) bool = null,
+    /// Whether `window` or its VisualViewport has a listener of `resize`.
+    hears_of_resize: ?*const fn (window: *runtime.Instance) bool = null,
 };
 
 /// Who wants a page scrolled to a place.
@@ -296,6 +298,13 @@ pub fn sessionStorageOf(window: *runtime.Instance) anyerror!*runtime.Instance {
 pub fn hasInternal(window: *runtime.Instance) bool {
     const impl = hooks.read().window orelse return false;
     const step = impl.has_internal orelse return false;
+    return step(window);
+}
+
+/// Whether a script hears of the size of `window`'s viewport, by it or by its VisualViewport.
+pub fn hearsOfResize(window: *runtime.Instance) bool {
+    const impl = hooks.read().window orelse return false;
+    const step = impl.hears_of_resize orelse return false;
     return step(window);
 }
 

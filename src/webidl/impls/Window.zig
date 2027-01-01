@@ -459,6 +459,7 @@ pub fn installHooks() void {
         .local_storage = &localStorageOf,
         .session_storage = &sessionStorageOf,
         .has_internal = &windowHasInternal,
+        .hears_of_resize = &hearsOfResize,
     });
     // A hyperlink's or form's target that names no frame: the popups this
     // window keeps, or a new one (the rules for choosing a navigable).
@@ -1427,12 +1428,27 @@ pub fn replaceBrowsingContext(instance: *runtime.Instance, bc_ptr: *anyopaque) v
 /// the size that the frame has now, which the resize steps compare with
 /// (`resizeStep`), and starts the watch.
 fn listenersChanged(target: *runtime.Instance) void {
-    if (!isWindow(target)) return;
-    const internal = getInternal(target) orelse return;
-    const heard = @import("dom").event_listener_types.hasListenersOfType(target, "resize");
+    // (Or those of its VisualViewport, `get_visualViewport`.)
+    const window = if (isWindow(target)) target else if (target.stateAs(interfaces.VisualViewport.State) != null) @import("dom").global_settings.liveGlobalOf(target.ctx) orelse return else return;
+    const internal = getInternal(window) orelse return;
+    const heard = hearsOfResize(window);
     if (heard == internal.resize_heard) return;
     internal.resize_heard = heard;
     if (heard) if (internal.document) |document| @import("dom").update_the_rendering.requestFrame(document);
+}
+
+/// dom.window_globals: whether `window` or its VisualViewport has a listener of `resize`.
+fn hearsOfResize(window: *runtime.Instance) bool {
+    const types = @import("dom").event_listener_types;
+    if (types.hasListenersOfType(window, "resize")) return true;
+    return types.hasListenersOfType(visualViewportOf(window) orelse return false, "resize");
+}
+
+/// The VisualViewport that a script has asked `window` for.
+fn visualViewportOf(window: *runtime.Instance) ?*runtime.Instance {
+    const own = &(window.stateAs(State) orelse return null).own;
+    const visual = own.cached_visualViewport orelse return null;
+    return if (@import("dom").same_object_cache.liveChild(visual, own.cached_visualViewport_generation)) visual else null;
 }
 
 /// dom.window_globals: the Window stops owning the top-level browsing
@@ -2302,7 +2318,10 @@ pub fn get_screen(instance: *runtime.Instance) anyerror!*runtime.Instance {
 /// generated [SameObject] cache, as Screen is.
 pub fn get_visualViewport(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return try interfaces.VisualViewport.init(internal.allocator, instance.ctx);
+    const visual = try interfaces.VisualViewport.init(internal.allocator, instance.ctx);
+    // (As a frame's Window is, `replaceBrowsingContext`.)
+    if (internal.browsing_context.parent != null) @import("dom").event_listener_changes.watch(visual) catch {};
+    return visual;
 }
 
 // ============================================================================
@@ -2492,9 +2511,7 @@ fn resizeStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
 
 /// (Nobody listens to one that no script has asked for.)
 fn visualViewportMoved(window: *runtime.Instance) void {
-    const state = window.getState(State);
-    const visual = state.own.cached_visualViewport orelse return;
-    if (@import("dom").same_object_cache.liveChild(visual, state.own.cached_visualViewport_generation)) @import("dom").navigables.fireSimpleEvent(visual, "resize");
+    if (visualViewportOf(window)) |visual| @import("dom").navigables.fireSimpleEvent(visual, "resize");
 }
 
 /// The viewport size this run of the resize steps compares, or null when it
@@ -2672,6 +2689,9 @@ fn tabWindowRect(internal: *InternalState) ?html_core.window.browsing_context.Wi
 /// rendering opportunity; else this Window's own fields do.
 fn moveOrResize(instance: *runtime.Instance, internal: *InternalState, rect: html_core.window.browsing_context.WindowRect) void {
     _ = instance;
+    // A window that a script opened has the place and the size that it was given from here on, if no host said them: its viewport follows, and it hears of that.
+    const shown = internal.browsing_context;
+    if (shown.parent == null and shown.window_rect == null and shown.opener != null) shown.window_rect = currentWindowRect(internal);
     if (internal.browsing_context.requestWindowRect(rect)) {
         // A headless window's size is its viewport: the resize steps run at
         // the next rendering opportunity.
