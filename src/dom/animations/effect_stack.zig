@@ -1024,6 +1024,15 @@ fn isKeptOf(base: *const ComputedStyle, l: Longhand) bool {
     return stands_alone.contains(l) or (l == .color and !base.flags.forced_colors_active);
 }
 
+/// Whether the effects on (element, `pseudo`) are transitions alone between two values that are known: there is no text in their keyframes that may read a custom property.
+pub fn readNothing(element: *runtime.Instance, pseudo: ?[]const u8) bool {
+    for (effectsOf(element) orelse return true) |link| {
+        const effect = liveEffect(link) orelse continue;
+        if (samePseudo(effect, pseudo) and ownValues(effect) == null) return false;
+    }
+    return true;
+}
+
 /// The two values of `effect`, the effect of a transition with the keyframes that this was made with.
 fn ownValues(effect: *const model.Effect) ?@import("css_transitions.zig").OwnValues {
     return @import("css_transitions.zig").ownLonghandValues(effect.animationModel() orelse return null, effect);

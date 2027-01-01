@@ -8652,7 +8652,7 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     // Which custom properties an effect's keyframes read, its cascade does not say
     // (GitHub #1043).
     const effects = animationComponent(res, element, pseudo) != 0;
-    if (effects and base.custom_reads != .all) (try ComputedStyle.writable(&base)).custom_reads = .all;
+    if (effects and base.custom_reads != .all and !animations.effect_stack.readNothing(element, pseudo)) (try ComputedStyle.writable(&base)).custom_reads = .all;
     // H-R3-ENGINE-RESOLVE.
     if (effects) {
         const stack = animations.effect_stack.effectsOf(element) orelse &.{};

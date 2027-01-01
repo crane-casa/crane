@@ -1236,7 +1236,7 @@ pub const Animation = struct {
     pub fn attend(self: *Animation) void {
         const on_progress = self.isOnProgress();
         const running = self.playState() == .running and !on_progress;
-        const needs_frame = self.waitsForFrame();
+        const needs_frame = if (on_progress) self.waitsForFrame() else self.queued_events > 0 or self.hasPendingTask() or running;
         const document = self.documentForTiming();
         if (needs_frame) if (document) |d| registry.requestFrameFor(d);
         // A CSS animation that lost its owning element takes its place in
@@ -1250,9 +1250,9 @@ pub const Animation = struct {
         // for a task that it can do: the timeline may stay inactive for good.)
         const keep = (if (on_progress) needs_frame else self.hasPendingTask()) or self.queued_events > 0 or self.finish_queued or
             (running and document != null) or
-            (self.isRelevant() and self.targetConnected()) or
             @import("css_transitions.zig").isRunningMember(self) or
             @import("css_animations.zig").isListedMember(self) or
+            (self.isRelevant() and self.targetConnected()) or
             // And while the page has to hear of it yet (css_events.State.waits).
             (if (self.css) |state| state.waits else false);
         if (self.is_unseen) {
