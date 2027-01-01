@@ -693,10 +693,6 @@
         return create_context_action("delete_all_cookies", context, {});
     };
 
-    window.test_driver_internal.set_storage_access = function(origin, embedding_origin, blocked, context=null) {
-        return create_context_action("set_storage_access", context, {origin, embedding_origin, blocked});
-    };
-
     window.test_driver_internal.get_all_cookies = function(context=null) {
         return create_context_action("get_all_cookies", context, {});
     };
@@ -948,6 +944,12 @@
     }; 
 })();
 // ---- END testdriver-extra.js
+
+// wptrunner has no action for "Set Storage Access" (Storage Access API 8.1), and what makes one is not to be had out here: it goes
+// along with the one of a permission (testdriver_client.zig `setPermission`).
+window.test_driver_internal.set_storage_access = function(origin, embedding_origin, blocked, context=null) {
+  return window.test_driver_internal.set_permission({storage_access: {origin, embedding_origin, blocked}}, context);
+};
 
 // Crane's one deviation (no layout): test_driver.click goes straight to
 // test_driver_internal.click. A plain function, as upstream's is: tests call it with

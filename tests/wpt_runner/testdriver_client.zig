@@ -415,7 +415,6 @@ pub const Client = struct {
         .{ "get_all_cookies", getAllCookies },
         .{ "get_named_cookie", getNamedCookie },
         .{ "delete_all_cookies", deleteAllCookies },
-        .{ "set_storage_access", setStorageAccess },
         .{ "set_permission", setPermission },
         .{ "generate_test_report", generateTestReport },
         .{ "get_global_privacy_control", getGlobalPrivacyControl },
@@ -1041,6 +1040,7 @@ pub const Client = struct {
     /// SetPermissionAction: {descriptor, state} of its permission_params.
     fn setPermission(self: *Client, params: std.json.Value) Outcome {
         const permission = member(params, "permission_params") orelse return self.failWords("permission_params is missing", .{});
+        if (member(permission, "storage_access")) |access| return self.setStorageAccess(access);
         var body: std.json.ObjectMap = .empty;
         defer body.deinit(self.allocator);
         body.put(self.allocator, "descriptor", member(permission, "descriptor") orelse .null) catch return self.failWords("out of memory", .{});

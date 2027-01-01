@@ -85,6 +85,7 @@ fn ask(document: *runtime.Instance, question: Question) !runtime.JSValue {
         .allocator = allocator,
         .realm = realm,
         .document = .{ .instance = document, .generation = runtime.SlabAllocator.generationOf(document) },
+        .window = window,
         .capability = capability,
         .question = question,
         // 15.
@@ -115,6 +116,8 @@ const Answer = struct {
     realm: runtime.Context,
     /// A weak link.
     document: struct { instance: *runtime.Instance, generation: u64 },
+    /// `realm`'s global object: there as long as the realm is (`answerInRealm`).
+    window: *runtime.Instance,
     capability: engine.PromiseCapability,
     question: Question,
     has_activation: bool,
@@ -133,15 +136,16 @@ const Answer = struct {
 
     fn steps(data: ?*anyopaque) void {
         const self: *Answer = @ptrCast(@alignCast(data.?));
-        const document = self.document.instance;
-        if (runtime.SlabAllocator.generationOf(document) != self.document.generation) return;
-        const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
+        // A document that was its frame's first one may have given the window to the next one meanwhile: who asked is answered all the same (html/semantics/
+        // embedded-content/the-iframe-element/srcdoc-lifecycle-crash-crbug-1472607.https.html).
+        const document: ?*runtime.Instance = if (runtime.SlabAllocator.generationOf(self.document.instance) == self.document.generation) self.document.instance else null;
+        const window = self.window;
         const said = decide(document, window, self) catch return;
         switch (self.question) {
             .has => engine.resolvePromise(&self.capability, .{ .boolean = said }) catch {},
             // 16.1, "process permission state".
             .request => if (said) {
-                give(document);
+                if (document) |own| give(own);
                 engine.resolvePromise(&self.capability, .undefined) catch {};
             } else {
                 @import("html").user_activation.consume(window);
@@ -153,12 +157,12 @@ const Answer = struct {
     }
 
     /// 10.3 of the one, 16.3 to 16.14 of the other.
-    fn decide(document: *runtime.Instance, window: *runtime.Instance, self: *const Answer) error{OutOfMemory}!bool {
+    fn decide(document: ?*runtime.Instance, window: *runtime.Instance, self: *const Answer) error{OutOfMemory}!bool {
         // "Allow" (and, 10.3.4 and 10.3.5, 16.6: nobody of another site is around it).
         const user = try userOf(window);
         if (!try isKept(window, user)) return true;
         const may = switch (self.question) {
-            .has => hasStorageAccess(document),
+            .has => if (document) |own| hasStorageAccess(own) else false,
             .request => true,
         };
         // 10.3.6, 16.7.

@@ -489,6 +489,8 @@ pub const OptionsError = error{
     /// `--ip-address-space-overrides` has an entry that is none; `bad` is its
     /// value.
     InvalidAddressSpaceOverrides,
+    /// `--third-party-cookies` neither allow nor block.
+    InvalidThirdPartyCookies,
     RefusedOption,
     /// `--maxNavigationSaved` outside 1..25; `bad` is its value.
     InvalidMaxNavigationSaved,

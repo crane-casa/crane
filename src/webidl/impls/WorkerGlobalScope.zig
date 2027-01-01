@@ -436,7 +436,7 @@ fn settingsPolicyContainer(instance: *runtime.Instance) ?*const @import("fetch")
 
 /// The settings object's "has storage access" (Storage Access API 3.1).
 fn settingsHasStorageAccess(instance: *runtime.Instance) bool {
-    const internal = instance.getState(State).own._internal orelse return false;
+    const internal = (instance.stateAs(State) orelse return false).own._internal orelse return false;
     return internal.has_storage_access;
 }
 

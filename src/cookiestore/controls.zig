@@ -5,6 +5,7 @@
 //! so are all of them for who has storage access (`PartitionKey.has_storage_access`).
 
 const std = @import("std");
+const dropping = @import("dropping");
 const Allocator = std.mem.Allocator;
 const PartitionKey = @import("cookie.zig").PartitionKey;
 const domain_matching = @import("domain_matching.zig");
@@ -47,7 +48,7 @@ pub const CookieControls = struct {
 
     fn forget(self: *CookieControls, allocator: Allocator) void {
         for (self.pairs.items) |*pair| pair.deinit(allocator);
-        self.pairs.clearRetainingCapacity();
+        dropping.all(&self.pairs);
     }
 
     /// From now on `access` is what `domain`, a host's registrable one or null for every one, has below `top_level_site`, or null for below every one. For all of them it is all that is said.
