@@ -2886,6 +2886,7 @@ pub fn V8Interface(comptime Interface: type) type {
         const fresh_result_attributes = @hasDecl(Meta, "fresh_result_attributes");
         const frozen_array_attributes = @hasDecl(Meta, "frozen_array_attributes");
         const lenient_this_attributes = @hasDecl(Meta, "lenient_this_attributes");
+        const same_object_attributes = @hasDecl(Meta, "same_object_attributes");
         const unforgeable_members = @hasDecl(Meta, "unforgeable_members");
 
         /// Which members run a security check, and are told of to a page's reports, is asked of few interfaces as well (cross_origin.zig).
@@ -4663,7 +4664,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 const kind: binding_plumbing.Getter.Kind = if (params.len == 0) .constant else .instance;
                 // [SameObject]: the generated `cached_<name>` the owner keeps
                 // its child in (`recordSameObjectEdge`).
-                const same_object = kind == .instance and stateCachesSameObject("cached_" ++ prop_name);
+                const same_object = kind == .instance and stateCachesSameObject(prop_name);
 
                 /// What this attribute's getter callback needs that is its
                 /// own; the rest of its steps are
@@ -4773,20 +4774,19 @@ pub fn V8Interface(comptime Interface: type) type {
             return rows_by_name.has(Interface.Meta.fresh_result_attributes, attribute_name);
         }
 
-        fn stateCachesSameObject(comptime field_name: []const u8) bool {
+        fn stateCachesSameObject(comptime attribute: []const u8) bool {
             // The generated list (codegen `Meta.same_object_attributes`): an
             // element's caches live in its rare data or its impl, not its
             // State (lane cg1, N1). The State field answers for a hand-written State.
-            if (@hasDecl(Interface, "Meta") and @hasDecl(Interface.Meta, "same_object_attributes")) {
-                inline for (Interface.Meta.same_object_attributes) |attribute| {
-                    if (comptime std.mem.eql(u8, "cached_" ++ attribute, field_name)) return true;
-                }
-            }
+            if (has.same_object_attributes and rows_by_name.has(Meta.same_object_attributes, attribute)) return true;
+            return @hasField(StatePart("own"), "cached_" ++ attribute) or @hasField(StatePart("mixins"), "cached_" ++ attribute);
+        }
+
+        /// A part of this interface's State that is a struct of its own, or an empty one.
+        fn StatePart(comptime part: []const u8) type {
             const S = Interface.State;
-            if (@typeInfo(S) != .@"struct") return false;
-            if (@hasField(S, "own") and @typeInfo(@FieldType(S, "own")) == .@"struct" and @hasField(@FieldType(S, "own"), field_name)) return true;
-            if (@hasField(S, "mixins") and @typeInfo(@FieldType(S, "mixins")) == .@"struct" and @hasField(@FieldType(S, "mixins"), field_name)) return true;
-            return false;
+            if (@typeInfo(S) != .@"struct" or !@hasField(S, part) or @typeInfo(@FieldType(S, part)) != .@"struct") return struct {};
+            return @FieldType(S, part);
         }
 
         /// Generate a method callback for a specific method at comptime
@@ -5273,7 +5273,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // getter read draws it. Owned, like every getThis().
             const needs_this = comptime blk: {
                 for (entries) |entry| {
-                    if (V8Interface(entry[1]).stateCachesSameObject("cached_" ++ entry[0])) break :blk true;
+                    if (V8Interface(entry[1]).stateCachesSameObject(entry[0])) break :blk true;
                 }
                 break :blk false;
             };
@@ -5358,7 +5358,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 comptime OwnerBinding.frozenArrayAttribute(attribute),
                 comptime OwnerBinding.freshResultAttribute(attribute),
             ) orelse return conv.ConversionError.ExceptionPending;
-            if (comptime OwnerBinding.stateCachesSameObject("cached_" ++ attribute)) {
+            if (comptime OwnerBinding.stateCachesSameObject(attribute)) {
                 binding_plumbing.recordSameObjectEdge(isolate, this_handle.?, instance, attribute, v8_value);
             }
             conv.defineMember(context, result, key, v8_value);
