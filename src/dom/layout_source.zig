@@ -1084,7 +1084,8 @@ pub fn restyled(element: *Instance, node: *NodeBase, moved: bool, below: bool, g
     if (below and (slots.isSlot(node) or details_contents.isDetails(node) and !details_contents.isShown(node))) inheritedChanged(element, node, generated);
 }
 
-fn mayHaveState(node: *const NodeBase) bool {
+/// Whether the box of `node` may take something from its element's state (`elementState`). `pub` for the test that asks it of random elements.
+pub fn mayHaveState(node: *const NodeBase) bool {
     const data = element_data.ofNode(node) orelse return false;
     return data.name.is(.html, "select") or data.name.is(.html, "details") or !cannotBeEditingRoot(node, data);
 }
@@ -3161,8 +3162,8 @@ fn lineIfEmpty(source: *Source, element: *runtime.Instance, node: *NodeBase, dat
     return editingRoot(element);
 }
 
-/// The shortcut's conditions (`lineIfEmpty`) of the element `node`.
-fn cannotBeEditingRoot(node: *const NodeBase, data: element_data.View) bool {
+/// The shortcut's conditions (`lineIfEmpty`) of the element `node`, whose data is `data`. `pub` for the same test.
+pub fn cannotBeEditingRoot(node: *const NodeBase, data: element_data.View) bool {
     if (element_data.mayHaveNamed(node, &editable_attribute)) return false;
     if (isTextControl(data)) return false;
     const above = node.parent_node orelse return false;
