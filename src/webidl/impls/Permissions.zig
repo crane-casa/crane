@@ -142,9 +142,7 @@ fn relevantGlobal(realm: runtime.Context) ?*runtime.Instance {
 }
 
 fn queryState(secure: bool, is_top_level_origin: bool, descriptor: permissions.PermissionDescriptor) permissions.PermissionState {
-    // Step 4. TODO(permissions-policy): documents do not yet receive their
-    // header/iframe/inherited policy. Treat them as allowed, as the media
-    // element implementation does, until the owning Document hook lands.
+    // (Step 4 is `isAllowedByPolicy`, asked before.)
     // Steps 5-7 are the status's construction: it reads and subscribes to
     // the Browser's overrides atomically with its generated permission key.
     // Step 8. TODO(platform recipes step 7): once it supplies Requester,
@@ -153,6 +151,31 @@ fn queryState(secure: bool, is_top_level_origin: bool, descriptor: permissions.P
     // if (platform.capabilities.os_permissions != .unsupported).
     const state = permissions.query.defaultStateOf(descriptor.name, secure, is_top_level_origin);
     return permissions.query.resultState(descriptor, state);
+}
+
+/// The policy-controlled feature of the permission `name` (Permissions 5.1 step 4); null for one that has none.
+fn policyFeatureOf(name: permissions.PermissionName) ?dom.policy_containers.permissions_policy.Feature {
+    return switch (name) {
+        .geolocation => .geolocation,
+        .midi => .midi,
+        .camera => .camera,
+        .microphone => .microphone,
+        .screen_wake_lock => .screen_wake_lock,
+        .clipboard_read => .clipboard_read,
+        .clipboard_write => .clipboard_write,
+        .local_network, .local_network_access => .local_network,
+        .loopback_network => .loopback_network,
+        else => null,
+    };
+}
+
+/// Permissions 5.1 step 4: whether `global`'s document, if it has one, is "allowed to use" the feature that `name` is the permission of. One that is not has
+/// "denied", whatever anybody has granted the page. It is a question and no use, so nothing is reported.
+fn isAllowedByPolicy(global: *runtime.Instance, name: permissions.PermissionName) bool {
+    const feature = policyFeatureOf(name) orelse return true;
+    if (!global.ctx.isWindow()) return true;
+    const document = interfaces.Window.get_document(global) catch return true;
+    return dom.policy_containers.allowedToUseWith(document, feature, .{ .report = false }) catch false;
 }
 
 /// Permissions 5.1 step 5 and each feature's key generator. A missing or
@@ -203,7 +226,7 @@ const QueryTask = struct {
         // it from the document and ancestors; never cache it across tasks.
         const global = relevantGlobal(self.realm);
         const settings = if (global) |g| dom.global_settings.of(g) else null;
-        const secure = if (settings) |s| s.is_secure_context(global.?) else false;
+        const secure = if (settings) |s| s.is_secure_context(global.?) and isAllowedByPolicy(global.?, self.descriptor.name) else false;
         var key = if (secure) permissionKey(self.realm, global.?, settings.?, self.descriptor) catch {
             engine.rejectPromise(&self.capability, runtime.JSValue.fromStringRef("Permission query allocation failed")) catch {};
             return;
