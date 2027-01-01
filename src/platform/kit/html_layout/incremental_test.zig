@@ -7206,6 +7206,10 @@ test "fuzz (version 4, with lines beside floats): what stands on them reaches do
     for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 4, .{ .lines = true, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
+test "a fuzz round that once differed (version 4): what is in an element inherited another font size from it while it was in no document, and the test told that to nobody when it came into one (GitHub #2452)" {
+    for ([_]bool{ true, false }) |marks| for ([_]usize{ 1, 3, 40 }) |changes| try fuzzRoundWith(0x65d42d3d2a702666, 4, .{ .lines = true, .marks = marks, .changes = changes });
+}
+
 test "a fuzz round that once differed (version 55): a table with a break in it was without an end in columns that wrap in columns (GitHub #2306)" {
     try fuzzRoundWith(0x5ccef96353e30036, 55, .{ .marks = true, .changes = 40 });
 }
