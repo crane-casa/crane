@@ -420,6 +420,8 @@ test "an idle network thread does not spin: no turn while nothing is in flight" 
     defer server.stop();
     var context = network.NetworkContext.init(testing.allocator);
     defer context.deinit();
+    // It looks over the idle connections every five seconds: not in this test.
+    context.keeping.look_ns = std.time.ns_per_hour;
     var scheduler = NetworkScheduler.init(testing.allocator);
     defer scheduler.deinit();
 
@@ -439,10 +441,7 @@ test "an idle network thread does not spin: no turn while nothing is in flight" 
     // the system lets wait comes to that only now (GitHub #1953). So it may
     // take two turns yet, whenever that is: one for a wait that was over and
     // had not been counted, and one for a wake-up that came in the middle of a
-    // turn. And one each time the connections are looked over, which is
-    // seconds away. A third is a turn that nothing asked for.
-    const look_ms: i64 = @intCast(context.keeping.look_ns / std.time.ns_per_ms);
-    const began = clock.monotonicMillis();
+    // turn. A third is a turn that nothing asked for.
     const before = thread.turns.load(.acquire);
     var seen = before;
     // counted wait: half a second without a turn is the end, and a third turn the failure.
@@ -451,7 +450,7 @@ test "an idle network thread does not spin: no turn while nothing is in flight" 
         const now = thread.turns.load(.acquire);
         if (now == seen) break;
         seen = now;
-        try testing.expect(now - before <= 2 + @as(u64, @intCast(@divFloor(clock.monotonicMillis() - began, look_ms))));
+        try testing.expect(now - before <= 2);
     }
 }
 
