@@ -1587,8 +1587,8 @@ test "what a check of twice a day finds is taken out, and the check looks at onc
     try t.init(arena, &tmp.sub_path);
     const d = &t.d;
     d.lander.checks = &(Trial.table ++ [_]Check{.{ .name = "arm", .command = "arm tests", .stands = .behind, .within = 12, .twice = true, .minutes = 9 }});
-    const noon = 1_798_765_200 - 8 * std.time.s_per_hour;
-    d.lander.now = noon - 60;
+    const midday = 1_798_765_200 - 8 * std.time.s_per_hour;
+    d.lander.now = midday - 60;
     _ = try step(&d.lander, arena);
     try d.handIn("good", "main", "src/a.zig", "1", 5);
     try t.work(arena);
@@ -1596,7 +1596,7 @@ test "what a check of twice a day finds is taken out, and the check looks at onc
     try t.work(arena);
     const landed = try d.at("main");
     d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{.{ .name = try std.fmt.allocPrint(arena, "arm@{s}", .{landed[0..12]}), .exit = 1, .log = try Trial.log(arena, "src/b.zig") }});
-    d.lander.now = noon;
+    d.lander.now = midday;
     try t.work(arena);
     try testing.expectEqual(1, std.mem.count(u8, try d.told(), "takes_out bad\n"));
     try testing.expectEqual(null, try d.world.repository.git.run(arena, &.{ "show", "main:src/b.zig" }));
@@ -1618,8 +1618,8 @@ test "main does not go back for a check of twice a day, nor to its last commit f
     try t.init(arena, &tmp.sub_path);
     const d = &t.d;
     d.lander.checks = &(Trial.table ++ [_]Check{.{ .name = "arm", .command = "arm tests", .stands = .behind, .within = 12, .twice = true, .minutes = 9 }});
-    const noon = 1_798_765_200 - 8 * std.time.s_per_hour;
-    d.lander.now = noon;
+    const midday = 1_798_765_200 - 8 * std.time.s_per_hour;
+    d.lander.now = midday;
     _ = try step(&d.lander, arena);
     const nameless = "crane-remote: tree {commit} clean\nSegmentation fault\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n";
     d.fake.ends = &.{.{ .name = "arm", .exit = 1, .log = nameless }};
