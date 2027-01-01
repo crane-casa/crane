@@ -440,6 +440,7 @@ pub fn installHooks() void {
     // cache stores it (dom.deferred_fetches).
     @import("dom").unloading_cleanup.install(&@import("dom").deferred_fetches.terminate);
     @import("dom").bfcache.installStoreStep(&@import("dom").deferred_fetches.storeInCache);
+    @import("dom").bfcache.installStoreStep(&@import("dom").document_resources.storeInCache);
     // Other types reach a window's container through this hook.
     @import("dom").navigable_container.install(.{ .of = &containerOf });
     // A frame's host binds the Window to the global its realm made here.
