@@ -3811,11 +3811,15 @@ fn fixOverflow(k: Keyword) Keyword {
 }
 
 /// CSS Values 4 "snap as a border width" at a device pixel ratio of 1: a
-/// width between 0 and 1px is 1px, a larger one is floored.
+/// width between 0 and 1px is 1px, a larger one is floored. (In the seven digits
+/// that a layout can show: 100 times 0.29 is 28.999999999999996 for a computer,
+/// and "how they are rounded to match that precision, is generally
+/// implementation-defined", CSS Values 4 6. Chrome 160 and WebKit 27.2 hold a length so
+/// before they cut it, Firefox 162 in sixtieths of a pixel; GitHub #1913.)
 fn snapBorderWidth(px: f64) f64 {
     if (px <= 0) return 0;
     if (px < 1) return 1;
-    return @floor(px);
+    return @floor(@as(f32, @floatCast(px)));
 }
 
 // Conditional Rules 5 §7 / Q136: geometry lengths may retain an unresolved

@@ -35,6 +35,51 @@ pub const CompositeOrAuto = enum { replace, add, accumulate, auto };
 pub const Property = struct {
     name: []u8,
     value: []u8,
+    /// What the values of the animation are made from.
+    exact: Exact = .text,
+
+    /// The text of a value has six digits, and an animation counts with all that
+    /// the page gave (CSS Values 4 6; CSSOM, "serialize a CSS component value",
+    /// cuts the text alone; GitHub #1908). OWNED.
+    pub const Exact = union(enum) {
+        /// `value` says it all.
+        text,
+        /// The value itself, of a property that is one longhand.
+        value: css.style_values.Value,
+        /// The text as the page wrote it.
+        written: []const u8,
+
+        pub fn deinit(self: Exact, allocator: Allocator) void {
+            switch (self) {
+                .text => {},
+                .value => |v| v.release(),
+                .written => |text| allocator.free(text),
+            }
+        }
+    };
+
+    pub fn deinit(self: Property, allocator: Allocator) void {
+        allocator.free(self.name);
+        allocator.free(self.value);
+        self.exact.deinit(allocator);
+    }
+
+    /// A copy. `name` and `value` are borrowed, `exact` too.
+    pub fn of(allocator: Allocator, name: []const u8, value: []const u8, exact: Exact) Allocator.Error!Property {
+        const own_name = try allocator.dupe(u8, name);
+        errdefer allocator.free(own_name);
+        const own_value = try allocator.dupe(u8, value);
+        errdefer allocator.free(own_value);
+        const own_exact: Exact = switch (exact) {
+            .text => .text,
+            .value => |v| held: {
+                v.retain();
+                break :held exact;
+            },
+            .written => |text| .{ .written = try allocator.dupe(u8, text) },
+        };
+        return .{ .name = own_name, .value = own_value, .exact = own_exact };
+    }
 };
 
 /// A keyframe's values as declarations. A copy of the effect shares them, with
@@ -98,10 +143,7 @@ pub const Keyframe = struct {
     pub fn deinit(self: *Keyframe, allocator: Allocator) void {
         self.changed();
         self.easing.deinit(allocator);
-        for (self.properties.items) |property| {
-            allocator.free(property.name);
-            allocator.free(property.value);
-        }
+        for (self.properties.items) |property| property.deinit(allocator);
         self.properties.deinit(allocator);
     }
 
@@ -110,12 +152,7 @@ pub const Keyframe = struct {
         errdefer copy.deinit(allocator);
         copy.easing = try self.easing.clone(allocator);
         try copy.properties.ensureTotalCapacity(allocator, self.properties.items.len);
-        for (self.properties.items) |property| {
-            const name = try allocator.dupe(u8, property.name);
-            errdefer allocator.free(name);
-            const value = try allocator.dupe(u8, property.value);
-            copy.properties.appendAssumeCapacity(.{ .name = name, .value = value });
-        }
+        for (self.properties.items) |property| copy.properties.appendAssumeCapacity(try .of(allocator, property.name, property.value, property.exact));
         if (self.parsed) |parsed| {
             parsed.references += 1;
             copy.parsed = parsed;
@@ -547,11 +584,9 @@ const Builder = struct {
             for (values) |value| {
                 var frame: Keyframe = .{};
                 errdefer frame.deinit(self.allocator);
-                if (try parsedValue(self.allocator, property.name, value)) |serialized| {
-                    errdefer self.allocator.free(serialized);
-                    const name = try self.allocator.dupe(u8, property.name);
-                    errdefer self.allocator.free(name);
-                    try frame.properties.append(self.allocator, .{ .name = name, .value = serialized });
+                if (try parsedProperty(self.allocator, property.name, value)) |parsed| {
+                    errdefer parsed.deinit(self.allocator);
+                    try frame.properties.append(self.allocator, parsed);
                 }
                 try processed.append(self.allocator, frame);
             }
@@ -632,11 +667,9 @@ const Builder = struct {
             defer raw.release();
             const text = try engine.convertToDOMString(self.realm, raw.borrow(), here);
             defer here.free(text);
-            const serialized = (try parsedValue(self.allocator, entry.property, text)) orelse continue;
-            errdefer self.allocator.free(serialized);
-            const name = try self.allocator.dupe(u8, entry.property);
-            errdefer self.allocator.free(name);
-            try frame.properties.append(self.allocator, .{ .name = name, .value = serialized });
+            const parsed = (try parsedProperty(self.allocator, entry.property, text)) orelse continue;
+            errdefer parsed.deinit(self.allocator);
+            try frame.properties.append(self.allocator, parsed);
         }
     }
 
@@ -734,9 +767,9 @@ fn isNullish(realm: runtime.Context, value: JSValue) bool {
     return kind == .null or kind == .undefined;
 }
 
-/// `value` parsed with `property`'s grammar (6.6.3 step 8.1) and serialized;
-/// null when the grammar rejects it. OWNED.
-pub fn parsedValue(allocator: Allocator, property: []const u8, value: []const u8) Allocator.Error!?[]u8 {
+/// `property` with `value` parsed with its grammar (6.6.3 step 8.1); null when
+/// the grammar rejects it. OWNED.
+pub fn parsedProperty(allocator: Allocator, property: []const u8, value: []const u8) Allocator.Error!?Property {
     var memory: css.owned_room.Scratch(256) = .init();
     const scratch = memory.over(allocator);
     var out: std.ArrayList(u8) = .empty;
@@ -745,15 +778,15 @@ pub fn parsedValue(allocator: Allocator, property: []const u8, value: []const u8
     if (css.properties.lookup(property)) |known| if (known == .longhand) if (try css.plain_values.readIn(allocator, known.longhand, value)) |plain| {
         defer plain.release();
         try css.properties.serializeAssigned(known.longhand, .{ .value = plain }, &out, scratch);
-        return try allocator.dupe(u8, out.items);
+        return try .of(allocator, property, out.items, .{ .value = plain });
     };
     var block = css.declarations.DeclarationBlock.init(allocator);
     defer block.deinit();
     if (!try block.setProperty(.{ .allocator = allocator }, property, value, "")) return null;
     var text: std.ArrayList(u8) = .empty;
-    errdefer text.deinit(allocator);
+    defer text.deinit(allocator);
     try block.getPropertyValue(property, &text);
-    return try text.toOwnedSlice(allocator);
+    return try .of(allocator, property, text.items, if (std.mem.eql(u8, text.items, value)) .text else .{ .written = value });
 }
 
 // ============================================================================
@@ -788,9 +821,18 @@ fn declarationBlock(allocator: Allocator, frame: *const Keyframe, origin: ?Origi
     sorting.stable(usize, order, frame, conflictOrderLessThan);
     for (order) |index| {
         const property = frame.properties.items[index];
-        var context: resource_loading.ParseContext = if (origin) |known| try known.context(allocator, property.value) else .{ .parse = .{ .allocator = allocator } };
+        // (What names a resource is read again, against the URL that it is of.)
+        if (property.exact == .value and !resource_loading.mayHaveResources(property.value)) if (css.properties.lookup(property.name)) |known| if (known == .longhand) {
+            _ = block.setValidatedProperty(known, &.{.{ .longhand = known.longhand, .value = .{ .value = property.exact.value } }}) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Invalid => invariant.fail(@src(), "a keyframe's value was parsed as one of its property"),
+            };
+            continue;
+        };
+        const text = if (property.exact == .written) property.exact.written else property.value;
+        var context: resource_loading.ParseContext = if (origin) |known| try known.context(allocator, text) else .{ .parse = .{ .allocator = allocator } };
         defer context.deinit();
-        _ = try block.setProperty(context.options(), property.name, property.value, "");
+        _ = try block.setProperty(context.options(), property.name, text, "");
     }
     return block;
 }

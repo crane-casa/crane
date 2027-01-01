@@ -1014,10 +1014,7 @@ fn make(
     effect.timing.deinit(allocator);
     effect.timing = .{ .duration = duration, .delay = delay, .fill = .backwards, .iterations = 1 };
     if (timing_item) |it| if (it == .easing) {
-        var text: std.ArrayList(u8) = .empty;
-        defer text.deinit(allocator);
-        try it.easing.serialize(&text, allocator);
-        if (try easing_mod.parse(allocator, text.items)) |parsed| effect.timing.easing = parsed;
+        effect.timing.easing = try easing_mod.ofValue(allocator, it.easing);
     };
     try appendFrame(allocator, &effect.keyframes, 0, property_name, from_text.items);
     try appendFrame(allocator, &effect.keyframes, 1, property_name, to_text.items);

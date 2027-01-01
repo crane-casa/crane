@@ -367,12 +367,12 @@ test "clip, contain-intrinsic-*, scrollbar-color and aspect-ratio combine compon
     try combined(.interpolate, "scrollbar-color", "rgb(255, 0, 0) rgb(0, 0, 255)", "rgb(0, 0, 255) rgb(0, 255, 0)", 0.5, "rgb(128, 0, 128) rgb(0, 128, 128)");
     try combined(.interpolate, "scrollbar-color", "#ff000066 #ff000066", "#0000ffcc #00ff00cc", 0.5, "rgba(85, 0, 170, 0.6) rgba(85, 170, 0, 0.6)");
     try combined(.interpolate, "scrollbar-color", "auto", "red blue", 0.25, "auto");
-    // Values 4 §5.7.1: the logarithm of the ratio; never additive.
+    // Values 4 §5.7.1: the logarithm of the ratio, which is what is added too (docs/deviations.md, GitHub #2453).
     try combined(.interpolate, "aspect-ratio", "1 / 1", "4 / 1", 0.5, "2 / 1");
     try combined(.interpolate, "aspect-ratio", "auto 1 / 4", "auto 4 / 1", 0.5, "auto 1 / 1");
     try combined(.interpolate, "aspect-ratio", "auto 1 / 1", "4 / 1", 0.25, "auto 1 / 1");
     try combined(.interpolate, "aspect-ratio", "0 / 1", "4 / 1", 0.25, "0 / 1");
-    try combined(.add, "aspect-ratio", "2 / 1", "3 / 1", 0, "3 / 1");
+    try combined(.add, "aspect-ratio", "2 / 1", "3 / 1", 0, "6 / 1");
 }
 
 test "corner shapes interpolate in normalized half-corner space" {

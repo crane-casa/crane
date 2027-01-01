@@ -1111,7 +1111,7 @@ pub fn finalLegacy(color: Color) ?values.RgbaColor {
 
 /// A legacy color (CSS Color 4 12.1: rgb(), hsl(), hwb(), named and system
 /// colors, hex) or currentcolor.
-fn legacyOrCurrent(color: Color) bool {
+pub fn legacyOrCurrent(color: Color) bool {
     return switch (color) {
         .rgba, .transparent_keyword, .named, .system, .resolved_system, .current => true,
         .expression => |expression| expression.data == .resolved and expression.data.resolved.legacy,
