@@ -224,7 +224,7 @@ In billion instructions, January 1, 2027, on an arm64 Mac with `-j4`, with 3.1 G
 | after one changed function | 848 |
 | a release from nothing | 10,846 |
 
-`-Dkept-objects=<directory>` keeps the objects in one place for all trees of a machine: a part that one tree has made is there for the others. What nobody took for a week is deleted there.
+`-Dkept-objects=<directory>` keeps the objects in one place for all trees of a machine: a part that one tree has made is there for the others. What no build took for a week is deleted there, and what was taken the longest ago where the directory has more than 16 GB.
 
 **It is for the answers of a change, and for nothing else.** It runs about a quarter more instructions than the release, and not evenly: read a count of it beside another quick build ([performance.md](performance.md), "Counting a change of your own"). It says what it is in `crane.modes` (`quick build, never a release`), in the web tests' journal (`"build":"quick"`) and in a freeze's BUILD_INFO (`kind=quick build`), and what publishes, times or proves takes the release's builds alone: the results page, `perf_bench`'s windows and reports, the release tool, the merge gate. `wpt_ab` takes its runner only with `--quick`, and runs what it lost again with main's quick build (`--quick-base`) before anybody believes it.
 

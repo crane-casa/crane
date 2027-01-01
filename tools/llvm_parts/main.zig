@@ -519,7 +519,7 @@ fn compilePart(arena: Allocator, io: Io, sum: []const u8, part: []const u8, list
     if (term != .exited or term.exited != 0) fail("LLVM made nothing of {s}: {f}", .{ part, term });
     // One file under two names. Another build may have made it meanwhile.
     giveAnotherName(arena, io, out, known) catch |err| if (err != error.PathAlreadyExists) return err;
-    try dropUnused(io, kept, .now(io, .real));
+    try dropUnused(arena, io, kept, .now(io, .real), most_kept);
 }
 
 /// `argv` without the directories of this tree and of its caches.
@@ -574,19 +574,48 @@ fn writeQuoted(w: *std.Io.Writer, argument: []const u8) !void {
 /// a hundred megabytes each.
 const kept_for = 7 * std.time.ns_per_day;
 
-/// Drops the objects of `directory` that no build took for that long. Each time gives one
-/// a second name, and the system notes when a file's names change.
-fn dropUnused(io: Io, directory: []const u8, now: Io.Timestamp) !void {
+/// How many bytes of objects a directory holds at most: those of some hundred changes of a program in parts. It may be that of
+/// all trees of a machine (build.zig, -Dkept-objects).
+const most_kept = 16 << 30;
+
+/// One of the objects of a directory, and when a build took it last.
+const Object = struct {
+    name: []const u8,
+    size: u64,
+    taken: Io.Timestamp,
+
+    fn isBefore(_: void, a: Object, b: Object) bool {
+        return a.taken.nanoseconds < b.taken.nanoseconds;
+    }
+};
+
+/// Brings `objects` into the order in which they were taken, and returns how many of the first go: those that no build took
+/// for so long (`kept_for`), and where the others are more than `most` bytes, so many that a quarter of that is free again.
+fn countUnused(objects: []Object, now: Io.Timestamp, most: u64) usize {
+    std.mem.sortUnstable(Object, objects, {}, Object.isBefore);
+    var held: u64 = 0;
+    for (objects) |o| held += o.size;
+    const is_full = held > most;
+    for (objects, 0..) |o, i| {
+        if (now.nanoseconds - o.taken.nanoseconds < kept_for and (!is_full or held <= most * 3 / 4)) return i;
+        held -= o.size;
+    }
+    return objects.len;
+}
+
+/// Drops them. Each time that a build takes one it gets a second name, and the system notes when a file's names change.
+fn dropUnused(arena: Allocator, io: Io, directory: []const u8, now: Io.Timestamp, most: u64) !void {
     var dir = try Io.Dir.cwd().openDir(io, directory, .{ .iterate = true });
     defer dir.close(io);
+    var objects: std.ArrayList(Object) = .empty;
     var it = dir.iterate();
     while (try it.next(io)) |entry| {
         if (!std.mem.endsWith(u8, entry.name, ".o")) continue;
         // Another build may be at this too.
-        const taken = (dir.statFile(io, entry.name, .{}) catch |err| if (err == error.FileNotFound) continue else return err).ctime;
-        if (now.nanoseconds - taken.nanoseconds < kept_for) continue;
-        dir.deleteFile(io, entry.name) catch |err| if (err != error.FileNotFound) return err;
+        const is = dir.statFile(io, entry.name, .{}) catch |err| if (err == error.FileNotFound) continue else return err;
+        try objects.append(arena, .{ .name = try arena.dupe(u8, entry.name), .size = is.size, .taken = is.ctime });
     }
+    for (objects.items[0..countUnused(objects.items, now, most)]) |o| dir.deleteFile(io, o.name) catch |err| if (err != error.FileNotFound) return err;
 }
 
 /// Compares the last of `programs` with the objects that it was linked of; or, with
@@ -955,11 +984,37 @@ test "an object goes that no build took for a week, and nothing else" {
     const path = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
     defer testing.allocator.free(path);
     const now: Io.Timestamp = .now(io, .real);
-    try dropUnused(io, path, .{ .nanoseconds = now.nanoseconds + kept_for - std.time.ns_per_hour });
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try dropUnused(arena.allocator(), io, path, .{ .nanoseconds = now.nanoseconds + kept_for - std.time.ns_per_hour }, most_kept);
     try tmp.dir.access(io, "a.o", .{});
     try tmp.dir.access(io, "b.o", .{});
-    try dropUnused(io, path, .{ .nanoseconds = now.nanoseconds + kept_for + std.time.ns_per_hour });
+    try dropUnused(arena.allocator(), io, path, .{ .nanoseconds = now.nanoseconds + kept_for + std.time.ns_per_hour }, most_kept);
     try testing.expectError(error.FileNotFound, tmp.dir.access(io, "a.o", .{}));
     try testing.expectError(error.FileNotFound, tmp.dir.access(io, "b.o", .{}));
     try tmp.dir.access(io, "notes", .{});
+}
+
+test "where a directory has more objects than it may hold, those go that were taken the longest ago" {
+    const now: Io.Timestamp = .{ .nanoseconds = 100 * kept_for };
+    const ago = struct {
+        fn ago(of: Io.Timestamp, hours: i96) Io.Timestamp {
+            return .{ .nanoseconds = of.nanoseconds - hours * std.time.ns_per_hour };
+        }
+    }.ago;
+    var objects = [_]Object{
+        .{ .name = "of today", .size = 30, .taken = ago(now, 1) },
+        .{ .name = "of yesterday", .size = 40, .taken = ago(now, 25) },
+        .{ .name = "of last month", .size = 5, .taken = ago(now, 700) },
+        .{ .name = "of the day before", .size = 20, .taken = ago(now, 49) },
+    };
+    // None is too many, and one is too old.
+    try testing.expectEqual(1, countUnused(&objects, now, 95));
+    try testing.expectEqualStrings("of last month", objects[0].name);
+    // A byte too many: a quarter of the room is free after it.
+    try testing.expectEqual(2, countUnused(&objects, now, 94));
+    try testing.expectEqualStrings("of the day before", objects[1].name);
+    try testing.expectEqual(3, countUnused(&objects, now, 50));
+    try testing.expectEqual(4, countUnused(&objects, now, 20));
+    try testing.expectEqual(0, countUnused(&.{}, now, 0));
 }
