@@ -266,6 +266,48 @@ test "in a release each function is there for itself, with debug information or 
     }
 }
 
+test "one more of the copies that nothing tells apart does not change the names of the others" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // A copy for each of so many functions with names, one that calls a copy of another function, which has one of
+    // its own, and one that calls two.
+    const users = 12;
+    var functions: std.ArrayList(Function) = .empty;
+    for (0..users) |i| {
+        try functions.append(arena, .{ .name = try std.fmt.allocPrint(arena, "main.f{d}", .{i}), .calls = functions.items.len + 1 });
+        try functions.append(arena, .{ .name = try std.fmt.allocPrint(arena, "fmt.write__func_{d}", .{100 + i}), .calls = functions.items.len + 1 });
+        try functions.append(arena, .{ .name = try std.fmt.allocPrint(arena, "mem.eql__func_{d}", .{200 + i}), .adds = 1 });
+    }
+    const namesOf = struct {
+        fn namesOf(memory: Allocator, all: []const Function) ![]const []const u8 {
+            const splitter: split.Splitter = try .init(memory, try bitstream.padded(memory, try programOf(memory, all, 1000)), 1, .ofRelease(&.{}, null, null));
+            const names = try splitter.namesOfAll();
+            return names[names.len - splitter.named.items.len + 1 ..][0..all.len];
+        }
+    }.namesOf;
+    const before = try namesOf(arena, functions.items);
+    for (0..8) |one| {
+        var more = try functions.clone(arena);
+        // First in the file, where its copies have the numbers before all others.
+        try more.insertSlice(arena, 0, &.{
+            .{ .name = try std.fmt.allocPrint(arena, "main.new{d}", .{one}), .calls = 1 },
+            .{ .name = "fmt.write__func_1", .calls = 2 },
+            .{ .name = "mem.eql__func_2", .adds = 1 },
+        });
+        for (more.items[3..]) |*f| if (f.calls) |*callee| {
+            callee.* += 3;
+        };
+        const after = try namesOf(arena, more.items);
+        var others: usize = 0;
+        for (before, after[3..]) |a, b| others += @intFromBool(!std.mem.eql(u8, a, b));
+        try testing.expectEqual(0, others);
+        var each: std.StringHashMapUnmanaged(void) = .empty;
+        for (after) |name| try each.put(arena, name, {});
+        try testing.expectEqual(more.items.len, each.count());
+    }
+}
+
 test "a text that several functions say is there once" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
