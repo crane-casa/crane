@@ -33,7 +33,7 @@ pub fn close(session: *Session, params: IO.close.Params) !IO.close.Result {
 
 /// Where the stream `handle` is, if it is anywhere: the session's own trace, which the server has (tracing.zig), or one of its page's.
 fn streamsOf(session: *Session, handle: []const u8) ?struct { streams: *Streams, allocator: std.mem.Allocator, owner: u64 } {
-    const server: *Server = @ptrCast(@alignCast(session.server));
+    const server: *Server = @ptrCast(@alignCast(session.server.?));
     if (tracing.hasStream(session, handle)) return .{ .streams = &server.tracing.streams, .allocator = server.allocator, .owner = tracing.ownerOf(session) };
     const target = session.target orelse return null;
     return .{ .streams = &target.context.side.streams, .allocator = target.context.side.allocator, .owner = target.tab };
