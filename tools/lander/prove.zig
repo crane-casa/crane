@@ -124,7 +124,10 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
     } else false;
     for (directories.items) |d| {
         // The tests of a whole browser have a step of their own.
-        const own = if (std.mem.eql(u8, d, "browser")) "zig build test-browser -j4 --summary line" else try std.fmt.allocPrint(arena, "zig build test-launch -Dspec={s} -j4 --summary line", .{d});
+        // With a seed of its own each time, as in front of main: with the one that is made of the program's bytes
+        // the build leaves out what it ran before, and a proof that ran nothing says nothing. On December 31, 2026
+        // one of a change that touched nothing of the directory was refused for it: 0 tests ran, and its files had 1973.
+        const own = if (std.mem.eql(u8, d, "browser")) "zig build test-browser -Dlaunch-seed=random -j4 --summary line" else try std.fmt.allocPrint(arena, "zig build test-launch -Dspec={s} -Dlaunch-seed=random -j4 --summary line", .{d});
         try out.append(arena, .{
             .name = try std.fmt.allocPrint(arena, "tests-{s}", .{d}),
             .kind = .directory,
@@ -145,7 +148,7 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
     else if (has_infra)
         "zig build crane-check lints -j4 --summary line"
     else
-        "zig build crane-check lints test-launch -Dspec=infra -j4 --summary line";
+        "zig build crane-check lints test-launch -Dspec=infra -Dlaunch-seed=random -j4 --summary line";
     // On December 31, 2026 a change (GitHub #2383) was handed in that did not compile for a program with every page in its one process.
     try out.append(arena, .{ .name = "check", .kind = .build, .command = if (change.in_both_forms) try std.mem.concat(arena, u8, &.{ whole, " && zig build crane-check -Dplatform-without=page_processes -j4 --summary line" }) else whole });
     if (change.tests.len > 0) try out.append(arena, .{ .name = "repeated", .kind = .repeated, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s}{s} -j4 --summary line", .{ try std.mem.join(arena, ",", change.tests), try touchedWord(arena, change.touched) }) });
