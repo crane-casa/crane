@@ -1,13 +1,8 @@
-//! Which values Crane's errors have: src/base/error_order.zig, a list of their names that every
-//! program of Crane's reads before all others (GitHub #2201, #1892).
+//! The list of Crane's errors by their values, src/base/error_names.zig. error_order.zig beside it says
+//! what it is for.
 //!
-//!   error_order --program=<names by their values> --list=<src/base/error_order.zig> [--update]
+//!   error_order --program=<names by their values> --list=<src/base/error_names.zig> [--update]
 //!   error_order --root=<file>...
-//!
-//! An error is a number in the code, and the compiler gives the numbers out in the order in which it
-//! comes to the names. So one new name gave each of those behind it another number, and every
-//! function that returns or compares one of them other code: LLVM had all of them to make again, and
-//! a counted profile lost the functions whose names are made of their code.
 //!
 //! The names of the list have their numbers first, in its order. One that stands in no list has one
 //! behind them: it costs nothing until there are many. Nobody has to keep the list up to date with a
@@ -18,17 +13,15 @@
 //! list first: what was there keeps its place, and what is gone is left out.
 //!
 //! Without `--update` it says what the list lacks, and changes nothing. With `--root` it asks of each
-//! root file of a program whether the list is the first that it names: behind another import it gives
-//! no order any more, and nothing but a slower build would tell.
+//! root file of a program whether its `main` has the type that gives the numbers out: without it
+//! nothing but a slower build would tell.
 
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 const head =
-    \\//! Crane's errors, in the order of their values. Every program of Crane's names this list before
-    \\//! anything else, so that a new error elsewhere does not give the others new values, and the
-    \\//! functions that say them new code (tools/error_order.zig says why and how).
+    \\//! Crane's errors, in the order of their values (error_order.zig).
     \\//!
     \\//! Nobody writes here, and a new error need not stand here: `zig build error-order -- --update`
     \\//! makes the list again when a counted profile is recorded.
@@ -50,8 +43,8 @@ pub fn main(init: std.process.Init) !u8 {
     for (args[1..]) |a| {
         if (std.mem.cutPrefix(u8, a, "--program=")) |path| program = path else if (std.mem.cutPrefix(u8, a, "--list=")) |path| list = path else if (std.mem.eql(u8, a, "--update")) update = true else if (std.mem.cutPrefix(u8, a, "--root=")) |path| {
             roots += 1;
-            if (namesItFirst(try Io.Dir.cwd().readFileAllocOptions(io, path, arena, .limited(16 << 20), .of(u8), 0))) continue;
-            std.debug.print("error-order: {s} does not name the list of errors before every other import: `comptime {{ _ = @import(\"error_order\").names; }}` stands first in a program's root file (tools/error_order.zig)\n", .{path});
+            if (givesValues(try Io.Dir.cwd().readFileAllocOptions(io, path, arena, .limited(16 << 20), .of(u8), 0))) continue;
+            std.debug.print("error-order: {s} has no `pub fn main(init: @import(\"error_order\").Before(std.process.Init))`, which gives Crane's errors their values (src/base/error_order.zig)\n", .{path});
             wrong = 1;
         } else return usage();
     }
@@ -76,17 +69,9 @@ fn usage() u8 {
     return 2;
 }
 
-/// Whether the first import of `source` is the list.
-fn namesItFirst(source: [:0]const u8) bool {
-    var tokens: std.zig.Tokenizer = .init(source);
-    while (true) {
-        const token = tokens.next();
-        if (token.tag == .eof) return false;
-        if (token.tag != .builtin or !std.mem.eql(u8, source[token.loc.start..token.loc.end], "@import")) continue;
-        _ = tokens.next();
-        const file = tokens.next();
-        return std.mem.eql(u8, source[file.loc.start..file.loc.end], "\"error_order\"");
-    }
+/// Whether `main` of the program of `source` has its argument's type from error_order.zig.
+fn givesValues(source: [:0]const u8) bool {
+    return std.mem.indexOf(u8, source, "\npub fn main(init: @import(\"error_order\").Before(std.process.Init))") != null;
 }
 
 fn namesIn(arena: Allocator, text: []const u8) ![]const []const u8 {
@@ -145,8 +130,7 @@ test "the list has the program's names in the program's order, and reads as it w
     try testing.expectEqualStrings("error", (try without(arena, again, now))[0]);
 }
 
-test "a root file that names another file first is found" {
-    try testing.expect(namesItFirst("//! @import(\"std\")\ncomptime {\n    _ = @import(\"error_order\").names;\n}\nconst std = @import(\"std\");\n"));
-    try testing.expect(!namesItFirst("const std = @import(\"std\");\ncomptime {\n    _ = @import(\"error_order\").names;\n}\n"));
-    try testing.expect(!namesItFirst("const a = 1;\n"));
+test "a root file whose main does not give the values is found" {
+    try testing.expect(givesValues("const std = @import(\"std\");\npub fn main(init: @import(\"error_order\").Before(std.process.Init)) !void {}\n"));
+    try testing.expect(!givesValues("const std = @import(\"std\");\npub fn main(init: std.process.Init) !void {}\n"));
 }

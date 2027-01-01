@@ -126,11 +126,6 @@
 //! - `--queue=path --runner=N --spawn=K` - Claim each file from the
 //!   supervisor's shared queue as runner N's child K (work_queue.Claimer)
 
-comptime {
-    // Before all else: these errors have their values by the list's order.
-    _ = @import("error_order").names;
-}
-
 const std = @import("std");
 const builtin = @import("builtin");
 const build_mode = @import("build_mode.zig");
@@ -1775,7 +1770,7 @@ fn flushOutput() void {
 /// of a baseline, and it is what lets a CI job go red. Returning an error from
 /// main would do it too, but it would print a stack trace, and a run that
 /// correctly detected a regression is not a crash.
-pub fn main(init: std.process.Init) !void {
+pub fn main(init: @import("error_order").Before(std.process.Init)) !void {
     // The main thread's alternate signal stack, for the life of the process
     // (platform 6.4): std_options sets std's own off.
     _ = @import("platform").attachSignalStack();

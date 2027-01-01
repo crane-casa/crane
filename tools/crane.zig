@@ -24,11 +24,6 @@
 //! - `--mcp`: Chrome DevTools MCP over stdin/stdout (no banner/logs on stdout).
 //! - `--remote-debugging-pipe`: CDP over inherited descriptors 3 (in) and 4 (out).
 
-comptime {
-    // Before all else: these errors have their values by the list's order.
-    _ = @import("error_order").names;
-}
-
 const std = @import("std");
 const builtin = @import("builtin");
 const engine = @import("engine");
@@ -880,7 +875,7 @@ fn pagesAreElsewhere(args: std.process.Args) bool {
     return false;
 }
 
-pub fn main(init: std.process.Init) !u8 {
+pub fn main(init: @import("error_order").Before(std.process.Init)) !u8 {
     _ = platform.attachSignalStack();
     crash_handler.installSignalHandlers(build_info);
     platform.initializeBeforeThreadCreation();
