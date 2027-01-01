@@ -394,9 +394,10 @@ fn heardInFrames(document: *runtime.Instance) HeardAround {
 /// Whether something in `document`, a frame's, hears of the size of its
 /// viewport at a rendering opportunity and nowhere else: its Window of
 /// `resize` (step 8), what style_engine.viewportIsRead names (10 and
-/// 16.2.1), or a view transition, which another size ends.
+/// 16.2.1), a view transition, which another size ends, or an image that
+/// chooses its file by it (environment_images).
 pub fn viewportIsHeard(document: *runtime.Instance) bool {
-    if (style_engine.viewportIsRead(document) or @import("view_transitions.zig").isShown(document)) return true;
+    if (style_engine.viewportIsRead(document) or @import("view_transitions.zig").isShown(document) or @import("environment_images.zig").has(document)) return true;
     const window = (@import("interfaces").Document.get_defaultView(document) catch null) orelse return false;
     return @import("event_listener_types.zig").hasListenersOfType(window, "resize");
 }

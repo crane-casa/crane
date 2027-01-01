@@ -223,6 +223,8 @@ pub const InternalState = struct {
     lazy_fetch: ?LazyFetch = null,
     /// HTML 4.8.4.3: the *last auto-sizes width*, in CSS px.
     auto_width: ?f64 = null,
+    /// The update that no mutation began but another environment (`loadForEnvironment`).
+    environment_generation: u64 = 0,
 
     fn keepLoad(self: *InternalState, instance: *runtime.Instance) void {
         if (self.kept_alive) return;
@@ -335,7 +337,8 @@ pub const InternalState = struct {
     fn showsItsSource(self: *const InternalState) bool {
         if (self.source_moved) return false;
         const pending = self.pending orelse return true;
-        return std.mem.eql(u8, pending.url, self.current.url);
+        // (One that the environment asked for takes its place when it is there, and not before: 4.8.4.3.13.)
+        return self.environment_generation == self.load_generation or std.mem.eql(u8, pending.url, self.current.url);
     }
 
     /// "Abort the image request" for the pending request and set it to
@@ -1228,14 +1231,19 @@ const sourceTypeSupported = image_source_selection.sourceTypeSupported;
 /// Equal densities keep the first URL (selection step 1). This streaming
 /// choice is equivalent to deduplicating and sorting the entire set.
 fn selectImageSource(instance: *runtime.Instance) ?ImageSource {
+    var set = sourceSet(instance) orelse return null;
+    return set.select();
+}
+
+fn sourceSet(instance: *runtime.Instance) ?image_source_selection.SourceSet {
     const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return null;
     const environment = dom.style.hooks.mediaValues(document);
     const auto = autoWidth(instance);
     // 4.8.4.3.9 steps 5.7-9: a source without sizes goes by those of the img, as in Safari 27.3; Chrome 160 and Firefox 162 have it so far for `auto` alone, and 100vw else.
     if (supplyingSource(instance, &environment)) |source|
-        return image_source_selection.selectFromAttributes(instance.ctx.allocator, "", attributeValue(source, "srcset") orelse "", attributeValue(source, "sizes") orelse attributeValue(instance, "sizes") orelse "", auto, environment);
+        return .{ .allocator = instance.ctx.allocator, .srcset = .{ .input = attributeValue(source, "srcset") orelse "" }, .sizes = attributeValue(source, "sizes") orelse attributeValue(instance, "sizes") orelse "", .auto = auto, .environment = environment };
     // Step 5.1: reaching the img uses its own attributes and fallback src.
-    return image_source_selection.selectFromAttributes(instance.ctx.allocator, attributeValue(instance, "src") orelse "", attributeValue(instance, "srcset") orelse "", attributeValue(instance, "sizes") orelse "", auto, environment);
+    return .{ .allocator = instance.ctx.allocator, .default_source = attributeValue(instance, "src") orelse "", .srcset = .{ .input = attributeValue(instance, "srcset") orelse "" }, .sizes = attributeValue(instance, "sizes") orelse "", .auto = auto, .environment = environment };
 }
 
 /// HTML 4.8.4.3: "an img element allows auto-sizes if its loading attribute is in the Lazy state, and its sizes attribute's value is "auto" (ASCII case-insensitive), or starts with "auto,"".
@@ -1275,17 +1283,106 @@ fn widthMoved(instance: *runtime.Instance, width: f64) bool {
         return true;
     }
     if (internal.lazy_fetch) |*lazy| {
-        // Nothing of the update has gone out yet: it is for this file.
-        const url = lazy.allocator.dupe(u8, selected.url) catch return true;
-        lazy.allocator.free(lazy.url);
-        lazy.url = url;
-        request.setUrl(internal.allocator, selected.url);
-        request.pixel_density = selected.density;
-        request.auto_width = width;
+        fetchOther(instance, internal, lazy, request, &selected);
         return true;
     }
     updateTheImageData(instance);
     return true;
+}
+
+/// Whether the img "uses srcset or picture" (HTML 4.8.4.3): which file is its own may be another question in another environment.
+fn usesSrcsetOrPicture(instance: *runtime.Instance) bool {
+    return attributeValue(instance, "srcset") != null or pictureParent(instance) != null;
+}
+
+/// HTML 4.8.4.3.13, "reacting to environment changes": the window's size, its resolution or another thing that a media query asks for is another one (`dom.environment_images`). False where the
+/// image is not to hear of the next one. What the text leaves to the browser:
+/// - A file that is sharp enough for the new environment stays, if it is one of those to choose from still: the smaller one is one more to load (Chrome, Firefox and Safari: WPT
+///   avoid-reload-on-resize.html).
+/// - An update of the image that is on its way begins again with the other file, where the text lets it go on with the one that it has: that one would stay then until the next change.
+/// The old image is shown until the new one is there, and stays where that cannot be had, which nobody is told (16.1, 18).
+fn environmentMoved(instance: *runtime.Instance) bool {
+    if (!usesSrcsetOrPicture(instance)) return false;
+    const internal = getInternal(instance) orelse return false;
+    if (!hasBrowsingContext(instance)) return true;
+    const request = if (internal.pending) |*pending| pending else &internal.current;
+    // An update that has chosen nothing yet chooses for this environment.
+    if (request.generation != internal.load_generation) return true;
+    dimensionSourceMoved(instance);
+    // 3-8.
+    const selected = selectedLoad(instance, .select_source, "");
+    defer if (selected.owned_url) instance.ctx.allocator.free(selected.url);
+    if (selected.selection != .fetch) return true;
+    const own_density: ?f64 = if (std.mem.eql(u8, selected.url, request.url)) selected.density else if (request.state == .broken) null else densityOf(instance, request.url);
+    if (own_density) |density| if (density == selected.density or density >= dom.style.hooks.mediaValues((interfaces.Node.get_ownerDocument(instance) catch null) orelse return true).resolution) {
+        if (request.pixel_density == density) return true;
+        request.pixel_density = density;
+        request.auto_width = autoWidth(instance);
+        if (request.available()) naturalSizeChanged(instance);
+        return true;
+    };
+    if (internal.lazy_fetch) |*lazy| {
+        fetchOther(instance, internal, lazy, request, &selected);
+        return true;
+    }
+    // (Its load event has not been: this is the update that the page waits for.)
+    if ((!internal.complete or internal.event_pending) and internal.environment_generation != internal.load_generation) {
+        updateTheImageData(instance);
+        return true;
+    }
+    // The environment of before is back while the other file is on its way.
+    if (internal.pending != null and internal.current.available() and std.mem.eql(u8, selected.url, internal.current.url)) {
+        internal.cancelFetch();
+        internal.load_generation += 1;
+        internal.current.generation = internal.load_generation;
+        internal.event_pending = false;
+        internal.complete = true;
+        internal.abortPending();
+        internal.releaseLoad(instance);
+        return true;
+    }
+    loadForEnvironment(instance, internal, &selected) catch |err| log.debug("img: the other file was not asked for: {s}", .{@errorName(err)});
+    return true;
+}
+
+/// How dense the file at `url` is among those that `instance` chooses from now; null where it is none of them.
+fn densityOf(instance: *runtime.Instance, url: []const u8) ?f64 {
+    var set = sourceSet(instance) orelse return null;
+    while (set.next()) |candidate| {
+        const resolved = resolveAgainstBaseUrl(instance, candidate.url) orelse continue;
+        defer instance.ctx.allocator.free(resolved);
+        if (std.mem.eql(u8, resolved, url)) return candidate.density;
+    }
+    return null;
+}
+
+/// 9-18 of 4.8.4.3.13: a request for `selected`, beside the image that there is.
+fn loadForEnvironment(instance: *runtime.Instance, internal: *InternalState, selected: *const SelectedLoad) !void {
+    internal.cancelFetch();
+    internal.event_pending = false;
+    internal.load_generation += 1;
+    internal.environment_generation = internal.load_generation;
+    internal.complete = false;
+    if (internal.current.state == .broken) naturalSizeChanged(instance);
+    internal.keepLoad(instance);
+    const generation = internal.load_generation;
+    errdefer {
+        internal.abortPending();
+        internal.complete = true;
+        releaseLoadHold(instance, runtime.SlabAllocator.generationOf(instance), generation);
+    }
+    makeImageRequest(instance, internal, selected.url, generation, selected.density);
+    try startImageFetch(instance, selected.url, generation, null);
+}
+
+/// Nothing of the update that `lazy` is of has gone out yet: it is for `selected` now.
+fn fetchOther(instance: *runtime.Instance, internal: *InternalState, lazy: *LazyFetch, request: *ImageRequest, selected: *const SelectedLoad) void {
+    const url = lazy.allocator.dupe(u8, selected.url) catch return;
+    lazy.allocator.free(lazy.url);
+    lazy.url = url;
+    request.setUrl(internal.allocator, selected.url);
+    request.pixel_density = selected.density;
+    request.auto_width = autoWidth(instance);
 }
 
 /// HTML 4.8.4.3.9 steps 2–5: the first eligible preceding source in a
@@ -1616,6 +1713,12 @@ fn applyOutcome(instance: *runtime.Instance, internal: *InternalState, generatio
             // for the current request and the pending request, upgrade the
             // pending request to the current request if image request is
             // the pending request".
+            // (4.8.4.3.13, 18: one that another environment asked for goes, and nothing else is different.)
+            const asked_by_environment = internal.environment_generation == generation;
+            if (asked_by_environment and is_pending) {
+                internal.abortPending();
+                return false;
+            }
             if (is_pending) {
                 internal.current.deinit(internal.allocator);
                 internal.current = internal.pending.?;
@@ -1626,7 +1729,7 @@ fn applyOutcome(instance: *runtime.Instance, internal: *InternalState, generatio
             internal.current.state = .broken;
             naturalSizeChanged(instance);
             settleDecodes(instance, internal, .reject_all);
-            return true;
+            return !asked_by_environment;
         },
         .no_request => |n| {
             // "Change the current request's current URL to" the empty string
@@ -1720,6 +1823,7 @@ fn loadMicrotaskCallback(data: ?*anyopaque) void {
 
     const selected = selectedLoad(instance, ctx.selection, ctx.url);
     defer if (selected.owned_url) allocator.free(selected.url);
+    if (usesSrcsetOrPicture(instance)) if (interfaces.Node.get_ownerDocument(instance) catch null) |document| dom.environment_images.watch(document, instance, &environmentMoved);
     switch (selected.selection) {
         // Steps 11 and 13.
         .no_source, .bad_url => {
