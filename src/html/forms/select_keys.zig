@@ -26,7 +26,8 @@ const rows_of_a_picker = 20;
 
 /// `key` went down in `select` and nobody took it.
 pub fn keyDown(select: *Instance, key: []const u8, modifiers: user_input.Modifiers) void {
-    if (associated.isDisabled(select)) return;
+    // (One of many choices in a popup has its keys there, and none beside it: select_picker.zig.)
+    if (associated.isDisabled(select) or select_picker.isPopupOfMany(select)) return;
     if (std.mem.eql(u8, key, " ")) return if (modifiers.ctrl) {
         _ = space(select, true);
     };
@@ -93,7 +94,7 @@ fn listBox(rows: *Rows, move: Move, modifiers: user_input.Modifiers) void {
 /// Space where Control has gone in a list box of many, or with Control: the row there is selected, or is no more. Whether it was one of these. (WebKit has the
 /// first alone.)
 pub fn space(target: *Instance, with_control: bool) bool {
-    if (!associated.isSelect(target) or !associated.hasAttribute(target, "multiple") or select_picker.baseAppearance(target) or associated.isDisabled(target)) return false;
+    if (!associated.isSelect(target) or !associated.hasAttribute(target, "multiple") or !select_picker.isListbox(target) or select_picker.baseAppearance(target) or associated.isDisabled(target)) return false;
     const place = dom.form_controls.choosing(target) catch return false;
     if (!with_control and !place.is_apart) return false;
     var rows = Rows.of(target) orelse return false;
@@ -110,7 +111,7 @@ pub fn space(target: *Instance, with_control: bool) bool {
 
 /// Control+A, Command+A on a Mac: all rows of a list box of many choices. Whether `target` is one.
 pub fn selectAll(target: *Instance) bool {
-    if (!associated.isSelect(target) or !associated.hasAttribute(target, "multiple") or select_picker.baseAppearance(target)) return false;
+    if (!associated.isSelect(target) or !associated.hasAttribute(target, "multiple") or !select_picker.isListbox(target) or select_picker.baseAppearance(target)) return false;
     if (associated.isDisabled(target)) return true;
     const place = dom.form_controls.choosing(target) catch return true;
     var rows = Rows.of(target) orelse return true;

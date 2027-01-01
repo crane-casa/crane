@@ -49,6 +49,11 @@ pub const UsedBox = struct {
     /// How wide and how high the reference box of an element in a drawing is (Transforms
     /// 1 7), which is no box of the layout's.
     reference: ?[2]f64 = null,
+    /// `min-width`, `min-height`, `max-width` and `max-height` of a box that has them by an anchor.
+    limits: [4]Limit = @splat(.{}),
+
+    /// So many px and so many percent; none where there is no such limit. One that is not known in short is what it is computed to.
+    pub const Limit = struct { is_there: bool = false, is_known: bool = true, px: f64 = 0, percent: f64 = 0 };
 
     /// An element in a drawing that has no box: its sizes are what they are computed to.
     pub fn drawn(reference: [2]f64) UsedBox {
@@ -68,7 +73,7 @@ pub const UsedTracks = struct {
 };
 
 /// What a physical longhand reads of a box.
-const Part = union(enum) { none, width, height, margin: u2, padding: u2, inset: u2, transform, transform_origin, perspective_origin, tracks };
+const Part = union(enum) { none, width, height, margin: u2, padding: u2, inset: u2, limit: u2, transform, transform_origin, perspective_origin, tracks };
 
 fn partOf(l: Longhand) Part {
     return switch (l) {
@@ -86,6 +91,10 @@ fn partOf(l: Longhand) Part {
         .right => .{ .inset = 1 },
         .bottom => .{ .inset = 2 },
         .left => .{ .inset = 3 },
+        .min_width => .{ .limit = 0 },
+        .min_height => .{ .limit = 1 },
+        .max_width => .{ .limit = 2 },
+        .max_height => .{ .limit = 3 },
         .transform => .transform,
         .transform_origin => .transform_origin,
         .perspective_origin => .perspective_origin,
@@ -101,7 +110,7 @@ const longhands: [std.enums.values(Longhand).len]bool = blk: {
     var out: [std.enums.values(Longhand).len]bool = @splat(false);
     for (std.enums.values(Longhand)) |l| {
         const may = if (l.logical()) |logical| switch (logical.group) {
-            .margin, .padding, .inset, .size => true,
+            .margin, .padding, .inset, .size, .min_size, .max_size => true,
             else => false,
         } else partOf(l) != .none;
         if (may) out[@backingInt(l)] = true;
@@ -178,6 +187,11 @@ fn asks(style: *const ComputedStyle, l: Longhand) bool {
             // The other side's length, or none, answers.
             break :inset style.relativeAutoInset(l) == null;
         },
+        // (A limit is what it is computed to, but for one that is by an anchor: CSS Anchor Positioning 1 5.1.)
+        .limit => of: {
+            const value = style.get(physical);
+            break :of value == .calculation and value.calculation.asksAnchor();
+        },
         .transform => of: {
             const value = style.get(l);
             break :of value == .transform_list and value.transform_list.needsBox();
@@ -222,7 +236,7 @@ fn isOfContainer(value: values.Value) bool {
 pub fn valueOf(style: *const ComputedStyle, l: Longhand, box: *const UsedBox) ?f64 {
     if (!asks(style, l) or std.math.isNan(box.width)) return null;
     return switch (partOf(style.physical(l))) {
-        .none, .transform, .transform_origin, .perspective_origin, .tracks => null,
+        .none, .limit, .transform, .transform_origin, .perspective_origin, .tracks => null,
         // Of the box that `box-sizing` names, as all three browsers have it
         // (Blink's UsedBoxSize, Gecko's GetAdjustedValuesForBoxSizing).
         .width => if (box.inline_box) null else box.width + sides(style, box, 1),
@@ -231,6 +245,34 @@ pub fn valueOf(style: *const ComputedStyle, l: Longhand, box: *const UsedBox) ?f
         .padding => |side| box.padding[side],
         .inset => |side| box.inset[side],
     };
+}
+
+/// The resolved value of a least or a largest size that is by an anchor, serialized into `out`; false where `l` is none, or is not.
+pub fn serializeLimit(style: *const ComputedStyle, l: Longhand, box: *const UsedBox, out: *std.ArrayList(u8), allocator: std.mem.Allocator) std.mem.Allocator.Error!bool {
+    const which = switch (partOf(style.physical(l))) {
+        .limit => |which| which,
+        else => return false,
+    };
+    if (!asks(style, l) or std.math.isNan(box.width)) return false;
+    const limit = &box.limits[which];
+    if (!limit.is_known) return false;
+    if (!limit.is_there) {
+        try out.appendSlice(allocator, if (which < 2) "0px" else "none");
+        return true;
+    }
+    const both = limit.percent != 0 and limit.px != 0;
+    if (both) try out.appendSlice(allocator, "calc(");
+    if (limit.percent != 0) {
+        try values.appendNumber(limit.percent, out, allocator);
+        try out.append(allocator, '%');
+    }
+    if (both) try out.appendSlice(allocator, if (limit.px < 0) " - " else " + ");
+    if (limit.percent == 0 or both) {
+        try values.appendNumber(if (both) @abs(limit.px) else limit.px, out, allocator);
+        try out.appendSlice(allocator, "px");
+    }
+    if (both) try out.append(allocator, ')');
+    return true;
 }
 
 /// The resolved value of a transform or of one of the two origins that asks for

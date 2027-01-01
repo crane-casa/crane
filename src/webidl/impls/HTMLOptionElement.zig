@@ -321,7 +321,9 @@ fn writeSelection(option: *runtime.Instance, selected: bool, dirtiness: ?bool, s
     const dirty = dirtiness orelse was.dirtiness;
     const processed = selected and (settled orelse was.settled);
     if (dirty or processed or selected != by_attribute) keep(option, selected, dirty, processed) else forget(option);
-    if (was.selectedness != selected) @import("dom").style.dynamicStateChanged(option);
+    if (was.selectedness == selected) return;
+    @import("dom").style.dynamicStateChanged(option);
+    @import("dom").layout_source.takenChanged(option);
 }
 
 fn deselectOthers(options: []const *runtime.Instance, chosen: *runtime.Instance) !void {
@@ -410,6 +412,8 @@ fn parsedSize(value: ?[]const u8, multiple: bool) u32 {
 fn selectAttributeChanged(select: *runtime.Instance, name: controls.SelectAttribute, old: ?[]const u8, value: ?[]const u8) void {
     const multiple_change = name == .multiple;
     if (multiple_change and (old != null) == (value != null)) return;
+    // The popup of one that has become another kind of control goes: what is taken in it stays (GitHub #2446).
+    if (controls.pickerOpen(select)) @import("html").popover.hidePicker(select, true) catch {};
     var options: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
     defer options.deinit(select.ctx.allocator);
     collectOptions(select, select.ctx.allocator, &options) catch return;

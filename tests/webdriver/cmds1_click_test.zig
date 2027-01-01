@@ -51,7 +51,7 @@ test "what a page's style keeps from a person is not clicked, and the client hea
         .{ "nowhere", "element not interactable" },
         .{ "area", "null" },
     }) |one| try client.expect(one[1], .POST, try client.format("/element/{s}/click", .{try client.find(try client.format("#{s}", .{one[0]}))}), "{}");
-    // (Of an option, its select has it.)
-    try client.expectRun("[\"plain\",\"shown\",\"auto\",\"icon\",\"block\",\"below\",\"contents\",\"select\",\"area\"]", "return clicked");
+    // (Of an option, its select has it. The block in the link `block` has the click there, and no name: so it is in Chrome 159, Firefox 162 and Safari 27.3.)
+    try client.expectRun("[\"plain\",\"shown\",\"auto\",\"icon\",\"\",\"below\",\"contents\",\"select\",\"area\"]", "return clicked");
     try client.expectRun("\"2\"", "return select.value");
 }

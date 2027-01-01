@@ -271,6 +271,8 @@ pub const Fixture = struct {
             fresh.revision = null;
             fresh.clean = false;
             self.tree.all_told = true;
+            // (What it was told of anchors went with the boxes that it did not have.)
+            try whole.holdTo(TestTree.document, self.doc());
             _ = whole.ensure(TestTree.document) orelse return error.NoLayout;
         }
         var message: [512]u8 = undefined;
@@ -4218,6 +4220,8 @@ const Fuzz = struct {
     subgrids: bool = false,
     /// `Model.lines`.
     lines: bool = false,
+    /// `Model.anchors`: how many questions it has made so.
+    anchors: ?*usize = null,
     /// The page's own fonts of a round with extremes.
     fonts: ?*[font_scales.len]TestFonts = null,
     /// `Model.extremes`: how many numbers it has made so.
@@ -4287,7 +4291,92 @@ const Fuzz = struct {
             s.combines = (s.writing_mode == .vertical_rl or s.writing_mode == .vertical_lr) and self.rand.uintLessThan(u8, 3) == 0;
         }
         if (self.extremes != null and self.rand.boolean()) for (0..1 + self.rand.uintLessThan(usize, 3)) |_| self.asExtreme(&s);
+        if (self.anchors != null) self.asAnchored(&s) catch {};
         return s;
+    }
+
+    /// Names, and boxes that are placed by them: the insets, the margins and the sizes by an anchor's sides and sizes, an area beside it, other ways where there is no room.
+    fn asAnchored(self: *Fuzz, s: *LayoutStyle) !void {
+        const r = self.rand;
+        const room = self.grids.allocator();
+        const Anchors = platform.LayoutAnchors;
+        const Name = Anchors.Name;
+        var out: Anchors = .{};
+        const some = try room.alloc(Name, 4);
+        for (some) |*name| name.* = .{ .name = 1 + r.uintLessThan(u64, 3), .tree = r.uintLessThan(u64, 2) };
+        if (r.uintLessThan(u8, 3) == 0) {
+            out.names = some.ptr;
+            out.name_count = 1 + r.uintLessThan(u32, 2);
+        }
+        if (r.uintLessThan(u8, 8) == 0) {
+            if (r.boolean()) some[3].name = 0;
+            out.scopes = some[2..].ptr;
+            out.scope_count = 1 + r.uintLessThan(u32, 2);
+        }
+        if (r.uintLessThan(u8, 3) == 0) {
+            self.anchors.?.* += 1;
+            s.position = if (r.uintLessThan(u8, 4) == 0) .fixed else .absolute;
+            // ("The box is ... blockified", as whoever says a style has it: CSS Display 4 2.7. No positioned box is a part of a table.)
+            s.float = .none;
+            if (s.display.box == .internal) s.display = .{ .outer = .block, .inner = .flow } else if (s.display.box == .normal and s.display.outer == .inline_) {
+                s.display.outer = .block;
+                s.display.was_inline = true;
+                if (s.display.inner == .flow_root) s.display.inner = .flow;
+            }
+            out.around = &[1]Name{.{ .tree = 1, .name = 0 }};
+            out.around_count = 1;
+            out.default = r.enumValue(Anchors.Default);
+            out.default_name = .{ .name = 1 + r.uintLessThan(u64, 3), .tree = r.uintLessThan(u64, 2) };
+            if (self.elements.items.len != 0) out.implicit = .{ .id = self.elements.items[r.uintLessThan(usize, self.elements.items.len)] };
+            const questions = try room.alloc(Anchors.Question, 6);
+            var steps: std.ArrayList(platform.LayoutStep) = .empty;
+            if (s.step_count != 0) try steps.appendSlice(room, s.steps.?[0..s.step_count]);
+            for (questions, 0..) |*question, i| {
+                question.* = .{ .name = if (r.boolean()) .{} else .{ .name = 1 + r.uintLessThan(u64, 3), .tree = r.uintLessThan(u64, 2) }, .what = r.enumValue(Anchors.Question.What), .part = r.float(f64) };
+                if (i > 2) question.what = @fromBackingInt(@backingInt(Anchors.Question.What.size) + r.uintLessThan(u8, 7));
+                const slots = [_]*platform.LayoutLength{ &s.width, &s.height, &s.min_width, &s.min_height, &s.max_width, &s.max_height };
+                const own = if (i < 3) &s.inset[r.uintLessThan(usize, 4)] else if (r.uintLessThan(u8, 4) == 0) &s.margin[r.uintLessThan(usize, 4)] else slots[r.uintLessThan(usize, 6)];
+                if (r.uintLessThan(u8, 3) == 0) continue;
+                const first = steps.items.len;
+                const instead = r.boolean();
+                if (instead) try steps.append(room, .{ .px = 7, .percent = if (r.boolean()) 10 else 0 });
+                try steps.append(room, .{ .kind = .question, .px = @floatFromInt(i), .count = @intFromBool(instead) });
+                if (r.boolean()) try steps.appendSlice(room, &.{ .{ .px = 20, .percent = if (r.boolean()) 30 else 0 }, .{ .kind = if (r.boolean()) .max else .add } });
+                own.* = .{ .kind = .length, .has_percent = true, .first_step = @intCast(first), .step_count = @intCast(steps.items.len - first) };
+            }
+            s.steps = steps.items.ptr;
+            s.step_count = @intCast(steps.items.len);
+            out.questions = questions.ptr;
+            out.question_count = 6;
+            if (r.boolean()) out.area = self.areaOf();
+            if (r.boolean()) {
+                const options = try room.alloc(Anchors.Option, 1 + r.uintLessThan(usize, 3));
+                for (options) |*option| {
+                    option.* = .{};
+                    if (r.boolean()) option.area = self.areaOf() else {
+                        option.tactic_count = 1 + r.uintLessThan(u8, 3);
+                        for (&option.tactics) |*tactic| tactic.* = r.enumValue(Anchors.Tactic);
+                    }
+                }
+                out.options = options.ptr;
+                out.option_count = @intCast(options.len);
+                out.order = r.enumValue(Anchors.Order);
+            }
+            for ([_]*platform.LayoutAlign{ &s.justify_self, &s.align_self }) |own| if (r.uintLessThan(u8, 4) == 0) {
+                own.* = .{ .position = .center, .by_anchor = true, .safe = r.uintLessThan(u8, 4) == 0 };
+            };
+        }
+        const kept = try room.create(Anchors);
+        kept.* = out;
+        s.anchors = kept;
+    }
+
+    fn areaOf(self: *Fuzz) platform.LayoutAnchors.Area {
+        const keywords = [_][]const u8{ "start", "span-end", "self-end", "span-self-start", "center", "span-all" };
+        const sides = [2][5][]const u8{ .{ "left", "span-right", "x-start", "self-x-end", "span-all" }, .{ "top", "span-bottom", "span-y-end", "self-y-start", "center" } };
+        const r = self.rand;
+        if (r.boolean()) return .of(keywords[r.uintLessThan(usize, 6)], keywords[r.uintLessThan(usize, 6)]);
+        return .of(sides[0][r.uintLessThan(usize, 5)], sides[1][r.uintLessThan(usize, 5)]);
     }
 
     /// The numbers of a style that a page can make as large and as small as a number is, each within what the protocol says of it (`platform.max_layout_length`; what is no number is 0 by then).
@@ -5624,7 +5713,7 @@ const Painting = struct {
             defer list.deinit();
             try platform.display_list.check(&list.list);
         }
-        // TODO: extreme pages on paper too, when a list ends at 8 million commands: a page as high as there can be is millions of small sheets.
+        // TODO(GitHub #2417): extreme pages on paper too, when a list ends at 8 million commands: a page as high as there can be is millions of small sheets.
         if (!on_paper) return;
         var to: platform.display_list.Builder = .init(testing.allocator);
         defer to.deinit();
@@ -5692,6 +5781,8 @@ const Model = struct {
     paths: bool = false,
     /// Half of the styles have one number or a few that are as large or as small as a page can make them (`Fuzz.Numbers`), and this has how many there were.
     extremes: ?*usize = null,
+    /// Boxes have names, and a third of all are positioned and placed by such ones (`Fuzz.asAnchored`); this has how many asked.
+    anchors: ?*usize = null,
 };
 
 const TestFonts = @import("page_fonts.zig").TestFonts;
@@ -5724,7 +5815,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     };
     if (version >= 2 and rand.uintLessThan(u8, 4) == 0) f.tree.quirks = .quirks;
     _, const body = try test_tree.page(&f.tree);
-    var fuzz: Fuzz = .{ .f = &f, .rand = rand, .body = body, .version = version, .subgrids = model.subgrids, .lines = model.lines, .extremes = model.extremes, .fonts = &fonts, .inserted_style = inserted_style };
+    var fuzz: Fuzz = .{ .f = &f, .rand = rand, .body = body, .version = version, .subgrids = model.subgrids, .lines = model.lines, .extremes = model.extremes, .anchors = model.anchors, .fonts = &fonts, .inserted_style = inserted_style };
     defer fuzz.deinit();
     if (version == 8) {
         for (&fuzz.few) |*style| style.* = fuzz.styleOfItsOwn();
@@ -5745,9 +5836,9 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
         f.note("read | ", .{});
         if (version >= 17) {
             for (&f.points) |*point| point.* = .{ .x = @floatFromInt(rand.uintLessThan(u32, 800)), .y = @floatFromInt(rand.uintLessThan(u32, 200)) };
-            // The top layer in another order: reported by nobody.
-            f.tree.top_layer.clearRetainingCapacity();
-            for (0..rand.uintLessThan(usize, 6)) |_| if (fuzz.elements.items.len > 0) {
+            // The top layer in another order: reported by nobody. (Which anchor a box has goes by it, and whoever comes into it has another style.)
+            if (model.anchors == null) f.tree.top_layer.clearRetainingCapacity();
+            if (model.anchors == null) for (0..rand.uintLessThan(usize, 6)) |_| if (fuzz.elements.items.len > 0) {
                 const node = fuzz.elements.items[rand.uintLessThan(usize, fuzz.elements.items.len)];
                 if (std.mem.indexOfScalar(u64, f.tree.top_layer.items, node) == null) try f.tree.top_layer.append(testing.allocator, node);
             };
@@ -6729,26 +6820,79 @@ test "a group of options has its label again when a legend goes that had no box 
     try testing.expect((try f.rect(group)).height > without);
 }
 
-test "what is written before the contents of a select that the page draws has no box while its picker is closed, and none is looked for in it again (GitHub #1403)" {
+test "the button of a select that the page draws has what is written before it, its text and its icon, and an option the mark before it, while its picker is shown (GitHub #1403, #2447)" {
     var f = try Fixture.init();
     defer f.deinit();
     _, const body = try test_tree.page(&f.tree);
     var drawn = test_tree.inlineBlock();
     drawn.base_select = true;
     const select = try f.tree.element(body, "select", drawn);
-    _ = try f.tree.element(select, "option", test_tree.block());
-    const before = try f.tree.create(.{ .kind = .before, .text = "XX", .style = test_tree.inlineBox() });
-    try f.tree.insertBefore(select, before, f.tree.at(select).children.items[0]);
+    const before = try f.tree.pseudo(select, .before, "XX", test_tree.inlineBox());
+    const label = try f.tree.add(select, .{ .kind = .label, .text = "XXX", .has_style = false });
+    const option = try f.tree.element(select, "option", test_tree.block());
+    const mark = try f.tree.pseudo(option, .checkmark, "X", test_tree.inlineBox());
+    _ = try f.tree.text(option, "XX");
+    const icon = try f.tree.pseudo(select, .picker_icon, "X", test_tree.inlineBox());
+    var anchors: platform.LayoutAnchors = undefined;
+    const picker = try f.tree.pseudo(select, .picker, "", test_tree.picker(select, &anchors));
     try f.start();
     try f.expectWhole();
-    // Its style is asked for again, and is the same.
+    const height = (try f.rect(before)).height;
+    // XXXXXX, on one line: as many letters are 1 em each.
+    try testing.expectEqual(6 * height, (try f.rect(select)).width);
+    try testing.expect(f.doc().tree.of(.{ .id = option }) == null and f.doc().tree.of(.{ .id = mark }) == null);
+    // Its style is asked for again, and is the same; then the mark, the text and the icon are others.
     _ = f.layout.invalidate(TestTree.document, .{ .id = body }, .inherited, .none);
     try f.expectWhole();
-    try testing.expect(f.doc().tree.of(.{ .id = before }) == null);
-    f.tree.at(select).style.picker_open = true;
+    f.tree.at(label).text = "X";
+    _ = f.layout.invalidate(TestTree.document, .{ .id = select }, .tree, .none);
+    try f.expectWhole();
+    try testing.expectEqual(4 * height, (try f.rect(select)).width);
+    f.tree.at(icon).text = "XX";
     f.restyled(select);
     try f.expectWhole();
-    try testing.expect(f.doc().tree.of(.{ .id = before }) != null);
+    try testing.expectEqual(5 * height, (try f.rect(select)).width);
+    f.tree.at(select).style.picker_open = true;
+    try f.tree.top_layer.append(testing.allocator, picker);
+    f.restyled(select);
+    try f.expectWhole();
+    try testing.expectEqual(5 * height, (try f.rect(select)).width);
+    try testing.expectEqual((try f.rect(mark)).x, (try f.rect(option)).x);
+    f.tree.at(mark).text = "XXX";
+    f.restyled(option);
+    try f.expectWhole();
+    try testing.expectEqual(3 * height, (try f.rect(mark)).width);
+    f.tree.at(select).style.picker_open = false;
+    @import("dropping").all(&f.tree.top_layer);
+    f.restyled(select);
+    try f.expectWhole();
+    try testing.expect(f.doc().tree.of(.{ .id = option }) == null and f.doc().tree.of(.{ .id = icon }) != null);
+}
+
+test "a group of options in the picker of a select that the page draws has its name in a line above them (GitHub #2447)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var drawn = test_tree.inlineBlock();
+    drawn.base_select = true;
+    drawn.picker_open = true;
+    const select = try f.tree.element(body, "select", drawn);
+    const first = try f.tree.element(select, "option", test_tree.block());
+    _ = try f.tree.text(first, "XX");
+    const group = try f.tree.element(select, "optgroup", test_tree.block());
+    f.tree.at(group).text = "XXX";
+    const second = try f.tree.element(group, "option", test_tree.block());
+    _ = try f.tree.text(second, "XX");
+    var anchors: platform.LayoutAnchors = undefined;
+    const picker = try f.tree.pseudo(select, .picker, "", test_tree.picker(select, &anchors));
+    try f.tree.top_layer.append(testing.allocator, picker);
+    try f.start();
+    try f.expectWhole();
+    const line = (try f.rect(first)).height;
+    try testing.expect(line > 0);
+    try testing.expectEqual((try f.rect(first)).y + line, (try f.rect(group)).y);
+    try testing.expectEqual((try f.rect(group)).y + line, (try f.rect(second)).y);
+    try testing.expectEqual(2 * line, (try f.rect(group)).height);
 }
 
 test "fuzz (version 50): list boxes, with options, groups of them and anything else in them, that show another number of rows, are drop-down boxes for a while, and have labels that change (GitHub #1403)" {
@@ -7777,4 +7921,13 @@ test "fuzz rounds that once differed (versions 28, 32 and 37): something with a 
 
 test "a fuzz round that once differed (version 32): `max-height: stretch` was the room of the container for an item in which something had had a percentage of its height, and else its line" {
     for ([_]bool{ true, false }) |marks| try fuzzRoundWith(0xbc8ae49760f4677e, 32, .{ .marks = marks, .changes = 3 });
+}
+
+test "fuzz: boxes that are placed by anchors, whose names and places change: every one is where the whole layout has it, and in the way that it has it (GitHub #1749, #643)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1749);
+    var asked: usize = 0;
+    for ([_]u8{ 17, 23, 28, 32, 45, 46, 47, 52, 53 }) |version| {
+        for (0..6) |n| try fuzzRoundWith(prng.random().int(u64), version, .{ .anchors = &asked, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3, .paints = n == 1 });
+    }
+    try testing.expect(asked > 100);
 }

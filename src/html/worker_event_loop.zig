@@ -380,6 +380,8 @@ pub const WorkerEventLoop = struct {
         self.suspend_clock.stop();
         defer self.suspend_clock.start();
         if (self.suspension) |hooks| hooks.changed(hooks.context, true);
+        // Its heap was promised memory that the workers of the next page need, and no notice that they wait for it is heard here.
+        if (self.link.agentOnOwnThread()) |agent| engine.notifyMemoryPressure(agent, .rests);
         while (true) {
             if (!self.link.isSuspended() or !self.link.runsTasks()) break;
             // The wake word before the look, for the wait below: a port

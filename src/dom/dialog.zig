@@ -13,6 +13,7 @@ pub const Implementation = struct {
     close: *const fn (*Instance, webidl.Opt(runtime.DOMString), ?*Instance) anyerror!void,
     request_close: *const fn (*Instance, webidl.Opt(runtime.DOMString), ?*Instance) anyerror!void,
     inert: *const fn (*Instance) ?bool,
+    focus: *const fn (*Instance) void,
     /// Refcount step 7b: the dialog lets go of the nodes its own state keeps
     /// (`releaseSavedNodes`).
     release_saved_nodes: *const fn (*Instance) void,
@@ -39,6 +40,11 @@ pub fn close(subject: *Instance, result: webidl.Opt(runtime.DOMString), source: 
 /// step 3); the IDL requestClose() passes null.
 pub fn requestClose(subject: *Instance, result: webidl.Opt(runtime.DOMString), source: ?*Instance) !void {
     try (implementation.get() orelse return error.NotSupported).request_close(subject, result, source);
+}
+
+/// The "dialog focusing steps", for a dialog that opens as a popover too.
+pub fn focusingSteps(subject: *Instance) void {
+    (implementation.get() orelse return).focus(subject);
 }
 
 /// Membership is independent of open, shared by selectors and popovers.

@@ -221,6 +221,8 @@ fn standsInAll(tree: *const box_tree.Tree, own: Index) bool {
     if (!box.isFlexContainer() or box.style.flex_direction == .column or box.style.flex_direction == .column_reverse) return true;
     var child = box.first_child;
     while (child != box_tree.none) : (child = tree.get(child).next_sibling) {
+        // (A positioned one is no item.)
+        if (tree.get(child).out_of_flow != .no) continue;
         const style = tree.get(child).style;
         if (style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent) return false;
     }

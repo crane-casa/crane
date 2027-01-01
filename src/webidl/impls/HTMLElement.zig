@@ -346,22 +346,12 @@ pub fn get_outerText(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// Getter for popover
 /// Spec: https://html.spec.whatwg.org/multipage/popover.html#attr-popover
 pub fn get_popover(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-    if (getContentAttribute(instance, "popover")) |value| {
-        const s = value.asSlice();
-        // Normalize to canonical values
-        if (s.len == 0 or std.mem.eql(u8, s, "auto")) {
-            return runtime.DOMString.initInterned("auto");
-        }
-        if (std.mem.eql(u8, s, "manual")) {
-            return runtime.DOMString.initInterned("manual");
-        }
-        if (std.mem.eql(u8, s, "hint")) {
-            return runtime.DOMString.initInterned("hint");
-        }
-        // Invalid value: treat as "auto"
-        return runtime.DOMString.initInterned("auto");
-    }
-    return null; // Not a popover
+    // "Reflect the popover attribute, limited to only known values": the keyword of its state, and null for the No Popover state, which has none.
+    return runtime.DOMString.initInterned(switch (@import("html").popover.mode(instance) orelse return null) {
+        .auto => "auto",
+        .hint => "hint",
+        .manual => "manual",
+    });
 }
 
 /// Getter for editContext
@@ -636,16 +626,8 @@ pub fn set_outerText(instance: *runtime.Instance, value: runtime.DOMString) anye
 
 /// Setter for popover
 pub fn set_popover(instance: *runtime.Instance, value: ?runtime.DOMString) anyerror!void {
-    if (value) |v| {
-        const s = v.asSlice();
-        if (s.len == 0) {
-            removeContentAttribute(instance, "popover");
-        } else {
-            try setContentAttribute(instance, "popover", v);
-        }
-    } else {
-        removeContentAttribute(instance, "popover");
-    }
+    // (The empty text is a value, and says `auto`.)
+    if (value) |text| try setContentAttribute(instance, "popover", text) else removeContentAttribute(instance, "popover");
 }
 
 // not yet: #1465

@@ -68,6 +68,9 @@ noinline fn boxWith(element: *runtime.Instance, pseudo: ?[]const u8, with_refere
             side.* /= zoom;
         };
     }
+    var limits: [4]UsedBox.Limit = undefined;
+    // (One whose percentage is in a comparison is none that can be said in short: it is known to nobody but the layout.)
+    for (&limits, &box.limits) |*limit, *length| limit.* = .{ .is_there = length.kind == .length, .is_known = length.step_count == 0, .px = length.px / zoom, .percent = length.percent };
     return .{
         .width = box.content.width,
         .height = box.content.height,
@@ -77,6 +80,7 @@ noinline fn boxWith(element: *runtime.Instance, pseudo: ?[]const u8, with_refere
         .inset = box.inset,
         .inline_box = box.inline_box,
         .reference = reference,
+        .limits = limits,
     };
 }
 

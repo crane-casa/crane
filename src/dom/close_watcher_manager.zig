@@ -46,6 +46,8 @@ pub const Kind = enum {
     object,
     /// An element's popover close watcher (HTML 6.12).
     popover,
+    /// That of a select's popover, which is no element's (15.5.16).
+    picker,
     /// A dialog element's close watcher (HTML 4.11.4).
     dialog,
 };

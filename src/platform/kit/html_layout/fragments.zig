@@ -4,6 +4,7 @@
 const std = @import("std");
 const hot = @import("invariant").hot;
 const platform = @import("platform");
+const anchors = @import("anchors.zig");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const flex = @import("flex.zig");
@@ -195,6 +196,7 @@ fn metricsWhere(comptime is_turned: bool, tree: *Tree, frame: Frame, index: Inde
     const own_scroll_size = if (is_window) windowScrollSize(tree, frame, index) else scrollSize(tree, index, own_client);
     const scroll_size = if (is_turned and !is_window) space.size(own_scroll_size) else own_scroll_size;
     const scroll_width, const scroll_height = .{ scroll_size.width, scroll_size.height };
+    const goes = if (box.out_of_flow == .fixed) anchors.goesWithPage(tree, index) else .{ false, false };
     // (A body that scrolls itself does so in its own box, whatever it says of the window.)
     const room = if (is_window and scroll_container) space.rectIn(own_client, laid_out) else client;
     return .{
@@ -207,6 +209,8 @@ fn metricsWhere(comptime is_turned: bool, tree: *Tree, frame: Frame, index: Inde
             .scroll_container = scroll_container,
             .fixed_position = box.out_of_flow == .fixed,
             .inline_box = isInline(box),
+            .goes_across = goes[0],
+            .goes_down = goes[1],
         },
         .scroll_left_max = if (scroll_container) @max(0, scroll_width - room.width) else 0,
         .scroll_top_max = if (scroll_container) @max(0, scroll_height - room.height) else 0,
@@ -312,8 +316,10 @@ pub fn usedBox(tree: *const Tree, frame: Frame, index: Index) platform.UsedBox {
     if (!in_table) for (&used.margin, style.margin, box.margin) |*side, asked, laid_out| {
         side.* = if (asked.kind != .auto) style_mod.resolveOr(style, asked, around.width, 0) else if (inline_box) 0 else laid_out;
     };
+    used.limits = .{ style.min_width, style.min_height, style.max_width, style.max_height };
     const space = tree.spaceOf(index);
     if (space.isNone()) return used;
+    if (space.crosses) used.limits = .{ style.min_height, style.min_width, style.max_height, style.max_width };
     for ([_]*[4]f64{ &used.margin, &used.border, &used.padding, &used.inset }) |sides| sides.* = space.sidesOut(f64, sides.*);
     used.content = space.size(used.content);
     return used;
@@ -640,7 +646,7 @@ pub fn offsetParent(tree: *const Tree, index: Index) ?Index {
     if (box.html_role == .root or box.html_role == .body or box.out_of_flow == .fixed or box.style.top_layer) return null;
     // (A pseudo-element's too, for a DevTools client.)
     switch (box.node_kind) {
-        .element, .before, .after, .marker, .backdrop, .first_letter, .details_content => {},
+        .element, .before, .after, .marker, .backdrop, .first_letter, .details_content, .picker, .checkmark, .picker_icon => {},
         else => return null,
     }
     var at = box.parent;
@@ -985,6 +991,50 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     kept.flags.overflow_valid = true;
     kept.flags.escapes = escapes;
     return .{ max_right, max_bottom };
+}
+
+/// The padding box of scroll container `index`, from its corner, and around what the flow has in it with its paddings (CSS Position 4 2, the scrollable containing
+/// block): "this includes floats, but ignores absolutely positioned descendants, content overflowing descendant boxes, and the effects of relative positioning".
+pub fn scrollableRoom(tree: *const Tree, index: Index) Rect {
+    const box = tree.get(index);
+    const border = box.border();
+    var ends = Reach{ box.width - border[right], box.height - border[bottom] };
+    var starts = [2]f64{ border[left], border[top] + tree.legendRoom(index) };
+    const inside = tree.insideOf(index);
+    const origin = childOrigin(tree, inside);
+    const pad = if (inside == index) box.padding else tree.turnOf(inside).sidesIn(f64, box.padding);
+    const from_right, const from_below = beginsAtEnd(tree, index, tree.spaceOf(inside));
+    var far = nowhere;
+    var near = [2]f64{ no_near, no_near };
+    var it = tree.children(inside);
+    while (it.next()) |child| {
+        const c = tree.get(child);
+        const x = origin[0] + c.x;
+        const y = origin[1] + c.y;
+        const end = flowEnd(tree, tree.get(inside), child);
+        far = .{ @max(far[0], x + end[0]), @max(far[1], y + end[1]) };
+        near = .{ @min(near[0], x + flowEndNear(.left, tree, tree.get(inside), child)), @min(near[1], y + flowEndNear(.up, tree, tree.get(inside), child)) };
+    }
+    if (tree.contentEnd(inside)) |below| far[1] = @max(far[1], origin[1] + below.all);
+    if (tracksOf(tree, inside, .left)) |lines| far[0] = @max(far[0], origin[0] + lines[1]);
+    if (tracksOf(tree, inside, .up)) |lines| far[1] = @max(far[1], origin[1] + lines[1]);
+    far = .{ far[0] + pad[right], far[1] + pad[bottom] };
+    near = .{ if (from_right) near[0] - pad[left] else no_near, if (from_below) near[1] - pad[top] else no_near };
+    if (from_right) far[0] = nothing;
+    if (from_below) far[1] = nothing;
+    if (inside != index) {
+        const own = tree.get(inside);
+        const turn = tree.turnOf(inside);
+        const from = [2]f64{ if (near[0] == no_near) 0 else near[0], if (near[1] == no_near) 0 else near[1] };
+        const to = [2]f64{ @max(far[0], own.width), @max(far[1], own.height) };
+        const seen = turn.rectIn(.{ .x = from[0], .y = from[1], .width = to[0] - from[0], .height = to[1] - from[1] }, .{ .width = own.width, .height = own.height });
+        const x, const y = childOrigin(tree, index);
+        near = .{ x + own.x + seen.x, y + own.y + seen.y };
+        far = .{ near[0] + seen.width, near[1] + seen.height };
+    }
+    starts = .{ @min(starts[0], near[0]), @min(starts[1], near[1]) };
+    ends = .{ @max(ends[0], far[0]), @max(ends[1], far[1]) };
+    return .{ .x = starts[0], .y = starts[1], .width = ends[0] - starts[0], .height = ends[1] - starts[1] };
 }
 
 /// Whether nothing in box `index` counts for how far that is scrolled, or what is around it. Paint containment: what is skipped is drawn nowhere (CSS Contain 2 3.4, 4). (A scroll container has

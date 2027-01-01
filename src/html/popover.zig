@@ -21,7 +21,8 @@ fn attributeMode(value: ?[]const u8) ?Mode {
     return .manual;
 }
 
-fn mode(element: *Instance) ?Mode {
+/// The state of the `popover` attribute of `element`, an HTML element; null for No Popover.
+pub fn mode(element: *Instance) ?Mode {
     const data = dom.element_data.of(element) orelse return null;
     const attr = data.findAttribute(null, "popover") orelse return null;
     return attributeMode(attr.value);
@@ -175,6 +176,7 @@ fn topmost(state: *layer.State, wanted: ?Mode) ?*layer.Entry {
     return null;
 }
 
+/// "Find the topmost popover ancestor". A source that is itself a showing popover is its own ancestor (docs/deviations.md).
 fn topmostAncestor(state: *layer.State, element: *Instance, source: ?*Instance) ?*layer.Entry {
     for ([_]Mode{ .hint, .auto }) |kind| {
         var i = state.entries.items.len;
@@ -184,7 +186,7 @@ fn topmostAncestor(state: *layer.State, element: *Instance, source: ?*Instance) 
             if (!entry.showing or entry.mode != kind) continue;
             const ancestor = entry.node() orelse continue;
             if (flatDescendant(element, ancestor, false) or
-                (if (source) |s| flatDescendant(s, ancestor, false) else false)) return entry;
+                (if (source) |s| flatDescendant(s, ancestor, true) else false)) return entry;
         }
     }
     return null;
@@ -307,12 +309,11 @@ fn show(element: *Instance, throws: bool, source: ?*Instance, picker: bool) anye
         restore = topmost(state, null) == null;
         // Step 15.10: set element's popover close watcher to the result of
         // establishing a close watcher given element's relevant global
-        // object. The anonymous select picker keeps its own Escape handling
-        // (forms/select_picker.zig keyDown): it is no element's popover.
-        if (!picker) establishCloseWatcher(element);
+        // object. A select's popover is one too, and Escape closes it.
+        establishCloseWatcher(element, picker);
     }
     // A show that fails from here (out of memory) leaves no watcher behind.
-    errdefer if (!picker) destroyCloseWatcher(element);
+    errdefer destroyCloseWatcher(element, picker);
     pin.keepPreviousFocus(document, focus.designatedAreaOf(document));
     // Position 4 §3.3 "add an element to the top layer" step 2: strip any
     // pending removal for this element before appending the new active entry.
@@ -424,12 +425,12 @@ fn hideImpl(element: *Instance, restore: bool, events: bool, throws: bool, sourc
     if (restore and focus_inside) if (pin.previous_focus.get()) |previous| focus.focusingSteps(previous, null, .other);
     // Step 21: if element's popover close watcher is not null, destroy it
     // and set it to null.
-    if (!picker) destroyCloseWatcher(element);
+    destroyCloseWatcher(element, picker);
 }
 
-fn destroyCloseWatcher(element: *Instance) void {
+fn destroyCloseWatcher(element: *Instance, picker: bool) void {
     const window = close_watchers.relevantWindow(element) orelse return;
-    close_watchers.destroy(window, .popover, element);
+    close_watchers.destroy(window, if (picker) .picker else .popover, element);
 }
 
 /// Show step 15.10's close watcher, given the element: "cancelAction being
@@ -440,6 +441,16 @@ const close_watcher_actions: close_watchers.Actions = .{
     .close = &closeWatcherClose,
     .enabled = &closeWatcherEnabled,
 };
+
+const picker_close_watcher_actions: close_watchers.Actions = .{
+    .cancel = &closeWatcherCancel,
+    .close = &pickerWatcherClose,
+    .enabled = &closeWatcherEnabled,
+};
+
+fn pickerWatcherClose(select: *Instance) void {
+    hidePicker(select, true) catch {};
+}
 
 fn closeWatcherCancel(_: *Instance, _: bool) bool {
     return true;
@@ -453,16 +464,17 @@ fn closeWatcherEnabled(_: *Instance) bool {
     return true;
 }
 
-fn establishCloseWatcher(element: *Instance) void {
+fn establishCloseWatcher(element: *Instance, picker: bool) void {
     const window = close_watchers.relevantWindow(element) orelse return;
-    close_watchers.establish(window, .popover, element, &close_watcher_actions) catch |err| {
+    close_watchers.establish(window, if (picker) .picker else .popover, element, if (picker) &picker_close_watcher_actions else &close_watcher_actions) catch |err| {
         std.log.scoped(.popover).warn("popover close watcher not established: {}", .{err});
     };
 }
 
 pub fn focusingSteps(subject: *Instance) void {
     // Popover focusing steps 1–6; focusingSteps checks allow-focus itself.
-    // TODO(dialog/CloseWatcher row after row 61): dialog focusing delegate.
+    // 2. "If subject is a dialog element, then run the dialog focusing steps given subject and return."
+    if (subject.stateAs(interfaces.HTMLDialogElement.State) != null) return dom.dialog.focusingSteps(subject);
     const control = if (forms.hasAttribute(subject, "autofocus")) subject else focus.autofocusDelegate(subject, .other) orelse return;
     focus.focusInView(control, null, .other);
     // TODO(autofocus owner, row55 Q1 / row61 Q10): steps 7–10 require

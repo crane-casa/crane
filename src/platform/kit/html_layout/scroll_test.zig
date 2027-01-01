@@ -405,3 +405,54 @@ test "a box counts for how far the one around it is scrolled from a 64th of a px
         if (height < 1) try testing.expectEqual(50, metrics.scroll_width);
     }
 }
+
+test "a box goes with its default anchor when that is scrolled, and one that asks for an anchor by its name alone stays where it was placed (CSS Anchor Positioning 1 3.3; GitHub #1749)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const outer = try f.tree.element(body, "div", scroller(200, 100));
+    _ = try f.tree.element(outer, "div", sized(10, 40));
+    const name = [1]platform.LayoutAnchors.Name{.{ .name = 7 }};
+    const named: platform.LayoutAnchors = .{ .names = &name, .name_count = 1 };
+    var its = sized(50, 20);
+    its.margin[3] = .fixed(30);
+    its.anchors = &named;
+    const anchor = try f.tree.element(outer, "div", its);
+    _ = try f.tree.element(outer, "div", sized(10, 500));
+    _ = try f.tree.element(body, "div", sized(10, 2000));
+    // `top: anchor(bottom); left: anchor(center)`, of the default anchor and of one by its name.
+    const steps = [2]platform.LayoutStep{ .{ .kind = .question, .px = 0 }, .{ .kind = .question, .px = 1 } };
+    const asked = [2][2]platform.LayoutAnchors.Question{ .{ .{ .part = 1 }, .{ .part = 0.5 } }, .{ .{ .name = name[0], .part = 1 }, .{ .name = name[0], .part = 0.5 } } };
+    const says = [2]platform.LayoutAnchors{ .{ .default = .named, .default_name = name[0], .questions = &asked[0], .question_count = 2 }, .{ .questions = &asked[1], .question_count = 2 } };
+    var styles: [2]LayoutStyle = undefined;
+    for (&styles, &says) |*style, *own| {
+        style.* = placed(.fixed, 0, 0);
+        style.anchors = own;
+        style.steps = &steps;
+        style.step_count = 2;
+        style.inset[0] = .{ .kind = .length, .has_percent = true, .first_step = 0, .step_count = 1 };
+        style.inset[3] = .{ .kind = .length, .has_percent = true, .first_step = 1, .step_count = 1 };
+    }
+    const follows = try f.tree.element(body, "div", styles[0]);
+    const stays = try f.tree.element(body, "div", styles[1]);
+    try f.start();
+    for ([_]u64{ follows, stays }) |box| try expectPlace(&f, box, 55, 60);
+    scroll(&f, outer, 0, 20);
+    try expectPlace(&f, anchor, 30, 20);
+    try expectPlace(&f, follows, 55, 40);
+    try expectPlace(&f, stays, 55, 60);
+    f.layout.setScrollPosition(TestTree.document, TestTree.document, .{ .x = 0, .y = 10 }, .instant);
+    try expectPlace(&f, follows, 55, 30);
+    try expectPlace(&f, stays, 55, 60);
+    const passes = f.layout.passes;
+    const hits = try f.layout.hitTest(TestTree.document, .{ .x = 57, .y = 32 }, .pointer, testing.allocator);
+    defer testing.allocator.free(hits);
+    try testing.expectEqual(follows, hits[0].id);
+    try testing.expectEqual(passes, f.layout.passes);
+    // The next layout has them where they are, and one that comes now is placed by where the anchor is seen.
+    const late = try f.tree.element(body, "div", styles[1]);
+    f.inserted(body, late);
+    try expectPlace(&f, follows, 55, 30);
+    try expectPlace(&f, stays, 55, 60);
+    try expectPlace(&f, late, 55, 30);
+}
