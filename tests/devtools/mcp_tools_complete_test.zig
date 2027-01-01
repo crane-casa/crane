@@ -74,7 +74,7 @@ test "default tools/list returns all 32 tools (33 minus Chrome-only lighthouse_a
     try testing.expectEqualStrings("Tool click_at disabled", ca_msg);
 }
 
-test "needs-renderer tools return a clear missing-renderer MCP tool error" {
+test "the tools that would write a video say that Crane writes none, and which tool makes a picture" {
     var h: Harness = .{};
     try h.start();
     defer h.stop();
@@ -87,7 +87,7 @@ test "needs-renderer tools return a clear missing-renderer MCP tool error" {
         const r = try h.tool(c.name, c.args);
         try testing.expect(r.is_error);
         try testing.expect(std.mem.indexOf(u8, r.text, "not found") == null);
-        try testing.expect(std.mem.indexOf(u8, r.text, "renderer") != null);
+        try testing.expect(std.mem.indexOf(u8, r.text, "take_screenshot") != null);
         try testing.expect(std.mem.indexOf(u8, r.text, c.name) != null);
     }
 }
