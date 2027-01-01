@@ -2329,7 +2329,7 @@ pub const Tree = struct {
     pub fn textOn(self: *const Tree, index: Index) ?Index {
         return switch (self.get(index).node_kind) {
             .text => index,
-            .before, .after, .marker => self.textIn(index),
+            .before, .after, .marker, .checkmark, .picker_icon => self.textIn(index),
             else => null,
         };
     }
@@ -2359,6 +2359,13 @@ pub const Tree = struct {
         var at = self.get(index).first_child;
         while (at != none) : (at = self.following(at, index)) if (self.get(at).kind == .text) return at;
         return null;
+    }
+
+    /// Whether box `index` is in the popup of a select.
+    pub fn isInPicker(self: *const Tree, index: Index) bool {
+        var at = index;
+        while (at != none) : (at = self.get(at).parent) if (self.get(at).node_kind == .picker) return true;
+        return false;
     }
 
     /// The list box that `index` is, or is in; `none` in a page without one.
@@ -3760,7 +3767,7 @@ pub const Builder = struct {
         const is_input = named == .input;
         const is_image = named == .img;
         const is_select = named == .select;
-        const in_list: HtmlRole = if (html and self.tree.list_boxes != 0) self.roleInList(parent, local) else .other;
+        const in_list: HtmlRole = if (html and (self.tree.list_boxes != 0 or self.tree.has_top_layer)) self.roleInList(parent, local) else .other;
         var role: HtmlRole = if (html and parent == none) .root else roleNamed(named);
         const svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg");
         const foreign_svg = svg and parent != none;
@@ -3880,7 +3887,7 @@ pub const Builder = struct {
         const is_group = std.mem.eql(u8, local, "optgroup");
         if (!is_group and !std.mem.eql(u8, local, "option")) return .other;
         const list = self.tree.listBoxOf(parent);
-        if (list == none) return .other;
+        if (list == none) return if (is_group and self.tree.isInPicker(parent)) .option_group else .other;
         return if (is_group) .option_group else if (self.tree.nodeStyle(list).base_select) .drawn_option else .option;
     }
 
@@ -3903,8 +3910,9 @@ pub const Builder = struct {
         } else false;
         if (!has_legend and self.tree.get(parent).part() != .column_group) {
             var row = anonymousStyle(style);
-            if (self.tree.nodeStyle(self.tree.listBoxOf(parent)).base_select) {
-                // As such a list has a legend: `padding-inline: 0.5em; min-block-size: 1lh` (HTML 15.5.16).
+            const list = self.tree.listBoxOf(parent);
+            if (list == none or self.tree.nodeStyle(list).base_select) {
+                // As such a list, and the popup of a select, has a legend: `padding-inline: 0.5em; min-block-size: 1lh` (HTML 15.5.16).
                 row.min_height = .fixed(style_mod.lineHeight(style, text_metrics.Font.of(style)));
                 row.padding = .{ .{}, .fixed(0.5 * style.font_size), .{}, .fixed(0.5 * style.font_size) };
             } else {
@@ -4032,20 +4040,23 @@ pub const Builder = struct {
         var is_past = false;
         const rest = try self.reader.scratch.alloc(LayoutNode, children.len);
         var count: usize = 0;
-        for (children) |child| {
-            const kind = self.reader.kind(child);
-            if (kind == .picker) continue;
-            if (!is_past and kind == .element) {
-                is_past = true;
-                const named = self.reader.name(child);
-                if (named[1] == .html and std.mem.eql(u8, named[0], "button")) {
-                    try self.childOf(parent, child, style);
-                    continue;
+        for (children) |child| switch (self.reader.kind(child)) {
+            .picker => {},
+            // (What stands beside what is in the button, and the button's own text.)
+            .backdrop, .marker, .before, .after, .picker_icon, .label => try self.childOf(parent, child, style),
+            else => |kind| {
+                if (!is_past and kind == .element) {
+                    is_past = true;
+                    const named = self.reader.name(child);
+                    if (named[1] == .html and std.mem.eql(u8, named[0], "button")) {
+                        try self.childOf(parent, child, style);
+                        continue;
+                    }
                 }
-            }
-            rest[count] = child;
-            count += 1;
-        }
+                rest[count] = child;
+                count += 1;
+            },
+        };
         if (holder.id == 0 or !style.picker_open) return;
         var run: Run = .{ .parent = parent, .style = style, .children = rest[0..count], .holder = holder };
         defer run.end(self);
@@ -4223,7 +4234,7 @@ pub const Builder = struct {
         const kind, var out_of_flow = kindOf(style, .no, .other, run.parent == none or !self.tree.get(run.parent).isItemContainer());
         if (out_of_flow == .fixed) {
             self.tree.has_fixed = true;
-            if (self.tree.holderOfFixed(run.parent) != none) {
+            if (!style.top_layer and self.tree.holderOfFixed(run.parent) != none) {
                 out_of_flow = .fixed_held;
                 self.tree.has_fixed_held = true;
             }
@@ -4351,7 +4362,7 @@ pub const Builder = struct {
         // "Children of a 'table-column-group' which are not 'table-column' are treated as if they had 'display: none'" (CSS Tables 3 2.2.1).
         const columns_alone = parent != none and self.tree.get(parent).part() == .column_group;
         switch (self.reader.kind(child)) {
-            .text => {
+            .text, .label => {
                 if (columns_alone or self.reader.text(child).len == 0) {
                     self.noBox(child);
                     return .passed;
@@ -4368,7 +4379,7 @@ pub const Builder = struct {
                 const index = try self.append(holder, .{ .node = child, .node_kind = .text, .kind = .text, .style = own_style });
                 try self.tree.by_node.put(self.allocator, child.id, index);
             },
-            .element, .backdrop, .before, .after, .marker => |kind| {
+            .element, .backdrop, .before, .after, .marker, .checkmark, .picker_icon => |kind| {
                 if (self.depth >= max_depth) {
                     self.noBox(child);
                     return .passed;

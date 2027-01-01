@@ -321,7 +321,9 @@ fn writeSelection(option: *runtime.Instance, selected: bool, dirtiness: ?bool, s
     const dirty = dirtiness orelse was.dirtiness;
     const processed = selected and (settled orelse was.settled);
     if (dirty or processed or selected != by_attribute) keep(option, selected, dirty, processed) else forget(option);
-    if (was.selectedness != selected) @import("dom").style.dynamicStateChanged(option);
+    if (was.selectedness == selected) return;
+    @import("dom").style.dynamicStateChanged(option);
+    @import("dom").layout_source.takenChanged(option);
 }
 
 fn deselectOthers(options: []const *runtime.Instance, chosen: *runtime.Instance) !void {

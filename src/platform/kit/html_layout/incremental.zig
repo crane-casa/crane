@@ -826,7 +826,7 @@ const Pass = struct {
                 // (Those in an anonymous box too, beside a block.)
                 var it = tree.boxesOf(index);
                 while (it.next()) |child| switch (tree.get(child).node_kind) {
-                    .before, .after, .marker => tree.outdateAround(child),
+                    .before, .after, .marker, .checkmark, .picker_icon => tree.outdateAround(child),
                     else => {},
                 };
             },
@@ -1249,7 +1249,7 @@ const Pass = struct {
         for (children) |child| try self.restyled.put(self.scratch, child.id, {});
         for (children) |child| {
             switch (self.reader.kind(child)) {
-                .element, .backdrop, .before, .after, .marker => try self.recheck(child),
+                .element, .backdrop, .before, .after, .marker, .checkmark, .picker_icon => try self.recheck(child),
                 else => {},
             }
         }
@@ -1469,18 +1469,7 @@ const Pass = struct {
             .element => {
                 if (self.skipsContents(index) or tree.get(index).isSizeContainer()) return;
                 const children = try self.reader.children(node);
-                var wanted: [4]LayoutNode = @splat(.none);
-                for (children[0..@min(children.len, 3)]) |child| switch (self.reader.kind(child)) {
-                    .marker => wanted[0] = child,
-                    .before => wanted[1] = child,
-                    .backdrop => wanted[3] = child,
-                    else => {},
-                };
-                if (children.len > 0) {
-                    const last = children[children.len - 1];
-                    if (self.reader.kind(last) == .after) wanted[2] = last;
-                }
-                for (wanted, 0..) |pseudo, slot| {
+                for (self.pseudosAmong(children), 0..) |pseudo, slot| {
                     if (pseudo.id == 0) {
                         if (self.ownPseudoBox(index, slot)) {
                             if (self.ranOutOfMemory()) return;
@@ -1499,7 +1488,7 @@ const Pass = struct {
                     try self.verifyUnchanged(boxed);
                 }
             },
-            .backdrop, .before, .after, .marker => {
+            .backdrop, .before, .after, .marker, .checkmark, .picker_icon => {
                 switch (self.written(index)) {
                     .as_before => {},
                     .came_or_went => {
@@ -1526,12 +1515,7 @@ const Pass = struct {
     /// contents child's pseudo-element boxes too, and a pseudo-element taken
     /// out with its report not read yet names another parent, or none.
     fn ownPseudoBox(self: *Pass, index: Index, slot: usize) bool {
-        const kind: platform.LayoutNodeKind = switch (slot) {
-            0 => .marker,
-            1 => .before,
-            2 => .after,
-            else => .backdrop,
-        };
+        const kind = pseudo_kinds[slot];
         const tree = self.tree;
         const element = tree.get(index).node;
         var it = tree.boxesOf(index);
@@ -1597,21 +1581,9 @@ const Pass = struct {
         const tree = self.tree;
         const node = tree.get(index).node;
         const children = try self.reader.children(node);
-        // The source lists ::backdrop, ::marker and ::before first and ::after last.
-        var wanted: [4]LayoutNode = @splat(.none);
-        for (children[0..@min(children.len, 3)]) |child| switch (self.reader.kind(child)) {
-            .marker => wanted[0] = child,
-            .before => wanted[1] = child,
-            .backdrop => wanted[3] = child,
-            else => {},
-        };
-        if (children.len > 0) {
-            const last = children[children.len - 1];
-            if (self.reader.kind(last) == .after) wanted[2] = last;
-        }
         // (Which kinds have a box in the level, until something is made again in it.)
         var there: ?std.EnumSet(platform.LayoutNodeKind) = null;
-        for (wanted, [_]platform.LayoutNodeKind{ .marker, .before, .after, .backdrop }, 0..) |pseudo, kind, slot| {
+        for (self.pseudosAmong(children), pseudo_kinds, 0..) |pseudo, kind, slot| {
             const boxed = if (pseudo.id != 0) tree.of(pseudo) else null;
             if (pseudo.id == 0) {
                 // None now: a box of that kind under the element goes.
@@ -1632,12 +1604,31 @@ const Pass = struct {
         }
     }
 
+    const pseudo_kinds = [_]platform.LayoutNodeKind{ .marker, .before, .after, .backdrop, .checkmark, .picker_icon };
+
+    /// Those of `children` that are an element's pseudo-elements with boxes of their own, each where `pseudo_kinds` has its kind. The source lists ::backdrop, ::marker, ::checkmark
+    /// and ::before first, and ::after, ::picker-icon and ::picker(select) last.
+    fn pseudosAmong(self: *Pass, children: []const LayoutNode) [pseudo_kinds.len]LayoutNode {
+        var out: [pseudo_kinds.len]LayoutNode = @splat(.none);
+        var first: usize = 0;
+        while (first < children.len) : (first += 1) if (!self.isPseudo(children[first], &out)) break;
+        var last = children.len;
+        while (last > first) : (last -= 1) if (!self.isPseudo(children[last - 1], &out)) break;
+        return out;
+    }
+
+    fn isPseudo(self: *Pass, child: LayoutNode, out: *[pseudo_kinds.len]LayoutNode) bool {
+        const kind = self.reader.kind(child);
+        const slot = std.mem.indexOfScalar(platform.LayoutNodeKind, &pseudo_kinds, kind) orelse return kind == .picker;
+        out[slot] = child;
+        return true;
+    }
+
     /// Whether `pseudo`, a pseudo-element of box `index`'s element, has no box though it has a style, which goes to `style`: a ::marker outside of its list
-    /// item, and in a group of columns what is no column. (Nor has any in a list box, or in a select that the page draws while its picker is closed:
-    /// `Builder.elementsAmong`, `selectChildren`.)
+    /// item, and in a group of columns what is no column. (Nor has any in a list box: `Builder.elementsAmong`.)
     fn isBoxless(self: *Pass, index: Index, pseudo: LayoutNode, slot: usize, style: *LayoutStyle) bool {
         const box = self.tree.get(index);
-        if (box.html_role == .list_box or (hasPicker(box) and !box.style.picker_open)) {
+        if (box.html_role == .list_box) {
             // (None is beside a list item there.)
             style.* = .{ .list_style_position = .inside };
             return true;
@@ -2326,7 +2317,7 @@ const Pass = struct {
             } else {
                 try builder.childrenOf(index, node, style);
             }
-        } else if (box.node_kind == .before or box.node_kind == .after or box.node_kind == .marker) {
+        } else if (box.node_kind.isWritten()) {
             try builder.write(index);
         }
         // The boxes offered and not linked again - their nodes have another

@@ -554,12 +554,16 @@ pub const Layout = struct {
         var at = box.first_child;
         while (at != box_tree.none and self.pseudoMoved(doc, at)) at = tree.get(at).next_sibling;
         if (box.last_child != at and box.last_child != box_tree.none) _ = self.pseudoMoved(doc, box.last_child);
+        // (Behind ::after there may be the two of a select that the page draws.)
+        if (box.style.base_select) while (at != box_tree.none) : (at = tree.get(at).next_sibling) {
+            _ = self.pseudoMoved(doc, at);
+        };
     }
 
     fn pseudoMoved(self: *Layout, doc: *DocumentLayout, index: box_tree.Index) bool {
         const box = doc.tree.get(index);
         switch (box.node_kind) {
-            .before, .after, .marker, .backdrop, .first_letter, .details_content, .picker => {
+            .before, .after, .marker, .backdrop, .first_letter, .details_content, .picker, .checkmark, .picker_icon => {
                 doc.moves.forget(index);
                 doc.tree.invalidateOverflow(index);
                 return true;
