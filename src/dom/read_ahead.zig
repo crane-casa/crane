@@ -6,6 +6,7 @@
 const builtin = @import("builtin");
 const node_base = @import("node_base.zig");
 const NodeBase = node_base.NodeBase;
+const hot = @import("invariant").hot;
 
 /// Whether the walk that frees has its scout: on x86-64 alone. Counted in release programs by turns on December 31, 2026, with the scout beside
 /// without it: cycles of `parser.dom-parser`, `parser.inner-html-large` and `dom.inner-html-set` of tests/perf, the middle of the rounds.
@@ -40,12 +41,12 @@ pub const Scout = struct {
     const far = 8;
 
     /// The walk frees `node` now, which has no child left. Nothing where there is no scout.
-    pub inline fn passes(self: *Scout, node: *NodeBase) void {
+    pub fn passes(self: *Scout, node: *NodeBase) callconv(hot) void {
         if (comptime scouts) self.goOn(node);
     }
 
     /// `passes`, on every processor: for the test.
-    pub inline fn goOn(self: *Scout, node: *NodeBase) void {
+    pub fn goOn(self: *Scout, node: *NodeBase) callconv(hot) void {
         if (self.lead == 0 or self.at == node) return self.begin(node);
         const next = before(self.at) orelse {
             self.lead -= 1;
@@ -65,7 +66,7 @@ pub const Scout = struct {
     }
 
     /// The node that goes after `node`; null behind the last one below the root.
-    inline fn before(node: *const NodeBase) ?*NodeBase {
+    fn before(node: *const NodeBase) callconv(hot) ?*NodeBase {
         var next = node.previousSibling() orelse {
             const parent = node.parent_node orelse return null;
             return if (parent.parent_node == null) null else parent;
@@ -77,7 +78,7 @@ pub const Scout = struct {
 
 /// What the end of `node`, whose links are here, reads and writes beside them: its Instance, the rest of its State, and the block of a text. (Each
 /// is a hint to the processor.)
-inline fn askForEnd(node: *NodeBase) void {
+fn askForEnd(node: *NodeBase) callconv(hot) void {
     if (node.registeredInstance()) |instance| @prefetch(instance, .{ .rw = .write });
     @prefetch(@as([*]const u8, @ptrCast(node)) + @sizeOf(NodeBase) - 1, .{ .rw = .write });
     if (node.child_facts.leaf) @import("character_data.zig").Data.askForBlock(node);
