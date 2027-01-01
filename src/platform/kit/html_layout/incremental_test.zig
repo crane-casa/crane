@@ -229,6 +229,11 @@ pub const Fixture = struct {
     pub fn expectWhole(self: *Fixture) !void {
         const laid_out = self.layout.ensure(TestTree.document) orelse return error.NoLayout;
         try self.expectStylesHeld();
+        if (laid_out.stillMarked()) |node| {
+            self.dump(TestTree.document.id, 0);
+            std.debug.print("after: {s}\nnode {d} is to be laid out still, after all has been\n", .{ self.log.items, node });
+            return error.TestUnexpectedResult;
+        }
         if (laid_out.heldBack(&self.tree.source(), TestTree.document)) |node| {
             self.dump(TestTree.document.id, 0);
             std.debug.print("after: {s}\nboxes of what node {d} has are kept, and its next change would not be told\n", .{ self.log.items, node.id });
@@ -4034,6 +4039,42 @@ test "what is in a details element that a batch opens takes its style, though th
     try testing.expectEqual(@as(f64, 20), (try f.rect(p)).height);
 }
 
+test "a details without a box of its own in an inline box whose style is another one: what it holds is laid out again with the box of nobody around that, closed or open (GitHub #2464)" {
+    for ([_]bool{ false, true }) |is_open| for (0..5) |way| {
+        errdefer std.debug.print("{s}, way {d}\n", .{ if (is_open) "open" else "closed", way });
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const around = try f.tree.element(body, "span", test_tree.inlineBox());
+        var style = test_tree.contents();
+        style.details = true;
+        style.details_open = is_open;
+        const details = try f.tree.element(around, "details", style);
+        _ = try f.tree.text(try f.tree.element(details, "summary", test_tree.block()), "X");
+        const outer = try f.tree.element(details, "div", test_tree.block());
+        const inner = try f.tree.element(outer, "div", sized(test_tree.block(), null, 10));
+        try f.start();
+        // (Asked for, it is laid out also where nobody sees it.)
+        _ = try f.rect(inner);
+        try f.expectWhole();
+        const own = &f.tree.at(around).style;
+        switch (way) {
+            0 => own.margin[3] = LayoutLength.fixed(5),
+            1 => own.font_size = 20,
+            2 => own.line_height = .{ .kind = .length, .value = 30 },
+            3 => own.text_align = .center,
+            else => own.direction = .rtl,
+        }
+        f.restyled(around);
+        try f.expectWhole();
+        // What is in there has its own changes, before and behind.
+        f.tree.at(inner).style.height = LayoutLength.fixed(30);
+        f.restyled(inner);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 30), (try f.rect(outer)).height);
+    };
+}
+
 test "a pass that the source finds outdated is made again, whole (GitHub #1046)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -7618,6 +7659,26 @@ test "a fuzz round that once differed (version 52): a box across a container goe
 test "a fuzz round that once differed (version 32): a drawing whose ratio is the least number there is was infinitely high, and all below it nowhere (GitHub #2340)" {
     var made: usize = 0;
     try fuzzRoundWith(0x4f5867d92c545bdf, 32, .{ .extremes = &made });
+}
+
+test "nothing is less high than nothing by its ratio, nor less wide, where a sum left a hair under 0 (CSS Sizing 4 5.1.1; GitHub #2430)" {
+    for ([_]bool{ true, false }) |with_auto| {
+        const style: LayoutStyle = .{ .aspect_ratio = std.math.floatTrueMin(f64), .aspect_ratio_auto = with_auto };
+        try testing.expectEqual(0, @import("block.zig").ratioHeight(&style, -1e-30, 0, 0).?);
+        const wide: LayoutStyle = .{ .aspect_ratio = std.math.floatMax(f64), .aspect_ratio_auto = with_auto };
+        try testing.expectEqual(0, @import("block.zig").ratioWidth(&wide, -1e-30, 0, 0));
+    }
+}
+
+test "a point on a page with boxes so far down that two numbers of that size are a pixel apart: the map of the boxes adds the same places up in another order (GitHub #2463)" {
+    var page = try @import("test_page.zig").Page.init(
+        \\<div style="position:relative;top:7.3px"><div style="position:relative;top:4503599627370496px"><div t=a style="position:relative;top:-4503599627370496px;width:20px;height:20px"></div></div></div>
+    , "");
+    defer page.deinit();
+    const a = try page.bounds(page.node("a"));
+    const hits = try page.layout.hitTest(TestTree.document, .{ .x = a.x + 5, .y = a.y + 5 }, .all, testing.allocator);
+    defer testing.allocator.free(hits);
+    try testing.expect(hits.len > 0);
 }
 
 test "a fuzz round that once differed (version 53): how far down the last line of a vertical item of a grid is was taken from when it was asked how wide its contents make it, though it says its width (GitHub #2368)" {

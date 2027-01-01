@@ -838,7 +838,7 @@ fn containerDirection(tree: *const Tree, box: *const Box) LayoutStyle.Direction 
 /// which relates the box-sizing box's sides (`extra_h` and `extra_v`), and where
 /// `auto` stands with it "the content box dimensions always".
 pub fn ratioWidth(style: *const LayoutStyle, height: f64, extra_h: f64, extra_v: f64) f64 {
-    if (style.aspect_ratio_auto) return style_mod.bounded(height * style.aspect_ratio);
+    if (style.aspect_ratio_auto) return @max(0, style_mod.bounded(height * style.aspect_ratio));
     return @max(0, style_mod.bounded((height + extra_v) * style.aspect_ratio) - extra_h);
 }
 
@@ -893,7 +893,8 @@ fn throughRatio(style: *const LayoutStyle, length: f64, across: bool, extra_h: f
 /// the preferred aspect ratio.
 pub fn ratioHeight(style: *const LayoutStyle, content_width: f64, extra_h: f64, extra_v: f64) ?f64 {
     if (style.aspect_ratio <= 0) return null;
-    if (style.aspect_ratio_auto) return style_mod.bounded(content_width / style.aspect_ratio);
+    // (What is left of a width may be a hair under 0, which is far under it by a small ratio.)
+    if (style.aspect_ratio_auto) return @max(0, style_mod.bounded(content_width / style.aspect_ratio));
     return @max(0, style_mod.bounded((content_width + extra_h) / style.aspect_ratio) - extra_v);
 }
 

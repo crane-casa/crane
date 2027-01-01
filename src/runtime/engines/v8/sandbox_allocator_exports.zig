@@ -88,6 +88,10 @@ export fn crane_SandboxAllocator_releaseRetained(state: *State) void {
     state.releaseRetained();
 }
 
+export fn crane_SandboxAllocator_rest(state: *State) void {
+    state.rest();
+}
+
 export fn crane_SandboxAllocator_stats(state: *const State, out: *sandbox_allocator.Stats) void {
     out.* = state.stats();
 }
