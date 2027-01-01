@@ -2083,10 +2083,9 @@ fn crossSiteForCookies(allocator: std.mem.Allocator, target: *html_core.Browsing
 /// into the document.
 pub const SourceSnapshot = struct {
     allocator: std.mem.Allocator,
-    /// Step 6.2: sourceDocument's node navigable is not allowed by
-    /// sandboxing to navigate the target (html.user_activation.
-    /// sandboxBlocksNavigation).
-    sandbox_blocked: bool = false,
+    /// Step 6.2: sourceDocument's node navigable is not allowed to
+    /// navigate the target (html.user_activation.navigationDisallowed).
+    disallowed: bool = false,
     /// sourceDocument's active sandboxing flag set has the sandboxed scripts
     /// browsing context flag: it starts no script, here or elsewhere.
     runs_no_scripts: bool = false,
@@ -2204,7 +2203,7 @@ fn fillSourceSnapshot(snapshot: *SourceSnapshot, source: *runtime.Instance, targ
     const allocator = snapshot.allocator;
     snapshot.runs_no_scripts = dom_module.document_scripts.scriptsSandboxed(source);
     snapshot.top_navigation_blocked = html_module.user_activation.topNavigationBlocked(source, target, url);
-    snapshot.sandbox_blocked = html_module.user_activation.sandboxBlocksNavigation(source, target);
+    snapshot.disallowed = html_module.user_activation.navigationDisallowed(source, target);
     snapshot.url = try documentUrlOf(source, allocator);
     snapshot.referrer = requestReferrerOf(source, allocator);
     // Step 2's source policy container.
@@ -2303,7 +2302,7 @@ pub fn navigate(integration: *IFrameIntegration, given_url: []const u8, options:
     // (a SecurityError where exceptions are enabled: navigateFromLocation).
     // A traversal's navigation was checked by "apply the history step".
     if (options.traversal_entry == 0 and options.user_involvement != .browser_ui and
-        source != null and source.?.sandbox_blocked) return;
+        source != null and source.?.disallowed) return;
 
     // Step 7: "Let navigationId be the result of generating a random UUID" -
     // here a number - before the steps that may refuse the navigation
@@ -8734,6 +8733,8 @@ fn findNavigableByName(document: *runtime.Instance, name: []const u8) Chosen {
                 break :blk dom_module.browser_state.browsingContextOf(window) orelse continue;
             };
             if (!std.mem.eql(u8, browsing_context.target_name, name)) continue;
+            // Step 4.2.1: one that it may not navigate is not found, and the name opens a page of its own.
+            if (html_module.user_activation.isOthersNavigable(document, browsing_context)) continue;
             if (integrationOfBrowsingContext(browsing_context)) |integration| return .{ .navigable = integration };
             return .{ .page = entry.document };
         }
@@ -9120,7 +9121,7 @@ fn navigateFromLocation(ctx: ?*anyopaque, url: []const u8, request: html_core.wi
     if (html_module.user_activation.topNavigationBlocked(source, integration.browsing_context.?, url)) return false;
     // Navigate step 6.2.1: "If exceptionsEnabled is true, then throw a
     // SecurityError" - a Location navigation's are.
-    if (html_module.user_activation.sandboxBlocksNavigation(source, integration.browsing_context.?)) return false;
+    if (html_module.user_activation.navigationDisallowed(source, integration.browsing_context.?)) return false;
     var behavior = request.history_behavior;
     if (activeDocumentOf(integration)) |document| {
         // Step 3: "If location's relevant Document is not yet completely

@@ -280,15 +280,17 @@ pub fn topNavigationBlocked(source_document: ?*Instance, target: *BrowsingContex
 }
 
 /// HTML "navigate" step 6.2: whether `source_document` - the navigation's
-/// sourceDocument - is NOT allowed by sandboxing to navigate `target`, given
-/// the source snapshot params taken now: the document's active sandboxing
-/// flag set, and whether its window has transient activation. A document
-/// with no sandbox may navigate anything (every step returns true for an
-/// empty set), and so may no source, or one without a navigable.
+/// sourceDocument - is NOT allowed to navigate `target`: by sandboxing, given
+/// the source snapshot params taken now (the document's active sandboxing
+/// flag set, and whether its window has transient activation), or because
+/// `target` is another's (`isOthersNavigable`). No source, or
+/// one without a navigable, may navigate anything.
 /// Spec: https://html.spec.whatwg.org/multipage/browsing-the-web.html#allowed-to-navigate
-pub fn sandboxBlocksNavigation(source_document: ?*Instance, target: *const BrowsingContext) bool {
+pub fn navigationDisallowed(source_document: ?*Instance, target: *BrowsingContext) bool {
     const source = source_document orelse return false;
+    if (isOthersNavigable(source, target)) return true;
     const flags = dom.document_scripts.activeSandboxingFlags(source);
+    // A document with no sandbox may navigate what is left: every step returns true for an empty set.
     if (flags.isEmpty()) return false;
     const window = (interfaces.Document.get_defaultView(source) catch null) orelse return false;
     const source_context = browsingContextOf(window) orelse return false;
@@ -296,6 +298,43 @@ pub fn sandboxBlocksNavigation(source_document: ?*Instance, target: *const Brows
         .sandboxing_flags = flags,
         .has_transient_activation = hasTransientActivation(window),
     });
+}
+
+/// Whether `target` is another's, which `source` may not navigate. Its own are: its navigable and what is under it; what is of its origin, or under a
+/// document of its origin; a popup whose opener is its own ("familiar with", HTML 7.3.1); and its opener, whose origin does not count (Chrome 159 and
+/// Safari 27.3; Firefox 161 refuses that one). The page that `source` is a frame of is `topNavigationBlocked`'s. (docs/deviations.md; GitHub #2527)
+pub fn isOthersNavigable(source: *Instance, target: *BrowsingContext) bool {
+    const window = (interfaces.Document.get_defaultView(source) catch null) orelse return false;
+    const own = browsingContextOf(window) orelse return false;
+    if (own.getTop() == target or openerOf(own) == target) return false;
+    // (One made without an opener is nobody's by that, and its first page is asked for by who made it: nobody else knows it.)
+    if (target.parent == null and openerOf(target) == null and showsNothingYet(target)) return false;
+    const navigables = own.navigables orelse return false;
+    // (Openers can go in a circle: no more steps than there are contexts.)
+    var asked = target;
+    for (navigables.contexts()) |_| {
+        var around = asked;
+        while (true) {
+            if (around == own) return false;
+            if (activeWindowOf(around)) |shown| if (dom.global_settings.sameOriginDomain(window, shown)) return false;
+            around = around.parent orelse break;
+        }
+        if (asked.parent != null) break;
+        asked = openerOf(asked) orelse break;
+    }
+    return true;
+}
+
+/// Whether `context` has shown no page but its initial about:blank.
+fn showsNothingYet(context: *BrowsingContext) bool {
+    const window = activeWindowOf(context) orelse return true;
+    const document = interfaces.Window.get_document(window) catch return false;
+    return dom.document_lifecycle.isInitialAboutBlank(document);
+}
+
+/// (A context that ends is taken out of `opener` wherever it stands.)
+fn openerOf(context: *const BrowsingContext) ?*BrowsingContext {
+    return if (context.disowned) null else context.opener;
 }
 
 /// Whether `context`, a frame of `top` that its user has not touched, may navigate `top` for who shows it: it is of `top`'s own origin, or the document
