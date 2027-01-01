@@ -171,9 +171,13 @@ fn asks(style: *const ComputedStyle, l: Longhand) bool {
     return switch (partOf(physical)) {
         .none => false,
         .width, .height => !isOfContainer(style.get(physical)),
-        .margin, .padding => margin: {
+        .margin => margin: {
             const value = style.get(physical);
-            break :margin (!isLength(value) or partOf(physical) == .margin and fallsBack(style)) and !isOfContainer(value);
+            break :margin (!isLength(value) or fallsBack(style)) and !isOfContainer(value);
+        },
+        .padding => padding: {
+            const value = style.get(physical);
+            break :padding (!isLength(value) or mayIgnore(style, value)) and !isOfContainer(value);
         },
         .inset => inset: {
             const position = style.keyword(.position);
@@ -230,6 +234,12 @@ fn fallsBack(style: *const ComputedStyle) bool {
     return (position == .absolute or position == .fixed) and style.get(.position_try_fallbacks) == .try_fallbacks;
 }
 
+/// Whether the element is a control that has its own look, which may have no padding whatever the page says: a check (GitHub #2571; "0px" in Chrome 160, Firefox 162 and Safari
+/// 27.3).
+fn mayIgnore(style: *const ComputedStyle, padding: values.Value) bool {
+    return padding.length.value != 0 and style.keyword(.appearance) != .none;
+}
+
 fn isLength(value: values.Value) bool {
     return value == .length and value.length.unit == .px;
 }
@@ -252,7 +262,8 @@ pub fn valueOf(style: *const ComputedStyle, l: Longhand, box: *const UsedBox) ?f
         .width => if (box.inline_box) null else box.width + sides(style, box, 1),
         .height => if (box.inline_box) null else box.height + sides(style, box, 0),
         .margin => |side| box.margin[side],
-        .padding => |side| box.padding[side],
+        // (What it asked for, unless it has none.)
+        .padding => |side| if (isLength(style.get(style.physical(l))) and box.padding[side] != 0) null else box.padding[side],
         .inset => |side| box.inset[side],
     };
 }

@@ -1593,18 +1593,17 @@ pub const Parser = struct {
                     }
                     const colon = stream.peek();
                     stream.advance();
-                    const parsed = try self.parsePseudoClass(stream, ctx, pseudo_element);
-                    if (parsed == .PseudoElement) {
-                        // A legacy one-colon pseudo-element (:before, ...).
-                        if (ctx.real or pseudo_element != null) {
-                            var dropped = parsed;
-                            dropped.deinit(self.allocator);
-                            return error.InvalidSelector;
-                        }
-                        pseudo_element = parsed.PseudoElement.name;
+                    if (stream.peek().tag == .ident and isLegacyPseudoElement(stream.peek().value)) {
+                        // <legacy-pseudo-element-selector>: what the same with two colons
+                        // is, behind another pseudo-element too (GitHub #2570).
+                        if (ctx.real) return error.InvalidSelector;
+                        const parsed = try self.parsePseudoElement(stream, pseudo_element);
+                        pseudo_element = parsed.name;
                         // CSSOM 5.2 step 4: "::" followed by its name.
                         try self.serializeAs(colon.start, colon.start, ":");
+                        break :blk try parsed.boxed(self.allocator);
                     }
+                    const parsed = try self.parsePseudoClass(stream, ctx, pseudo_element);
                     break :blk parsed;
                 },
                 else => break,
@@ -1842,20 +1841,17 @@ pub const Parser = struct {
     // ========================================================================
 
     /// After ':': <pseudo-class-selector> = ':' <ident-token> |
-    /// ':' <function-token> <any-value> ')' - or a legacy one-colon
-    /// pseudo-element. `after_pseudo_element` is the pseudo-element this
-    /// compound already has: only some pseudo-classes may follow one.
+    /// ':' <function-token> <any-value> ')'. `after_pseudo_element` is the
+    /// pseudo-element this compound already has: only some pseudo-classes may
+    /// follow one.
     fn parsePseudoClass(self: *Parser, stream: *Stream, ctx: Context, after_pseudo_element: ?[]const u8) ParserError!SimpleSelector {
         const token = stream.peek();
         switch (token.tag) {
             .ident => {
                 stream.advance();
                 const name = token.value;
-                // 16: <legacy-pseudo-element-selector> = ':' [before | after
-                // | first-line | first-letter], never a pseudo-class.
-                for ([_][]const u8{ "before", "after", "first-line", "first-letter" }) |legacy| {
-                    if (std.ascii.eqlIgnoreCase(name, legacy)) return .{ .PseudoElement = PseudoElementSelector.plain(legacy).? };
-                }
+                // (Nor is a legacy pseudo-element any: who asks for those asks first.)
+                try self.serializeName(token);
                 // The UA-only pseudo-classes are unknown to author style.
                 const kind = simplePseudoClass(name) orelse (if (self.user_agent) internal_pseudo_classes.get(name) else null) orelse return error.InvalidSelector;
                 // After a pseudo-element in this compound, or in a logical
@@ -1875,6 +1871,7 @@ pub const Parser = struct {
                 const close = try self.matchingClose(stream.tokens, stream.pos);
                 const args = stream.tokens[stream.pos + 1 .. close];
                 stream.pos = if (close < stream.tokens.len) close + 1 else close;
+                try self.serializeName(token);
                 const after = after_pseudo_element orelse ctx.after_pseudo_element;
                 var inner = ctx;
                 inner.after_pseudo_element = after;
@@ -2202,7 +2199,10 @@ pub const Parser = struct {
         pseudo.name = switch (token.tag) {
             .ident => blk: {
                 stream.advance();
-                if (knownPseudoElement(token.value, &plain_pseudo_elements)) |known| break :blk known;
+                if (knownPseudoElement(token.value, &plain_pseudo_elements)) |known| {
+                    try self.serializeName(token);
+                    break :blk known;
+                }
                 // Appendix B: "All other pseudo-elements whose names begin
                 // with "-webkit-" ... and that are not functional notations
                 // must be treated as valid at parse time."
@@ -2221,6 +2221,7 @@ pub const Parser = struct {
                 try self.enterFunctionBlock();
                 defer self.block_depth -= 1;
                 const known = knownPseudoElement(token.value, &functional_pseudo_elements) orelse return error.InvalidSelector;
+                try self.serializeName(token);
                 const close = try self.matchingClose(stream.tokens, stream.pos);
                 const args = stream.tokens[stream.pos + 1 .. close];
                 stream.pos = if (close < stream.tokens.len) close + 1 else close;
@@ -2285,6 +2286,11 @@ pub const Parser = struct {
         "view-transition-old", "view-transition-new",   "picker",
         "scroll-button",
     };
+
+    /// 16: <legacy-pseudo-element-selector> = ':' [before | after | first-line | first-letter].
+    fn isLegacyPseudoElement(name: []const u8) bool {
+        return knownPseudoElement(name, &.{ "before", "after", "first-line", "first-letter" }) != null;
+    }
 
     fn knownPseudoElement(name: []const u8, table: []const []const u8) ?[]const u8 {
         for (table) |known| if (std.ascii.eqlIgnoreCase(name, known)) return known;
@@ -2491,6 +2497,16 @@ pub const Parser = struct {
         const rewrites = self.anb_rewrites orelse return;
         if (std.mem.eql(u8, self.tokenizer.input[start..end], text)) return;
         try rewrites.append(self.scratch, .{ .start = start, .end = end, .literal = text });
+    }
+
+    /// CSSOM only: the name of a pseudo-class or a pseudo-element serializes in
+    /// lower case. (One with an escape in it is written anew as it is.)
+    fn serializeName(self: *Parser, token: Token) ParserError!void {
+        const name = self.tokenizer.input[token.start..@min(token.start + token.value.len, token.end)];
+        if (self.anb_rewrites == null or !std.mem.eql(u8, name, token.value)) return;
+        for (name) |c| {
+            if (std.ascii.isUpper(c)) return self.serializeAs(token.start, token.start + name.len, try self.lowercase(name));
+        }
     }
 
     /// CSSOM 5.2: a selector list's item, or a functional pseudo-class's
