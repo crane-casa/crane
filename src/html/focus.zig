@@ -199,7 +199,8 @@ fn isFocusableByDefault(element: *Instance) bool {
     // Not in the text either: a video or an audio that shows its controls (Blink's HTMLMediaElement::SupportsFocus; Firefox 162 too),
     // which the keyboard could not come to otherwise.
     if (named(element, "video") or named(element, "audio")) return form_associated.hasAttribute(element, "controls");
-    return isSummaryForParentDetails(element) or isNavigableContainer(element) or isEditingHost(element);
+    // (The line of a details element that has no summary is the element's: a press on the rest of it is none for it, `isClickFocusable`.)
+    return isSummaryForParentDetails(element) or @import("details.zig").hasOwnLegend(element) or isNavigableContainer(element) or isEditingHost(element);
 }
 
 /// HTML "actually disabled" (4.15), including custom form controls (4.10.19.5).
@@ -1293,6 +1294,8 @@ fn focusedInPlaceOf(element: *Instance) *Instance {
 /// The focus() method steps after step 1.
 fn focusMethodSteps(this: *Instance, document: *Instance, focus_visible: ?bool, prevent_scroll: bool) void {
     const element = focusedInPlaceOf(this);
+    // (A details element has the focus for the line in the place of its summary, which its user can come to and a script not: Chrome 159, Firefox 161.)
+    if (tabindexValue(element) == null and @import("details.zig").hasOwnLegend(element) and !isEditingHost(element)) return;
     // The browsers' selection side of focus(), BEFORE the focus events: a
     // root editable element about to take the focus gets the caret at its
     // start unless the selection is already in it, so its focus listeners

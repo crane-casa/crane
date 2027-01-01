@@ -2212,11 +2212,13 @@ pub const LayoutNodeKind = enum(u8) {
     picker_icon = 12,
     /// The text that a select shows in its button where the page has none of its own there (HTML 15.5.16, "select fallback button text"): a text as any other, in the select's style.
     label = 13,
+    /// The line that a details element without a summary shows in the place of one, a list item with a text and a marker of its own (HTML 4.11.1: "the user agent should provide its own legend").
+    legend = 14,
 
     /// Whether what is in its box is written there by `content` (LayoutSource.text, LayoutStyle.pictures).
     pub fn isWritten(self: LayoutNodeKind) bool {
         return switch (self) {
-            .before, .after, .marker, .checkmark, .picker_icon => true,
+            .before, .after, .marker, .checkmark, .picker_icon, .legend => true,
             .none, .document, .element, .text, .backdrop, .first_letter, .details_content, .picker, .label => false,
         };
     }

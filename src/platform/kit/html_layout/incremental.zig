@@ -833,7 +833,7 @@ const Pass = struct {
                 // (Those in an anonymous box too, beside a block.)
                 var it = tree.boxesOf(index);
                 while (it.next()) |child| switch (tree.get(child).node_kind) {
-                    .before, .after, .marker, .checkmark, .picker_icon => tree.outdateAround(child),
+                    .before, .after, .marker, .checkmark, .picker_icon, .legend => tree.outdateAround(child),
                     else => {},
                 };
             },
@@ -1256,7 +1256,7 @@ const Pass = struct {
         for (children) |child| try self.restyled.put(self.scratch, child.id, {});
         for (children) |child| {
             switch (self.reader.kind(child)) {
-                .element, .backdrop, .before, .after, .marker, .checkmark, .picker_icon => try self.recheck(child),
+                .element, .backdrop, .before, .after, .marker, .checkmark, .picker_icon, .legend => try self.recheck(child),
                 else => {},
             }
         }
@@ -1369,6 +1369,16 @@ const Pass = struct {
         return false;
     }
 
+    /// Debug builds: whether a report of this pass says that the children of box `index`'s element changed, for which its level is made again.
+    fn childrenTold(self: *const Pass, index: Index) bool {
+        const node = self.tree.get(index).node;
+        for (self.doc.reports.items) |report| switch (report.reason) {
+            .tree, .inserted, .removed => if (report.node.id == node.id) return true,
+            else => {},
+        };
+        return false;
+    }
+
     /// `takesStyle` of a box whose lines do not run as all others do, or that is in a space that is turned (turn.zig).
     noinline fn checkTurned(self: *Pass, index: Index, read: *const LayoutStyle) Error!bool {
         const tree = self.tree;
@@ -1477,6 +1487,8 @@ const Pass = struct {
                 if (self.skipsContents(index) or tree.get(index).isSizeContainer()) return;
                 const children = try self.reader.children(node);
                 for (self.pseudosAmong(children), 0..) |pseudo, slot| {
+                    // Which child of a details element is its summary is no matter of style: what it shows without one goes and comes with its children.
+                    if (pseudo_kinds[slot] == .legend and self.childrenTold(index)) continue;
                     if (pseudo.id == 0) {
                         if (self.ownPseudoBox(index, slot)) {
                             if (self.ranOutOfMemory()) return;
@@ -1495,7 +1507,7 @@ const Pass = struct {
                     try self.verifyUnchanged(boxed);
                 }
             },
-            .backdrop, .before, .after, .marker, .checkmark, .picker_icon => {
+            .backdrop, .before, .after, .marker, .checkmark, .picker_icon, .legend => {
                 switch (self.written(index)) {
                     .as_before => {},
                     .came_or_went => {
@@ -1614,10 +1626,10 @@ const Pass = struct {
         }
     }
 
-    const pseudo_kinds = [_]platform.LayoutNodeKind{ .marker, .before, .after, .backdrop, .checkmark, .picker_icon };
+    const pseudo_kinds = [_]platform.LayoutNodeKind{ .marker, .before, .after, .backdrop, .checkmark, .picker_icon, .legend };
 
     /// Those of `children` that are an element's pseudo-elements with boxes of their own, each where `pseudo_kinds` has its kind. The source lists ::backdrop, ::marker, ::checkmark
-    /// and ::before first, and ::after, ::picker-icon and ::picker(select) last.
+    /// ::before and the legend of a details element first, and ::after, ::picker-icon and ::picker(select) last.
     fn pseudosAmong(self: *Pass, children: []const LayoutNode) [pseudo_kinds.len]LayoutNode {
         var out: [pseudo_kinds.len]LayoutNode = @splat(.none);
         var first: usize = 0;

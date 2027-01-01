@@ -9996,7 +9996,7 @@ fn queryContainer(subject: QuerySubject, name: []const u8, needs: css.container_
 /// The pseudo-elements an element generates boxes for, of those CDP's DOM
 /// domain reports (Blink keeps a PseudoElement node for each:
 /// ForEachSupportedPseudo's before, after, marker, backdrop).
-pub const GeneratedPseudos = packed struct(u7) {
+pub const GeneratedPseudos = packed struct(u8) {
     before: bool = false,
     after: bool = false,
     marker: bool = false,
@@ -10006,6 +10006,8 @@ pub const GeneratedPseudos = packed struct(u7) {
     picker_icon: bool = false,
     /// The select has no button of the page's: it shows a text of its own.
     label: bool = false,
+    /// What a details element shows in the place of its summary, where it has none (HTML 4.11.1).
+    legend: bool = false,
 };
 
 /// Which pseudo-elements `element` has now, as Blink decides at its style
@@ -10079,6 +10081,9 @@ fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, o
     // (A document element has none while it is fullscreen, as it stays where it is: what it has to be behind is all that there is. So in Chrome 159; Firefox 162 and Safari 27.3 were not asked.)
     if (inTopLayerOf(element) and style.keyword(.overlay) == .auto and !@import("../layout_source.zig").isDocumentElement(element)) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
     if (style.flags.in_base_appearance) partsOfSelect(element, reader, failed, &out);
+    if (element.vtable == &interfaces.HTMLDetailsElement.vtable) if (instance_bridge.getNodeBase(element)) |node| {
+        if (details_contents.firstSummary(node) == null) out.legend = pseudoGenerates(element, "-internal-legend", true, reader, failed);
+    };
     return out;
 }
 

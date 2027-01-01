@@ -313,6 +313,7 @@ pub const Tree = struct {
         const into = if (pop_up) try self.addPopUp(owner) else owner;
         var children: std.ArrayListUnmanaged(Child) = .empty;
         try self.flatChildren(dom, &children);
+        if (isHtml(dom) and eq(localName(dom), "details") and !self.in_canvas and pseudosOf(dom).legend) try self.addOwnLegend(into, dom);
         for (children.items) |child| switch (child) {
             .node => |n| try self.addNodeChild(into, n, inherited, false),
             .pseudo => |kind| try self.addPseudoChild(into, dom, kind, inherited),
@@ -323,6 +324,15 @@ pub const Tree = struct {
                 if (self.names.ownerOf(owned) == dom) try self.addNodeChild(owner, owned, inherited, true);
             }
         }
+    }
+
+    /// The line that a details element without a summary shows in its place: a disclosure triangle, as a summary is, with the browser's word
+    /// for its name (Blink has a summary in its UA shadow tree; Crane has none, and the object no node).
+    noinline fn addOwnLegend(self: *Tree, owner: Index, dom: *Instance) !void {
+        const role: Role = if (attributeLength(dom, "name") == 0) .DisclosureTriangle else .DisclosureTriangleGrouped;
+        const legend = try self.appendNode(owner, .{ .source = .{ .nodeless = 0 }, .role = role, .native_role = role, .has_layout = true, .text = @import("control_labels.zig").details });
+        const letters = try self.appendNode(legend, .{ .source = .{ .nodeless = 0 }, .role = .StaticText, .native_role = .StaticText, .has_layout = true, .text = @import("control_labels.zig").details });
+        try self.addInlineTextBoxes(letters);
     }
 
     /// A menu-list select's options are in its pop-up (Blink: the UA
@@ -1641,6 +1651,10 @@ fn rootProperties(tree: *Tree, document: *Instance) ![]const Property {
 /// apply to them (FillGlobalStates: an editable text's editable state).
 fn nodelessProperties(tree: *Tree, index: Index) ![]const Property {
     var properties: std.ArrayListUnmanaged(Property) = .empty;
+    const own = tree.node(index);
+    if (own.role == .DisclosureTriangle or own.role == .DisclosureTriangleGrouped) if (own.parent) |parent| if (tree.domNode(parent)) |details| {
+        try properties.append(tree.arena, .{ .name = "expanded", .value = .{ .boolean_or_undefined = attribute(details, "open") != null } });
+    };
     // The nearest element ancestor's editability (a text's and an inline
     // box's: Chrome 157 marks both inside a contenteditable, Chrome 160 what a native field shows too).
     var at: ?Index = tree.node(index).parent;
@@ -3022,7 +3036,7 @@ fn svgTakesText(element: *Instance) bool {
 /// details element holds, which has a style and is not rendered.
 fn pseudosOf(element: *Instance) style.GeneratedPseudos {
     const pseudos = style.generatedPseudos(element);
-    if (!pseudos.before and !pseudos.after and !pseudos.marker) return .{};
+    if (!pseudos.before and !pseudos.after and !pseudos.marker and !pseudos.legend) return .{};
     return if (rendered(element) catch false) pseudos else .{};
 }
 

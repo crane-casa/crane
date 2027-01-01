@@ -854,7 +854,7 @@ pub const TestTree = struct {
         for (n.children.items) |child| {
             const c = self.nodeOf(.{ .id = child }) orelse continue;
             switch (c.kind) {
-                .backdrop, .before, .after, .marker, .picker, .checkmark, .picker_icon => if (self.isEarly(c)) return true,
+                .backdrop, .before, .after, .marker, .picker, .checkmark, .picker_icon, .legend => if (self.isEarly(c)) return true,
                 else => {},
             }
         }
@@ -927,7 +927,7 @@ pub const TestTree = struct {
         if (n.kind == .element and !self.isContainer(n)) for (n.children.items) |child| {
             const c = self.nodeOf(.{ .id = child }) orelse continue;
             switch (c.kind) {
-                .backdrop, .before, .after, .marker, .picker, .checkmark, .picker_icon => {
+                .backdrop, .before, .after, .marker, .picker, .checkmark, .picker_icon, .legend => {
                     hasher.update(std.mem.asBytes(&child));
                     self.mix(&hasher, c);
                 },

@@ -96,7 +96,7 @@ const ComputedStyle = css.computed_style.ComputedStyle;
 const Value = css.style_values.Value;
 
 /// Which box of a node an id names.
-pub const Pseudo = enum(u4) {
+pub const Pseudo = enum(u5) {
     none = 0,
     before = 1,
     after = 2,
@@ -118,6 +118,9 @@ pub const Pseudo = enum(u4) {
     /// for any other (`TransitionPart`).
     view_transition = 13,
     transition_part = 14,
+    /// A pseudo-element of the user agent's sheet alone, `-internal-legend`: what a details element without a summary shows in its place (HTML 4.11.1), and the marker of that.
+    legend = 15,
+    legend_marker = 16,
 
     pub fn isMarker(self: Pseudo) bool {
         return self.itemOf() != null;
@@ -129,7 +132,8 @@ pub const Pseudo = enum(u4) {
             .marker => .none,
             .before_marker => .before,
             .after_marker => .after,
-            .none, .before, .after, .backdrop, .first_letter, .details_content, .picker, .checkmark, .picker_icon, .label, .view_transition, .transition_part => null,
+            .legend_marker => .legend,
+            .none, .before, .after, .backdrop, .first_letter, .details_content, .picker, .checkmark, .picker_icon, .label, .legend, .view_transition, .transition_part => null,
         };
     }
 
@@ -138,7 +142,8 @@ pub const Pseudo = enum(u4) {
             .none => .marker,
             .before => .before_marker,
             .after => .after_marker,
-            .marker, .backdrop, .first_letter, .details_content, .before_marker, .after_marker, .picker, .checkmark, .picker_icon, .label, .view_transition, .transition_part => null,
+            .legend => .legend_marker,
+            .marker, .backdrop, .first_letter, .details_content, .before_marker, .after_marker, .picker, .checkmark, .picker_icon, .label, .legend_marker, .view_transition, .transition_part => null,
         };
     }
 };
@@ -170,14 +175,14 @@ pub fn idOf(node: *Instance, pseudo: Pseudo) LayoutNode {
 }
 
 /// One box in ::view-transition: which part of which captured element, by its place among those, and of which transition, so that the next one's is another.
-pub const TransitionPart = packed struct(u28) {
+pub const TransitionPart = packed struct(u27) {
     part: view_transitions.Part,
     serial: u8,
-    index: u17,
+    index: u16,
 
-    /// The parts of one captured element of `tree`, that at `index`; null past as many as a page may have.
+    /// The parts of one captured element of `tree`, that at `index`; null past the 65,536 that an id has room for: nothing is shown of such a one.
     fn of(tree: view_transitions.Shown, index: usize, part: view_transitions.Part) ?TransitionPart {
-        return .{ .part = part, .serial = tree.serial(), .index = std.math.cast(u17, index) orelse return null };
+        return .{ .part = part, .serial = tree.serial(), .index = std.math.cast(u16, index) orelse return null };
     }
 
     /// The same captured element's.
@@ -198,9 +203,25 @@ pub const TransitionPart = packed struct(u28) {
 
     pub fn idOn(self: TransitionPart, root: *Instance) LayoutNode {
         const own = idOf(root, .transition_part);
-        return .{ .id = (own.id & ~generation_mask) | @as(u28, @bitCast(self)) };
+        return .{ .id = (own.id & ~generation_mask) | @as(u27, @bitCast(self)) };
     }
 };
+
+test "a captured element past as many as an id has room for has no part in the tree, and never another one's" {
+    var state: std.meta.Child(@FieldType(view_transitions.Shown, "state")) = undefined;
+    state.trees = 255;
+    const tree: view_transitions.Shown = .{ .transition = undefined, .state = &state };
+    const last = std.math.maxInt(@FieldType(TransitionPart, "index"));
+    try std.testing.expectEqual(65535, last);
+    for (std.enums.values(view_transitions.Part)) |part| {
+        const its = TransitionPart.of(tree, last, part).?;
+        try std.testing.expectEqual(last, its.index);
+        try std.testing.expectEqual(255, its.serial);
+        // (It fits beside the number of the pseudo-element.)
+        try std.testing.expect(@as(u27, @bitCast(its)) <= generation_mask);
+        for ([_]usize{ last + 1, last + 2, 2 * (last + 1), std.math.maxInt(usize) }) |index| try std.testing.expectEqual(null, TransitionPart.of(tree, index, part));
+    }
+}
 
 /// The document whose document element `base` is; null for any other node.
 fn documentOfRoot(base: *const NodeBase) ?*Instance {
@@ -287,7 +308,7 @@ fn resolveIn(base: u64, id: LayoutNode) ?Resolved {
     const pseudo: Pseudo = @fromBackingInt(@as(@typeInfo(Pseudo).@"enum".tag_type, @truncate(id.id >> generation_bits)));
     if (pseudo == .transition_part) {
         @branchHint(.unlikely);
-        const part: TransitionPart = @bitCast(@as(u28, @truncate(id.id)));
+        const part: TransitionPart = @bitCast(@as(u27, @truncate(id.id)));
         return if (part.captured(node) != null) .{ .node = node, .pseudo = pseudo, .part = part } else null;
     }
     if ((generation & generation_mask) != (id.id & generation_mask)) return null;
@@ -517,7 +538,7 @@ pub const Source = struct {
     pub fn styleAnywhere(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
         if (pseudo) |pseudo_name| {
             if (self.letters.count() != 0 and std.mem.eql(u8, pseudo_name, pseudoName(.first_letter))) return self.styleOfLetter(element);
-            for ([_]Pseudo{ .before_marker, .after_marker }) |nested| if (std.mem.eql(u8, pseudo_name, pseudoName(nested))) return self.styleOfNested(element, nested);
+            for ([_]Pseudo{ .before_marker, .after_marker, .legend_marker }) |nested| if (std.mem.eql(u8, pseudo_name, pseudoName(nested))) return self.styleOfNested(element, nested);
         }
         const reader = self.passReader() orelse {
             return style_engine.computedStyle(element, pseudo);
@@ -531,7 +552,7 @@ pub const Source = struct {
         return held_style.hold(element.ctx, (try reader.walkStyle(element)) orelse return null);
     }
 
-    /// The style of the marker of a ::before or an ::after, which inherits from that.
+    /// The style of the marker of a ::before, an ::after or a legend, which inherits from that.
     noinline fn styleOfNested(self: *Source, element: *Instance, marker: Pseudo) style_engine.Error!?style_engine.HeldStyle {
         const above = (try self.styleAnywhere(element, pseudoName(marker.itemOf().?))) orelse return null;
         defer above.release();
@@ -1382,6 +1403,7 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
         if (pseudos.marker) list.add(idOf(node, .marker));
         if (pseudos.checkmark) list.add(idOf(node, .checkmark));
         if (pseudos.before) list.add(idOf(node, .before));
+        if (pseudos.legend) list.add(idOf(node, .legend));
         if (hasContentStyle(node, base)) list.add(idOf(node, .details_content));
         if (pseudos.label) list.add(idOf(node, .label));
         if (hasPicker(source, id, node, base)) list.add(idOf(node, .picker));
@@ -1487,7 +1509,7 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
     switch (resolved.pseudo) {
         .before => return .before,
         .after => return .after,
-        .marker, .before_marker, .after_marker => return .marker,
+        .marker, .before_marker, .after_marker, .legend_marker => return .marker,
         .backdrop => return .backdrop,
         .first_letter => return .first_letter,
         .details_content => return .details_content,
@@ -1497,6 +1519,7 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
         .label => return .label,
         // (A box with its style, and with others in it or a picture: as an element's.)
         .view_transition, .transition_part => return .element,
+        .legend => return .legend,
         .none => {},
     }
     const base = resolved.nodeBase() orelse return .none;
@@ -1546,7 +1569,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
         },
         .backdrop, .first_letter, .details_content, .picker, .view_transition, .transition_part => return .empty,
         .label => return platform.Str.from(taken(source, resolved)),
-        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon => {},
+        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon, .legend, .legend_marker => {},
     }
     return platform.Str.from(generatedText(source, id, resolved) catch {
         noteOutOfMemory(source);
@@ -2025,6 +2048,8 @@ pub fn pseudoName(pseudo: Pseudo) []const u8 {
         // (Each of these has a name of its own: `Source.nameOf`.)
         .label, .transition_part => "",
         .view_transition => "view-transition",
+        .legend => "-internal-legend",
+        .legend_marker => "-internal-legend::marker",
         .before_marker => "before::marker",
         .after_marker => "after::marker",
         .none => "",
@@ -2157,7 +2182,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     };
     dropping.all(&source.pictures);
     switch (resolved.pseudo) {
-        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon => picturesIn(source, id, resolved, held.style) catch {
+        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon, .legend, .legend_marker => picturesIn(source, id, resolved, held.style) catch {
             noteOutOfMemory(source);
             return false;
         },
@@ -3273,7 +3298,7 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
                 if (state.pseudo.items.len != 0 or (state.cached orelse return true).generated != element_style.Generated{}) changed(element, .inherited);
                 return state.layout.own or source.stateOf(id, element, held.style).bits() != state.layout.state;
             }
-            inline for (.{ "before", "after", "marker", "backdrop", "checkmark", "picker-icon" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
+            inline for (.{ "before", "after", "marker", "backdrop", "checkmark", "picker-icon", "-internal-legend" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
                 const pseudo = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
             };
