@@ -113,6 +113,17 @@ fn isOfProcesses(path: []const u8) bool {
     return false;
 }
 
+/// The lists that tests of the tools hold against the tree, and the programs that have these tests. A change of such a list alone had
+/// no job that reads it: on January 1, 2027 two were handed in with a folder that no list had, and sent back by the landing's own checks.
+const held_lists = [_][]const u8{ "tools/merge_gate_ab_dirs.txt", "tests/wpt_0_1_worklist.txt", "tests/wpt_0_1_crashtests.txt", "tools/wpt_subset.py", "tests/wpt_guard.txt", "tests/wpt_reference_guard.txt" };
+const list_suites = [_][]const u8{ "ab_dirs", "config", "selection", "guard_list", "reference_list" };
+
+fn isHeldList(path: []const u8) bool {
+    return for (held_lists) |l| {
+        if (std.mem.eql(u8, l, path)) break true;
+    } else false;
+}
+
 /// The jobs of a change. The ones that take longest are first: they begin first where not all find room.
 fn plan(arena: Allocator, change: Change) ![]const Check {
     var out: std.ArrayList(Check) = .empty;
@@ -134,6 +145,16 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
             // Behind the first command, for its caches: half as long again, up to four and a half minutes.
             .command = if (of_processes) try std.fmt.allocPrint(arena, "{s} && zig build check-tests -Dspec={s} -Dplatform-without=page_processes -j4 --summary line", .{ own, d }) else own,
         });
+    }
+    const has_lists = for (change.paths) |p| {
+        if (isHeldList(p)) break true;
+    } else false;
+    if (has_lists) {
+        var command: std.ArrayList(u8) = .empty;
+        try command.appendSlice(arena, "zig build test-tools");
+        for (list_suites) |suite| try command.print(arena, " -Dtest-filter='{s}.test.*'", .{suite});
+        try command.appendSlice(arena, " -Dlaunch-seed=random -j4 --summary line");
+        try out.append(arena, .{ .name = "lists", .kind = .build, .command = command.items });
     }
     const only_documents = for (change.paths) |p| {
         if (!reaches.isDocument(p)) break false;
@@ -775,6 +796,12 @@ test "a change's jobs come from its files" {
     }
     try testing.expectEqualStrings("zig build test-browser -Dlaunch-seed=random -j4 --summary line", (try plan(arena, .{ .paths = &.{"src/browser/AGENTS.md"}, .also = &.{"browser"} }))[0].command);
     try testing.expectEqualStrings("tests-storage check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/storage/x/y.zig"} })));
+    // A list that the tools' tests hold against the tree is asked for, though no code changed.
+    for ([_][]const u8{ "tools/merge_gate_ab_dirs.txt", "tests/wpt_0_1_worklist.txt", "tools/wpt_subset.py", "tests/wpt_guard.txt", "tests/wpt_reference_guard.txt" }) |path| {
+        const list = try plan(arena, .{ .paths = &.{ path, "src/dom/node.zig" } });
+        try testing.expectEqualStrings("tests-dom tests-html lists check", try listOf(arena, list));
+        try testing.expect(std.mem.find(u8, list[2].command, "-Dtest-filter='ab_dirs.test.*'") != null and std.mem.find(u8, list[2].command, "-Dtest-filter='config.test.*'") != null);
+    }
     try testing.expectEqualStrings("tests-html check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/platform/kit/html_layout/block.zig"} })));
 }
 
