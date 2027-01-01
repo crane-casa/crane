@@ -7600,6 +7600,26 @@ test "a fuzz round that once differed (version 32): a drawing whose ratio is the
     try fuzzRoundWith(0x4f5867d92c545bdf, 32, .{ .extremes = &made });
 }
 
+test "nothing is less high than nothing by its ratio, nor less wide, where a sum left a hair under 0 (CSS Sizing 4 5.1.1; GitHub #2430)" {
+    for ([_]bool{ true, false }) |with_auto| {
+        const style: LayoutStyle = .{ .aspect_ratio = std.math.floatTrueMin(f64), .aspect_ratio_auto = with_auto };
+        try testing.expectEqual(0, @import("block.zig").ratioHeight(&style, -1e-30, 0, 0).?);
+        const wide: LayoutStyle = .{ .aspect_ratio = std.math.floatMax(f64), .aspect_ratio_auto = with_auto };
+        try testing.expectEqual(0, @import("block.zig").ratioWidth(&wide, -1e-30, 0, 0));
+    }
+}
+
+test "a point on a page with boxes so far down that two numbers of that size are a pixel apart: the map of the boxes adds the same places up in another order (GitHub #2463)" {
+    var page = try @import("test_page.zig").Page.init(
+        \\<div style="position:relative;top:7.3px"><div style="position:relative;top:4503599627370496px"><div t=a style="position:relative;top:-4503599627370496px;width:20px;height:20px"></div></div></div>
+    , "");
+    defer page.deinit();
+    const a = try page.bounds(page.node("a"));
+    const hits = try page.layout.hitTest(TestTree.document, .{ .x = a.x + 5, .y = a.y + 5 }, .all, testing.allocator);
+    defer testing.allocator.free(hits);
+    try testing.expect(hits.len > 0);
+}
+
 test "a fuzz round that once differed (version 53): how far down the last line of a vertical item of a grid is was taken from when it was asked how wide its contents make it, though it says its width (GitHub #2368)" {
     for ([_]bool{ true, false }) |marks| try fuzzRoundWith(0x4eac0f31348e220a, 53, .{ .marks = marks, .changes = 1 });
 }
