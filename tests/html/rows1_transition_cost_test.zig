@@ -2,6 +2,7 @@
 //! list of Speedometer has it. Counted in what is made for it, not in time.
 //!
 //! - The style that it gives its element is the one without it and its two values, which are known: no rule is cascaded again.
+//! - Neither it nor its effect has a wrapper, and both go with their end, without a collection. What a script is handed of it then is what it always was.
 const std = @import("std");
 const testing = std.testing;
 const dom = @import("dom");
@@ -69,4 +70,107 @@ fn whatGoesByTheColor() !void {
 
 test "what goes by the color of an element has the one that its transition has now" {
     try helpers.onFreshThread(whatGoesByTheColor);
+}
+
+/// Two frames, and what they bring.
+fn twoFrames(page: Page) !void {
+    try page.run("globalThis.passed = false; requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => { passed = true })))");
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("two frames")) {
+        const got = try page.evaluate("passed");
+        defer testing.allocator.free(got);
+        if (std.mem.eql(u8, got, "true")) return;
+        _ = try page.browser.runEventLoopBlocking(5);
+    }
+    return error.NeverHappened;
+}
+
+fn goesUnseen() !void {
+    const page = try open("");
+    defer page.close();
+    var counts: dom.work_counts.Counts = .{};
+    const counting = dom.work_counts.overrideForTest(&counts);
+    defer counting.restore();
+    // It ends where the rule goes, where it is turned round before it has begun, and where its element goes.
+    try page.run("l.className = 'on'; l.offsetHeight");
+    try twoFrames(page);
+    try page.run("l.style.display = 'none'; l.offsetHeight");
+    try twoFrames(page);
+    try testing.expectEqual(@as(u64, rows), counts.transitions_unseen);
+    try page.run("l.className = ''; l.style.display = ''; l.offsetHeight; l.className = 'on'; l.offsetHeight");
+    try twoFrames(page);
+    try page.run("l.remove()");
+    try twoFrames(page);
+    try testing.expectEqual(@as(u64, 2 * rows), counts.transitions_unseen);
+    // A script that no frame interrupts holds no more of them than there is room for.
+    try page.run("document.body.append(l); for (let i = 0; i < 100; i++) { l.className = ''; l.offsetHeight; l.className = 'on'; l.offsetHeight }");
+    try testing.expect(counts.transitions_unseen >= 90 * rows);
+    try testing.expectEqual(@as(u64, 0), counts.transitions_shown);
+}
+
+test "a transition that nobody asks for ends with no wrapper ever made for it" {
+    try helpers.onFreshThread(goesUnseen);
+}
+
+fn isWhatItWas() !void {
+    const page = try open("");
+    defer page.close();
+    // Whoever asks gets the one that there is, as often as they ask, and a collection leaves it with what hangs on it.
+    try expect(page,
+        \\l.className = 'on'; l.offsetHeight; globalThis.first = labels[3].getAnimations()[0];
+        \\const keys = first.effect.getKeyframes().map((k) => [k.offset, k.computedOffset, k.easing, k.composite, k.color].join(' ')).join('|');
+        \\[first instanceof CSSTransition, first === labels[3].getAnimations()[0], first === document.getAnimations()[3], first.effect === first.effect, first.effect.target === labels[3],
+        \\ first.timeline === document.timeline, first.transitionProperty, first.playState, first.pending, first.startTime, first.currentTime, first.effect.getTiming().duration, document.getAnimations().length, keys].join(', ')
+    , "true, true, true, true, true, true, color, running, true, , 0, 100000, 40, 0 0 linear auto rgb(0, 0, 0)|1 1 linear auto rgb(200, 100, 0)");
+    try page.run("globalThis.mark = {}; document.getAnimations()[7].mark = mark; document.getAnimations()[7].effect.mark = mark; globalThis.ready = []; first.ready.then((a) => ready.push(a === first)); first.finished.then((a) => ready.push(a === first ? 'over' : 'another'));");
+    try page.run("collectNow()");
+    try twoFrames(page);
+    try page.run("collectNow()");
+    try expect(page, "const a = labels[7].getAnimations()[0]; [ready.join(), a.mark === mark, a.effect.mark === mark, a.pending, a.startTime !== null, a.timeline === document.timeline].join()", "true,true,true,false,true,true");
+    try page.run("first.finish()");
+    try twoFrames(page);
+    try expect(page, "[ready.join(), first.playState, labels[3].getAnimations().length, getComputedStyle(labels[3]).color, first.effect.getKeyframes().length].join('; ')", "true,over; finished; 0; rgb(200, 100, 0); 2");
+}
+
+test "a transition that a script asks for is the object that it always was" {
+    try helpers.onFreshThread(isWhatItWas);
+}
+
+fn eventsBringIt() !void {
+    const page = try open("");
+    defer page.close();
+    // The event is what hands it over, and what is listened for on it from there on is heard: the cancel that was queued before the event was sent, too.
+    try page.run(
+        \\globalThis.heard = []; document.addEventListener('transitionrun', (e) => { const a = e.animation; if (e.target !== labels[2]) return; globalThis.held = a; a.addEventListener('cancel', () => heard.push('cancel')); heard.push([e.type, a instanceof CSSTransition, a.playState, a.effect.target === e.target, a.effect.getKeyframes()[1].color].join(' ')); });
+        \\labels[2].addEventListener('transitioncancel', (e) => heard.push([e.type, e.animation === held, e.animation.playState, e.propertyName, e.pseudoElement].join(' ')));
+        \\l.className = 'on'; l.offsetHeight; labels[2].style.transition = 'none'; l.offsetHeight;
+    );
+    try twoFrames(page);
+    try expect(page, "heard.join('; ')", "transitionrun true idle true rgb(200, 100, 0); cancel; transitioncancel true idle color ");
+}
+
+test "an event of a transition brings the transition, and what it is listened to for from there on" {
+    try helpers.onFreshThread(eventsBringIt);
+}
+
+fn pagesGo() !void {
+    // (Nothing is left of them: the allocator of these tests says so.)
+    const page = try open("label::before { content: 'x'; margin-left: 0; --w: 1; transition: all 100s } .on label::before { margin-left: 9px; --w: 2; display: inline-block }");
+    defer page.close();
+    try page.run("l.className = 'on'; l.offsetHeight; const f = document.createElement('iframe'); f.id = 'f'; f.srcdoc = '<style>p { color: red; transition: color 9s } .on p { color: blue }</style><p>a<p>b<p>c'; document.body.append(f); f.onload = () => { const d = f.contentDocument; d.body.offsetHeight; d.body.className = 'on'; d.body.offsetHeight; globalThis.loaded = true }");
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the frame")) {
+        const got = try page.evaluate("globalThis.loaded === true");
+        defer testing.allocator.free(got);
+        if (std.mem.eql(u8, got, "true")) break;
+        _ = try page.browser.runEventLoopBlocking(5);
+    }
+    try expect(page, "f.contentDocument.getAnimations().length + ' ' + document.getAnimations().length", "3 120");
+    try page.run("f.contentDocument.body.className = ''; f.contentDocument.body.offsetHeight; f.contentDocument.body.className = 'on'; f.contentDocument.body.offsetHeight; f.remove()");
+    try twoFrames(page);
+    try page.run("l.className = ''; l.offsetHeight; l.className = 'on'; l.offsetHeight");
+}
+
+test "a page that goes takes the transitions along that run in it" {
+    try helpers.onFreshThread(pagesGo);
 }

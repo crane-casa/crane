@@ -1026,7 +1026,6 @@ fn isKeptOf(base: *const ComputedStyle, l: Longhand) bool {
 
 /// The two values of `effect`, the effect of a transition with the keyframes that this was made with.
 fn ownValues(effect: *const model.Effect) ?@import("css_transitions.zig").OwnValues {
-    if (effect.keyframes.frames.items.len != 2) return null;
     return @import("css_transitions.zig").ownLonghandValues(effect.animationModel() orelse return null, effect);
 }
 
@@ -1293,13 +1292,10 @@ fn applyOwnTransition(allocator: Allocator, place: Place, base: *const ComputedS
     if (interpolation.animationType(longhand) == .not_animatable or isEarly(longhand) != (round == .early)) return;
     // As for any effect (applyEffect): what is on top is moved by a transition of the property itself alone.
     if (longhand == .overlay and !@import("css_transitions.zig").isOwnTransitionOf(place.effect, longhand)) return;
-    const frames = place.effect.keyframes.frames.items[0..2];
-    var keyframes: [2]PK = undefined;
-    for (&keyframes, frames, [_]Value{ start, end }) |*keyframe, *frame, value| keyframe.* = .{
-        .offset = frame.computed_offset,
-        .easing = if (frame.easing.value != null) &frame.easing else null,
-        .composite = null,
-        .value = value,
+    // (Its keyframes are its own: at the two ends, and without an easing.)
+    const keyframes = [2]PK{
+        .{ .offset = 0, .easing = null, .composite = null, .value = start },
+        .{ .offset = 1, .easing = null, .composite = null, .value = end },
     };
     try place.composite(allocator, longhand, &keyframes, composited.get(longhand) orelse base.get(longhand), composited);
 }

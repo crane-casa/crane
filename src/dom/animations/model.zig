@@ -9,6 +9,9 @@
 //!     by - never a root;
 //!   - an effect's animation, a timeline's document: back links, BORROWED and
 //!     generation-checked.
+//! A transition that no script has been handed has no wrapper, no edge and no keep (`Animation.is_unseen`): it is the registry's, which frees it and its
+//! effect once it is over, and `css_transitions.show` gives it all three before anybody gets it.
+//!
 //! An animation keeps itself alive (engine.keepPlatformObjectAlive, counted
 //! once by `kept`) while it has work the engine cannot see: a pending task,
 //! a queued finish notification or event, a running timeline it advances
@@ -396,8 +399,13 @@ pub const Animation = struct {
     finish_serial: u32 = 0,
     /// Events queued for this animation and not dispatched yet.
     queued_events: u32 = 0,
-    /// One keepPlatformObjectAlive of this model's own.
+    /// One keepPlatformObjectAlive of this model's own; of one that is unseen, that it has work still.
     kept: bool = false,
+    /// A transition that no script has been handed yet, nor its effect (css_transitions.show): neither has a wrapper, and the registry frees them
+    /// (`Registry.letGoOfThoseOver`).
+    is_unseen: bool = false,
+    /// Unseen, and in the registry's list of those that have no work any more.
+    is_over: bool = false,
     /// A frame has found nothing to do for it, and will not while nothing is given to it: time alone does not move it, and all that it had
     /// to tell is told (`isAtRest`). Whatever it is given wakes it (`registry.wake`).
     rests: bool = false,
@@ -417,7 +425,8 @@ pub const Animation = struct {
     /// owner's edges went with its wrapper (`owner_live` false).
     pub fn deinit(self: *Animation, owner_live: bool) void {
         // The index may have its effect, which a script can hold for longer (as `Effect.setTarget`).
-        if (self.effect != null) if (registry.of(self.instance.ctx)) |own| own.targets.moved();
+        // (Nobody holds that of one that is unseen: it goes with it, and the index asks of each whether it is there.)
+        if (self.effect != null and !self.is_unseen) if (registry.of(self.instance.ctx)) |own| own.targets.moved();
         self.ready.deinit(self.instance, owner_live);
         self.finished.deinit(self.instance, owner_live);
         if (self.id.len != 0) self.allocator.free(self.id);
@@ -756,6 +765,20 @@ pub const Animation = struct {
     // ------------------------------------------------------------------
     // 4.5.8 Playing
     // ------------------------------------------------------------------
+
+    /// What the constructor (6.4) and `play` leave of an unseen animation with `new_timeline`, a document's, and `new_effect`, whose end is behind its
+    /// beginning: it waits for the next frame at its start. Each step of those tells everybody of it, which nobody has heard of (GitHub #1543).
+    pub fn beginUnseen(self: *Animation, new_timeline: *runtime.Instance, new_effect: *Effect) void {
+        invariant.assert(self.is_unseen and new_effect.animation == null and new_effect.timing.endTime() > 0, @src());
+        self.timeline = Link.to(new_timeline);
+        self.effect = Link.to(new_effect.instance);
+        new_effect.animation = Link.to(self.instance);
+        self.hold_time = 0;
+        self.previous_current_time = 0;
+        self.ready.status = .pending;
+        self.pending_play = true;
+        self.settle();
+    }
 
     pub fn play(self: *Animation, auto_rewind: bool) error{InvalidStateError}!void {
         try self.playSteps(auto_rewind);
@@ -1232,6 +1255,11 @@ pub const Animation = struct {
             @import("css_animations.zig").isListedMember(self) or
             // And while the page has to hear of it yet (css_events.State.waits).
             (if (self.css) |state| state.waits else false);
+        if (self.is_unseen) {
+            self.kept = keep;
+            if (!keep) registry.isOver(self);
+            return;
+        }
         if (keep == self.kept) return;
         if (!self.instance.ctx.hasEngine()) return;
         // A keep the engine could not record is not taken (lane traceerr1):
@@ -1256,6 +1284,7 @@ pub const Animation = struct {
         }
         if (!self.kept) return;
         self.kept = false;
+        if (self.is_unseen) return;
         if (self.instance.ctx.hasEngine()) engine.releasePlatformObject(self.instance);
     }
 

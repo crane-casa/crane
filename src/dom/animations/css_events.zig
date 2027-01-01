@@ -34,8 +34,9 @@ pub const State = struct {
     owning_element: ?model.Link = null,
     /// The owning pseudo-element's selector ("::before"), "" for none.
     pseudo: []u8 = &.{},
-    /// animationName / transitionProperty. OWNED.
-    name: []u8 = &.{},
+    /// animationName / transitionProperty. OWNED, but where it is a property's name, which Crane has.
+    name: []const u8 = &.{},
+    name_is_constant: bool = false,
     previous_phase: Phase = .idle,
     previous_iteration: ?f64 = null,
     /// The active time, with a fill of both, when the animation was canceled
@@ -58,25 +59,36 @@ pub const State = struct {
 pub fn destroy(allocator: Allocator, state: *State) void {
     if (state.transition) |transition| transition.destroy(allocator);
     if (state.css_animation) |css_animation| css_animation.destroy(allocator);
-    if (state.name.len != 0) allocator.free(state.name);
+    if (state.name.len != 0 and !state.name_is_constant) allocator.free(state.name);
     if (state.pseudo.len != 0) allocator.free(state.pseudo);
     allocator.destroy(state);
 }
 
+pub const Name = union(enum) {
+    /// Copied.
+    text: []const u8,
+    /// Of Crane's own, for as long as it runs.
+    constant: []const u8,
+};
+
 /// Make `animation` - a CSSAnimation or CSSTransition - one of `kind`,
 /// owned by `element` (and `pseudo`), named `name`.
-pub fn attach(animation: *model.Animation, kind: Kind, element: ?*runtime.Instance, pseudo: []const u8, name: []const u8) !void {
+pub fn attach(animation: *model.Animation, kind: Kind, element: ?*runtime.Instance, pseudo: []const u8, name: Name) !void {
     const allocator = animation.allocator;
     const state = try allocator.create(State);
     errdefer allocator.destroy(state);
-    const owned_name = try allocator.dupe(u8, name);
-    errdefer allocator.free(owned_name);
+    const own_name = switch (name) {
+        .text => |text| try allocator.dupe(u8, text),
+        .constant => |text| text,
+    };
+    errdefer if (name == .text) allocator.free(own_name);
     const owned_pseudo = try allocator.dupe(u8, pseudo);
     state.* = .{
         .kind = kind,
         .owning_element = if (element) |e| model.Link.to(e) else null,
         .pseudo = owned_pseudo,
-        .name = owned_name,
+        .name = own_name,
+        .name_is_constant = name == .constant,
     };
     if (animation.css) |old| {
         // A second attach keeps the transition's or animation's own values.
@@ -376,5 +388,5 @@ fn queueAt(animation: *model.Animation, state: *const State, target: *runtime.In
     // "The amount of time the animation has been running, in seconds": no text says what it is on a timeline that the scrolling drives, of which nothing is in seconds. It is
     // how many percent of the timeline here, as in Firefox 162. (Chrome 160 has a thousandth of a part of that, and Safari 27.3 0.)
     const elapsed = if (animation.isOnProgress()) elapsed_ms else elapsed_ms / 1000;
-    registry.queueStyleEvent(animation, state.kind, event_type, state.name, state.pseudo, elapsed, target, scheduled);
+    registry.queueStyleEvent(animation, state.kind, event_type, if (state.name_is_constant) .{ .constant = state.name } else .{ .text = state.name }, state.pseudo, elapsed, target, scheduled);
 }
