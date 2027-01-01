@@ -1,4 +1,4 @@
-//! The tables that codegen writes beside an interface, asked by a member's name while the compiler makes the bindings.
+//! Lists of names that are asked while the compiler makes the bindings and the vtables: most of them the tables that codegen writes beside an interface, asked by a member's name.
 //!
 //! Each table is a list of names, or of rows that begin with one, and each of some fifteen thousand members asks a dozen of them. Walking a list costs the compiler
 //! half a million instructions for each name of the same length that begins alike (`get_`, `set_on`, `call_`), since it runs `std.mem.eql` byte by byte: the
