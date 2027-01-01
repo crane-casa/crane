@@ -21,7 +21,8 @@ fn attributeMode(value: ?[]const u8) ?Mode {
     return .manual;
 }
 
-fn mode(element: *Instance) ?Mode {
+/// The state of the `popover` attribute of `element`, an HTML element; null for No Popover.
+pub fn mode(element: *Instance) ?Mode {
     const data = dom.element_data.of(element) orelse return null;
     const attr = data.findAttribute(null, "popover") orelse return null;
     return attributeMode(attr.value);
@@ -175,6 +176,7 @@ fn topmost(state: *layer.State, wanted: ?Mode) ?*layer.Entry {
     return null;
 }
 
+/// "Find the topmost popover ancestor". A source that is itself a showing popover is its own ancestor (docs/deviations.md).
 fn topmostAncestor(state: *layer.State, element: *Instance, source: ?*Instance) ?*layer.Entry {
     for ([_]Mode{ .hint, .auto }) |kind| {
         var i = state.entries.items.len;
@@ -184,7 +186,7 @@ fn topmostAncestor(state: *layer.State, element: *Instance, source: ?*Instance) 
             if (!entry.showing or entry.mode != kind) continue;
             const ancestor = entry.node() orelse continue;
             if (flatDescendant(element, ancestor, false) or
-                (if (source) |s| flatDescendant(s, ancestor, false) else false)) return entry;
+                (if (source) |s| flatDescendant(s, ancestor, true) else false)) return entry;
         }
     }
     return null;
@@ -462,7 +464,8 @@ fn establishCloseWatcher(element: *Instance) void {
 
 pub fn focusingSteps(subject: *Instance) void {
     // Popover focusing steps 1–6; focusingSteps checks allow-focus itself.
-    // TODO(dialog/CloseWatcher row after row 61): dialog focusing delegate.
+    // 2. "If subject is a dialog element, then run the dialog focusing steps given subject and return."
+    if (subject.stateAs(interfaces.HTMLDialogElement.State) != null) return dom.dialog.focusingSteps(subject);
     const control = if (forms.hasAttribute(subject, "autofocus")) subject else focus.autofocusDelegate(subject, .other) orelse return;
     focus.focusInView(control, null, .other);
     // TODO(autofocus owner, row55 Q1 / row61 Q10): steps 7–10 require
