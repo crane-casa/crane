@@ -24,6 +24,22 @@ pub fn isSummaryForParentDetails(element: *runtime.Instance) bool {
     return false;
 }
 
+/// Whether `element` is a details element without a summary: it shows a line of its own in the place of one (HTML 4.11.1, "the user agent should provide
+/// its own legend"), which opens and closes it, and has the focus for it. In a browser that line is in a shadow tree, whose events come from the element.
+pub fn hasOwnLegend(element: *runtime.Instance) bool {
+    if (element.stateAs(interfaces.HTMLDetailsElement.State) == null) return false;
+    return dom.details_contents.firstSummary(dom.instance_bridge.getNodeBase(element) orelse return false) == null;
+}
+
+/// Whether the point (`x`, `y`) of the viewport is on that line of `details`.
+pub fn isOnLegend(details: *runtime.Instance, x: f64, y: f64) bool {
+    const allocator = details.ctx.allocator;
+    const box = (@import("layout_reads.zig").pseudoBox(details, .legend, allocator) catch return false) orelse return false;
+    defer allocator.free(box[1]);
+    for (box[1]) |rect| if (x >= rect.x and x < rect.x + rect.width and y >= rect.y and y < rect.y + rect.height) return true;
+    return false;
+}
+
 pub fn installHooks() void {
     dom.ancestor_revealing.install(&reveal);
 }

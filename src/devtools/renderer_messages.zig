@@ -269,6 +269,9 @@ pub const ToPage = union(enum) {
     leave,
     /// A client cancels the download of that id.
     cancel_download: [36]u8,
+    /// One that the page's process has let go of went on, or ended, which its tab's sessions hear of there
+    /// (domains/page.zig `WentOnTask`).
+    download_went_on: struct { tab: TabId, guid: [36]u8, state: Download.State, received: u64, total: u64 },
 
     pub const WorkerOrder = enum(u8) {
         in_order,
@@ -339,15 +342,15 @@ pub const ToBrowser = union(enum) {
     /// The tab closes, and its page's `pagehide` comes now (`Server.watchClosing`).
     tab_closes: TabId,
     tab_destroyed: TabId,
-    navigated: struct { navigable: u64, url: []const u8, cross_document: bool, page: @FieldType(@FieldType(TargetEvent, "navigated"), "page") },
+    navigated: struct { navigable: u64, url: []const u8, cross_document: bool, document: u64, page: @FieldType(@FieldType(TargetEvent, "navigated"), "page") },
     title_changed: struct { tab: TabId, title: []const u8 },
     run_if_waiting: struct { tab: TabId, session_id: [32]u8 },
     dialog_opening: TabId,
     dialog_closed: TabId,
 
     /// What the browser holds of a session's domain from here on, ahead of the answer to the command
-    /// that changed it (PageSession.beforeAnswer).
-    kept: struct { line: Line, state: KeptState },
+    /// that changed it (PageSession.beforeAnswer) and together with it: `comes_with_answer`.
+    kept: struct { line: Line, state: KeptState, comes_with_answer: bool },
     /// What has changed of a tab's session history, and its window.
     history: struct { tab: TabId, change: held_tab.HistoryChange },
     window: struct { tab: TabId, bounds: browser.viewport.WindowBounds },

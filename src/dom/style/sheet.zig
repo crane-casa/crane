@@ -1218,6 +1218,8 @@ pub const Contents = struct {
         /// Rules for elements of SVG's namespace with no other key: the user
         /// agent's `*:not(svg)`, which every HTML element was asked for.
         svg: std.ArrayList(u32) = .empty,
+        /// The same for MathML's: the user agent's `mfrac > :nth-child(2)` and its like.
+        mathml: std.ArrayList(u32) = .empty,
         /// The ::before, ::after and ::marker rules (also in `pseudo`),
         /// filed by their subject compound's ID, class, attribute name or
         /// type as an element's rules are: a request for one of those
@@ -1318,6 +1320,16 @@ pub const Contents = struct {
             self.link.deinit(allocator);
             self.heading.deinit(allocator);
             self.svg.deinit(allocator);
+            self.mathml.deinit(allocator);
+        }
+
+        /// The rules for elements of a namespace with no other key.
+        fn ofForeign(self: *const Buckets, foreign: Foreign) *const std.ArrayList(u32) {
+            return switch (foreign) {
+                .none => invariant.fail(@src(), "an element of no such namespace is asked for no rule of one"),
+                .svg => &self.svg,
+                .mathml => &self.mathml,
+            };
         }
     };
 
@@ -1714,7 +1726,7 @@ pub const Contents = struct {
         if (element.is_root and !out.add(self.buckets.root.items)) return false;
         if (element.is_link and !out.add(self.buckets.link.items)) return false;
         if (element.is_heading and !out.add(self.buckets.heading.items)) return false;
-        if (element.is_svg and !out.add(self.buckets.svg.items)) return false;
+        if (element.foreign != .none and !out.add(self.buckets.ofForeign(element.foreign).items)) return false;
         const f = &self.buckets.filters;
         if (element.id.len != 0) if (getFiltered(&self.buckets.id, &f.id, element.id, element.id_hash)) |list| if (!out.add(list.items)) return false;
         if (self.buckets.class.count() != 0) {
@@ -1766,7 +1778,7 @@ pub const Contents = struct {
         if (element.is_root and self.buckets.root.items.len != 0) try out.appendSlice(allocator, self.buckets.root.items);
         if (element.is_link and self.buckets.link.items.len != 0) try out.appendSlice(allocator, self.buckets.link.items);
         if (element.is_heading and self.buckets.heading.items.len != 0) try out.appendSlice(allocator, self.buckets.heading.items);
-        if (element.is_svg and self.buckets.svg.items.len != 0) try out.appendSlice(allocator, self.buckets.svg.items);
+        if (element.foreign != .none) try out.appendSlice(allocator, self.buckets.ofForeign(element.foreign).items);
         if (!by_name) {
             inline for (.{ &self.buckets.id, &self.buckets.class }) |map| {
                 var it = map.valueIterator();
@@ -1867,6 +1879,26 @@ pub const KeyFilter = struct {
     }
 };
 
+/// The namespaces whose elements have rules of the user agent's that name nothing else (`Buckets.svg`).
+pub const Foreign = enum(u8) {
+    none,
+    svg,
+    mathml,
+
+    pub fn in(namespace: @import("../element_name.zig").Namespace) Foreign {
+        return switch (namespace) {
+            .svg => .svg,
+            .mathml => .mathml,
+            else => .none,
+        };
+    }
+
+    fn of(uri: []const u8) Foreign {
+        const namespaces = @import("infra").namespaces;
+        return if (std.mem.eql(u8, uri, namespaces.SVG_NAMESPACE)) .svg else if (std.mem.eql(u8, uri, namespaces.MATHML_NAMESPACE)) .mathml else .none;
+    }
+};
+
 /// A probe of `map` for `bytes` by its hash (`keyHash`, given or made here)
 /// after `filter`: a key the filter does not hold is in no list.
 inline fn getFiltered(map: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), filter: *const KeyFilter, bytes: []const u8, hash: ?u64) ?std.ArrayList(u32) {
@@ -1909,8 +1941,8 @@ pub const ElementKeys = struct {
     is_link: bool = false,
     /// An HTML h1-h6 element: the heading bucket's rules are candidates.
     is_heading: bool = false,
-    /// An element in SVG's namespace.
-    is_svg: bool = false,
+    /// An element in SVG's namespace, or in MathML's.
+    foreign: Foreign = .none,
     /// What the element allows bucket coverage to take (`Cover.allows`).
     cover_allows: u8 = 0,
     /// The keys' hashes (`keyHash`), made once for the element's whole
@@ -2409,7 +2441,7 @@ const Filing = struct {
         var has_root = false;
         var has_link = false;
         var has_heading = false;
-        var in_svg = false;
+        var foreign: Foreign = .none;
         for (complex.compound.simple_selectors) |*simple| switch (simple.*) {
             .Id => |s| id = id orelse s.id,
             .Class => |s| class.meet(contents, &b.class, s.class_name),
@@ -2424,11 +2456,11 @@ const Filing = struct {
                 .Link, .Visited, .AnyLink => has_link = true,
                 .Heading => has_heading = true,
                 // A shadow host is asked the rules with no key (engine.matchHostRules).
-                .Host => in_svg = false,
+                .Host => foreign = .none,
                 else => {},
             },
             // (A compound's namespace is its first part.)
-            .NamespaceURI => |constraint| in_svg = std.mem.eql(u8, constraint.uri, "http://www.w3.org/2000/svg"),
+            .NamespaceURI => |constraint| foreign = .of(constraint.uri),
             else => {},
         };
         if (has_focus) return b.focus.append(a, index);
@@ -2450,7 +2482,11 @@ const Filing = struct {
                 return;
             }
             if (rule.scope == null) rule.cover = Cover.needsOf(&complex.compound, null, "");
-            return (if (in_svg) &b.svg else &b.universal).append(a, index);
+            return (switch (foreign) {
+                .none => &b.universal,
+                .svg => &b.svg,
+                .mathml => &b.mathml,
+            }).append(a, index);
         };
         if (rule.scope == null and t.kind != .attribute) rule.cover = Cover.needsOf(&complex.compound, t.kind, t.key);
         const slot = try t.map.getOrPut(a, switch (t.kind) {
@@ -2549,6 +2585,16 @@ const KeySet = struct {
         return null;
     }
 };
+
+/// The names of which each element has one that `compound`, a rule's subject, matches; none where it names nothing, and any element may be one.
+pub fn keysOfSubject(compound: *const selector.CompoundSelector) KeySet {
+    var keys: KeySet = .{};
+    compoundKeys(compound, 0, &keys);
+    const best = keys.best() orelse return argumentTypes(compound);
+    keys = .{};
+    keys.add(best);
+    return keys;
+}
 
 /// How deep :is() and :where() lists nested in each other are read for a
 /// shared key; a deeper one gives none.

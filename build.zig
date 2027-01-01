@@ -288,21 +288,57 @@ fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step,
     }
 }
 
-/// Has the lints run beside one another. A run that has more than its output for a result holds the build's own output
-/// for as long as it takes, and each other such run waits: the lints were one after another, two minutes of each proof
-/// of a change (GitHub #2035). So each is run by tools/quietly.zig, which says what one said if it fails. The run of a
-/// lint by its own name, which may write (`-- --update`), is another step and stays as it is; one that takes the words of
-/// the command line and is under `lints` all the same fails it.
-fn lintsSideBySide(b: *std.Build, lints: *std.Build.Step, quietly: *std.Build.Step.Compile) void {
-    const under = stepsUnder(b.allocator, lints);
+/// Has the checks under `top`, the lints and the build's checks of itself, run beside one another. A run that has more
+/// than its output for a result holds the build's own output for as long as it takes, and each other such run waits: the
+/// lints were one after another, two minutes of each proof of a change (GitHub #2035), and so were fourteen checks of
+/// `test`, while every test that had ended waited for the same output (GitHub #2627). So each is run by
+/// tools/quietly.zig, which says what one said if it fails. The run of a lint by its own name, which may write
+/// (`-- --update`), is another step and stays as it is; one that takes the words of the command line and is under `top`
+/// all the same fails it.
+fn checksSideBySide(b: *std.Build, top: *std.Build.Step, quietly: *std.Build.Step.Compile) void {
+    const under = stepsUnder(b.allocator, top);
     var steps = under.keyIterator();
     while (steps.next()) |step| {
         const run = step.*.cast(std.Build.Step.Run) orelse continue;
         if (!run.has_side_effects or run.stdio != .infer_from_args or run.captured_stdout != null or run.captured_stderr != null) continue;
-        for (run.argv.items) |arg| if (arg == .passthru) lints.dependOn(&b.addFail(b.fmt("build.zig: `lints` has a step that takes the words of the command line, and could write: {s}. Give `lints` a run of its own", .{run.step.name})).step);
+        for (run.argv.items) |arg| if (arg == .passthru) top.dependOn(&b.addFail(b.fmt("build.zig: `{s}` has a step that takes the words of the command line, and could write: {s}. Give `{s}` a run of its own", .{ top.name, run.step.name, top.name })).step);
         run.addArtifactArg(quietly);
         run.argv.insert(b.allocator, 0, run.argv.pop().?) catch @panic("OOM");
         run.expectExitCode(0);
+    }
+}
+
+/// `run` is done when its program ends with 0, and what it says is collected and shown then, whether it passes or fails, as
+/// a suite's is: it holds the build's output no longer than that takes (`nothingHoldsTheOutput`). Its error output, that
+/// is: what such a program writes to the other one nobody reads (tools/test_launcher/main.zig `saysOnStderr`).
+fn saysAsItEnds(run: *std.Build.Step.Run) void {
+    run.expectExitCode(0);
+}
+
+/// Fails each of `tops` that has a run under it which holds the build's own output for as long as it takes (GitHub #2035):
+/// every other step that has a word to say waits for that at its end, and gives back its share of the memory, and lets go
+/// what depends on it, only then. One that writes to the output itself is such a run, and one that says nothing of its
+/// output and is never a cache hit; a run that expects an exit code is not: what it says is collected, and shown as it ends.
+///
+/// A step may be there with an option alone: `check`, which `check-configure-cache` builds under each of its flag sets,
+/// fails with them too.
+fn nothingHoldsTheOutput(b: *std.Build, tops: []const *std.Build.Step, check: *std.Build.Step) void {
+    for (tops) |top| {
+        const under = stepsUnder(b.allocator, top);
+        var steps = under.keyIterator();
+        while (steps.next()) |step| {
+            const run = step.*.cast(std.Build.Step.Run) orelse continue;
+            if (run.captured_stdout != null or run.captured_stderr != null) continue;
+            const holds = switch (run.stdio) {
+                .inherit => true,
+                .infer_from_args => run.has_side_effects,
+                else => false,
+            };
+            if (!holds) continue;
+            const fail = b.addFail(b.fmt("build.zig: the step `{s}` under `{s}` holds the build's output while it runs, and every other step waits: expect its exit code (`expectExitCode(0)`), and what it says is shown as it ends", .{ run.step.name, top.name }));
+            top.dependOn(&fail.step);
+            check.dependOn(&fail.step);
+        }
     }
 }
 
@@ -656,15 +692,10 @@ const html_tsan_skip = [_]DeclaredTest{
 
 const html_slow = [_][]const u8{
     // GitHub #2202, December 2026: fixed steps, each of which every collection, element or drawing has to answer
-    // for. Alone they take 34, 35 and 29 s of a processor; in a whole run beside many builds the
-    // first ran into 300 s, and the others took 209 and 184 s.
+    // for. Alone they take 34 and 35 s of a processor; in a whole run beside many builds the
+    // first ran into 300 s, and the other took 209 s.
     "bst598_root_variable_test.test.bst598 root variable: every element answers what a copy of it made after the write answers",
     "bind621_name_answers_test.test.every kind of collection answers for its elements' names after every change of the page, in any order",
-    "parse2_kept_drawing_test.test.what a drawing that is read again says is true after every kind of change (GitHub #1096)",
-    // 74.6, 78.9 and 50.4 s: 300,000 live ranges; two Browsers churning.
-    "rangeuaf_live_range_walk_test.test.removing a node after 300,000 ranges were made in it moves every live range it holds",
-    "rangeuaf_live_range_walk_test.test.splitting text after 300,000 ranges were made in it moves every live range it holds",
-    "rangeuaf_live_range_walk_test.test.two Browsers on two threads churn live ranges and walk their own lists at once",
     // 77.2 s: 1,000 dropped lists, two collections each.
     "nodeholds_cost_test.test.1,000 dropped querySelectorAll lists that rescued their trees retain nothing past two collections",
     // 77.0 s.
@@ -676,19 +707,6 @@ const html_slow = [_][]const u8{
     "nd2_name_lifetime_test.test.names made by script and collected leave the Browser's name table where it started",
     // 293 s / 25 s / 75 s.
     "mem1_kept_edge_teardown_test.test.a delete-join loop past the undo bound keeps no element.style object past its element",
-    // Lane flakes7, GitHub #93, 2026-12-02: 6,000 delete-joins (3,000 in one callback, 3,000 spread) are its
-    // claim. Alone on chat.local 52.6-53.1 s, all of it CPU on the test's thread (52.9 s user of 53.1 s);
-    // gates: chat2 207.8 s and 234.7 s and one 300 s timeout (load ~10 on 8 cores), chat.local 65-193 s,
-    // server1 70-102 s. `sample`: 92% under execCommand('delete'); ~25% Debug-only self-checks
-    // (Instance.stateByScan's oracle 18%, the style cache's selfCheck 5.5%); 48% the editing spec's move
-    // preserving ranges, a walk over every live Range per move, which grows with the dead Ranges awaiting a
-    // collection (100 joins: 461 ms beside ~700 live ranges, 1,409 ms beside 2,000-4,300). Blink walks
-    // every Range on each removal too, and keeps a dead one until a GC clears it (Document `ranges_`, a
-    // HeapHashSet<WeakMember<Range>>, document.h:2923-2924; Document::NodeChildrenWillBeRemoved
-    // document.cc:6534; Range::NodeWillBeRemoved range.cc:1448-1494; chromium 9f156fabb40). No wait: on
-    // server1, 49.4 s alone; on one CPU beside 3 busy loops 209.6 s, beside 7 busy loops 420.3 s (300 s:
-    // the timeout), its CPU 52 s each time - wall time is its CPU share.
-    "perf1_garbage_weight_test.test.3,000 delete-joins in one timer callback peak within 2.5x of the same joins spread over callbacks of 100",
 };
 
 // tests-dom's slow tests (lane flk4 item 8, 2026-11-23): chat2 gate (loaded) / alone on chat2 /
@@ -2537,6 +2555,7 @@ fn checkTestFilters(b: *std.Build, launch: *const TestLaunch) void {
         // It looks for the files that the patterns may mean.
         check.setCwd(b.path("."));
         check.has_side_effects = true;
+        saysAsItEnds(check);
         top.step.dependOn(&check.step);
     }
 }
@@ -2795,7 +2814,7 @@ fn testVerifySelection(b: *std.Build, build_probe: *std.Build.Step.Compile) *Tes
         run.setCwd(b.path("."));
         // A verification is a run, never a cache hit.
         run.has_side_effects = true;
-        run.stdio = .inherit;
+        saysAsItEnds(run);
         v.step.dependOn(&run.step);
     }
     v.files = files.items;
@@ -2852,7 +2871,7 @@ fn addTestVerifyIn(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     run.setCwd(b.path("."));
     // A verification is a run, never a cache hit.
     run.has_side_effects = true;
-    run.stdio = .inherit;
+    saysAsItEnds(run);
     v.step.dependOn(&run.step);
 }
 
@@ -2905,7 +2924,7 @@ fn addSrcTestVerify(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Bui
     run.setCwd(b.path("."));
     // A verification is a run, never a cache hit.
     run.has_side_effects = true;
-    run.stdio = .inherit;
+    saysAsItEnds(run);
     v.step.dependOn(&run.step);
 }
 
@@ -2986,7 +3005,7 @@ fn addVerifyRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.S
     run.setCwd(b.path("."));
     // A verification is a run, never a cache hit.
     run.has_side_effects = true;
-    run.stdio = .inherit;
+    saysAsItEnds(run);
     launch.verify.step.dependOn(&run.step);
 }
 
@@ -5244,6 +5263,7 @@ pub fn build(b: *std.Build) void {
                     // Those of the fonts that Crane draws with, which are beside them.
                     options.addOptionPath("fonts_license", b.path("src/picture/glyphs/faces/OFL.txt"));
                     options.addOptionPath("symbol_fonts_license", b.path("src/picture/glyphs/faces/DEJAVU-LICENSE.txt"));
+                    options.addOptionPath("math_font_license", b.path("src/picture/glyphs/faces/STIX-OFL.txt"));
                     options.addOptionPath("host_runtime", hostRuntime(b, target));
                     options.addOptionPath("counted_profile_tool", counted_profile_tool.getEmittedBin());
                     options.addOptionPath("llvm_parts_tool", llvm_parts_exe.getEmittedBin());
@@ -8797,7 +8817,7 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
     }) }), "tools-lint_steps", null).step);
 
-    // tools/quietly.zig: runs each lint of `lints` (lintsSideBySide), std-only.
+    // tools/quietly.zig: runs each check of `lints` and of `test` (checksSideBySide), std-only.
     const quietly_module = b.createModule(.{ .root_source_file = b.path("tools/quietly.zig"), .target = b.graph.host, .optimize = .Debug });
     const quietly = b.addExecutable(.{ .name = "quietly", .root_module = quietly_module });
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = quietly_module }), "tools-quietly", null).step);
@@ -9140,9 +9160,12 @@ pub fn build(b: *std.Build) void {
     // each flag set, a sub-build of this root with `--cache-poison=disallowed`
     // - under which the configure panics at the first poisoning call, naming
     // it - builds check-configure-environment, which fails on any Run step
-    // that carries an environment of its own. Nothing else is built.
+    // that carries an environment of its own, and on a step of the tests or
+    // the lints that holds the build's output while it runs
+    // (nothingHoldsTheOutput): one that an option alone brings is in no
+    // other configuration (GitHub #2624). Nothing else is built.
     const configure_cache_step = b.step("check-configure-cache", "Check that no configure of this build poisons Zig's configure cache or copies the configure-time environment into a Run step: a sub-build per flag set with --cache-poison=disallowed (nothing is compiled)");
-    const configure_environment_step = b.step("check-configure-environment", "Fail on any Run step this configuration gives an environment of its own (check-configure-cache builds it under each flag set)");
+    const configure_environment_step = b.step("check-configure-environment", "Fail on any Run step this configuration gives an environment of its own, or that holds the build's output while it runs (check-configure-cache builds it under each flag set)");
     // The flag sets: the gates' own, and each one under which the configure
     // used to read the checkout or ask the machine (the one-binary layout's
     // module roots, git, the system network library's features), with this build's
@@ -9155,6 +9178,8 @@ pub fn build(b: *std.Build) void {
         &.{ engine_flag, "-Dsanitize-thread" },
         &.{ engine_flag, "-Dverify-base=HEAD" },
         &.{ engine_flag, kit_build.system_library_flag },
+        // And what brings steps of its own: the checks of a filter, the compilers that stay.
+        &.{ engine_flag, "-Dtest-filter=basic_parser*", "-Dstay" },
     }) |flags| {
         const sub_build = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "check-configure-environment", "--cache-poison=disallowed" });
         sub_build.setName(b.fmt("configure this build with --cache-poison=disallowed {s}", .{std.mem.join(b.allocator, " ", flags) catch @panic("OOM")}));
@@ -11199,7 +11224,9 @@ pub fn build(b: *std.Build) void {
         for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, &module_graph, launch, step);
     }
 
-    lintsSideBySide(b, lints_step, quietly);
+    for ([_]*std.Build.Step{ lints_step, test_step }) |top| checksSideBySide(b, top, quietly);
+
+    nothingHoldsTheOutput(b, &.{ launch.step, launch.verify.step, test_step, lints_step }, configure_environment_step);
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.

@@ -48,6 +48,7 @@ const storage_domain = @import("domains/storage.zig");
 const permissions_domain = @import("domains/permissions.zig");
 const downloads_domain = @import("domains/downloads.zig");
 const tracing = @import("tracing.zig");
+const crane_webdriver = @import("domains/crane_webdriver.zig");
 const document_watch = @import("domains/document_watch.zig");
 const protocol = @import("protocol/root.zig");
 const params_reader = @import("params.zig");
@@ -579,7 +580,7 @@ pub const Server = struct {
         // never ran.
         for (self.contexts.items) |c| {
             c.door.close();
-            self.makeNoWorkers(c);
+            self.leaveProfile(c);
         }
         self.inbox.close();
         // Nor does a page's process.
@@ -1357,6 +1358,21 @@ pub const Server = struct {
         self.freeContext(context);
     }
 
+    /// `tab` shows `document` from here on: whatever led there from another one has come, and is looked after no more. Its page's thread may never say so itself: a
+    /// script runs there from the beginning. (And the next navigation is its client's word: this one's watch would have that script stopped before its time.)
+    fn endNavigations(self: *Server, context: *targets.Context, tab: host_bridge.TabId, document: u64) void {
+        var i: usize = 0;
+        while (i < self.page_watches.items.len) {
+            const w = &self.page_watches.items[i];
+            i += 1;
+            if (w.kind != .navigation or w.context != context or w.tab != tab or w.ended) continue;
+            const left = w.leaves orelse if (w.marker.?.passed.heard()) |shown| shown.document else continue;
+            if (left == document) continue;
+            i -= 1;
+            self.dropWatch(i);
+        }
+    }
+
     /// Whether another navigation of `w`'s tab that leaves the same page is looked after, and goes on from `now` for `w`'s
     /// too: a page is followed once, however many navigations a client sends.
     fn isFollowed(self: *Server, w: *const PageWatch, now: i64) bool {
@@ -1368,6 +1384,13 @@ pub const Server = struct {
             other.deadline_ms = now + follow_ms;
             return true;
         }
+        return false;
+    }
+
+    /// Whether the tab of `target` was told to close, or closes: by a client, by its page, or with its browser context.
+    fn isToClose(self: *Server, target: *const targets.Target) bool {
+        if (target.leaves) return true;
+        for (self.page_watches.items) |w| if (w.context == target.context and w.tab == target.tab and (w.kind == .page_close or w.kind == .closing)) return true;
         return false;
     }
 
@@ -1484,6 +1507,7 @@ pub const Server = struct {
         const profile = config.profile.?;
         try profile.configureForProcesses(config);
         (try profile.scope.of(WorkerProcesses)).setMaker(.{ .context = self, .start = WorkersTask.start, .end = WorkersTask.end });
+        try downloads_domain.Carried.watch(self, profile);
         const settings = self.settingsOf(&config);
         // (One that went while it waited is heard of, and another one takes its place: `beginsAgain`.)
         const ready = if (self.ready) |waiting| if (try waiting.fits(self.allocator, settings)) self.takeReady(waiting, program, settings) else null else null;
@@ -1989,12 +2013,13 @@ pub const Server = struct {
         return first.profile;
     }
 
-    /// The Profile of `context`, if it is the first of its, is told that this server starts no process for workers any more. It may
-    /// have outlived the server, whose memory its service workers' thread would ask.
-    fn makeNoWorkers(self: *Server, context: *targets.Context) void {
+    /// The Profile of `context`, if it is the first of its, is told that this server starts no process for workers any more, and the
+    /// downloads that no page's process has are over. It may have outlived the server, whose memory its threads would ask.
+    fn leaveProfile(self: *Server, context: *targets.Context) void {
         if (context.primary != null) return;
         const profile = context.profile orelse return;
         if (profile.scope.existing(WorkerProcesses)) |processes| processes.forgetMaker(self);
+        downloads_domain.Carried.leave(self, profile);
     }
 
     /// No Browser of it runs any more, so nothing reads it: it ends here, with
@@ -2014,7 +2039,7 @@ pub const Server = struct {
         // Its workers post nothing more, and none is held from now on
         // (ruling cdpworker1-3); the targets below release the ones held.
         context.door.close();
-        self.makeNoWorkers(context);
+        self.leaveProfile(context);
         // A context's first renderer: its Profile's workers open nothing
         // from now on (WorkerDoor.installOnProfile).
         if (context.primary == null) if (context.profile) |p| worker_relay.WorkerDoor.uninstallFromProfile(p.scope);
@@ -2618,21 +2643,31 @@ pub const Server = struct {
     pub fn begin(self: *Server, session: *targets.Session, target: *targets.Target) void {
         if (session.kind == .page) self.attachPage(session, target);
         if (session.kind == .worker) self.attachWorker(session, target);
-        for (self.target_list.items) |t| if (t.dialog != null and isHeldBy(session, t)) session.emit(document_watch.Held, .{ .by = t.id.slice() });
+        self.tellWhoHolds(session);
     }
 
-    /// Whether `session` is one of the MCP server's on a page that stands while a dialog of `target`, another page of the same thread, is open.
+    /// What `session` hears of the dialogs that are open now (`tellHeld`).
+    fn tellWhoHolds(self: *Server, session: *targets.Session) void {
+        for (self.target_list.items) |t| if (t.dialog != null and isHeldBy(session, t)) sayHeld(session, t.id.slice());
+    }
+
+    /// Whether `session` hears of it, and is on a page that stands while a dialog of `target`, another page of the same thread, is open.
     fn isHeldBy(session: *const targets.Session, target: *const targets.Target) bool {
         const its = session.target orelse return false;
-        return session.kind == .page and session.link.is_local and its.context == target.context and its.tab != target.tab;
+        return session.kind == .page and (session.link.is_local or session.hears_of_crane) and its.context == target.context and its.tab != target.tab;
     }
 
-    /// The dialog of `target` has opened, or has closed: the MCP server hears it for each other page of that thread, which answers nothing
-    /// meanwhile. A client of the protocol has no word for that, and hears of the dialog on its own page. Said here and not on the thread
+    /// By the target whose dialog it is; null: it is closed. The MCP server has a word of its own for it.
+    fn sayHeld(session: *targets.Session, by: ?[]const u8) void {
+        if (session.hears_of_crane) session.emit(crane_webdriver.HeldByDialog, .{ .targetId = by }) else session.emit(document_watch.Held, .{ .by = by });
+    }
+
+    /// The dialog of `target` has opened, or has closed: the MCP server and who has enabled Crane's own domain hear it for each other page of that thread, which
+    /// answers nothing meanwhile. Chrome's protocol has no word for that, and its clients hear of the dialog on its own page. Said here and not on the thread
     /// itself: that stands before it has taken in a page that came just before the dialog, and hears of none that comes behind it.
     fn tellHeld(self: *Server, target: *const targets.Target) void {
         const by: ?[]const u8 = if (target.dialog != null) target.id.slice() else null;
-        for (self.sessions.items) |s| if (isHeldBy(s, target)) s.emit(document_watch.Held, .{ .by = by });
+        for (self.sessions.items) |s| if (isHeldBy(s, target)) sayHeld(s, by);
     }
 
     /// The browser as a target (GitHub #1548): one, whoever asks. Chrome 160 has one for each client's connection, and one more for each
@@ -3503,6 +3538,12 @@ pub const Server = struct {
                 return t.context.host.crashPages(.by_command);
             };
         }
+        // Crane's own domain: this thread says of a page that stands, and the page the rest, which answers.
+        if (session.kind == .page) if (crane_webdriver.enables(command.method)) |is_on| {
+            const is_new = is_on and !session.hears_of_crane;
+            session.hears_of_crane = is_on;
+            if (is_new) self.tellWhoHolds(session);
+        };
         // What nothing here takes is refused without the page, which may stand in a dialog.
         if (session.kind == .page and !dispatch.handles(page_domains.Handlers, command.method)) return dispatch.sendNotFound(session.link, &command);
         // Input for a tab whose own dialog is open.
@@ -3764,6 +3805,7 @@ pub const Server = struct {
                     // GitHub #1552). Chrome 160 tells no change of a tab's target for any page.
                     if (!begins or t.type != .tab) self.targetChanged(t);
                 }
+                if (e.document != 0) self.endNavigations(context, page.tab, e.document);
                 if (e.cross_document) {
                     self.rematchWorkers(page);
                     self.noteWorkers(page);
@@ -3862,6 +3904,10 @@ pub const Server = struct {
             return;
         }
         const end: browser_side.CrashKeep.End = if (keep) |k| k.end else .{};
+        // A tab that was to close has nothing left to do for that (below; GitHub #2608).
+        for (self.target_list.items) |t| if (t.context == context and t.type == .page and self.isToClose(t)) {
+            t.ended_for = .closing;
+        };
         // Whatever its pages had time for is over: the next page has its own.
         self.dropWatches(context);
         // A navigation that had not reached the page, or had no answer yet: Chrome's

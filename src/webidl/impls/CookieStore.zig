@@ -89,7 +89,7 @@ fn clientOf(instance: *runtime.Instance) ?Client {
         .url = url,
         .opaque_origin = std.mem.eql(u8, origin, "null"),
         .cross_site = if (known) |its| its.has_cross_site_ancestor else std.meta.isError(key),
-        .partition = if (known) |its| global_settings.cookiePartitionOfKey(its) else null,
+        .partition = if (known) |its| global_settings.cookiePartitionOfKey(global, its) else null,
     };
 }
 
@@ -263,6 +263,7 @@ fn fireChangeEvent(instance: *runtime.Instance, internal: *InternalState, change
         .is_secure = url.secure,
         .same_site = client.sameSiteMode(),
         .partition_key = client.partition,
+        .only_partitioned = client.jar.blocks(client.partition, url.host) catch return,
     };
 
     // "Prepare lists from changes": borrowed from the recorded changes,

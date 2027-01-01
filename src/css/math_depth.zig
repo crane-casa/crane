@@ -64,6 +64,65 @@ pub fn compute(specified: Value, inherited_depth: i32, inherited_compact: bool) 
     return null;
 }
 
+/// How much smaller a font has its scripts, and the scripts of those (MathML Core 5.1, `scriptPercentScaleDown` and `scriptScriptPercentScaleDown`).
+pub const Scales = struct {
+    script: f64,
+    script_script: f64,
+
+    /// "... or 0.71 if ... is null or not available", and 0.5041.
+    pub const usual: Scales = .{ .script = 0.71, .script_script = 0.5041 };
+};
+
+/// MathML Core 4.5: `size`, the inherited font-size of an element whose own is `math`, where the inherited math-depth is `inherited` and its own is `own`. (A font
+/// without a MATH table has the usual scales, whose third step, by which it is not to go, comes to the same as the fifth: 0.5041 is 0.71 twice.)
+pub fn scaled(size: f64, inherited: i32, own: i32, scales: Scales) f64 {
+    // 1. "Let A be the inherited math-depth value, B the computed math-depth value, C be 0.71 and S be 1.0".
+    // 2. "If B < A, swap A and B and set InvertScaleFactor to true."
+    const a = @min(inherited, own);
+    const b = @max(inherited, own);
+    var s: f64 = 1;
+    // 3. "Let E be B - A, which is positive."
+    var e = @as(f64, @floatFromInt(b)) - @as(f64, @floatFromInt(a));
+    if (e == 0) return size;
+    // 4.
+    if (a <= 0 and b >= 2) {
+        s *= scales.script_script;
+        e -= 2;
+    } else if (a == 1) {
+        s *= scales.script_script / scales.script;
+        e -= 1;
+    } else if (b == 1) {
+        s *= scales.script;
+        e -= 1;
+    }
+    // 5. "Multiply S by C^E."
+    s *= std.math.pow(f64, Scales.usual.script, e);
+    // 6. "Return S if InvertScaleFactor is false and 1/S otherwise."
+    return if (own < inherited) size / s else size * s;
+}
+
+test "font-size: math goes by the steps that a font has for its scripts, and by 0.71 past them" {
+    const near = struct {
+        fn near(expected: f64, actual: f64) !void {
+            try std.testing.expectApproxEqAbs(expected, actual, 1e-9);
+        }
+    }.near;
+    const font: Scales = .{ .script = 0.8, .script_script = 0.4 };
+    try near(100, scaled(100, 1, 1, font));
+    try near(80, scaled(100, 0, 1, font));
+    try near(40, scaled(100, 0, 2, font));
+    try near(50, scaled(100, 1, 2, font));
+    try near(40 * 0.71, scaled(100, 0, 3, font));
+    try near(71, scaled(100, 2, 3, font));
+    // From below 0 to 1: one step of the font's, and the rest by 0.71.
+    try near(80 * 0.71, scaled(100, -1, 1, font));
+    // And back up.
+    try near(125, scaled(100, 1, 0, font));
+    try near(250, scaled(100, 2, 0, font));
+    try near(71, scaled(100, 0, 1, .usual));
+    try near(50.41, scaled(100, 0, 2, .usual));
+}
+
 test "math-depth computes from the inherited depth and style" {
     try std.testing.expectEqual(@as(?i32, 3), compute(Value.kw(.auto_add), 2, true));
     try std.testing.expectEqual(@as(?i32, 2), compute(Value.kw(.auto_add), 2, false));

@@ -34,6 +34,7 @@ const hot = @import("invariant").hot;
 const platform = @import("platform");
 const font_advances = @import("font_advances.zig");
 const font_ink = @import("font_ink.zig");
+const math_letters = @import("math_letters.zig");
 const font_kerning = @import("font_kerning.zig");
 const capitals = @import("capitals.zig");
 const emoji = @import("emoji.zig");
@@ -1142,12 +1143,30 @@ fn unitsAsText(face: *const Face, cp: u21) u16 {
     if (font_advances.of(face.past, face.instead, cp)) |units| return units;
     if (isZeroWidth(cp)) return 0;
     if (cp >= 0x20 and cp <= 0xFF) return face.advances[cp - 0x20];
+    if (math_letters.of(cp)) |letter| {
+        const plain = faceOfPlain(face, &letter);
+        if (!letter.is_alike) if (machine_fonts.unitsOf(face, cp)) |units| return units;
+        return unitsOf(plain, letter.letter);
+    }
     // (What is an em wide in all fonts, nobody asks of the machine's; the syllables of Korean are a little less in most, and the signs of emoji more.)
     const is_wide = isWide(cp);
     if (!is_wide or cp >= 0xAC00 and cp <= 0xD7A3 or cp >= 0x1F000 and cp <= 0x1FFFF) if (machine_fonts.unitsOf(face, cp)) |units| return units;
     if (is_wide) return 2048;
     // Anything else: the face's lowercase 'n', a typical letter.
     return face.advances['n' - 0x20];
+}
+
+/// The built-in face that has `letter` of a formula for a text in `face` (math_letters.zig).
+pub fn faceOfPlain(face: *const Face, letter: *const math_letters.Plain) *const Face {
+    const is_sans = for ([_]*const Face{ &liberation_sans, &liberation_sans_bold, &liberation_sans_italic, &liberation_sans_bold_italic, &dejavu_sans, &dejavu_sans_bold, &dejavu_sans_mono }) |own| {
+        if (face == own) break true;
+    } else false;
+    const family = switch (letter.family) {
+        .sans => sans,
+        .mono => mono,
+        .as_the_text => if (is_sans) sans else serif,
+    };
+    return family.face(.{ .bold = letter.bold, .italic = letter.italic });
 }
 
 /// How wide the one letter is that a text in `face` has for the characters `all` of an emoji (emoji.zig); null where they are not one there.
@@ -1237,6 +1256,7 @@ pub fn coveredBy(face: *const Face, cp: u21) ?[4]f64 {
         if (box[0] == box[2]) return null;
         return .{ @floatFromInt(box[0]), @floatFromInt(box[1]), @floatFromInt(box[2]), @floatFromInt(box[3]) };
     };
+    if (math_letters.of(cp)) |letter| if (letter.is_alike) return coveredBy(faceOfPlain(face, &letter), letter.letter);
     const own: f64 = @floatFromInt(unitsOf(face, cp));
     return if (isWide(cp)) .{ 0.05 * own, -0.08 * own, 0.95 * own, 0.84 * own } else .{ 0, 0, own, face.cap_height };
 }
@@ -1281,21 +1301,39 @@ pub fn settleFamilies(style: *platform.LayoutStyle) void {
     if (style.font_family_len == 0 or style.fonts != null) return;
     const known = firstNamed(style.family());
     const by_zeros = countsZeros(style.family());
+    const is_math = asksForMath(style);
     style.font_family = @splat(0);
     style.font_family_len = 0;
-    if (known == null and !by_zeros) return;
+    if (known == null and !by_zeros and !is_math) return;
     style.font_family[0] = if (known) |one| @intCast(one - &names[0] + 1) else no_name;
-    if (by_zeros) style.font_family[1] = zeros;
-    style.font_family_len = if (by_zeros) 2 else 1;
+    if (by_zeros or is_math) style.font_family[1] = if (!is_math) zeros else if (by_zeros) zeros_and_math else math_first;
+    style.font_family_len = if (by_zeros or is_math) 2 else 1;
+}
+
+/// Whether `math` is the first family of `style` that there is something for: Crane's own font for formulas (glyphs/builtin.zig). The source says it as a name like any other, for not every
+/// system has a font for it (src/dom/layout_source.zig `fontFamilies`), and a list that is settled by a mark. The text is in the next one of the list.
+pub fn asksForMath(style: *const platform.LayoutStyle) bool {
+    const families = style.family();
+    if (families.len == 2 and (families[1] == math_first or families[1] == zeros_and_math)) return true;
+    var it = std.mem.splitScalar(u8, families, ',');
+    while (it.next()) |raw| {
+        const name = std.mem.trim(u8, raw, " \"'");
+        if (std.ascii.eqlIgnoreCase(name, "math")) return true;
+        if (named(name) != null) return false;
+    }
+    return style.font_generic == .math;
 }
 
 /// Where a settled list has no name of `names`, but `zeros` behind it.
 const no_name = 0x1f;
 /// The second byte of a settled list that began with a family of `without_average`.
 const zeros = 0x1e;
+/// ... of one in which `math` comes before any that there is a face for (`asksForMath`), and of one that is both.
+const math_first = 0x1d;
+const zeros_and_math = 0x1c;
 
 fn countsZeros(families: []const u8) bool {
-    if (families.len == 2 and families[1] == zeros) return true;
+    if (families.len == 2 and (families[1] == zeros or families[1] == zeros_and_math)) return true;
     var all = std.mem.splitScalar(u8, families, ',');
     return without_average.has(all.first());
 }
@@ -1388,7 +1426,7 @@ const names = [_]Name{
 
 // A settled list is a byte or two: a number of `names`, and none that a name could begin with.
 comptime {
-    if (names.len >= zeros) @compileError("the number of a name in a settled list of families could be a letter");
+    if (names.len >= zeros_and_math) @compileError("the number of a name in a settled list of families could be a letter");
 }
 
 pub fn named(name: []const u8) ?*const Name {
@@ -1413,6 +1451,7 @@ pub fn faceCalled(name: []const u8) ?*const Face {
         .dejavu_sans => &dejavu_sans,
         .dejavu_sans_bold => &dejavu_sans_bold,
         .dejavu_sans_mono => &dejavu_sans_mono,
+        .math => null,
     };
 }
 

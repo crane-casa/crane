@@ -10,6 +10,8 @@ const Allocator = std.mem.Allocator;
 pub const Check = struct {
     name: []const u8,
     command: []const u8 = "",
+    /// What `command` does besides where some test is new or changed: in one build, so that no program is made twice.
+    also: []const u8 = "",
     program: ?[]const u8 = null,
     retry: ?[]const u8 = null,
     retry_program: ?[]const u8 = null,
@@ -22,6 +24,8 @@ pub const Check = struct {
     apart: bool = false,
     /// Once a day, on the commit that a nightly would be made from; nothing waits for it.
     daily: bool = false,
+    /// Twice a day: on main's newest commit at noon, and on the night's. A nightly waits for it as for the others.
+    twice: bool = false,
     minutes: u32,
 
     pub const When = union(enum) {
@@ -74,7 +78,8 @@ pub fn commandOf(arena: Allocator, c: *const Check, programs: []const settings.P
         } else false,
     };
     if (!needed) return null;
-    return try filled(arena, c.program, c.command, programs, about);
+    const command = if (c.also.len > 0 and about.tests.len > 0) try std.mem.concat(arena, u8, &.{ c.command, " ", c.also }) else c.command;
+    return try filled(arena, c.program, command, programs, about);
 }
 
 /// The command that asks again about one thing that a check found, or null when it has none.
@@ -237,16 +242,50 @@ test "the browser is given extreme numbers once a day" {
     try testing.expectEqual(null, try commandOf(arena, c, &.{}, .{ .paths = &.{"tools/lander/land.zig"}, .tests = &.{}, .commit = "a", .base = "b" }));
 }
 
-test "what is repeated in front of a landing is told which tests the change adds or changes; behind main all of them count as such" {
+test "new and changed tests are repeated in front of a landing by the build that runs all of them, and it is told which these are; behind main all of them count as such" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const about: About = .{ .paths = &.{"tests/dom/a_test.zig"}, .tests = &.{"tests/dom/a_test.zig"}, .touched = "1a,2b", .commit = "1", .base = "0" };
-    for (table) |*c| if (c.when == .tests) {
-        const command = (try commandOf(arena, c, &.{}, about)).?;
-        try testing.expect(std.mem.find(u8, command, "-Dverify-files=tests/dom/a_test.zig ") != null);
-        try testing.expectEqual(c.stands == .front, std.mem.find(u8, command, " -Dverify-touched=1a,2b ") != null);
-    };
+    const about: About = .{ .paths = &.{"tests/dom/a_test.zig"}, .tests = &.{ "tests/dom/a_test.zig", "src/dom/x.zig" }, .touched = "1a,2b", .commit = "1", .base = "0" };
+    const none: About = .{ .paths = &.{"src/dom/y.zig"}, .tests = &.{}, .commit = "1", .base = "0" };
+    var in_front: usize = 0;
+    for (table) |*c| {
+        if (c.program != null) continue;
+        const command = (try commandOf(arena, c, &.{}, about)) orelse continue;
+        if (std.mem.find(u8, command, "test-verify ") == null) continue;
+        try testing.expect(std.mem.find(u8, command, "-Dverify-files=tests/dom/a_test.zig,src/dom/x.zig") != null);
+        try testing.expectEqual(c.stands == .front, std.mem.find(u8, command, " -Dverify-touched=1a,2b") != null);
+        if (c.stands != .front) continue;
+        in_front += 1;
+        // One build: what `test` and `test-verify` both need is one step of it.
+        try testing.expect(std.mem.startsWith(u8, command, "zig build test ") and std.mem.count(u8, command, "zig build") == 1);
+        // Without a new test it runs the others, and repeats nothing.
+        const others = (try commandOf(arena, c, &.{}, none)).?;
+        try testing.expect(std.mem.startsWith(u8, others, "zig build test ") and std.mem.find(u8, others, "verify") == null);
+    }
+    try testing.expectEqual(1, in_front);
+}
+
+test "one test is asked for by its name in front of each landing, as the lander asks and as somebody at work does" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for (table) |*c| {
+        const at_name = std.mem.find(u8, c.command, " -Dtest-filter='") orelse continue;
+        try testing.expect(c.stands == .front and std.meta.activeTag(c.when) == .always and std.mem.startsWith(u8, c.command, "zig build test-launch -Dspec="));
+        // The test is there: without one the build fails, and says that no test has the name.
+        const name = c.command[at_name + " -Dtest-filter='".len ..];
+        const file = name[0..std.mem.find(u8, name, ".test.").?];
+        const directory = c.command["zig build test-launch -Dspec=".len..];
+        const path = try std.fmt.allocPrint(arena, "tests/{s}/{s}.zig", .{ directory[0..std.mem.findScalar(u8, directory, ' ').?], file });
+        const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, arena, .unlimited);
+        const title = name[std.mem.find(u8, name, ".test.").? + ".test.".len .. std.mem.findScalar(u8, name, '*').?];
+        try testing.expect(std.mem.find(u8, text, title) != null);
+        // And a file by its path, which is a program of its own.
+        try testing.expect(std.mem.find(u8, c.command, try std.fmt.allocPrint(arena, " && zig build test-launch -Dspec={s} -Dtest-file={s} ", .{ directory[0..std.mem.findScalar(u8, directory, ' ').?], path })) != null);
+        return;
+    }
+    return error.NobodyAsksByName;
 }
 
 test "a check is asked where it has something to do" {
@@ -266,4 +305,20 @@ test "a check is asked where it has something to do" {
     const web: Check = .{ .name = "w", .program = "web", .minutes = 1 };
     try testing.expectEqualStrings("run 1 against 0", (try commandOf(arena, &web, &.{.{ .name = "web", .command = "run {commit} against {base}" }}, none)).?);
     try testing.expectError(error.NoSuchProgram, commandOf(arena, &web, &.{}, none));
+}
+
+test "eight checks that took nothing out for four days run twice a day; who builds from source, and the tests, run for each landing" {
+    const twice = [_][]const u8{ "release-mac", "test262", "browser-mac", "repeated-mac", "runner-mac", "links-mac", "threads-mac", "tests-arm" };
+    var n: usize = 0;
+    for (table) |c| {
+        const is_one = for (twice) |name| {
+            if (std.mem.eql(u8, name, c.name)) break true;
+        } else false;
+        try testing.expectEqual(is_one, c.twice);
+        if (!c.twice) continue;
+        n += 1;
+        // Who takes his time is not waited for by the others (behind.zig `pick`).
+        try testing.expect(c.stands == .behind and !c.daily and !c.apart and c.within == 12);
+    }
+    try testing.expectEqual(twice.len, n);
 }

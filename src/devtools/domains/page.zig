@@ -37,6 +37,7 @@ const BrowserSide = @import("../browser_side.zig").BrowserSide;
 const protocol = @import("../protocol/root.zig");
 const Reply = @import("../dispatch.zig").Reply;
 const host_bridge = @import("../host_bridge.zig");
+const downloads_domain = @import("downloads.zig");
 const frames = @import("../frames.zig");
 const contexts = @import("../contexts.zig");
 const ids = @import("../ids.zig");
@@ -251,6 +252,8 @@ fn windowOpened(session: *PageSession, opened: *const @import("browser").host_ev
 /// (domains/downloads.zig has the Browser domain's), which need no asking for.
 fn downloadChanged(session: *PageSession, change: *const @import("browser").host_events.Download) void {
     if (!state(session).enabled or change.tab != session.tab) return;
+    // No client hears that one is asked for, and that none comes of it.
+    if (change.state == .asked or change.state == .given_up) return;
     if (change.state == .begins) {
         const frame_id = session.frameId(change.navigable);
         return session.emit(P.downloadWillBegin, .{ .frameId = frame_id.slice(), .guid = change.guid, .url = change.url, .suggestedFilename = change.suggested_filename });
@@ -259,13 +262,51 @@ fn downloadChanged(session: *PageSession, change: *const @import("browser").host
         .guid = change.guid,
         .totalBytes = @floatFromInt(change.total),
         .receivedBytes = @floatFromInt(change.received),
-        .state = switch (change.state) {
-            .begins, .in_progress => .inProgress,
-            .completed => .completed,
-            .canceled => .canceled,
+        .state = switch (downloads_domain.progressOf(change.state)) {
+            inline else => |its| @field(@FieldType(P.downloadProgress.Params, "state"), @tagName(its)),
         },
     });
 }
+
+/// A download of tab `tab`'s went on, or ended, in the browser's process, which brings it to its end without this one
+/// (domains/downloads.zig `Carried`): the sessions of the tab hear of it here. On the Browser's thread.
+pub const WentOnTask = struct {
+    side: *BrowserSide,
+    tab: host_bridge.TabId,
+    guid: [36]u8,
+    state: @FieldType(@import("browser").host_events.Download, "state"),
+    received: u64,
+    total: u64,
+
+    pub fn post(self: WentOnTask) error{OutOfMemory}!void {
+        const task = try self.side.allocator.create(WentOnTask);
+        task.* = self;
+        _ = self.side.retain();
+        _ = host_bridge.postSessionMessage(self.side.host, task, run, drop);
+    }
+
+    fn run(context: ?*anyopaque, _: *host_bridge.Browser) void {
+        const task: *WentOnTask = @ptrCast(@alignCast(context.?));
+        defer drop(context);
+        for (task.side.sessions.items) |session| downloadChanged(session, &.{
+            .guid = &task.guid,
+            .navigable = task.tab,
+            .tab = task.tab,
+            .url = "",
+            .suggested_filename = "",
+            .state = task.state,
+            .received = task.received,
+            .total = task.total,
+        });
+    }
+
+    fn drop(context: ?*anyopaque) void {
+        const task: *WentOnTask = @ptrCast(@alignCast(context.?));
+        const side = task.side;
+        defer side.release();
+        side.allocator.destroy(task);
+    }
+};
 
 /// Browser.setDownloadBehavior for the session's context, as older clients send it on the
 /// page (Selenium's users for a headless Chrome). It ends with the session too.
@@ -1361,8 +1402,8 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
     switch (milestone.event) {
         // Settled replies first: they need no frame to exist any more.
         .ready_to_commit => |ready| {
-            // (Crane's own WebDriver server hears why no page comes of a reload or of a step of the history too, which no command of this protocol says.)
-            if (ready.outcome == .network_error and navigable == session.tab and session.link.is_local) session.emit(@import("crane_webdriver.zig").NoPage, .{ .errorText = failureOf(ready.error_text) });
+            // (Who has enabled Crane's own domain hears why no page comes of a reload or of a step of the history too, which no command of Chrome's protocol says.)
+            if (ready.outcome == .network_error and navigable == session.tab and session.states.Crane.webdriver.is_enabled) session.emit(@import("crane_webdriver.zig").NavigationFailed, .{ .errorText = failureOf(ready.error_text) });
             return answerPending(session, milestone.navigation_id, ready.outcome, ready.error_text);
         },
         .aborted => {

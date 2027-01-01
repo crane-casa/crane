@@ -1730,7 +1730,7 @@ test "a child's lone legacy justify-items and an inherit keyframe follow the par
 
 /// Batch 7 part 2's exactness oracle: the ways a child reads its parent's
 /// non-inherited values - the parent's display blockifying it (a flex or
-/// grid parent, Display 3 2.7; the cascade's blockifiesChildren), `inherit`
+/// grid parent, Display 3 2.7; the cascade's Flags.holds), `inherit`
 /// of a non-inherited longhand or of an `inherits: false` registered custom
 /// property (Blink ChildHasExplicitInheritance; children that hit the
 /// matched-properties cache among them: several siblings match alike), a

@@ -34,6 +34,9 @@
 //! whose hint came from another document's cache (it was adopted) makes a
 //! new one in its own document.
 //!
+//! MathML's elements have hints of the same kind (MathML Core 2.1.4 to 2.1.6; css.mathml_presentation), which many elements of a page's
+//! formulas share as well: they are here too, and an entry's key says which of the two it is of.
+//!
 //! Spec: https://svgwg.org/svg2-draft/styling.html#PresentationAttributes
 
 const std = @import("std");
@@ -54,6 +57,20 @@ const Hint = element_style.Hint;
 
 pub const svg_namespace = css.svg_presentation.svg_namespace;
 
+/// Whose attributes a hint is made of.
+pub const Space = enum(u8) {
+    svg,
+    mathml,
+
+    /// The property of `attribute` on element `local`; null for one that is no presentation attribute there.
+    fn lookup(self: Space, local: []const u8, attribute: []const u8) ?css.properties.Property {
+        return switch (self) {
+            .svg => css.svg_presentation.lookup(svg_namespace, local, attribute),
+            .mathml => css.mathml_presentation.lookup(local, attribute),
+        };
+    }
+};
+
 /// Blink's kPresentationAttributeCacheMaximumSize.
 pub const max_entries = 4096;
 
@@ -65,6 +82,7 @@ const Input = struct {
 
 /// A key being looked up: borrowed.
 const Key = struct {
+    space: Space = .svg,
     local: []const u8,
     /// Each presentation attribute, in name order.
     inputs: []const BorrowedInput,
@@ -74,7 +92,7 @@ const Key = struct {
     const BorrowedInput = struct { name: []const u8, value: []const u8 };
 
     fn hash(self: Key) u64 {
-        var h = std.hash.Wyhash.init(0x5356_4748);
+        var h = std.hash.Wyhash.init(0x5356_4748 + @as(u64, @backingInt(self.space)));
         h.update(self.local);
         h.update(&.{0});
         for (self.inputs) |input| {
@@ -97,6 +115,7 @@ pub const SvgHint = struct {
     header: Hint = .{ .kind = .svg },
     allocator: Allocator,
     refs: u32 = 1,
+    space: Space = .svg,
     local: []u8,
     inputs: []Input,
     base: ?[]u8,
@@ -133,7 +152,7 @@ pub const SvgHint = struct {
     }
 
     fn matches(self: *const SvgHint, key: Key) bool {
-        if (!std.mem.eql(u8, self.local, key.local)) return false;
+        if (self.space != key.space or !std.mem.eql(u8, self.local, key.local)) return false;
         if (self.inputs.len != key.inputs.len) return false;
         for (self.inputs, key.inputs) |a, b| {
             if (!std.mem.eql(u8, a.name, b.name) or !std.mem.eql(u8, a.value, b.value)) return false;
@@ -217,11 +236,11 @@ pub const Cache = struct {
     }
 };
 
-/// The presentational hint block of the SVG element `element` (local name
+/// The presentational hint block of the element `element` of `space` (local name
 /// `local`, node document `document`): its shared hint, from `cache` (null:
 /// no cache - every hint its element's own), held in `state`'s hint slot;
 /// null when no presentation attribute gives a declaration.
-pub fn svgHint(element: *runtime.Instance, state: *ElementStyle, data: element_data.View, local: []const u8, cache: ?*Cache, document: *runtime.Instance) Allocator.Error!?*const DeclarationBlock {
+pub fn svgHint(space: Space, element: *runtime.Instance, state: *ElementStyle, data: element_data.View, local: []const u8, cache: ?*Cache, document: *runtime.Instance) Allocator.Error!?*const DeclarationBlock {
     // The element's presentation attributes, in name order: on the stack
     // for the usual few, in a list past them.
     var stack_inputs: [16]Key.BorrowedInput = undefined;
@@ -235,7 +254,7 @@ pub fn svgHint(element: *runtime.Instance, state: *ElementStyle, data: element_d
             (if (std.mem.eql(u8, entry.local_name, "space") and std.mem.eql(u8, namespace, infra.namespaces.XML_NAMESPACE)) css.svg_presentation.xml_space else continue)
         else
             entry.local_name;
-        if (css.svg_presentation.lookup(svg_namespace, local, attribute) == null) continue;
+        if (space.lookup(local, attribute) == null) continue;
         const input: Key.BorrowedInput = .{ .name = attribute, .value = it.value() };
         if (more.items.len == 0 and n < stack_inputs.len) {
             stack_inputs[n] = input;
@@ -264,7 +283,7 @@ pub fn svgHint(element: *runtime.Instance, state: *ElementStyle, data: element_d
             else => "",
         };
     }
-    const key: Key = .{ .local = local, .inputs = inputs, .base = if (any_url) base_storage else null };
+    const key: Key = .{ .space = space, .local = local, .inputs = inputs, .base = if (any_url) base_storage else null };
     const key_hash = key.hash();
     const generation = runtime.SlabAllocator.generationOf(document);
     // The element's own hint still stands for its attributes and document.
@@ -300,12 +319,15 @@ fn build(allocator: Allocator, element: *runtime.Instance, local: []const u8, ke
     defer assignments.deinit(allocator);
     const in_quirks_page = inline_style.quirksOf(element);
     for (key.inputs) |input| {
-        const property = css.svg_presentation.lookup(svg_namespace, local, input.name) orelse continue;
+        const property = key.space.lookup(local, input.name) orelse continue;
         var context = try resource_loading.inlineParseContext(element, allocator, false, input.value);
         defer context.deinit();
         context.parse.quirks_in_references = in_quirks_page;
         assignments.clearRetainingCapacity();
-        const parsed = try css.svg_presentation.parse(context.options(), svg_namespace, local, input.name, input.value, &assignments);
+        const parsed = switch (key.space) {
+            .svg => try css.svg_presentation.parse(context.options(), svg_namespace, local, input.name, input.value, &assignments),
+            .mathml => try css.mathml_presentation.parse(context.options(), local, input.name, input.value, besideOf(key, input.name), &assignments),
+        };
         // The parsed values are ours; the block retains what it keeps.
         defer for (assignments.items) |a| a.value.release();
         if (!parsed) continue;
@@ -339,8 +361,15 @@ fn build(allocator: Allocator, element: *runtime.Instance, local: []const u8, ke
     const base: ?[]u8 = if (key.base) |b| try allocator.dupe(u8, b) else null;
     errdefer if (base) |b| allocator.free(b);
     const hint = try allocator.create(SvgHint);
-    hint.* = .{ .allocator = allocator, .local = owned_local, .inputs = inputs, .base = base, .key_hash = key_hash, .block = block };
+    hint.* = .{ .allocator = allocator, .space = key.space, .local = owned_local, .inputs = inputs, .base = base, .key_hash = key_hash, .block = block };
     return hint;
+}
+
+/// What the other one of `height` and `depth` says, where `name` is one of the two.
+fn besideOf(key: Key, name: []const u8) ?[]const u8 {
+    const other = if (std.mem.eql(u8, name, "height")) "depth" else if (std.mem.eql(u8, name, "depth")) "height" else return null;
+    for (key.inputs) |input| if (std.mem.eql(u8, input.name, other)) return input.value;
+    return null;
 }
 
 /// A hint for a test: `local` with no inputs and an empty block, cached in

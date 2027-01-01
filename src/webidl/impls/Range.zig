@@ -2073,7 +2073,9 @@ noinline fn nextInOf(comptime n: usize, walk: *document_internals.LiveObjects.Wa
         if (!is_there) continue;
         walk.next = next;
         dom.work_counts.add(.live_visits);
-        return link.entry;
+        const entry = link.entry;
+        if (comptime @import("builtin").is_test) walk.stepped();
+        return entry;
     }
     walk.next = null;
     return null;

@@ -72,6 +72,8 @@ pub const Profile = struct {
         enable_test_utils: bool = false,
         /// Its Browsers' too (BrowserConfig.third_party_storage_partitioning).
         third_party_storage_partitioning: bool = true,
+        /// BrowserConfig.third_party_cookies.
+        third_party_cookies: cookiestore.CookieAccess = .allow,
         /// Whether it hears from the system that memory runs short
         /// (platform.BrowserOptions.watches_memory). A test that says so itself wants no other word.
         watches_memory: bool = true,
@@ -207,6 +209,7 @@ pub const Profile = struct {
         // With a profile directory its HTTP cache keeps a disk level there,
         // attached when the first Browser's configuration makes the cache.
         (try scope.of(fetch.network.NetworkContext)).shareIn(store_platform, clear_site_data.clearerForProfile(scope), if (profile_dir != null) .{ .context = self, .attach = attachHttpCache } else null);
+        if (options.third_party_cookies != .allow) try (try scope.of(cookiestore.CookieJar)).control(null, null, options.third_party_cookies);
         self.* = .{ .allocator = allocator, .scope = scope, .profile_dir = profile_dir, .send_wait_ms = options.send_wait_ms };
         return self;
     }
@@ -216,7 +219,7 @@ pub const Profile = struct {
     /// Null: `config` names one, or asks for none.
     pub fn ofItsOwn(allocator: std.mem.Allocator, config: *@import("Browser.zig").BrowserConfig) !?*Profile {
         if (!config.own_profile or config.profile != null) return null;
-        const profile = try create(allocator, .{ .profile_dir = config.profile_dir, .enable_test_utils = config.enable_test_utils, .third_party_storage_partitioning = config.third_party_storage_partitioning, .send_wait_ms = config.send_wait_ms });
+        const profile = try create(allocator, .{ .profile_dir = config.profile_dir, .enable_test_utils = config.enable_test_utils, .third_party_storage_partitioning = config.third_party_storage_partitioning, .third_party_cookies = config.third_party_cookies, .send_wait_ms = config.send_wait_ms });
         config.profile = profile;
         return profile;
     }
@@ -371,6 +374,8 @@ pub const Profile = struct {
                 .some => registry.joinThoseThatEnd(),
             }
         }
+        // What is downloaded without a page is over, and nothing is left of its files.
+        if (comptime @import("ipc").built_in) if (self.scope.existing(html.downloads.Store)) |store| store.carrier.end();
         // What pages' processes have left to it goes: a beacon of a page that a client closed with its context (GitHub #691, #1549).
         if (self.scope.existing(fetch.network.NetworkContext)) |network| network.sendKept(self.send_wait_ms);
         // Its thread next: no commit runs from here, and a timer still

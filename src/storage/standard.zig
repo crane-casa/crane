@@ -464,6 +464,9 @@ pub const StorageProxyMap = struct {
     /// browser's, which has the tab's (session_away.zig; GitHub #2558).
     told: ?@import("ipc").Only(*session_away.ToldArea) = null,
 
+    /// `StorageBottle.held`, of the bottle that the map is of. Null: nobody keeps it, and who asks for it adds it up.
+    held: ?*?u64 = null,
+
     /// The UserAgentStorage whose area this is, when several Browsers -
     /// each its own thread - share it (a Profile's, lane conc1 B3): every
     /// read and write of the map is made under its `lock`, and what is read
@@ -477,7 +480,25 @@ pub const StorageProxyMap = struct {
 
     /// What another process of the tab has written is here, where the map is a page's copy. Before each read; a write comes behind one.
     fn renew(self: Self) callconv(hot) void {
-        if (self.told) |told| told.renew(self.backing_map, self.allocator);
+        if (self.told) |told| if (told.renew(self.backing_map, self.allocator)) if (self.held) |held| {
+            held.* = null;
+        };
+    }
+
+    /// How many bytes its names and values are. Added up once, and kept from then on by what changes the map here (GitHub #2577).
+    pub fn usage(self: Self) u64 {
+        self.renew();
+        if (self.held) |held| if (held.*) |known| return known;
+        const all = sizeOf(self.backing_map);
+        if (self.held) |held| held.* = all;
+        return all;
+    }
+
+    /// An item of `old` bytes has `new` now, its name with its value: 0 where there is none.
+    fn nowHolds(self: Self, old: usize, new: usize) callconv(hot) void {
+        if (self.held) |held| if (held.*) |*known| {
+            known.* = known.* - old + new;
+        };
     }
 
     /// Get a value from the map
@@ -506,12 +527,14 @@ pub const StorageProxyMap = struct {
         const value_copy = try memory.dupe(u8, value);
         errdefer memory.free(value_copy);
         if (self.backing_map.getEntry(key)) |entry| {
+            self.nowHolds(entry.value_ptr.len, value.len);
             memory.free(entry.value_ptr.*);
             entry.value_ptr.* = value_copy;
         } else {
             const key_copy = try memory.dupe(u8, key);
             errdefer memory.free(key_copy);
             try self.backing_map.put(key_copy, value_copy);
+            self.nowHolds(0, key.len + value.len);
         }
         if (self.told) |told| told.tell(key, value);
     }
@@ -524,6 +547,7 @@ pub const StorageProxyMap = struct {
         if (self.backing_map.fetchRemove(key)) |old| {
             const memory = self.writeMemory();
             if (self.told) |told| told.tell(key, null);
+            self.nowHolds(old.key.len + old.value.len, 0);
             memory.free(old.key);
             memory.free(old.value);
             return true;
@@ -554,8 +578,17 @@ pub const StorageProxyMap = struct {
             memory.free(entry.value_ptr.*);
         }
         self.backing_map.clearRetainingCapacity();
+        if (self.held) |held| held.* = 0;
     }
 };
+
+/// How many bytes the names and values of `map` are.
+fn sizeOf(map: *const std.StringHashMap([]u8)) u64 {
+    var total: u64 = 0;
+    var iter = map.iterator();
+    while (iter.next()) |entry| total += entry.key_ptr.len + entry.value_ptr.len;
+    return total;
+}
 
 // ============================================================================
 // Storage Bottle (Phase 3.4)
@@ -566,6 +599,10 @@ pub const StorageProxyMap = struct {
 pub const StorageBottle = struct {
     /// The actual data storage
     map: std.StringHashMap([]u8),
+
+    /// How many bytes it holds, once somebody has asked (`StorageProxyMap.usage`): then its proxy maps keep it. Null before that, and where the map was changed
+    /// without them. A session storage bottle's alone: a localStorage area has its own account of that (cached_area.zig).
+    held: ?u64 = null,
 
     /// Number of proxy maps referencing this bottle's map
     /// (We track count instead of storing pointers for simplicity)
@@ -636,15 +673,16 @@ pub const StorageBottle = struct {
         };
     }
 
+    /// The same for a session storage bottle, whose size its proxy maps keep.
+    fn createSessionMap(self: *Self) StorageProxyMap {
+        var map = self.createProxyMap();
+        map.held = &self.held;
+        return map;
+    }
+
     /// Estimate storage usage in bytes
     pub fn estimateUsage(self: Self) u64 {
-        var total: u64 = 0;
-        var iter = self.map.iterator();
-        while (iter.next()) |entry| {
-            total += entry.key_ptr.len;
-            total += entry.value_ptr.len;
-        }
-        return total;
+        return sizeOf(&self.map);
     }
 };
 
@@ -726,6 +764,7 @@ pub const StorageBucket = struct {
         while (iter.next()) |entry| {
             const proxy = entry.value_ptr.createProxyMap();
             proxy.clear();
+            entry.value_ptr.held = null;
         }
     }
 };
@@ -911,7 +950,7 @@ pub const StorageShed = struct {
         const bucket = shelf.getDefaultBucket() orelse return false;
         const bottle = bucket.getBottle(.sessionStorage) orelse return false;
         if (bottle.map.count() == 0) return false;
-        const area: StorageProxyMap = .{ .backing_map = &bottle.map, .allocator = bottle.allocator, .told = bottle.told };
+        const area: StorageProxyMap = .{ .backing_map = &bottle.map, .allocator = bottle.allocator, .told = bottle.told, .held = &bottle.held };
         area.clear();
         return true;
     }
@@ -1414,14 +1453,15 @@ pub fn obtainSessionStorageBottleMap(
     const storage_key = obtainStorageKey(key) orelse return null;
     const is_new = shed.getShelf(storage_key) == null;
     const shelf = try shed.obtainShelf(storage_key);
-    const map = (try bottleMapOf(shed.allocator, shelf, identifier)) orelse return null;
-    const away = shed.away orelse return map;
-    if (!is_new) return map;
+    _ = (try bottleMapOf(shed.allocator, shelf, identifier)) orelse return null;
+    const bottle = shelf.getDefaultBucket().?.getBottle(identifier).?;
+    const away = shed.away orelse return bottle.createSessionMap();
+    if (!is_new) return bottle.createSessionMap();
     // (Not heard of, nor asked for: the tab has no such area, and it is tried again.)
     errdefer shed.removeShelf(storage_key);
-    if (shed.asks or away.is_shared.load(.acquire)) try away.load(shed.tab, storage_key, map.backing_map, map.allocator);
-    shelf.getDefaultBucket().?.getBottle(identifier).?.told = try .create(shed.allocator, away, shed.tab, storage_key);
-    return bottleMapOf(shed.allocator, shelf, identifier);
+    if (shed.asks or away.is_shared.load(.acquire)) try away.load(shed.tab, storage_key, &bottle.map, bottle.allocator);
+    bottle.told = try .create(shed.allocator, away, shed.tab, storage_key);
+    return bottle.createSessionMap();
 }
 
 /// Storage "legacy-clone a traversable storage shed", steps 1.1-1.3: the
