@@ -439,8 +439,8 @@ pub const Session = struct {
     /// Of a session of the browser target, in a page's process (renderer_process.zig): where it holds
     /// requests there. BORROWED for the command.
     holds: ?*const @import("fetch_interception.zig").BrowserHolds = null,
-    /// The server this session belongs to (for handlers).
-    server: *anyopaque,
+    /// The server this session belongs to (for handlers). Null in a page's process, which has none (renderer_process.zig).
+    server: ?*anyopaque,
 
     pub fn sessionId(self: *const Session) []const u8 {
         return if (self.implicit) "" else self.id.slice();

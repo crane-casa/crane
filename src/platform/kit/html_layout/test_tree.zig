@@ -45,6 +45,9 @@ pub const Node = struct {
     /// that nobody ever asked for has none, and in no document it is told of
     /// nothing (`Fixture.tell`; NodeBase.ChildFacts.styled in Crane).
     styled: bool = false,
+    /// It inherited other values while it was in no document, where nobody is told of that: who puts it into one says so then,
+    /// wherever it is by that time (incremental_test.zig `insertedStyle`).
+    inherited_outside: bool = false,
     /// Its width is so many percent of the content box of the size container
     /// (LayoutStyle.size_container) that it is in, as the layout said last.
     of_container: ?f64 = null,

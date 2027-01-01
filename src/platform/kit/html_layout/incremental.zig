@@ -1988,10 +1988,12 @@ const Pass = struct {
         if (tree.get(index).isFrame()) return self.layOutBlocksOf(index);
         // An inline box places no block, but it says where in the room beside them those in it stand (`block.alignedBeside`); and a table of nobody's in
         // it places some, whose style is made from this one (`restyleLevel`).
+        // (So does the box of nobody around what a details holds that has no box itself: with it, for nobody comes to what is in one that is as before.)
         var it = tree.children(index);
         while (it.next()) |child| {
             const c = tree.get(child);
-            if (c.isWrapper()) try self.layOutBlocksOf(child) else if (aligns_anew and c.isFrame()) try self.marks(child);
+            if (c.isFrame() and (aligns_anew or c.isWrapper())) try self.marks(child);
+            if (c.isWrapper()) try self.layOutBlocksOf(child);
         }
     }
 

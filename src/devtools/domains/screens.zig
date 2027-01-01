@@ -41,7 +41,7 @@ pub const Screens = struct {
 };
 
 fn screensOf(session: *targets.Session) *Screens {
-    const server: *Server = @ptrCast(@alignCast(session.server));
+    const server: *Server = @ptrCast(@alignCast(session.server.?));
     return &server.screens;
 }
 
@@ -92,7 +92,7 @@ fn infoOf(arena: Allocator, id: u32, label: []const u8, is_internal: bool, place
 const furthest = 1 << 24;
 
 pub fn addScreen(session: *targets.Session, params: E.addScreen.Params) !E.addScreen.Result {
-    const server: *Server = @ptrCast(@alignCast(session.server));
+    const server: *Server = @ptrCast(@alignCast(session.server.?));
     const angle = params.rotation orelse 0;
     if (angle != 0 and angle != 90 and angle != 180 and angle != 270) return fail(session, "Invalid screen rotation: {d}", .{angle});
     const ratio = params.devicePixelRatio orelse 1;
@@ -161,7 +161,7 @@ fn orientationOf(width: i32, height: i32, angle: i64) platform.OrientationType {
 }
 
 pub fn removeScreen(session: *targets.Session, params: E.removeScreen.Params) !E.removeScreen.Result {
-    const server: *Server = @ptrCast(@alignCast(session.server));
+    const server: *Server = @ptrCast(@alignCast(session.server.?));
     const id = std.fmt.parseInt(u32, params.screenId, 10) catch 0;
     if (id == 1) return session.failWithCode(.invalid_params, "Cannot remove the primary screen");
     const list = &server.screens.list;
