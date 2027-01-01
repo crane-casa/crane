@@ -257,8 +257,15 @@ fn checkEveryTestDirectoryIsASuite(b: *std.Build, suite_dirs: []const []const u8
 /// `lints` runs: what the two must share is the program. The steps are found
 /// by name (tools/lint_steps.zig), so a lint added later is
 /// held to this without being listed anywhere.
-fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step) void {
+///
+/// And fails it when a test program has to be made for a lint: the lints are asked for by themselves, by each
+/// proof of a change, and the programs of src/ took it from two minutes to fifteen and more (GitHub #2035).
+fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step, test_programs: []const *std.Build.Step.Compile) void {
     const gpa = b.allocator;
+    const needed = stepsUnder(gpa, lints);
+    for (test_programs) |program| if (needed.contains(&program.step)) {
+        lints.dependOn(&b.addFail(b.fmt("build.zig: a lint needs the test program {s}: a lint asks the sources, and what only the programs can say is a check of `test`", .{program.name})).step);
+    };
     var beside: std.ArrayList(*std.Build.Step) = .empty;
     for (test_step.dependencies.items) |step| {
         if (step != lints) beside.append(gpa, step) catch @panic("OOM");
@@ -277,6 +284,18 @@ fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step)
             lints.dependOn(&b.addFail(b.fmt("build.zig: `test` runs {s}'s program ({s}) beside `lints`: make the check a dependency of lints_step, not of test_step", .{ name, program.name })).step);
         };
     }
+}
+
+/// Every step that `step` needs, and itself.
+fn stepsUnder(gpa: std.mem.Allocator, step: *std.Build.Step) std.AutoHashMapUnmanaged(*std.Build.Step, void) {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    stack.append(gpa, step) catch @panic("OOM");
+    while (stack.pop()) |each| {
+        if ((seen.getOrPut(gpa, each) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(gpa, each.dependencies.items) catch @panic("OOM");
+    }
+    return seen;
 }
 
 /// Moves the test suites of tools/ and of tests/wpt_runner/, and `alone_check`, from `test_step`
@@ -11096,7 +11115,7 @@ pub fn build(b: *std.Build) void {
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
-    if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) checkLints(b, lints_step, test_step);
+    if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) checkLints(b, lints_step, test_step, launch.test_exes.items);
 
     partToolsTests(b, test_step, test_tools_step, test_selection.alone_check.?, with_tools_tests);
 
