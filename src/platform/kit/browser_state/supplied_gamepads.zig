@@ -41,8 +41,8 @@ pub const SuppliedGamepads = struct {
             } else return false;
         }
         try self.pads.ensureTotalCapacity(self.allocator, pads.len);
-        self.pads.clearRetainingCapacity();
-        self.pads.appendSliceAssumeCapacity(pads);
+        self.pads.items.len = pads.len;
+        @memcpy(self.pads.items, pads);
         return true;
     }
 

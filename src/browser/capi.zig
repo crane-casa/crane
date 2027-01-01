@@ -48,6 +48,13 @@ pub const committed_error_page = types.committed_error_page;
 pub const committed_restored = types.committed_restored;
 pub const Event = types.Event;
 pub const EventFn = types.EventFn;
+pub const Gamepad = types.Gamepad;
+pub const GamepadButton = types.GamepadButton;
+pub const GamepadTouch = types.GamepadTouch;
+pub const GamepadTouchSurface = types.GamepadTouchSurface;
+pub const GamepadMapping = types.GamepadMapping;
+pub const GamepadEffect = types.GamepadEffect;
+pub const GamepadEffectKind = types.GamepadEffectKind;
 pub const BrowserOptions = types.BrowserOptions;
 pub const FocusMode = types.FocusMode;
 pub const ColorScheme = types.ColorScheme;
@@ -177,10 +184,10 @@ const CBrowser = struct {
                     callback(self.event_context, &out);
                     return;
                 };
-                const given: types.GamepadEffect = .{
-                    .struct_size = @sizeOf(types.GamepadEffect),
+                const given: GamepadEffect = .{
+                    .struct_size = @sizeOf(GamepadEffect),
                     .kind = switch (effect.kind) {
-                        inline else => |tag| @backingInt(@field(types.GamepadEffectKind, @tagName(tag))),
+                        inline else => |tag| @backingInt(@field(GamepadEffectKind, @tagName(tag))),
                     },
                     .start_delay_ms = effect.start_delay,
                     .duration_ms = effect.duration,
@@ -512,15 +519,15 @@ pub export fn crane_browser_set_gamepads(browser: ?*CBrowser, pads: ?[*]const u8
     const self = browser orelse return .invalid_argument;
     if (count == 0) return gamepadsSet(self, &.{});
     const bytes = pads orelse return .invalid_argument;
-    if (!std.mem.isAligned(@intFromPtr(bytes), @alignOf(types.Gamepad))) return .invalid_argument;
-    const first: *const types.Gamepad = @ptrCast(@alignCast(bytes));
+    if (!std.mem.isAligned(@intFromPtr(bytes), @alignOf(Gamepad))) return .invalid_argument;
+    const first: *const Gamepad = @ptrCast(@alignCast(bytes));
     const stride = first.struct_size;
     const states = allocator.alloc(platform.GamepadState, count) catch return .out_of_memory;
     defer allocator.free(states);
     for (states, 0..) |*state, i| {
-        const given: *const types.Gamepad = @ptrCast(@alignCast(bytes + i * stride));
-        if (given.struct_size != stride or stride % @alignOf(types.Gamepad) != 0) return .invalid_argument;
-        const pad = covered(types.Gamepad, given) orelse return .invalid_argument;
+        const given: *const Gamepad = @ptrCast(@alignCast(bytes + i * stride));
+        if (given.struct_size != stride or stride % @alignOf(Gamepad) != 0) return .invalid_argument;
+        const pad = covered(Gamepad, given) orelse return .invalid_argument;
         state.* = gamepadState(&pad) orelse return .invalid_argument;
     }
     return gamepadsSet(self, states);
@@ -535,10 +542,10 @@ fn gamepadsSet(self: *CBrowser, states: []const platform.GamepadState) Status {
 }
 
 /// Null where it is none.
-fn gamepadState(pad: *const types.Gamepad) ?platform.GamepadState {
+fn gamepadState(pad: *const Gamepad) ?platform.GamepadState {
     var state: platform.GamepadState = .{
         .device = pad.device,
-        .mapping = switch (std.enums.fromInt(types.GamepadMapping, pad.mapping) orelse return null) {
+        .mapping = switch (std.enums.fromInt(GamepadMapping, pad.mapping) orelse return null) {
             .none => .none,
             .standard => .standard,
         },
@@ -546,9 +553,9 @@ fn gamepadState(pad: *const types.Gamepad) ?platform.GamepadState {
     };
     const id = if (pad.id) |text| std.mem.span(text) else "";
     const axes = listed(f64, pad.axes, pad.axis_count, state.axes.len) orelse return null;
-    const buttons = listed(types.GamepadButton, pad.buttons, pad.button_count, state.buttons.len) orelse return null;
-    const touches = listed(types.GamepadTouch, pad.touches, pad.touch_count, state.touches.len) orelse return null;
-    const surfaces = listed(types.GamepadTouchSurface, pad.touch_surfaces, pad.touch_surface_count, state.touch_surfaces.len) orelse return null;
+    const buttons = listed(GamepadButton, pad.buttons, pad.button_count, state.buttons.len) orelse return null;
+    const touches = listed(GamepadTouch, pad.touches, pad.touch_count, state.touches.len) orelse return null;
+    const surfaces = listed(GamepadTouchSurface, pad.touch_surfaces, pad.touch_surface_count, state.touch_surfaces.len) orelse return null;
     if (id.len > state.id.len) return null;
     @memcpy(state.id[0..id.len], id);
     state.id_length = @intCast(id.len);

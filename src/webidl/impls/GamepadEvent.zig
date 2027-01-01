@@ -68,6 +68,6 @@ pub fn call_constructor(ctx: runtime.Context, @"type": runtime.DOMString, eventI
 
 /// Getter for gamepad: null for an event that was given none (specs/supplementary/gamepad-event.idl).
 pub fn get_gamepad(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    const internal = instance.getState(State).own._internal orelse return null;
+    const internal = (instance.stateAs(State) orelse return null).own._internal orelse return null;
     return if (internal.gamepad.isLive()) internal.gamepad.instance else null;
 }

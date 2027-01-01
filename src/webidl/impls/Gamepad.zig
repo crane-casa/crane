@@ -31,7 +31,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 }
 
 fn slots(instance: *runtime.Instance) ImplError!*InternalState {
-    return instance.getState(State).own._internal orelse error.InvalidStateError;
+    return (instance.stateAs(State) orelse return error.InvalidStateError).own._internal orelse error.InvalidStateError;
 }
 
 /// Getter for id.

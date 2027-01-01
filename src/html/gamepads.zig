@@ -83,7 +83,7 @@ pub const Pad = struct {
 
     /// runtime.VTable.trace_held_nodes: the two arrays live as long as the Gamepad.
     pub fn traceHeldNodes(instance: *Instance, tracer: *engine.Tracer) void {
-        const self = instance.getState(interfaces.Gamepad.State).own._internal orelse return;
+        const self = (instance.stateAs(interfaces.Gamepad.State) orelse return).own._internal orelse return;
         if (self.axes) |held| held.trace(tracer);
         if (self.buttons) |held| held.trace(tracer);
     }
@@ -190,7 +190,7 @@ pub const Actuator = struct {
 
     /// runtime.VTable.trace_held_nodes.
     pub fn traceHeldNodes(instance: *Instance, tracer: *engine.Tracer) void {
-        const self = instance.getState(interfaces.GamepadHapticActuator.State).own._internal orelse return;
+        const self = (instance.stateAs(interfaces.GamepadHapticActuator.State) orelse return).own._internal orelse return;
         if (self.array) |held| held.trace(tracer);
     }
 
