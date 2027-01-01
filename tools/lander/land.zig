@@ -118,6 +118,8 @@ pub const Lander = struct {
     /// The changes that it takes, with its own reverts; null: whatever is handed in.
     only: ?[]const []const u8 = null,
     now: i64 = 0,
+    /// Which of the checks behind main is looked at next (behind.zig `turn`).
+    behind_next: usize = 0,
 
     pub const Step = enum { again, wait, idle };
 
