@@ -51,37 +51,37 @@ pub fn get_hasPosition(instance: *runtime.Instance) anyerror!bool {
     return error.NotImplemented;
 }
 
-// not yet: #276
+// spec: null in `Float32Array?` of Gamepad Extensions (specs/idl/gamepad-extensions.idl), a draft that is withdrawn: no gamepad has a pose.
 pub fn get_position(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;
 }
 
-// not yet: #276
+// spec: null in `Float32Array?` of Gamepad Extensions (specs/idl/gamepad-extensions.idl), a draft that is withdrawn: no gamepad has a pose.
 pub fn get_linearVelocity(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;
 }
 
-// not yet: #276
+// spec: null in `Float32Array?` of Gamepad Extensions (specs/idl/gamepad-extensions.idl), a draft that is withdrawn: no gamepad has a pose.
 pub fn get_linearAcceleration(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;
 }
 
-// not yet: #276
+// spec: null in `Float32Array?` of Gamepad Extensions (specs/idl/gamepad-extensions.idl), a draft that is withdrawn: no gamepad has a pose.
 pub fn get_orientation(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;
 }
 
-// not yet: #276
+// spec: null in `Float32Array?` of Gamepad Extensions (specs/idl/gamepad-extensions.idl), a draft that is withdrawn: no gamepad has a pose.
 pub fn get_angularVelocity(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;
 }
 
-// not yet: #276
+// spec: null in `Float32Array?` of Gamepad Extensions (specs/idl/gamepad-extensions.idl), a draft that is withdrawn: no gamepad has a pose.
 pub fn get_angularAcceleration(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;

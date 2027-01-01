@@ -248,10 +248,19 @@ pub fn main(init: std.process.Init.Minimal) void {
     pages_have_processes = init.environ.getPosix("CRANE_TEST_PAGE_PROCESSES") != null;
 
     if (listen) {
+        letTheLauncherLook();
         return mainServer(init) catch |err| panic("internal test runner failure: {t}", .{err});
     } else {
         return mainTerminal(init);
     }
+}
+
+/// The launcher asks a debugger for this process's stacks when a test reaches its limit (tools/test_launcher/standing.zig). Linux with Yama
+/// lets only a process look that started this one, and the debugger is the launcher's other child.
+fn letTheLauncherLook() void {
+    if (builtin.os.tag != .linux) return;
+    // (Without Yama: an error, and nothing is needed.)
+    _ = std.os.linux.prctl(@backingInt(std.os.linux.PR.SET_PTRACER), std.os.linux.PR.SET_PTRACER_ANY, 0, 0, 0);
 }
 
 /// The page-processes variant (the file comment says what it is).

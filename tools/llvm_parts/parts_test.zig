@@ -49,9 +49,11 @@ pub const Sample = struct {
     has_others: bool = false,
     /// What the file says of its source.
     source: []const u8 = "sample",
+    /// Which machine the file is for: it says that of itself.
+    target: *const std.Target = &builtin.target,
 
     pub fn text(self: Sample, arena: Allocator) ![]const u8 {
-        var b: Builder = try .init(.{ .allocator = arena, .name = self.source, .target = &builtin.target, .strip = !self.lines });
+        var b: Builder = try .init(.{ .allocator = arena, .name = self.source, .target = self.target, .strip = !self.lines });
         const kind = try b.fnType(.i32, &.{.i32}, .normal);
         const file = if (self.lines) try b.debugFile(try b.metadataString("sample.zig"), try b.metadataString("/src")) else undefined;
         const unit = if (self.lines) try b.debugCompileUnit(file, try b.metadataString("zig"), null, try b.metadataTuple(&.{}), .{ .optimized = false }) else undefined;
@@ -193,10 +195,23 @@ pub fn bytesOf(b: *Builder, arena: Allocator) ![]const u8 {
     return std.mem.sliceAsBytes(try b.toBitcode(arena, .{ .name = "test", .version = .{ .major = 0, .minor = 17, .patch = 1 } }));
 }
 
+/// The machines that a release is made for. What the compiler writes says which one it is for, so the same bit of two of their files is of
+/// something else (GitHub #2550).
+pub const machines = [_][]const u8{ "x86_64-linux", "aarch64-linux", "aarch64-macos", "x86_64-macos" };
+
+pub fn machine(name: []const u8) !std.Target {
+    return std.zig.system.resolveTargetQuery(testing.io, try .parse(.{ .arch_os_abi = name }));
+}
+
 /// A file with nearly every kind of record that Zig writes for a program of Crane's: two
 /// functions that use them, with debug information.
 pub fn everything(arena: Allocator) ![]const u8 {
-    var b: Builder = try .init(.{ .allocator = arena, .name = "everything", .target = &builtin.target, .strip = false });
+    return everythingFor(arena, &builtin.target);
+}
+
+/// The same for another machine.
+pub fn everythingFor(arena: Allocator, target: *const std.Target) ![]const u8 {
+    var b: Builder = try .init(.{ .allocator = arena, .name = "everything", .target = target, .strip = false });
     var assembly: std.Io.Writer.Allocating = .init(arena);
     try assembly.writer.writeAll(".globl nothing_of_ours\n");
     try b.finishModuleAsm(&assembly);
@@ -233,7 +248,7 @@ pub fn everything(arena: Allocator) ![]const u8 {
     try table.setInitializer(try b.arrayConst(three, &.{ functions[0].toConst(&b), try b.gepConst(.inbounds, .i8, words.toConst(&b), null, &.{try b.intConst(.i64, 2)}), try b.nullConst(.ptr) }), &b);
     table.setMutability(.constant, &b);
     table.ptrConst(&b).global.setLinkage(.internal, &b);
-    table.setSection(try b.string(if (builtin.object_format == .macho) "__DATA,__kept" else ".kept"), &b);
+    table.setSection(try b.string(if (target.ofmt == .macho) "__DATA,__kept" else ".kept"), &b);
     const all = try b.addVariable(try b.strtabString("everything.all"), named, .default);
     try all.setInitializer(try b.structConst(named, &.{ try b.intConst(.i8, 3), try b.zeroInitConst(three), try b.structConst(pair, &.{ try b.undefConst(.i32), table.toConst(&b) }) }), &b);
     all.ptrConst(&b).global.setLinkage(.internal, &b);
@@ -807,6 +822,8 @@ pub const Changed = struct {
     writer: bitstream.Writer,
     /// Which number, of all that are not said by an abbreviation.
     target: usize,
+    /// What it is then. Null: its lowest bit is another.
+    to: ?u64 = null,
     met: usize = 0,
     /// The block and the record of it, and which of its operands.
     at: ?struct { block: u64, code: u64, operand: usize } = null,
@@ -866,7 +883,7 @@ pub const Changed = struct {
                 const literal = if (id == 3) false else i < known.?.list.items[@intCast(id - 4)].len and known.?.list.items[@intCast(id - 4)][i] == .literal;
                 if (literal) continue;
                 if (self.met == self.target) {
-                    field.* ^= 1;
+                    field.* = self.to orelse field.* ^ 1;
                     self.at = .{ .block = block, .code = self.fields.items[0], .operand = i };
                 }
                 self.met += 1;
@@ -943,11 +960,44 @@ test "what the splitter does not know it refuses" {
     try expectRefused(error.TooManyParts, split.split(arena, text, 0));
     try expectRefused(error.Malformed, split.split(arena, text[0 .. text.len - 4], 2));
     try expectRefused(error.Malformed, split.split(arena, "BC\xC0\xDE\xff\xff\xff\xff\xff\xff\xff\xff", 2));
-    // Any one bit of the file another: an error or parts, never a crash.
-    var prng: std.Random.DefaultPrng = .init(1453);
-    for ([_][]const u8{ text, try everything(arena) }) |whole| for (0..400) |_| {
-        const damaged = try arena.dupe(u8, whole);
-        damaged[prng.random().uintLessThan(usize, damaged.len)] ^= @as(u8, 1) << prng.random().int(u3);
-        _ = split.split(arena, damaged, 2) catch continue;
-    };
+}
+
+test "a file with a bit or a number that is another is refused, or is divided, whichever machine it is for" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var damaged_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer damaged_state.deinit();
+    for (machines, 0..) |name, n| {
+        const target = try machine(name);
+        for ([_][]const u8{ try (Sample{ .target = &target }).text(arena), try everythingFor(arena, &target) }) |whole| {
+            var prng: std.Random.DefaultPrng = .init(1453);
+            // All of the first bits, which say how the rest is read: with one of them another the file seems to have no constants.
+            const all: usize = if (n == 0) 500 else 0;
+            for (0..all + 200) |i| {
+                _ = damaged_state.reset(.retain_capacity);
+                const damaged = try damaged_state.allocator().dupe(u8, whole);
+                const bit = if (i < all) i else prng.random().uintLessThan(usize, 8 * damaged.len);
+                damaged[bit / 8] ^= @as(u8, 1) << @intCast(bit % 8);
+                try divideAndCheck(damaged_state.allocator(), damaged);
+            }
+        }
+    }
+    // One that is larger than any that the file can have, and than the 32 bits that a number has in the parts.
+    const whole = try everything(arena);
+    var target: usize = 0;
+    while (true) : (target += 1) {
+        _ = damaged_state.reset(.retain_capacity);
+        const of_it = damaged_state.allocator();
+        var changed: Changed = .{ .arena = of_it, .reader = .{ .bytes = try bitstream.padded(of_it, whole) }, .writer = .{ .gpa = of_it }, .target = target, .to = if (target % 2 == 0) 1 << 32 else std.math.maxInt(u64) };
+        // (An abbreviation may have no room for it.)
+        try divideAndCheck(of_it, changed.text() catch continue orelse break);
+    }
+    try testing.expect(target > 200);
+}
+
+/// Divides the file, and compares the parts with it, as a build does. Each may refuse it.
+fn divideAndCheck(arena: Allocator, text: []const u8) !void {
+    const made = split.split(arena, text, 2) catch return;
+    _ = check.check(testing.allocator, text, made.names, made.alike, made.parts) catch return;
 }

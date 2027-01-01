@@ -1138,8 +1138,11 @@ pub const Splitter = struct {
         return .{ .{ block.function, &self.of_bodies }, .{ block.names_in_body, &self.of_names }, .{ block.metadata, &self.of_metadata }, .{ block.metadata_of_instructions, &self.of_attachments } };
     }
 
-    /// The bodies stand in the order of the functions that are defined.
+    /// The bodies stand in the order of the functions that are defined. And what a variable is at first, or an alias names, is
+    /// a value of the file.
     fn pair(self: *Splitter) Error!void {
+        const values = self.named.items.len + self.constants.at.items.len;
+        for (self.named.items) |n| if (n.kind != .function and n.part != nowhere and n.of >= values) return error.Malformed;
         var body: usize = 0;
         for (self.named.items, 0..) |*n, value| if (n.kind == .function and n.part != nowhere) {
             if (body >= self.bodies.items.len) return error.Malformed;

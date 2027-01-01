@@ -56,7 +56,6 @@ pub const interface_skip_list = .{
     "AbstractView", // Missing implementation
     "ChapterInformation", // MediaImage array issues
     "DeviceChangeEvent", // MediaDeviceInfo array issues
-    "GamepadHapticActuator", // GamepadHapticEffectType array issues
     "MediaMetadata", // ChapterInformation array issues
     "PressureObserver", // Missing cached field
     "PushManager", // Missing cached field

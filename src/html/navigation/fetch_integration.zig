@@ -815,6 +815,8 @@ pub fn resultFromResponse(
         "refresh",
         // Its step 7.1: the document's requestsOAC (dom.agent_cluster_keys).
         "origin-agent-cluster",
+        // Document Policy 9.5: whether the document begins at its top.
+        "document-policy",
         // HTML "attempt to populate the history entry's document": an
         // attachment response is handled as a download, with no Document.
         "content-disposition",

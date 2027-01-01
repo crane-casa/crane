@@ -23,6 +23,7 @@ const Largest = @import("report.zig").Largest;
 const Slots = @import("slots.zig").Slots;
 const Spawner = @import("spawn.zig").Spawner;
 const instructions = @import("instructions.zig");
+const standing = @import("standing.zig");
 /// tests/test_runner/poisoning.zig: the CRANE_POISON_FREES switch the Crane
 /// test runner reads, so the launcher reads it the same way.
 const poisoning = @import("poisoning");
@@ -295,7 +296,7 @@ pub const Executor = struct {
             const header = p.client.receiveMessageWithMultiReader(&p.mr, timeout) catch |err| switch (err) {
                 error.Timeout => {
                     const ns = elapsed(io, began);
-                    const out = try e.stderrSnapshot(p, "timed out", test_ns);
+                    const out = try e.timedOut(p, test_ns, retired_before);
                     _ = e.finish(w, .kill);
                     return .{ .status = .timeout, .ns = ns, .output = out };
                 },
@@ -353,10 +354,17 @@ pub const Executor = struct {
         return .{ .status = .crash, .ns = ns, .output = out };
     }
 
-    fn stderrSnapshot(e: *Executor, p: *Proc, what: []const u8, ns: u64) ![]u8 {
-        return std.fmt.allocPrint(e.gpa, "launcher: test {s} after {d} s\n{s}", .{
-            what, ns / std.time.ns_per_s, p.mr.reader(1).buffered(),
-        });
+    /// What a test that has reached its limit printed, and what its process does now (standing.zig).
+    fn timedOut(e: *Executor, p: *Proc, limit_ns: u64, retired_before: ?u64) ![]u8 {
+        var out: Io.Writer.Allocating = .init(e.gpa);
+        defer out.deinit();
+        const w = &out.writer;
+        try w.print("launcher: test timed out after {d} s\n", .{limit_ns / std.time.ns_per_s});
+        try standing.write(w, e.gpa, e.io, &e.spawner, p.child.id.?, p.retired, retired_before);
+        // (With what it printed in that second more.)
+        readReady(&p.mr);
+        try w.writeAll(p.mr.reader(1).buffered());
+        return out.toOwnedSlice();
     }
 
     const Ending = enum { exit, wait, kill };
@@ -901,9 +909,9 @@ test "real processes: each kind of result, a crash and a timeout blamed and rest
     defer md.deinit(gpa);
     const names = [_][]const u8{ "passes", "fails", "crashes", "hangs", "leaks", "poisons", "needs a clean process", "skips" };
     // The fixture's first eight tests; "sees the fixed environment", verify
-    // mode's flake and the one that is counted follow them and have tests of
-    // their own.
-    try testing.expectEqual(names.len + 3, md.names.len);
+    // mode's flake, the one that is counted and the one without end follow
+    // them and have tests of their own.
+    try testing.expectEqual(names.len + 4, md.names.len);
     var all: [names.len]u32 = undefined;
     for (names, 0..) |want, i| {
         try testing.expect(std.mem.endsWith(u8, md.names[i], want));
@@ -953,6 +961,43 @@ test "real processes: each kind of result, a crash and a timeout blamed and rest
     try testing.expectEqual(@as(u32, 4), run.records[6].process_start);
     try testing.expectEqual(@as(u32, 0), exec.exit_failures.load(.monotonic));
     try testing.expect(exec.cpu_ns.load(.monotonic) > 0);
+}
+
+test "of a test that reaches its limit it is said whether it computes or waits, and where each thread stands" {
+    const fixture = @import("launcher_fixture");
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const argv = [_][]const u8{ fixture.path, "--listen=-", "--seed=0x1" };
+    const md = try queryMetadata(gpa, io, &argv);
+    defer md.deinit(gpa);
+    const limited = [_]struct { name: []const u8, kinds: []const []const u8 }{
+        .{ .name = ".hangs", .kinds = &.{"it waits: "} },
+        // A machine with no processor to spare makes the second of it, and that is not this test's to forbid.
+        .{ .name = ".computes without end", .kinds = &.{ "it burns: ", "it starves: " } },
+    };
+    for (limited) |want| {
+        const t: u32 = for (md.names, 0..) |name, i| {
+            if (std.mem.endsWith(u8, name, want.name)) break @intCast(i);
+        } else return error.NoSuchTest;
+        var exec = try Executor.init(gpa, io, &argv, std.time.ns_per_s, 1);
+        defer exec.deinit();
+        var diag_buf: [512]u8 = undefined;
+        var diag: Io.Writer = .fixed(&diag_buf);
+        try Executor.start(&exec, 0, &.{t}, &diag);
+        const result = try Executor.run(&exec, 0, t);
+        defer gpa.free(result.output);
+        errdefer std.debug.print("{s}\n", .{result.output});
+        try testing.expectEqual(sched.Status.timeout, result.status);
+        try testing.expect(std.mem.startsWith(u8, result.output, "launcher: test timed out after 1 s\n"));
+        for (want.kinds) |kind| {
+            if (std.mem.find(u8, result.output, kind) != null) break;
+        } else return error.NotSaid;
+        // What the system itself says: of each thread on Linux, and of the machine.
+        if (builtin.os.tag == .linux) try testing.expect(std.mem.find(u8, result.output, "launcher: thread ") != null);
+        try testing.expect(std.mem.find(u8, result.output, "launcher: the machine: load ") != null and std.mem.find(u8, result.output, "load  on") == null);
+        // A machine without a debugger says so in that place.
+        try testing.expect(std.mem.find(u8, result.output, "launcher: stacks (") != null or std.mem.find(u8, result.output, "launcher: no stacks: ") != null);
+    }
 }
 
 test "a test's instructions are its own: not the start of its process, and nobody's of another test" {

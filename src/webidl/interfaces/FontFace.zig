@@ -55,6 +55,7 @@ pub const FontFace = struct {
             .{ "features", "get_features", null },
             .{ "variations", "get_variations", null },
             .{ "palettes", "get_palettes", null },
+            .{ "sizeAdjust", "get_sizeAdjust", "set_sizeAdjust" },
             .{ "width", "get_width", "set_width" },
         });
 
@@ -90,6 +91,7 @@ pub const FontFace = struct {
             .{ "features", "get_features", null },
             .{ "variations", "get_variations", null },
             .{ "palettes", "get_palettes", null },
+            .{ "sizeAdjust", "get_sizeAdjust", "set_sizeAdjust" },
             .{ "width", "get_width", "set_width" },
         });
 
@@ -117,6 +119,7 @@ pub const FontFace = struct {
         .get_lineGapOverride = if (implemented.get_lineGapOverride) &get_lineGapOverride else null,
         .get_loaded = if (implemented.get_loaded) &get_loaded else null,
         .get_palettes = if (implemented.get_palettes) &get_palettes else null,
+        .get_sizeAdjust = if (implemented.get_sizeAdjust) &get_sizeAdjust else null,
         .get_status = if (implemented.get_status) &get_status else null,
         .get_stretch = if (implemented.get_stretch) &get_stretch else null,
         .get_style = if (implemented.get_style) &get_style else null,
@@ -132,6 +135,7 @@ pub const FontFace = struct {
         .set_family = if (implemented.set_family) &set_family else null,
         .set_featureSettings = if (implemented.set_featureSettings) &set_featureSettings else null,
         .set_lineGapOverride = if (implemented.set_lineGapOverride) &set_lineGapOverride else null,
+        .set_sizeAdjust = if (implemented.set_sizeAdjust) &set_sizeAdjust else null,
         .set_stretch = if (implemented.set_stretch) &set_stretch else null,
         .set_style = if (implemented.set_style) &set_style else null,
         .set_unicodeRange = if (implemented.set_unicodeRange) &set_unicodeRange else null,
@@ -387,6 +391,16 @@ pub const FontFace = struct {
         return try FontFaceImpl.get_palettes(instance);
     }
 
+    pub fn get_sizeAdjust(instance: *runtime.Instance) anyerror!CSSOMString {
+        if (comptime !implemented.get_sizeAdjust) @compileError("FontFaceImpl declares no get_sizeAdjust: FontFace.sizeAdjust is not implemented");
+        return try FontFaceImpl.get_sizeAdjust(instance);
+    }
+
+    pub fn set_sizeAdjust(instance: *runtime.Instance, value: CSSOMString) anyerror!void {
+        if (comptime !implemented.set_sizeAdjust) @compileError("FontFaceImpl declares no set_sizeAdjust: FontFace.sizeAdjust is not implemented");
+        try FontFaceImpl.set_sizeAdjust(instance, value);
+    }
+
     pub fn get_width(instance: *runtime.Instance) anyerror!CSSOMString {
         if (comptime !implemented.get_width) @compileError("FontFaceImpl declares no get_width: FontFace.width is not implemented");
         return try FontFaceImpl.get_width(instance);
@@ -442,6 +456,8 @@ pub const FontFace = struct {
         .get_features = false, // FontFaceImpl.get_features is a NotImplemented stub
         .get_variations = false, // FontFaceImpl.get_variations is a NotImplemented stub
         .get_palettes = false, // FontFaceImpl.get_palettes is a NotImplemented stub
+        .get_sizeAdjust = @hasDecl(FontFaceImpl, "get_sizeAdjust"),
+        .set_sizeAdjust = @hasDecl(FontFaceImpl, "set_sizeAdjust"),
         .get_width = @hasDecl(FontFaceImpl, "get_width"),
         .set_width = @hasDecl(FontFaceImpl, "set_width"),
         .call_load = @hasDecl(FontFaceImpl, "call_load"),

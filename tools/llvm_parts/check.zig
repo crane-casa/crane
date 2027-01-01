@@ -664,6 +664,9 @@ pub const Checker = struct {
             self.several[i] = true;
             self.several[first] = true;
         };
+        // (Here, for a file may have no constant.)
+        self.seen = try arena.alloc(bool, self.alike.values.len);
+        @memset(self.seen, false);
         var items: Items = .init(arena, self.file);
         while (try items.next()) |item| if (item.block.id == block.module) {
             try items.enter(item.block);
@@ -931,6 +934,8 @@ pub const Checker = struct {
                 continue;
             }
             if (!inFile(&types, record, numbers)) return .{ "a type that is not known", i };
+            // Whether it takes more, and what it returns.
+            if (record.code == code_of_type.function and values.len < 2) return .{ "a type that is not known", i };
             if (!try self.same(&self.types, if (numbers.part) |part| placeOf(part.types, i) else null, hashOf(record.code, std.mem.sliceAsBytes(values)))) return .{ "a type is another", i };
             if (numbers.part == null) {
                 if (!isLikeFirst(self.types.items, self.alike.types)) return .{ "a type is said to be another", i };
@@ -997,8 +1002,6 @@ pub const Checker = struct {
         if (numbers.part == null) {
             // The variables and functions stand before them.
             const arena = self.memory.allocator();
-            self.seen = try arena.alloc(bool, self.alike.values.len);
-            @memset(self.seen, false);
             self.places_in = try arena.alloc(u64, self.alike.values.len - @min(self.alike.values.len, self.named.items.len));
             @memset(self.places_in, 0);
         }

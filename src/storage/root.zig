@@ -98,8 +98,7 @@ pub const obtainLocalStorageBottleMap = standard.obtainLocalStorageBottleMap;
 pub const obtainSessionStorageBottleMap = standard.obtainSessionStorageBottleMap;
 pub const cloneSessionStorage = standard.cloneSessionStorage;
 pub const getStorageEstimate = standard.getStorageEstimate;
-pub const getBucketFileSystem = standard.getBucketFileSystem;
-/// The user agent's storage shed and bucket file systems: one per Browser, a
+/// The user agent's storage shed: one per Browser, a
 /// supplement of its scope (docs/instances.md).
 pub const UserAgentStorage = standard.UserAgentStorage;
 /// A Browser's cached copies of its Profile's shared localStorage areas
@@ -118,6 +117,10 @@ pub const session_away = @import("session_away.zig");
 pub const SessionAreas = session_away.SessionAreas;
 pub const SessionStorageChannel = session_away.SessionStorageChannel;
 pub const SessionStorageRelay = session_away.SessionStorageRelay;
+
+/// The files of every site (File System; GitHub #273).
+pub const files = @import("files/root.zig");
+pub const FileStore = files.FileStore;
 
 /// A Browser's profile directory, as its local storage persists there
 /// (the user's ruling D6, 2026-11-21).

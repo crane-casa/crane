@@ -651,7 +651,12 @@ fn dequeueValue(controller: *Controller) QueueEntry {
 
 /// InitializeWritableStream(stream): a new instance with fresh slots.
 pub fn newStream(ctx: runtime.Context) !*runtime.Instance {
-    const instance = try interfaces.WritableStream.init(ctx.allocator, ctx);
+    return newStreamOf(interfaces.WritableStream, ctx);
+}
+
+/// `newStream` of `Interface`, WritableStream or one that inherits it.
+fn newStreamOf(comptime Interface: type, ctx: runtime.Context) !*runtime.Instance {
+    const instance = try Interface.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
     const slots = try stream_slots.create(instance);
     // Steps 1-4: writable, every slot undefined, no write requests, no
@@ -1636,12 +1641,17 @@ fn signalAbort(realm: Realm, controller: *Controller, reason: Value) void {
 /// failed (template_registry.wrapInstanceAsV8Object) - is freed here, since
 /// nothing else will; what is wrapped is the wrapper cache's.
 pub fn createWritableStream(realm: Realm, ctx: runtime.Context, sink: Sink, hwm: f64, size: SizeAlgorithm, side_of: ?*runtime.Instance) !*runtime.Instance {
+    return createWritableStreamOf(interfaces.WritableStream, realm, ctx, sink, hwm, size, side_of);
+}
+
+/// "Set up" a new stream of `Interface`, WritableStream or one that inherits it (9.2.1): `createWritableStream`.
+pub fn createWritableStreamOf(comptime Interface: type, realm: Realm, ctx: runtime.Context, sink: Sink, hwm: f64, size: SizeAlgorithm, side_of: ?*runtime.Instance) !*runtime.Instance {
     var owns_algorithms = true;
     errdefer if (owns_algorithms) {
         sink.vtable.deinit(sink.ctx, ctx.allocator);
     };
     // Steps 2-3: Let stream be a new WritableStream; InitializeWritableStream.
-    const stream_instance = try newStream(ctx);
+    const stream_instance = try newStreamOf(Interface, ctx);
     const stream_generation = runtime.SlabAllocator.generationOf(stream_instance);
     errdefer stream_instance.releaseIfUnwrapped(stream_generation);
     streamSlots(stream_instance).side_of = side_of;

@@ -4797,13 +4797,17 @@ const Fuzz = struct {
         };
     }
 
-    /// Some blocks have a first letter that is twice as large, or a first line of their own style; some boxes are parts of rubies, and some have their edges in each piece.
+    /// Some blocks have a first letter that is twice as large, or as high as several lines, or a first line of their own style; some boxes are parts of rubies, and some have their edges in each piece.
     fn asArranged(self: *Fuzz, s: *LayoutStyle) void {
         const r = self.rand;
         s.frames_each_piece = r.uintLessThan(u8, 4) == 0;
         if (s.display.box != .normal) return;
         const is_block = s.display.outer == .block and (s.display.inner == .flow or s.display.inner == .flow_root);
         if (is_block and r.uintLessThan(u8, 5) == 0) s.first_letter = if (r.boolean()) .of_one else .of_two;
+        if (s.first_letter != .as_it_is and r.boolean()) {
+            s.initial_size = 1 + @as(f32, @floatFromInt(r.uintLessThan(u8, 7))) / 2;
+            s.initial_sink = r.uintLessThan(u8, 4);
+        }
         if (is_block and r.uintLessThan(u8, 5) == 0) s.has_first_line = true;
         if (s.display.outer != .inline_ or s.display.inner != .flow) return;
         switch (r.uintLessThan(u8, 12)) {
@@ -5822,6 +5826,8 @@ const Model = struct {
     extremes: ?*usize = null,
     /// Boxes have names, and a third of all are positioned and placed by such ones (`Fuzz.asAnchored`); this has how many asked.
     anchors: ?*usize = null,
+    /// Each read comes after one in which an allocation fails, one of the first thousand that it makes: this has how many did.
+    failures: ?*usize = null,
 };
 
 const TestFonts = @import("page_fonts.zig").TestFonts;
@@ -5844,8 +5850,10 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     const inserted_style = model.inserted_style;
     var prng = std.Random.DefaultPrng.init(seed);
     const rand = prng.random();
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
     var f = try Fixture.init();
     defer f.deinit();
+    if (model.failures != null) f.layout.allocator = failing.allocator();
     f.marks = model.marks;
     f.tree.draws = version >= 29;
     f.tree.paths = model.paths;
@@ -5873,6 +5881,18 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
         // (A frame, now and then.)
         if (model.anchors != null and rand.boolean()) f.layout.noteFallbacks(TestTree.document);
         for (0..1 + rand.uintLessThan(usize, model.changes)) |_| try fuzz.mutate();
+        if (model.failures) |count| {
+            // (What the pass works in comes from the allocator, and not from what the last one left it.)
+            f.doc().contexts.trim(0);
+            _ = f.doc().scratch.reset(.free_all);
+            // (Most of what a pass takes it takes at its begin, and a small pass takes some dozens.)
+            failing.has_induced_failure = false;
+            failing.fail_index = failing.alloc_index + rand.uintLessThan(usize, @as(usize, 1) << @intCast(1 + rand.uintLessThan(u32, 10)));
+            defer failing.fail_index = std.math.maxInt(usize);
+            _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+            count.* += @intFromBool(failing.has_induced_failure);
+            f.note("read with a failure at {d} | ", .{failing.fail_index});
+        }
         try fuzz.read();
         f.note("read | ", .{});
         if (version >= 17) {
@@ -8046,4 +8066,153 @@ test "a fuzz round that once differed (version 53): a cell came around a table w
 
 test "a fuzz round that once differed (version 31): a cell came around a table in lines that go down, of which a column has a width in percent (GitHub #2509)" {
     try fuzzRoundWith(0xf0cad4846d89d1ce, 31, .{ .marks = true, .changes = 40 });
+}
+
+test "a padding in percent of a table whose lines run in another way than those around it stays of what the table is in, where something in it is another one (GitHub #2517)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    f.tree.at(body).style.writing_mode = .sideways_rl;
+    var of_table = test_tree.block();
+    of_table.display.inner = .table;
+    var outer = of_table;
+    outer.padding[3] = LayoutLength.percentage(10);
+    const table = try f.tree.element(body, "div", outer);
+    // A table that is out of the flow, whose lines begin to turn, and a word more in another one: so the outer one is laid out by itself and is as large as it was.
+    var out = test_tree.block();
+    out.position = .absolute;
+    const turned_one = try f.tree.element(try f.tree.element(try f.tree.element(table, "div", out), "div", of_table), "span", test_tree.inlineBox());
+    const block = try f.tree.element(try f.tree.element(table, "div", of_table), "div", test_tree.block());
+    try f.start();
+    // A tenth of how long the lines around it are: Chrome 159, Firefox 162 and Safari 27.3.
+    const at = (try f.rect(block)).x;
+    try testing.expect(at >= 60);
+    f.inserted(block, try f.tree.element(block, "wbr", test_tree.inlineBox()));
+    f.tree.at(turned_one).style.writing_mode = .vertical_rl;
+    f.restyled(turned_one);
+    try f.expectWhole();
+    try testing.expectEqual(at, (try f.rect(block)).x);
+}
+
+test "a fuzz round that once differed (version 53): a padding in percent of a table in lines that turn was of the table itself (GitHub #2517)" {
+    try fuzzRoundWith(0xbb039f1385bceeb9, 53, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 53): a part of a table in lines that turn was as wide as before a cell came around it (GitHub #2432)" {
+    try fuzzRoundWith(0x4deebec4b8df2a88, 53, .{ .marks = true, .changes = 40 });
+}
+
+test "a caption with a height in percent counts as high for its table in a column as it was when that was measured (GitHub #2519)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const around = try f.tree.element(body, "div", sized(flexbox(.column), 0, 60));
+    var of_table = test_tree.block();
+    of_table.display.inner = .table;
+    of_table.min_height = LayoutLength.fixed(40);
+    const table = try f.tree.element(around, "div", of_table);
+    var of_caption = test_tree.block();
+    of_caption.display = .{ .box = .internal, .internal = .table_caption };
+    of_caption.height = LayoutLength.percentage(50);
+    of_caption.aspect_ratio = 2;
+    _ = try f.tree.element(table, "div", of_caption);
+    const beside = try f.tree.element(around, "div", sized(test_tree.block(), null, 5));
+    try f.start();
+    const before = try f.rect(table);
+    f.tree.at(beside).style.height = LayoutLength.fixed(7);
+    f.restyled(beside);
+    try f.expectWhole();
+    try testing.expectEqual(before, try f.rect(table));
+}
+
+test "what goes into another box is made anew there where the first size container of the document comes with it (GitHub #2521)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const holder = try f.tree.element(body, "b", test_tree.inlineBox());
+    var atomic = test_tree.inlineBox();
+    atomic.display.inner = .flow_root;
+    const outer = try f.tree.element(body, "i", test_tree.inlineBox());
+    const words = try f.tree.pseudo(outer, .before, "X", test_tree.inlineBox());
+    const first = try f.tree.element(outer, "u", atomic);
+    const second = try f.tree.element(body, "i", test_tree.inlineBox());
+    const after = try f.tree.pseudo(second, .after, "XX", test_tree.inlineBox());
+    try f.start();
+    // Both go into the first one, which is out of the flow now; one is a size container from now on, and what stands behind the other one has larger letters.
+    for ([_]u64{ outer, second }) |one| {
+        f.tree.remove(one);
+        f.removed(body, one);
+        try f.tree.insertBefore(holder, one, 0);
+        f.inserted(holder, one);
+        f.restyled(one);
+    }
+    f.tree.at(holder).style.position = .absolute;
+    f.restyled(holder);
+    f.tree.at(first).style.size_container = true;
+    f.restyled(first);
+    // (Another word before it, so that what is in the first one is made again while it is looked at, and the container with it.)
+    f.tree.at(words).text = "XXX";
+    f.restyled(words);
+    f.tree.at(after).style.font_size = 20;
+    f.restyled(after);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 70), (try f.rect(holder)).width);
+}
+
+test "a fuzz round that once differed (version 34): a caption was as high as it was last (GitHub #2519)" {
+    try fuzzRoundWith(0x2d3cd490378f5d26, 34, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 23): what went into another box while the first size container came had its old letters (GitHub #2521)" {
+    try fuzzRoundWith(0x70ff8d4720340561, 23, .{ .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 32): a subgrid left its grid and kept the tracks of that (GitHub #2518)" {
+    try fuzzRoundWith(0xd2ca1622963c48d2, 32, .{ .subgrids = true, .marks = false, .changes = 1 });
+}
+
+test "a layout that runs out of memory at any of its allocations gives back each style that it took, and is none where its columns were not filled (GitHub #2522)" {
+    var at: usize = 0;
+    while (true) : (at += 1) {
+        errdefer std.debug.print("allocation {d} of the pass\n", .{at});
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+        var f = try Fixture.init();
+        defer f.deinit();
+        f.layout.allocator = failing.allocator();
+        _, const body = try test_tree.page(&f.tree);
+        const line = try f.tree.element(body, "p", test_tree.block());
+        _ = try f.tree.text(line, "XX");
+        var of_columns = sized(test_tree.block(), 200, null);
+        of_columns.column_count = 2;
+        const inside = try f.tree.element(try f.tree.element(body, "div", of_columns), "p", test_tree.block());
+        const words = try f.tree.text(inside, "XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX");
+        try f.start();
+        // A frame on a line, one whose lines go down, and a word less in the columns.
+        f.inserted(line, try f.tree.element(line, "iframe", sized(test_tree.inlineBlock(), 30, 20)));
+        var down = sized(test_tree.inlineBlock(), 30, 20);
+        down.writing_mode = .vertical_rl;
+        f.inserted(line, try f.tree.element(line, "span", down));
+        f.tree.at(words).text = "XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX";
+        f.mutated(words, .text);
+        // (What the pass works in comes from the allocator, and not from what the first one left it.)
+        f.doc().contexts.trim(0);
+        _ = f.doc().scratch.reset(.free_all);
+        failing.fail_index = failing.alloc_index + at;
+        _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+        failing.fail_index = std.math.maxInt(usize);
+        try f.expectStylesHeld();
+        try f.expectWhole();
+        if (!failing.has_induced_failure) break;
+    }
+    try testing.expect(at > 20);
+}
+
+test "fuzz: a layout in which an allocation fails keeps nothing that the next one does not have (GitHub #2522)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x2522);
+    var failures: usize = 0;
+    for ([_]u8{ 2, 5, 10, 14, 15, 16, 21, 25, 28, 30, 32, 34, 37, 44, 45, 46, 47, 50, 51, 52, 53, 54, 55 }) |version| {
+        for (0..4) |n| try fuzzRoundWith(prng.random().int(u64), version, .{ .failures = &failures, .marks = n % 2 == 1 });
+    }
+    errdefer std.debug.print("{d} failures\n", .{failures});
+    try testing.expect(failures > 500);
 }
