@@ -73,18 +73,22 @@ pub fn awaitsImage(document: *runtime.Instance) bool {
 /// What is seen of `document` in `area`, a part of its page in the coordinates of its viewport; null where no window shows it, or no renderer draws it. error.TooLarge where that is more than a list may
 /// have (`display_list.Budget`).
 pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator) (Allocator.Error || platform.Error || error{ TooLarge, BadList })!?Picture {
-    const made = make(document, .{ .area = area }, allocator) catch |err| switch (err) {
-        // (Nobody takes sheets here.)
-        error.GivenUp, error.WriteFailed => |other| invariant.unexpected(other, @src()),
-        else => |other| return other,
-    } orelse return null;
-    return made[0];
+    return seen(document, .{ .area = area }, allocator);
 }
 
 /// The picture of `element` of `document` alone, which is captured in a view transition (protocol 6.9 `elementList`): its border box begins at 0, 0. It is kept while the page goes on, and what it needs of
 /// that goes into `held`.
 pub fn ofElement(document: *runtime.Instance, element: *runtime.Instance, held: *dom.box_paint.Held, allocator: Allocator) (Allocator.Error || platform.Error || error{ TooLarge, BadList })!?Picture {
-    const made = try make(document, .{ .element = .{ .node = element, .held = held } }, allocator) orelse return null;
+    return seen(document, .{ .element = .{ .node = element, .held = held } }, allocator);
+}
+
+/// One that is no paper.
+fn seen(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Allocator.Error || platform.Error || error{ TooLarge, BadList })!?Picture {
+    const made = make(document, asked, allocator) catch |err| switch (err) {
+        // (Nobody takes sheets here.)
+        error.GivenUp, error.WriteFailed => |other| invariant.unexpected(other, @src()),
+        else => |other| return other,
+    } orelse return null;
     return made[0];
 }
 
