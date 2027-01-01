@@ -568,7 +568,8 @@ pub const Box = struct {
         return self.replaced == .svg or self.html_role == .drawing;
     }
 
-    /// Whether it is in the top layer (CSS Position 4 3): nothing of the page is around it.
+    /// Whether it is in the top layer (CSS Position 4 3): nothing of the page is around it, holds it or moves it. A `<br>` and a `<wbr>` there have no box of their own, and stand on their line all the
+    /// same; and a text has the style of its element.
     pub fn isTopLayer(self: *const Box) bool {
         return self.style.top_layer and self.isFrame();
     }
