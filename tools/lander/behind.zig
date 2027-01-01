@@ -76,6 +76,15 @@ const Pass = struct {
 
 /// Looks once at every check behind main. Answers whether it moved main.
 pub fn step(l: *Lander, arena: Allocator) !bool {
+    l.behind_next = 0;
+    while (true) {
+        if (try someOf(l, arena, std.math.maxInt(usize))) return true;
+        if (l.behind_next == 0) return false;
+    }
+}
+
+/// The same for at most so many of them, from `behind_next` on; that is 0 again behind the last one.
+fn someOf(l: *Lander, arena: Allocator, most: usize) !bool {
     const main = (try l.git.commit(arena, l.settings.main)) orelse return error.NoMain;
     const chain = try history(arena, l.git, main);
     const known = (try l.read(arena, []const Pass, "passes.json")) orelse &[_]Pass{};
@@ -92,11 +101,19 @@ pub fn step(l: *Lander, arena: Allocator) !bool {
     const night = try nightOf(l, arena, chain);
     // Asked once for all of them, and only when one would begin: it looks at each machine.
     var may: ?bool = null;
-    for (passes.items) |*p| {
+    const from = @min(l.behind_next, passes.items.len);
+    const to = from + @min(most, passes.items.len - from);
+    // An error, or a main that moved, has the next look begin with the first one.
+    l.behind_next = 0;
+    for (passes.items[from..to]) |*p| {
         const c = for (l.checks) |*c| {
             if (std.mem.eql(u8, c.name, p.check)) break c;
         } else unreachable;
         if (try lookAt(l, arena, chain, passes.items, p, c, night, &may)) return true;
+    }
+    if (to < passes.items.len) {
+        l.behind_next = to;
+        return false;
     }
     if (lastGood(chain, passes.items, .but_daily)) |commit| try tellProven(l, arena, chain, commit);
     try nightWithout(l, arena, chain, passes.items);
@@ -111,17 +128,22 @@ fn runsOf(passes: []const Pass, check: []const u8) bool {
     } else false;
 }
 
+const at_a_time = 3;
+
 /// One turn of the program: the round, and what stands behind main. The round first: after a landing all
 /// of the checks behind it begin at once, each with a tree of its own, and on December 31, 2026 the next round
-/// waited four minutes for that. As long as the round has more to do at once, they wait.
+/// waited four minutes for that. As long as the round has more to do at once, they wait. And between every few of
+/// them the round is looked at again: with twenty checks a look at all took two minutes, and a round whose last
+/// check had ended stood green for so long before it landed (January 1, 2027, rounds 88 to 91).
 pub fn turn(l: *Lander, arena: Allocator, w: *Io.Writer, takes_out: bool) !Lander.Step {
     // What git or the network did not do now it may do later. It is said, and tried again.
     const next: Lander.Step = l.step(arena) catch |err| blk: {
         try w.print("lander: {t}\n", .{err});
         break :blk .idle;
     };
-    if (takes_out and next != .again) if (step(l, arena)) |_| {} else |err| try w.print("lander, behind main: {t}\n", .{err});
-    return next;
+    if (!takes_out or next == .again) return next;
+    if (someOf(l, arena, at_a_time)) |_| {} else |err| try w.print("lander, behind main: {t}\n", .{err});
+    return if (l.behind_next > 0) .again else next;
 }
 
 const Named = struct { commit: []const u8 };
