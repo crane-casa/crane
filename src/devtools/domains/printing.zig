@@ -80,27 +80,33 @@ pub fn printToPDF(session: *PageSession, params: P.printToPDF.Params, reply: Rep
 
 fn answer(session: *PageSession, request: page_print.Request, as_stream: bool, reply: Reply(P.printToPDF)) !void {
     const allocator = session.allocator;
-    const file = page_print.ofTraversable(session.browser.?, session.tab, allocator, request) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.NoSheet => return session.fail("Page range exceeds page count"),
-        error.TooLarge => return session.fail(page_print.too_long),
-        error.NoRoom => return session.failWithCode(.invalid_params, "invalid print parameters: content area is empty"),
-        else => {
-            log.warn("not printed: {t}", .{err});
-            return session.fail("Printing failed");
-        },
-    };
-    defer allocator.free(file);
     if (as_stream) {
         const side = session.side orelse return session.fail("Printing failed");
-        const handle = try side.streams.add(side.allocator, session.tab, try side.allocator.dupe(u8, file));
+        const file, const len = page_print.writeUnnamed(session.browser.?, session.tab, allocator, request, &session.gives_up) catch |err| return refuse(session, err);
+        const handle = try side.streams.addFile(side.allocator, session.tab, .{ .writer = file, .len = len });
         var buffer: [20]u8 = undefined;
         return reply.ok(.{ .data = "", .stream = std.fmt.bufPrint(&buffer, "{d}", .{handle}) catch |err| invariant.unexpected(err, @src()) });
     }
+    const file = page_print.ofTraversable(session.browser.?, session.tab, allocator, request, &session.gives_up) catch |err| return refuse(session, err);
+    defer allocator.free(file);
     const encoder = std.base64.standard.Encoder;
     const text = try allocator.alloc(u8, encoder.calcSize(file.len));
     defer allocator.free(text);
     reply.ok(.{ .data = encoder.encode(text, file) });
+}
+
+fn refuse(session: *PageSession, why: anyerror) anyerror {
+    return switch (why) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NoSheet => session.fail("Page range exceeds page count"),
+        error.TooLarge => session.fail(page_print.too_long),
+        error.NoRoom => session.failWithCode(.invalid_params, "invalid print parameters: content area is empty"),
+        else => {
+            // (Nobody hears that one has given up.)
+            if (why != error.GivenUp) log.warn("not printed: {t}", .{why});
+            return session.fail("Printing failed");
+        },
+    };
 }
 
 /// What `params` ask for; its ranges are the session's arena's.

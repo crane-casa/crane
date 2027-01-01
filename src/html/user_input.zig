@@ -660,6 +660,8 @@ pub const Pointer = struct {
     /// Where each button went down: a click goes to the nearest common
     /// inclusive ancestor of that and where it came up.
     down_targets: [5]?Weak = @splat(null),
+    /// The document that the first of them went down in, which has the pointer until the release (`inPressedPage`).
+    pressed_page: ?Weak = null,
     /// A cancelled pointerdown suppresses the compatibility mouse events
     /// until the last button is released (Pointer Events 11).
     compatibility_suppressed: bool = false,
@@ -1421,6 +1423,26 @@ fn leavesWhatCame(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) ?*Ins
     return pointer_point.elementAt(top.get() orelse return null, now orelse return null);
 }
 
+/// What `pointer`, which was moved onto `onto`, is over for the page that a button of it is down in: outside of the frame that this page is in the page has it
+/// until the release, at its root element (docs/deviations.md; GitHub #2591). A frame in the page has it while it is over that.
+fn inPressedPage(pointer: *const Pointer, onto: *Instance) *Instance {
+    // (A touch is captured by what it began on: Pointer Events 4, 8.3.)
+    if (pointer.pointer_type == .touch) return onto;
+    // (Not `buttons`: what comes before a pointerup says the button is up already, and is the page's still.)
+    for (pointer.down_targets) |down| {
+        if (down != null) break;
+    } else return onto;
+    const document = (pointer.pressed_page orelse return onto).get() orelse return onto;
+    if (!isFullyActive(document)) return onto;
+    var at = onto;
+    for (0..frame_depth) |_| {
+        const around = nodeDocument(at) orelse return onto;
+        if (around == document) return onto;
+        at = focus.containerOf(around) orelse break;
+    }
+    return (interfaces.Document.get_documentElement(document) catch null) orelse onto;
+}
+
 fn pointerMoveSteps(pointer: *Pointer, onto: *Instance, modifiers: Modifiers, comptime how: enum { moved, found }) void {
     // A pointer cannot be moved onto an element of a document that is not
     // fully active: nothing of it is shown, so no hit test finds it
@@ -1433,9 +1455,10 @@ fn pointerMoveSteps(pointer: *Pointer, onto: *Instance, modifiers: Modifiers, co
     // are suppressed.
     if (drag_and_drop.moved(pointer, onto, modifiers)) return;
     if (pointer.locked()) |target| return if (how == .moved) lockedMove(pointer, target, modifiers);
-    const hit = if (how == .moved and pointer.needs_over) leavesWhatCame(pointer, onto, modifiers) orelse return else onto;
-    const there = Weak.of(hit);
-    pointer.under = there;
+    const found = if (how == .moved and pointer.needs_over) leavesWhatCame(pointer, onto, modifiers) orelse return else onto;
+    const there = Weak.of(found);
+    const hit = inPressedPage(pointer, found);
+    pointer.under = .of(hit);
     // Pointer Events 3.1.3: process pending pointer capture; the event's
     // target is the pointer capture target override, if set.
     const target = pointerEventTarget(pointer, hit, modifiers, true);
@@ -1554,6 +1577,7 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     // so a pointerdown listener can capture it).
     const target = pointerEventTarget(pointer, hit, modifiers, true);
     pointer.down_targets[button] = Weak.of(target);
+    if (first) pointer.pressed_page = if (nodeDocument(target)) |document| .of(document) else null;
     // HTML 4.16.3 :active: the element is "being actively pointed at" while
     // the pointing device is down - any button, disabled or not - and its
     // flat-tree ancestors with it. Set before pointerdown is dispatched and

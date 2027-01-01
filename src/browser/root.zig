@@ -98,6 +98,7 @@ pub const viewport = @import("viewport.zig");
 pub const page_dump = @import("page_dump.zig");
 pub const page_picture = @import("page_picture.zig");
 pub const page_print = @import("page_print.zig");
+pub const new_file = @import("new_file.zig");
 
 pub const Context = @import("Context.zig").Context;
 pub const back_forward_cache = @import("back_forward_cache.zig");
@@ -109,6 +110,7 @@ pub const isolated_worlds = @import("isolated_worlds.zig");
 
 test {
     _ = @import("Browser.zig");
+    _ = @import("new_file.zig");
     _ = @import("BrowserHost.zig");
     _ = @import("beside_scripts.zig");
     _ = @import("capi.zig");

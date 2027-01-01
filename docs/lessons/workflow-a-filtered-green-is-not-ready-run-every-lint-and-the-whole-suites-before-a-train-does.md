@@ -24,7 +24,7 @@ Both fixes took ten minutes. The train, and the one stacked on it, were rebuilt
 and every shared job ran again: about 70 minutes for six lanes.
 
 **Fix**: two runs before READY, both named in the message with their counts.
-- Every lint, codegen-check, check-src-tests and check-impls-boundary, in one
+- Every lint, codegen-check and check-impls-boundary, in one
   job: `bash <main checkout>/tmp/remote/ready-lints.sh <mirror>` from the lane's
   worktree. It reads the lint steps from build.zig, so a new lint is in it from
   the day it is added. On a cold mirror it took 4 minutes for 413 steps.

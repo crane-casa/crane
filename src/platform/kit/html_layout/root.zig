@@ -993,6 +993,7 @@ pub const Layout = struct {
     noinline fn tellContainers(self: *Layout, doc: *DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode, whole: bool) Allocator.Error!bool {
         const tell = src.containerSized orelse return false;
         const tree = &doc.tree;
+        var is_early = false;
         for (tree.sized.items) |node| {
             const index = tree.of(node) orelse {
                 _ = doc.unsettled.swapRemove(node.id);
@@ -1020,10 +1021,12 @@ pub const Layout = struct {
                 }
             }
             known.value_ptr.* = size;
+            // (What is in a drawing was read with it, and waits for nothing: in a window it is reported now, and a layout for paper hears of no report.)
+            is_early = is_early or tree.sheets != null and box.isDrawing();
             tell(src.context, document, node, true, size.width, size.height);
         }
         dropping.all(&tree.sized);
-        const more = doc.reports.items.len != 0 or doc.reports_overflowed or (tree.defers and tree.waiting.items.len != 0);
+        const more = doc.reports.items.len != 0 or doc.reports_overflowed or (tree.defers and (is_early or tree.waiting.items.len != 0));
         if (more or !whole) return more;
         var i = doc.containers.count();
         while (i > 0) {
@@ -1426,23 +1429,78 @@ pub const Layout = struct {
 
     /// `alone`: the box of a captured element, whose picture it is; `none` for the page's.
     fn paintInto(self: *Layout, document: LayoutNode, doc: *DocumentLayout, canvas: platform.Rect, seen: ?platform.Rect, alone: box_tree.Index, to: *platform.display_list.Builder) platform.Error!void {
-        const src = self.sourceNow().?;
         const was_painted = doc.is_painted;
         doc.is_painted = true;
         defer doc.is_painted = was_painted;
         // (What it takes is let go of with the picture: a page's fonts are open in it.)
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
-        const kept = arena.allocator();
         var brief: scratch_arena.Arena = .init(self.allocator);
         defer brief.deinit();
+        var painter = self.painterOf(document, doc, canvas, to, arena.allocator(), &brief);
+        painter.alone = alone;
+        // (One that begins a line by a style of its own is not asked how far it is seen.)
+        painter.seen = if (doc.tree.has_first_lines) null else seen;
+        painter.page(if (alone != box_tree.none) doc.tree.captured_boxes.get(alone).? else orderOf(&doc.tree)) catch return error.OutOfMemory;
+    }
+
+    /// The sheets that `doc` is laid out on, as many at a time as `PrintSheet.at_once` says.
+    fn paintSheets(self: *Layout, document: LayoutNode, doc: *DocumentLayout, its: *const sheets.Sheets, to: *platform.display_list.Builder) platform.Error!void {
+        if (doc.is_painted) return;
+        doc.is_painted = true;
+        defer doc.is_painted = false;
+        self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
+        const canvas = its.canvas(&doc.tree);
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        var brief: scratch_arena.Arena = .init(self.allocator);
+        defer brief.deinit();
+        const order = order: {
+            var painter = self.painterOf(document, doc, canvas, to, arena.allocator(), &brief);
+            break :order painter.prepareSheets(orderOf(&doc.tree), its) catch return error.OutOfMemory;
+        };
+        var some: std.heap.ArenaAllocator = .init(self.allocator);
+        defer some.deinit();
+        var first: u32 = 0;
+        while (first < its.count) {
+            if (its.asked.wanted) |wanted| if (!wanted(its.asked.context, first)) {
+                first += 1;
+                continue;
+            };
+            var count = if (its.asked.at_once == 0) its.count else @min(its.asked.at_once, its.count - first);
+            if (its.asked.wanted) |wanted| for (1..count) |more| if (!wanted(its.asked.context, first + @as(u32, @intCast(more)))) {
+                count = @intCast(more);
+                break;
+            };
+            _ = some.reset(.{ .retain_with_limit = 256 * 1024 });
+            var painter = self.painterOf(document, doc, canvas, to, some.allocator(), &brief);
+            painter.someSheets(its, &order, first, first + count) catch return error.OutOfMemory;
+            const written = its.asked.written orelse {
+                first += count;
+                continue;
+            };
+            switch (written(its.asked.context, first, count)) {
+                .goes_on => first += count,
+                .again => {},
+                .ends => return,
+            }
+        }
+    }
+
+    /// What is painted of a page: a captured element has its own picture.
+    fn orderOf(tree: *const box_tree.Tree) []const box_tree.Index {
+        return if (tree.captured_boxes.count() != 0) tree.uncaptured else tree.paint_order.?;
+    }
+
+    fn painterOf(self: *Layout, document: LayoutNode, doc: *DocumentLayout, canvas: platform.Rect, to: *platform.display_list.Builder, kept: Allocator, brief: *scratch_arena.Arena) paint.Painter {
+        const src = self.sourceNow().?;
         const frame = self.frameOf(document, doc);
         const reader: source.Reader = .{ .source = src, .scratch = brief.allocator() };
         var painter: paint.Painter = .{
             .tree = &doc.tree,
             .frame = frame,
             .reader = reader,
-            .brief = &brief,
+            .brief = brief,
             .kept = kept,
             .cuts = .{ .asked = .{ .tree = &doc.tree, .frame = frame, .reader = .{ .source = src, .scratch = kept } } },
             .to = to,
@@ -1450,18 +1508,13 @@ pub const Layout = struct {
             .doc = doc,
             .doc_allocator = self.allocator,
             .canvas = canvas,
-            // (One that begins a line by a style of its own is not asked for that.)
-            .seen = if (doc.tree.has_first_lines) null else seen,
-            .alone = alone,
             .corners = .{ .tree = &doc.tree, .allocator = kept },
         };
         var caret: platform.TextCaret = .{};
         if (src.caret) |ask| if (ask(src.context, document, &caret)) {
             painter.caret = caret;
         };
-        const tree = &doc.tree;
-        const order = if (alone != box_tree.none) tree.captured_boxes.get(alone).? else if (tree.captured_boxes.count() != 0) tree.uncaptured else tree.paint_order.?;
-        painter.page(order) catch return error.OutOfMemory;
+        return painter;
     }
 
     /// Protocol 6.9 printList (sheets.zig).
@@ -1508,9 +1561,9 @@ pub const Layout = struct {
         seen.in_pass = false;
         // (All that is painted is on one of the sheets: a clip ends where the last one does.)
         try its.tellAll(&doc.tree);
-        self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
-        try self.paintInto(document, doc, its.canvas(&doc.tree), null, box_tree.none, to);
         out.count, out.is_vertical = .{ its.count, doc.tree.page.crosses };
+        if (sheet.told) |told| if (!told(sheet.context, &out)) return out;
+        try self.paintSheets(document, doc, &its, to);
         return out;
     }
 

@@ -57,6 +57,7 @@ createEventLoopPort
 createFile
 createKeySession
 createTopLevelTraversable
+createUnnamedFile
 cssEnvironmentRevision
 cssEnvironmentVariable
 currentLayout

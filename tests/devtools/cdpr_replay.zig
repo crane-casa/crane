@@ -216,7 +216,7 @@ pub const Fixture = struct {
         const profile: ?*browser_mod.Profile = if (own_processes) try .create(allocator, .{}) else null;
         errdefer if (profile) |p| p.release();
         if (host) |h| _ = try h.createTab(.{});
-        const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host, .default_profile = profile, .page_processes = page_ways.program(own_processes, .{}) });
+        const server = try devtools.Server.start(allocator, page_ways.patient(.{ .port = 0, .default_host = host, .default_profile = profile, .page_processes = page_ways.program(own_processes, .{}) }));
         errdefer server.stop();
         var path_buffer: [96]u8 = undefined;
         const path = try std.fmt.bufPrint(&path_buffer, "/devtools/browser/{s}", .{server.browser_id.slice()});
