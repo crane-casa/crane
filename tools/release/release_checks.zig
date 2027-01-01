@@ -33,6 +33,18 @@ pub fn problems(a: Allocator, out: []const u8, wanted: []const []const u8) ![]co
     return found.toOwnedSlice(a);
 }
 
+// ---- the engine's startup data --------------------------------------------
+
+/// What is wrong with the engine's startup data in `held`, a program or a library that was made: it has to be, byte for byte, the file that the
+/// same build's generator wrote once more (`anew`). Two that differ are a build that cannot be repeated (GitHub #2621). Null: nothing is.
+pub fn startupDataProblem(held: []const u8, anew: []const u8) ?[]const u8 {
+    if (anew.len < least_startup_data) return "the generator wrote no startup data, or next to none";
+    return if (std.mem.find(u8, held, anew) == null) "its startup data is not what the same generator writes when it runs again: this build cannot be repeated" else null;
+}
+
+/// Startup data is some 650 KB; an empty file would be found in every program.
+const least_startup_data = 100_000;
+
 // ---- the engine's archives ------------------------------------------------
 
 /// An archive as GitHub has it: its target, and the sum of its tarball.
