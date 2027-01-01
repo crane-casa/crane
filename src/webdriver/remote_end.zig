@@ -31,6 +31,7 @@ const input = @import("input.zig");
 const interaction = @import("interaction.zig");
 const element_state = @import("element_state.zig");
 const state_commands = @import("state_commands.zig");
+const printing = @import("printing.zig");
 const bidi = @import("bidi.zig");
 const bidi_log = @import("bidi_log.zig");
 
@@ -78,6 +79,7 @@ pub const Command = enum {
     is_element_enabled,
     // 17.1-17.2
     take_screenshot,
+    print_page,
     take_element_screenshot,
     // 12.4.9-12.4.10
     get_computed_role,
@@ -201,6 +203,7 @@ pub const RemoteEnd = struct {
     permission_waits: std.ArrayListUnmanaged(*state_commands.PermissionWait) = .empty,
     /// The screenshots that wait for a frame of their page.
     picture_waits: std.ArrayListUnmanaged(*state_commands.PictureWait) = .empty,
+    print_waits: std.ArrayListUnmanaged(*printing.Wait) = .empty,
     /// The input state of each top-level browsing context the session's
     /// actions used ("browsing context input state map", 15.3).
     input_states: std.ArrayListUnmanaged(*input.InputState) = .empty,
@@ -238,6 +241,8 @@ pub const RemoteEnd = struct {
         self.permission_waits.deinit(self.allocator);
         while (self.picture_waits.items.len > 0) self.picture_waits.items[self.picture_waits.items.len - 1].cancel();
         self.picture_waits.deinit(self.allocator);
+        while (self.print_waits.items.len > 0) self.print_waits.items[self.print_waits.items.len - 1].cancel();
+        self.print_waits.deinit(self.allocator);
         for (self.input_states.items) |state| state.destroy();
         self.input_states.deinit(self.allocator);
         for (self.mice.items) |mouse| {
@@ -361,6 +366,7 @@ pub const RemoteEnd = struct {
             .minimize_window => state_commands.window(self, .minimize, .null, completion),
             .fullscreen_window => state_commands.window(self, .fullscreen, .null, completion),
             .take_screenshot => state_commands.screenshot(self, null, completion),
+            .print_page => printing.print(self, request.parameters, completion),
             .take_element_screenshot => {
                 _ = self.currentBrowsingContext() orelse return failWith(completion, no_such_window);
                 state_commands.screenshot(self, switch (self.knownElement(request.id)) {

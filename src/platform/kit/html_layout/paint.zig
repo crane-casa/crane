@@ -25,6 +25,7 @@ const math = @import("math.zig");
 const moved = @import("moved.zig");
 const page_text = @import("page_text.zig");
 const replaced = @import("replaced.zig");
+const scratch_arena = @import("scratch_arena.zig");
 const scroll_mod = @import("scroll.zig");
 const style_mod = @import("style.zig");
 const table_borders = @import("table_borders.zig");
@@ -49,7 +50,12 @@ const Error = error{ OutOfMemory, TooLarge };
 pub const Painter = struct {
     tree: *Tree,
     frame: fragments.Frame,
+    /// What it reads is in `brief`.
     reader: Reader,
+    /// What is made for the box that is painted now, and let go of where a page may have many more of them than boxes: with each time that a box is painted on paper (`onSheets`, `eachOf`).
+    brief: *scratch_arena.Arena,
+    /// What the painter knows from one box to the next, until the page is painted.
+    kept: Allocator,
     to: *dl.Builder,
     /// All of the page that the picture may show, in the viewport's coordinates.
     canvas: Rect,
@@ -126,8 +132,14 @@ pub const Painter = struct {
         }
     };
 
+    /// (Whoever keeps something longer has it in `kept`.)
     fn scratch(self: *const Painter) Allocator {
         return self.reader.scratch;
+    }
+
+    /// What was read and made for the boxes that are painted is let go of.
+    fn forget(self: *Painter) void {
+        _ = self.brief.reset(.{ .retain_with_limit = 64 * 1024 });
     }
 
     /// The page, whose boxes are painted in `order`.
@@ -140,12 +152,12 @@ pub const Painter = struct {
         // What the root element is seen through, this is seen through too: "the root element group" has the canvas with it (Compositing 1 3.2.1.1; Chrome 160 and Safari 27.3 with an opacity, Chrome
         // and Firefox 162 with a filter). Not where that turns or cuts off the element's box.
         var first: std.ArrayList(Held) = .empty;
-        if (self.isolated.contains(root)) try first.append(self.scratch(), .{ .kind = .isolation, .box = root });
+        if (self.isolated.contains(root)) try first.append(self.kept, .{ .kind = .isolation, .box = root });
         const its = self.tree.get(root).style;
-        if (self.tree.sheets == null and self.tree.isLayered(root) and !its.clip_path and self.tree.get(root).node.id != 0 and (!self.tree.any_moved or self.matrices().around(root, .own) == null)) try first.append(self.scratch(), .{ .kind = .group, .box = root });
+        if (self.tree.sheets == null and self.tree.isLayered(root) and !its.clip_path and self.tree.get(root).node.id != 0 and (!self.tree.any_moved or self.matrices().around(root, .own) == null)) try first.append(self.kept, .{ .kind = .group, .box = root });
         if (first.items.len != 0) try self.open(first.items);
         if (self.tree.sheets) |sheets| {
-            const read = try sheets_mod.inReadingOrder(self.tree, self.scratch(), order);
+            const read = try sheets_mod.inReadingOrder(self.tree, self.kept, order);
             var ends = try self.tableEnds(read);
             try self.lastWithin(read);
             try self.canvasOfSheets(sheets);
@@ -277,9 +289,8 @@ pub const Painter = struct {
         }
         const from = whole.y;
         for (0..sheets.count) |n| {
-            const area = sheets.areaOf(@intCast(n));
-            whole.y = from + area.y - sheets.heightBefore(@intCast(n));
-            _ = try self.ask(root, .canvas, lines.rect(area), .{ .whole = lines.rect(whole) });
+            whole.y = from + sheets.areaOf(@intCast(n)).y - sheets.heightBefore(@intCast(n));
+            _ = try self.ask(root, .canvas, sheets.canvasOf(self.tree, @intCast(n)), .{ .whole = lines.rect(whole) });
         }
     }
 
@@ -294,6 +305,7 @@ pub const Painter = struct {
                 try self.oneOf(order, at, ends);
                 at += 1;
             }
+            self.forget();
         }
     }
 
@@ -317,6 +329,7 @@ pub const Painter = struct {
             ends.* = of_all;
             self.copy = copies.one(many.*, @intCast(n));
             if (many.in_pieces) self.copy_area = try self.areaOfPiece(many.box, n);
+            if (n != 0) self.cutsAgain(order[at..end], many.box);
             for (at..end) |k| try self.oneOf(order, k, ends);
             if (n != 0 and many.down != null) try self.edgesOfHeader(many.box);
             if (self.parted.items.len != 0) try self.partsBefore(null, order.len);
@@ -325,6 +338,8 @@ pub const Painter = struct {
             try self.outlinesBefore(null);
             // (What all of them are under is one: a group that is seen through a filter is so once.)
             for (self.held.items, 0..) |*held, k| if (held.kind == .sheet) break try self.close(k);
+            // (There may be ten thousand sheets, and a header on each.)
+            if (self.tree.sheets != null) self.forget();
         }
         return end;
     }
@@ -339,7 +354,7 @@ pub const Painter = struct {
             if (box.kind == .text or !box.style.blends or box.style.top_layer) continue;
             var at = box.parent;
             while (at != box_tree.none and tree.get(at).parent != box_tree.none and !hit_test.isStackingContext(tree, at)) at = tree.get(at).parent;
-            if (at != box_tree.none) try self.isolated.put(self.scratch(), at, {});
+            if (at != box_tree.none) try self.isolated.put(self.kept, at, {});
         }
     }
 
@@ -365,14 +380,14 @@ pub const Painter = struct {
             while (end < order.len) : (end += 1) {
                 const plane = try self.planeOf(all, &planes, order[end]) orelse break;
                 if (plane.space != first.space) break;
-                try items.append(self.scratch(), .{ .index = order[end], .depth = plane.depth });
+                try items.append(self.kept, .{ .index = order[end], .depth = plane.depth });
             }
             sorting.stable(Item, items.items, {}, struct {
                 fn isBefore(_: void, a: Item, b: Item) bool {
                     return a.depth < b.depth;
                 }
             }.isBefore);
-            if (out == null) out = try self.scratch().dupe(Index, order);
+            if (out == null) out = try self.kept.dupe(Index, order);
             for (items.items, out.?[i..end]) |*item, *to| to.* = item.index;
             i = end;
         }
@@ -395,7 +410,7 @@ pub const Painter = struct {
             // (What is drawn flat on it is in the space that it is in itself.)
         }
         if (own == box_tree.none or at == box_tree.none) return null;
-        const known = try planes.getOrPut(self.scratch(), own);
+        const known = try planes.getOrPut(self.kept, own);
         if (!known.found_existing) {
             const place = try self.placeOf(own);
             const depth = all.depthOf(own, .{ .x = place.x + place.width / 2, .y = place.y + place.height / 2 });
@@ -442,11 +457,11 @@ pub const Painter = struct {
     }
 
     fn markerWaits(self: *Painter, index: Index) Error!void {
-        if (self.places_in_tree.len == 0) self.places_in_tree = try placesInTree(self.tree, self.scratch());
+        if (self.places_in_tree.len == 0) self.places_in_tree = try placesInTree(self.tree, self.kept);
         const flow = self.flowAround(index);
         const all = &self.markers;
-        if (all.items.len == 0 or all.items[all.items.len - 1].flow != flow) try all.append(self.scratch(), .{ .flow = flow });
-        try all.items[all.items.len - 1].items.append(self.scratch(), index);
+        if (all.items.len == 0 or all.items[all.items.len - 1].flow != flow) try all.append(self.kept, .{ .flow = flow });
+        try all.items[all.items.len - 1].items.append(self.kept, index);
     }
 
     fn placesInTree(tree: *const Tree, allocator: Allocator) Allocator.Error![]const u32 {
@@ -543,7 +558,7 @@ pub const Painter = struct {
     fn repeatEnds(self: *Painter, order: []const Index) Allocator.Error![]const Repeat {
         const tree = self.tree;
         if (tree.repeats.count() == 0) return &.{};
-        const out = try self.scratch().alloc(Repeat, tree.repeats.count());
+        const out = try self.kept.alloc(Repeat, tree.repeats.count());
         for (out, tree.repeats.keys()) |*to, box| to.* = .{ .box = box, .first = order.len, .last = order.len };
         for (order, 0..) |index, place| {
             var at = index;
@@ -566,6 +581,7 @@ pub const Painter = struct {
         for (tree.repeats.get(box).?) |by| {
             self.replaced_blocks, self.outlines, self.parted = .{ .empty, .empty, .empty };
             self.again = .{ .box = box, .by = by, .around = around };
+            self.cutsAgain(order, box);
             for (order) |index| {
                 if (!tree.isHeldIn(index, box) or !self.isAround(around, try self.under(index))) continue;
                 try self.replacedBefore(index);
@@ -600,10 +616,10 @@ pub const Painter = struct {
             if (box.kind == .text or box.isInlineLevel() and !box.flags.block_line) continue;
             var at = index;
             while (at != box_tree.none) : (at = tree.get(at).parent) {
-                if (tree.collapsing.contains(at)) try ends.put(self.scratch(), at, .{ .place = place, .table = at, .depth = 0 });
+                if (tree.collapsing.contains(at)) try ends.put(self.kept, at, .{ .place = place, .table = at, .depth = 0 });
                 if (hit_test.layerOf(tree, at) != null) {
                     const own = tree.get(at).part();
-                    if (own != .none and own != .table) if (tree.tableOf(at)) |table| if (tree.collapsing.contains(table)) try ends.put(self.scratch(), at, .{ .place = place, .table = table, .part = at, .depth = 0 });
+                    if (own != .none and own != .table) if (tree.tableOf(at)) |table| if (tree.collapsing.contains(table)) try ends.put(self.kept, at, .{ .place = place, .table = table, .part = at, .depth = 0 });
                     break;
                 }
                 if (hit_test.isInOnePlace(tree, at)) break;
@@ -694,7 +710,7 @@ pub const Painter = struct {
         for (order, 0..) |index, place| {
             var at = index;
             while (at != box_tree.none) : (at = tree.get(at).parent) {
-                if (tree.line_areas.contains(at)) try self.last_within.put(self.scratch(), at, place);
+                if (tree.line_areas.contains(at)) try self.last_within.put(self.kept, at, place);
                 if (tree.get(at).style.top_layer or hit_test.layerOf(tree, at) != null) break;
             }
         }
@@ -799,12 +815,12 @@ pub const Painter = struct {
         // (The root of a document that is a drawing has no replaced box, and is all that is seen of it.)
         if (box.replaced != .no or box.html_role == .drawing) {
             const waits = box.out_of_flow == .no and box.isBlockLevel() and hit_test.layerOf(self.tree, index) == null and box.parent != box_tree.none and !self.tree.get(box.parent).isItemContainer();
-            if (waits) try self.replaced_blocks.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) }) else try self.replacedContents(index);
+            if (waits) try self.replaced_blocks.append(self.kept, .{ .box = index, .layer = self.layerAround(index) }) else try self.replacedContents(index);
         }
         // (A column has no outline: of its properties only four apply, CSS 2 17.3.)
         if (box.part() == .column or box.part() == .column_group) return;
         const nowhere: Rect = .{};
-        if (try self.ask(index, .has_outline, nowhere, .{ .whole = nowhere }) != 0) try self.outlines.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) });
+        if (try self.ask(index, .has_outline, nowhere, .{ .whole = nowhere }) != 0) try self.outlines.append(self.kept, .{ .box = index, .layer = self.layerAround(index) });
     }
 
     /// On paper: where box `index` leads to, and those around it whose lines it stands on, which are no higher than their letters. (What is on a sheet again is no other place.)
@@ -843,7 +859,7 @@ pub const Painter = struct {
     noinline fn firstLine(self: *Painter, index: Index) Error!void {
         const tree = self.tree;
         const under_ = tree.under.getPtr(index) orelse return;
-        if ((try self.first_lines_done.getOrPut(self.scratch(), under_.line)).found_existing) return;
+        if ((try self.first_lines_done.getOrPut(self.kept, under_.line)).found_existing) return;
         const kept = tree.first_lines.getPtr(under_.line).?;
         if (kept.area.width <= 0) return;
         const space = tree.spaceOf(tree.insideOf(under_.line));
@@ -1051,7 +1067,7 @@ pub const Painter = struct {
         }
         // One with blocks in it waits for what is on its lines (`partsBefore`): hit_test.zig has it below these, where a pointer meets it around them.
         const wanted: [2]u32 = parts orelse if (part != .box or behind.len == 0) .{ 0, std.math.maxInt(u32) } else {
-            return self.parted.append(self.scratch(), .{ .box = index, .last = self.last_within.get(index) orelse 0, .count = behind[behind.len - 1] + 1 });
+            return self.parted.append(self.kept, .{ .box = index, .last = self.last_within.get(index) orelse 0, .count = behind[behind.len - 1] + 1 });
         };
         var length: f64 = 0;
         for (pieces) |piece| length += if (on_lines) piece.width else piece.height;
@@ -1435,7 +1451,7 @@ pub const Painter = struct {
                 .again => try self.to.add(.transform, .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = number(self.again.?.by.x), .f = number(self.again.?.by.y) }),
                 .sheet => held.opened = try self.addSheet(&self.copy.?),
             }
-            try self.held.append(self.scratch(), held);
+            try self.held.append(self.kept, held);
         }
     }
 
@@ -2220,6 +2236,14 @@ pub const Painter = struct {
         return text;
     }
 
+    /// What is in `box`, of `order`, is painted once more: the "…" at the end of its lines too.
+    fn cutsAgain(self: *Painter, order: []const Index, box: Index) void {
+        if (self.cuts.blocks.count() == 0) return;
+        for (order) |index| if (self.cuts.linesOf(index)) |block| if (isIn(self.tree, block, box)) {
+            _ = self.cuts.blocks.remove(block);
+        };
+    }
+
     /// The lines that `index` is on are cut off where they are to be, and end with what they end with then, in the letters of their block.
     fn cutLines(self: *Painter, index: Index) Error!void {
         const cuts = &self.cuts;
@@ -2232,8 +2256,8 @@ pub const Painter = struct {
         const ask_look = self.reader.source.textLook orelse return;
         var look: platform.TextLook = .{};
         const is_seen = ask_look(self.reader.source.context, self.whoSays(own), &look);
-        const cut_end = if (cuts_off) try self.scratch().dupe(u8, look.cut_end.slice()) else "";
-        const clamp_end = try self.scratch().dupe(u8, look.clamp_end.slice());
+        const cut_end = if (cuts_off) try self.kept.dupe(u8, look.cut_end.slice()) else "";
+        const clamp_end = try self.kept.dupe(u8, look.clamp_end.slice());
         if (cut_end.len == 0 and clamp_end.len == 0) return;
         const space = self.linesIn(block);
         const place = seenFrom(space, try self.placeOf(block));

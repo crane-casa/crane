@@ -29,8 +29,10 @@ const Error = error{ OutOfMemory, TooLarge };
 
 pub const Writer = struct {
     to: *dl.Builder,
-    /// Freed when the list is made.
+    /// What is made for the text that is written now.
     scratch: Allocator,
+    /// The fonts, and what is known of them. Freed when the list is made.
+    kept: Allocator,
     files: *Files,
     /// Who has the files of the page's fonts (LayoutSource.fontFile).
     font_file: @FieldType(platform.LayoutSource, "fontFile") = null,
@@ -62,6 +64,8 @@ pub const Writer = struct {
     shade: ?dl.Color = null,
     /// How many spaces were in the text that was written last, which had nothing else, and on which baseline (`placeLetters`).
     between: struct { u16, f64 } = .{ 0, 0 },
+    /// Letters without a colour are in the list too, for who reads what is on a sheet of paper: the words of a scanned page lie over its picture so, and those that a background is seen through.
+    has_unseen: bool = false,
     /// Of the page's fonts that have letters on lines that go down: those that stand there in the place of others.
     standing: std.AutoArrayHashMapUnmanaged(*const Font, glyphs.Substitutes) = .empty,
     /// What is drawn in the place of the letters of the text that is written now: an operator of a formula that was made larger.
@@ -168,7 +172,7 @@ pub const Writer = struct {
 
     /// The letters alone, with the marks at them.
     fn lettersOf(self: *Writer, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
-        if (look.color.alpha != 0 or look.stroke > 0) try self.drawLetters(placed, &inkOf(look), .{});
+        if (look.color.alpha != 0 or look.stroke > 0 or self.has_unseen) try self.drawLetters(placed, &inkOf(look), .{});
         if (look.emphasis != 0 and look.emphasis_color.alpha != 0) try self.emphasize(placed, font, style, look);
     }
 
@@ -361,10 +365,10 @@ pub const Writer = struct {
 
     /// The letter that `font` has in the place of `glyph` on a line that goes down.
     noinline fn standingOf(self: *Writer, font: *const Font, glyph: u16) Error!u16 {
-        const entry = try self.standing.getOrPut(self.scratch, font);
+        const entry = try self.standing.getOrPut(self.kept, font);
         if (!entry.found_existing) {
             entry.value_ptr.* = .{};
-            entry.value_ptr.* = try font.file.standing(self.scratch);
+            entry.value_ptr.* = try font.file.standing(self.kept);
         }
         const other = entry.value_ptr.instead(glyph);
         return if (other < font.file.glyph_count) other else glyph;
@@ -452,7 +456,8 @@ pub const Writer = struct {
                     first.x = x - wide;
                 };
                 if (found.goes_on) part_at = if (first.goes_left) first.x else first.x + wide;
-                var placed: Placed = .{ .font = found.font, .drawing = .{ .index = found.font.index }, .id = found.shown.glyph, .size = font.size * found.scale, .x = first.x, .y = first.y, .character = first.character, .shown = first.shown.ptr[0..found.length], .line = line, .along = first.x, .level = first.y };
+                var placed: Placed = .{ .font = found.font, .drawing = .{ .index = found.font.index }, .id = found.shown.glyph, .size = font.size * found.scale, .x = first.x, .y = first.y, .character = first.character, .shown = first.shown.ptr[0..found.length], .line = line, .along = first.x, .level = first.y, .spaces = first.spaces +| blanks };
+                blanks = 0;
                 if (found.face) |face| placed.setPalette(look, face);
                 if (middle) |own| own.stand(&placed, found.font.file.advanceOf(found.shown.glyph) * placed.size, font.advance(first.character));
                 try all.append(self.scratch, placed);
@@ -553,13 +558,13 @@ pub const Writer = struct {
             if (owner == .page and !std.meta.eql(owner, Owner.of(font.face, character))) return null;
         }
         const words = self.words.get(its.font) orelse made: {
-            const made = try self.scratch.create(glyphs.words.Words);
+            const made = try self.kept.create(glyphs.words.Words);
             made.* = .{ .tables = .of(&its.font.file) };
-            try self.words.put(self.scratch, its.font, made);
+            try self.words.put(self.kept, its.font, made);
             break :made made;
         };
         const reader: glyphs.words.Reader = .{ .font = &its.font.file };
-        const shaper = try words.shaperOf(self.scratch, reader, run.characters[0]) orelse return null;
+        const shaper = try words.shaperOf(self.kept, reader, run.characters[0]) orelse return null;
         var buffer: glyphs.syllables.Buffer = .{};
         shaper.shape(reader, run.all(), true, &buffer);
 
@@ -620,13 +625,13 @@ pub const Writer = struct {
         if (owner != .page) return null;
         const its, _ = try self.glyphOf(owner, style, look, row[0].character) orelse return null;
         const words = self.words.get(its.font) orelse made: {
-            const made = try self.scratch.create(glyphs.words.Words);
+            const made = try self.kept.create(glyphs.words.Words);
             made.* = .{ .tables = .of(&its.font.file) };
-            try self.words.put(self.scratch, its.font, made);
+            try self.words.put(self.kept, its.font, made);
             break :made made;
         };
         const reader: glyphs.words.Reader = .{ .font = &its.font.file };
-        const shaper = try words.joinedOf(self.scratch, row[0].character) orelse return null;
+        const shaper = try words.joinedOf(self.kept, row[0].character) orelse return null;
         var buffer: glyphs.arabic.Buffer = .{};
         // A lam and an alef over the edge of an element are asked for together: the font may have one glyph for both, which is drawn with the lam (`oneOf`).
         var asked: [run.characters.len]u21 = undefined;
@@ -773,7 +778,7 @@ pub const Writer = struct {
 
     /// The number in the list of the picture `file`, which `font` has for `glyph`; null where it is none.
     noinline fn pictureOfLetter(self: *Writer, font: *const Font, glyph: u16, file: []const u8) Error!?u32 {
-        const entry = try self.pictures.getOrPut(self.scratch, .{ font.index, glyph });
+        const entry = try self.pictures.getOrPut(self.kept, .{ font.index, glyph });
         if (entry.found_existing) return entry.value_ptr.*;
         entry.value_ptr.* = null;
         if (comptime platform.capabilities.image_decoding == .unsupported) return null;
@@ -793,7 +798,7 @@ pub const Writer = struct {
 
     /// The font of the machine that has `character` in colours.
     fn emojiFont(self: *Writer, character: u21) Error!?*const Font {
-        const known = try self.of_machine.getOrPut(self.scratch, @as(u64, character) | 1 << 63);
+        const known = try self.of_machine.getOrPut(self.kept, @as(u64, character) | 1 << 63);
         if (known.found_existing) return known.value_ptr.*;
         known.value_ptr.* = null;
         const own = try self.openMachineFont(&.{ .character = character, .in_colours = true });
@@ -842,10 +847,10 @@ pub const Writer = struct {
     /// How letter `at` of `row` looks in `font`, whose letter `glyph` it is by itself: joined to those beside it, marks aside (glyphs/joining.zig), or one with those behind it.
     noinline fn shapeOf(self: *Writer, font: *const Font, row: []const page_text.Drawn.Letter, at: usize, glyph: u16) Error!?Shape {
         const joining = glyphs.joining;
-        const entry = try self.forms.getOrPut(self.scratch, font);
+        const entry = try self.forms.getOrPut(self.kept, font);
         if (!entry.found_existing) {
             entry.value_ptr.* = .{};
-            entry.value_ptr.* = try .of(self.scratch, &font.file);
+            entry.value_ptr.* = try .of(self.kept, &font.file);
         }
         const forms = entry.value_ptr;
         const form = self.formOf(row, at);
@@ -951,7 +956,7 @@ pub const Writer = struct {
     fn boxOf(self: *Writer, letter: *const Placed) Error!?[4]f64 {
         const font = letter.font orelse return null;
         self.outline.clear();
-        try font.file.outline(self.scratch, letter.id, number(letter.size), .{ .slant = letter.drawing.slant }, &self.outline);
+        try font.file.outline(self.kept, letter.id, number(letter.size), .{ .slant = letter.drawing.slant }, &self.outline);
         const box = self.outline.bounds() orelse return null;
         return .{ letter.x + box.least.x, letter.y + box.least.y, letter.x + box.most.x, letter.y + box.most.y };
     }
@@ -1069,7 +1074,7 @@ pub const Writer = struct {
                         if (letter.line != i) break;
                         if (letter.is_upright or look.gaps == .letters and isIdeograph(letter.character)) continue;
                         const gap = try self.crossing(letter, top, top + high) orelse continue;
-                        try self.gaps.append(self.scratch, .{ gap[0] - thick, gap[1] + thick });
+                        try self.gaps.append(self.kept, .{ gap[0] - thick, gap[1] + thick });
                     }
                 }
                 try self.drawBetween(line, from, until, top, thick);
@@ -1089,7 +1094,7 @@ pub const Writer = struct {
     fn crossing(self: *Writer, letter: *const Placed, top: f64, bottom: f64) Error!?[2]f64 {
         const font = letter.font orelse return if (letter.y + 0.2 * letter.size > top and letter.y - 0.8 * letter.size < bottom) .{ letter.x, letter.x + letter.size } else null;
         self.outline.clear();
-        try font.file.outline(self.scratch, letter.id, number(letter.size), .{ .slant = letter.drawing.slant, .embolden = letter.drawing.embolden }, &self.outline);
+        try font.file.outline(self.kept, letter.id, number(letter.size), .{ .slant = letter.drawing.slant, .embolden = letter.drawing.embolden }, &self.outline);
         const between = self.outline.between(number(top - @round(letter.y)), number(bottom - @round(letter.y))) orelse return null;
         return .{ letter.x + between[0], letter.x + between[1] };
     }
@@ -1252,7 +1257,7 @@ pub const Writer = struct {
         var hash: std.hash.Wyhash = .init(character);
         hash.update(request.language.slice());
         hash.update(&.{ @intFromBool(face.is_bold), @intFromBool(face.has_serifs), @intFromBool(request.leans), @intFromBool(face.is_fixed) });
-        const known = try self.of_machine.getOrPut(self.scratch, hash.final());
+        const known = try self.of_machine.getOrPut(self.kept, hash.final());
         if (!known.found_existing) known.value_ptr.* = null;
         const its = known.value_ptr.* orelse its: {
             if (known.found_existing) return null;
@@ -1273,17 +1278,17 @@ pub const Writer = struct {
         var answer: platform.FallbackFont = .{};
         if (!machine_fonts.find(request, &answer)) return null;
         const key = answer.key +% @as(u64, answer.which) *% 0x9E3779B97F4A7C15;
-        const same = try self.fonts_by_key.getOrPut(self.scratch, key);
+        const same = try self.fonts_by_key.getOrPut(self.kept, key);
         if (same.found_existing) return same.value_ptr.*;
         errdefer _ = self.fonts_by_key.swapRemove(key);
-        const file = glyphs.Font.open(self.scratch, answer.data.slice(), answer.which, &.{}) catch |err| switch (err) {
+        const file = glyphs.Font.open(self.kept, answer.data.slice(), answer.which, &.{}) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadFont => {
                 _ = self.fonts_by_key.swapRemove(key);
                 return null;
             },
         };
-        const font = try self.scratch.create(Font);
+        const font = try self.kept.create(Font);
         const index = try self.to.font(.{ .data = answer.data.slice(), .face = answer.which, .key = answer.key }, &.{});
         font.* = .{ .index = index, .file = file, .drawing = .{ .index = index }, .weight = answer.weight, .leans = answer.leans };
         self.fonts_by_key.getPtr(key).?.* = font;
@@ -1363,7 +1368,7 @@ pub const Writer = struct {
         const own = &self.built_in[@backingInt(face)];
         if (own.*) |*font| return font;
         const data = try self.files.of(face);
-        const file = glyphs.Font.open(self.scratch, data, 0, &.{}) catch |err| switch (err) {
+        const file = glyphs.Font.open(self.kept, data, 0, &.{}) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // (They are Crane's own.)
             error.BadFont => invariant.fail(@src(), "a built-in font does not open"),
@@ -1375,20 +1380,20 @@ pub const Writer = struct {
 
     /// The page's font as the list has it, which it has once for each place on its axes; null for one whose letters nobody can draw.
     fn pageFont(self: *Writer, face: *const platform.LayoutFace) Error!?*const Font {
-        const entry = try self.fonts.getOrPut(self.scratch, face);
+        const entry = try self.fonts.getOrPut(self.kept, face);
         if (entry.found_existing) return entry.value_ptr.*;
         entry.value_ptr.* = null;
         const ask_file = self.font_file orelse return null;
         var file: platform.FontFile = .{ .data = "" };
         if (!ask_file(self.font_context, face.font, &file)) return null;
         const axes = try self.axesOf(&face.axes);
-        var own = glyphs.Font.open(self.scratch, file.data, file.face, axes) catch |err| switch (err) {
+        var own = glyphs.Font.open(self.kept, file.data, file.face, axes) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadFont => return null,
         };
-        const features = try self.scratch.alloc(glyphs.Feature, face.features.len);
+        const features = try self.kept.alloc(glyphs.Feature, face.features.len);
         for (features, face.features) |*feature, of_it| feature.* = .{ .tag = std.mem.toBytes(std.mem.nativeToBig(u32, of_it.tag)), .value = of_it.value };
-        try own.ask(self.scratch, features);
+        try own.ask(self.kept, features);
         const is_moved = !own.place.isOwn();
         const key = if (is_moved) std.hash.Wyhash.hash(file.key, std.mem.sliceAsBytes(own.place.at[0..own.place.count])) | 1 << 63 else file.key;
         // (The axis has made them so where the font has it.)
@@ -1397,12 +1402,12 @@ pub const Writer = struct {
             .embolden = if (face.wants_bold and !(face.axes.weight >= 600 and own.hasAxis("wght"))) BuiltIn.bolder else 0,
             .slant = if (face.wants_lean != 0 and !(own.hasAxis("slnt") and face.axes.slant != 0) and !(own.hasAxis("ital") and face.axes.italic)) number(@tan(std.math.degreesToRadians(face.wants_lean))) else 0,
         };
-        const font = try self.scratch.create(Font);
+        const font = try self.kept.create(Font);
         font.* = .{ .index = 0, .file = own, .drawing = drawing };
         self.outline.clear();
-        try own.outline(self.scratch, own.glyphOf(' '), 16, .{}, &self.outline);
+        try own.outline(self.kept, own.glyphOf(' '), 16, .{}, &self.outline);
         font.shows_spaces = self.outline.points.items.len != 0;
-        const same = try self.fonts_by_key.getOrPut(self.scratch, key);
+        const same = try self.fonts_by_key.getOrPut(self.kept, key);
         if (same.found_existing) font.index = same.value_ptr.*.index else {
             same.value_ptr.* = font;
             font.index = try self.to.font(.{ .data = file.data, .face = file.face, .key = key }, if (is_moved) axes else &.{});
@@ -1415,14 +1420,14 @@ pub const Writer = struct {
     /// The settings by the axes' names, as kit/sfnt/variation.zig `placeOf` has them.
     fn axesOf(self: *const Writer, axes: *const platform.FontAxes) Error![]const dl.Axis {
         var all: std.ArrayList(dl.Axis) = .empty;
-        try all.appendSlice(self.scratch, &.{
+        try all.appendSlice(self.kept, &.{
             .{ .tag = "wght".*, .value = axes.weight },
             .{ .tag = "wdth".*, .value = axes.width },
             .{ .tag = "slnt".*, .value = -axes.slant },
             .{ .tag = "ital".*, .value = if (axes.italic) 1 else 0 },
         });
-        if (axes.size) |size| try all.append(self.scratch, .{ .tag = "opsz".*, .value = size });
-        for (axes.settings) |setting| try all.append(self.scratch, .{ .tag = std.mem.toBytes(std.mem.nativeToBig(u32, setting.tag)), .value = setting.value });
+        if (axes.size) |size| try all.append(self.kept, .{ .tag = "opsz".*, .value = size });
+        for (axes.settings) |setting| try all.append(self.kept, .{ .tag = std.mem.toBytes(std.mem.nativeToBig(u32, setting.tag)), .value = setting.value });
         return all.items;
     }
 
@@ -1543,7 +1548,7 @@ pub const Writer = struct {
     fn reachOf(self: *Writer, letter: *const Placed, font: *const text_metrics.Font) Error!?[2]f64 {
         if (letter.font) |its| {
             self.outline.clear();
-            try its.file.outline(self.scratch, letter.id, number(letter.size), .{ .slant = letter.drawing.slant, .embolden = letter.drawing.embolden }, &self.outline);
+            try its.file.outline(self.kept, letter.id, number(letter.size), .{ .slant = letter.drawing.slant, .embolden = letter.drawing.embolden }, &self.outline);
             if (self.outline.extent()) |own| return .{ -letter.y - own.least.y, letter.y + own.most.y };
             // (A letter that is a picture is about as high as its square.)
             return if (its.file.has_colours) .{ 0.8 * letter.size - letter.y, 0.2 * letter.size + letter.y } else null;
@@ -1699,12 +1704,20 @@ pub const Writer = struct {
             const picture = if (is_painted) null else if (layers == null) glyphs.coloured.pictureOf(file, letter.id, number(2 * letter.size)) orelse return false else null;
             try self.end();
             const alpha = self.ink.fill.color.alpha;
-            if (alpha == 0) return true;
+            if (alpha == 0 and (self.is_shadow or !writer.has_unseen)) return true;
             if (letter.is_upright) try to.add(.transform, .{ .a = 0, .b = -1, .c = 1, .d = 0, .e = 0, .f = 0 });
-            const at: dl.Builder.Glyph = .{ .id = letter.id, .x = number(x), .y = number(y) };
-            // The letter of the text, which nobody sees: whoever reads the list finds it, and a PDF has it as one of its text.
-            var run: dl.GlyphRun = .{ .font = font.index, .size = number(letter.size), .glyphs = try to.glyphsOf(&.{at}), .text = try to.textOf(letter.shown), .paint = .of(dl.Color.black.withAlpha(0)) };
+            // The letter of the text, which nobody sees: whoever reads the list finds it, and a PDF has it as one of its text, with the spaces around it.
+            try self.text.appendNTimes(writer.scratch, ' ', letter.spaces);
+            try self.text.appendSlice(writer.scratch, letter.shown);
+            try self.text.appendNTimes(writer.scratch, ' ', letter.spaces_behind);
+            defer dropping.all(&self.text);
+            var at: dl.Builder.Glyph = .{ .id = letter.id, .x = number(x), .y = number(y), .text = letter.spaces };
+            var run: dl.GlyphRun = .{ .font = font.index, .size = number(letter.size), .glyphs = try to.glyphsOf(&.{at}), .text = try to.textOf(self.text.items), .paint = .of(dl.Color.black.withAlpha(0)) };
             if (!self.is_shadow) try to.add(.glyphs, run);
+            if (alpha == 0) {
+                if (letter.is_upright) try to.pop();
+                return true;
+            }
             // A shadow has the letter's alpha, and its own colour.
             const shade = self.ink.fill.color;
             const silhouette: dl.Filter = .{ .kind = .color_matrix, .numbers = .{ 0, 0, 0, 0, shade.red, 0, 0, 0, 0, shade.green, 0, 0, 0, 0, shade.blue, 0, 0, 0, alpha, 0 } };
@@ -1730,6 +1743,7 @@ pub const Writer = struct {
             } else {
                 var each = layers.?;
                 run.text = try to.textOf("");
+                at.text = 0;
                 while (each.next()) |layer| {
                     if (layer.glyph >= file.glyph_count) continue;
                     run.paint = self.ink.fill;
@@ -1783,7 +1797,7 @@ pub const Writer = struct {
             const has_edge = edge.outline > 0 and edge.paint.color.alpha != 0;
             if (self.is_upright) try to.add(.transform, .{ .a = 0, .b = -1, .c = 1, .d = 0, .e = 0, .f = 0 });
             if (has_edge and self.ink.stroke_first) try to.add(.glyphs, edge);
-            if (run.paint.color.alpha != 0) try to.add(.glyphs, run);
+            if (run.paint.color.alpha != 0 or self.writer.has_unseen and !self.is_shadow and !has_edge) try to.add(.glyphs, run);
             if (has_edge and !self.ink.stroke_first) try to.add(.glyphs, edge);
             if (self.is_upright) try to.pop();
         }
@@ -1838,7 +1852,7 @@ test "the letters of a canvas's text stand where its measure has them, filled or
     defer to.deinit();
     var style: platform.LayoutStyle = .{ .font_size = 2048, .font_generic = .sans_serif, .letter_spacing = 10, .word_spacing = 100 };
     const red: dl.Paint = .of(.hex(0xff0000));
-    var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+    var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .kept = arena.allocator(), .files = &files };
     try writer.oneLine(&style, "AV  g", red, 0);
     try writer.oneLine(&style, "A", red, 3);
     for ([_][]const u8{ " ", "\u{2003}", "\u{3000}" }) |space| try writer.oneLine(&style, space, red, 0);
@@ -1868,9 +1882,9 @@ test "an emoji is drawn in the colours of the machine's font, one letter for all
     defer to.deinit();
     const style: platform.LayoutStyle = .{ .font_size = 2048, .font_generic = .sans_serif };
     const blue: dl.Paint = .of(.{ .blue = 1, .alpha = 0.5 });
-    var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+    var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .kept = arena.allocator(), .files = &files };
     // Letter 8 has two layers, one of them in the text's colour; the one for it with a skin tone has none, and its outline is drawn.
-    try writer.oneLine(&style, "a\u{1F44D}b\u{1F44D}\u{1F3FD}", blue, 0);
+    try writer.oneLine(&style, "a \u{1F44D}b\u{1F44D}\u{1F3FD}", blue, 0);
     var made = try to.finish(.{ .x = 1, .y = 1 });
     defer made.deinit();
     const list = &made.list;
@@ -1878,14 +1892,17 @@ test "an emoji is drawn in the colours of the machine's font, one letter for all
     try std.testing.expectEqual(6, runs.len);
     const seen = [_]struct { []const u8, u16, ?dl.Color }{
         .{ "a", 0, blue.color },
-        .{ "\u{1F44D}", 8, null },
+        .{ " \u{1F44D}", 8, null },
         .{ "", 1, dl.Color.hex(0x00FF00).withAlpha(0.5 * 128.0 / 255.0) },
         .{ "", 2, blue.color },
         .{ "b", 0, blue.color },
         .{ "\u{1F44D}\u{1F3FD}", 12, blue.color },
     };
     const wide = 1024 + 8 * 8;
-    for (seen, runs, [_]f32{ 0, 1139, 1139, 1139, 1139 + wide, 2 * 1139 + wide }) |want, *run, x| {
+    // (A space is 569, and stands before the letter in the text.)
+    const first = 1139 + 569;
+    for (seen, runs, [_]f32{ 0, first, first, first, first + wide, first + 1139 + wide }, [_]u32{ 0, 1, 0, 0, 0, 0 }) |want, *run, x, start| {
+        try std.testing.expectEqual(start, dl.some(list.tables.glyph_text, run.glyphs)[0]);
         try std.testing.expectEqualStrings(want[0], list.textOf(run.text));
         const ids = dl.some(list.tables.glyph_ids, run.glyphs);
         try std.testing.expectEqual(1, ids.len);
@@ -1917,7 +1934,7 @@ test "an emoji that the machine's font has no one letter for is drawn as those t
         errdefer std.debug.print("{s}\n", .{row[0]});
         var to: dl.Builder = .init(allocator);
         defer to.deinit();
-        var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+        var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .kept = arena.allocator(), .files = &files };
         try writer.oneLine(&style, row[0], .of(.black), 0);
         var made = try to.finish(.{ .x = 1, .y = 1 });
         defer made.deinit();
@@ -1964,7 +1981,7 @@ test "a text of 100,000 letters asks the machine once for each letter that it ha
     var to: dl.Builder = .init(allocator);
     defer to.deinit();
     const style: platform.LayoutStyle = .{ .font_size = 16, .font_generic = .sans_serif };
-    var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+    var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .kept = arena.allocator(), .files = &files };
     const pairs: [500][6]u8 = @splat("\u{6F22}\u{4E00}".*);
     const line: []const u8 = @ptrCast(&pairs);
     for (0..100) |_| try writer.oneLine(&style, line, .of(.black), 0);
@@ -1993,7 +2010,7 @@ test "an emoji that is two halves in the machine's font is as wide as one, and b
     try std.testing.expectEqual(1200, text_metrics.Font.of(&style).width(couple));
     var to: dl.Builder = .init(allocator);
     defer to.deinit();
-    var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+    var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .kept = arena.allocator(), .files = &files };
     try writer.oneLine(&style, couple ++ "\u{1F468}", .of(.black), 0);
     var made = try to.finish(.{ .x = 1, .y = 1 });
     defer made.deinit();
@@ -2028,7 +2045,7 @@ test "a frame is drawn for each letter that no font has, of a script whose lette
         errdefer std.debug.print("{s}\n", .{row[0]});
         var to: dl.Builder = .init(allocator);
         defer to.deinit();
-        var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+        var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .kept = arena.allocator(), .files = &files };
         try writer.oneLine(&style, row[0], .of(.black), 0);
         var made = try to.finish(.{ .x = 1, .y = 1 });
         defer made.deinit();
@@ -2049,7 +2066,7 @@ test "a word of Hindi is drawn as the syllables that it was measured by, and is 
     var to: dl.Builder = .init(allocator);
     defer to.deinit();
     var style: platform.LayoutStyle = .{ .font_size = 2048, .font_generic = .sans_serif };
-    var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+    var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .kept = arena.allocator(), .files = &files };
     const words = "\u{915}\u{94D}\u{937}\u{93F}\u{924}\u{947} \u{930}\u{94D}\u{924}";
     try writer.oneLine(&style, "a" ++ words, .of(.black), 0);
     var made = try to.finish(.{ .x = 1, .y = 1 });
@@ -2105,7 +2122,7 @@ test "nothing of a syllable is seen while the font of its letters is on its way 
     }, [_]usize{ 2, 4, 5 }) |case, count| {
         var to: dl.Builder = .init(allocator);
         defer to.deinit();
-        var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+        var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .kept = arena.allocator(), .files = &files };
         var text: page_text.Drawn = try .writtenBothWays("a\u{915}\u{94D}\u{937}\u{93F}\u{924}\u{947}b", &style, 0, 0, false, arena.allocator());
         try writer.write(&text, &font, &style, &.{ .waits = case[0].ptr, .wait_count = @intCast(case[0].len) });
         var made = try to.finish(.{ .x = 1, .y = 1 });

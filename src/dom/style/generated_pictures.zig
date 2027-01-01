@@ -118,7 +118,9 @@ fn find(document: *Instance, image: Value, resolution: f64, reader: u64) Allocat
 /// Safari 27.3 (Firefox 162 divides that too).
 fn fetched(document: *Instance, occurrence: css.style_values.ResourceUrl, resolution: f64, reader: u64) Allocator.Error!?Found {
     const engine = hooks.engineOf(document) orelse return null;
-    const size = (try resource_loading.sizeOfPicture(engine.resourceState() orelse return null, occurrence, reader)) orelse return null;
+    // (What is around a page on paper has the pictures that the page asked for, or none: resource_loading.askForPaper.)
+    const is_printed = if (@import("engine.zig").placeOf(document)) |place| place.is_printed else false;
+    const size = if (is_printed) (resource_loading.pictureOf(document, occurrence) orelse return null).size else (try resource_loading.sizeOfPicture(engine.resourceState() orelse return null, occurrence, reader)) orelse return null;
     var picture: image_sources.Picture = .ofSize(&size);
     if (!size.vector and resolution > 0) {
         picture.width /= resolution;

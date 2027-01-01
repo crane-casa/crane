@@ -39,6 +39,7 @@ pub const Fonts = struct {
         self.writer = .{
             .to = &self.to,
             .scratch = scratch,
+            .kept = scratch,
             .files = ctx.tree.font_files orelse &self.own_files.?,
             .font_file = ctx.reader.source.fontFile,
             .font_context = ctx.reader.source.context,

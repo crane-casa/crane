@@ -1465,12 +1465,17 @@ pub const Cuts = struct {
 
     /// The block whose lines `index`, a text or another box on a line, is on; null where it is looked at already.
     pub fn blockOf(self: *Cuts, index: Index) Allocator.Error!?Index {
+        const at = self.linesOf(index) orelse return null;
+        const known = try self.blocks.getOrPut(self.asked.reader.scratch, at);
+        return if (known.found_existing) null else at;
+    }
+
+    /// The same, whether it is looked at or not.
+    pub fn linesOf(self: *const Cuts, index: Index) ?Index {
         const tree = self.asked.tree;
         var at = tree.get(index).parent;
         while (at != box_tree.none and tree.get(at).kind == .inline_box) at = tree.get(at).parent;
-        if (at == box_tree.none) return null;
-        const known = try self.blocks.getOrPut(self.asked.reader.scratch, at);
-        return if (known.found_existing) null else at;
+        return if (at == box_tree.none) null else at;
     }
 
     pub fn apply(self: *const Cuts, index: Index, text: *Drawn) void {

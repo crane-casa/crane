@@ -526,7 +526,7 @@ test "a slanted or a bold letter of a formula is as wide as that of the slanted 
     defer arena.deinit();
     var to: platform.display_list.Builder = .init(testing.allocator);
     defer to.deinit();
-    var writer: text_writer.Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+    var writer: text_writer.Writer = .{ .to = &to, .scratch = arena.allocator(), .kept = arena.allocator(), .files = &files };
     const style: platform.LayoutStyle = .{ .font_generic = .serif, .font_size = 20 };
     for ([_][]const u8{ "\u{1D465}", "\u{1D49C}", "\u{1D504}", "\u{1D538}" }) |text| {
         const own = try writer.covers(&style, text);

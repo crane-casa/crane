@@ -805,7 +805,7 @@ pub const StyleEngine = struct {
         /// user-agent sheet is matched only then (`observeFullscreen`).
         fullscreen_rules: bool = false,
         fullscreen_revision: u64 = 0,
-        /// How large the paper is that a document is for which no window shows (`setPicture`).
+        /// How large the paper is that a document is for which no window shows (`setPaper`).
         paper: ?Paper = null,
         /// What is known of the frame that the document is in (`observeFrame`).
         frame: enum(u8) {
@@ -8508,8 +8508,12 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
             .generation = res.engine.rulesEpoch(),
         }) or transitions_changed;
         // (With no style before this one, and no transition of it from then, there is nothing to move and none to end.)
+        // (Nor does one begin where the page goes on paper, or comes back from it, and what runs on the screen stays as it is: `resolveAnimated`.)
         const before = event.before orelse starting;
-        if (before != null or state.animations != null) transitions_changed = animations.css_transitions.styleChangeEvent(element, pseudo, .{
+        const is_of_paper = isOnPaper(res);
+        if (is_of_paper) (try ComputedStyle.writable(&base)).about.is_of_paper = true;
+        const moves = !is_of_paper and !(if (event.before) |was| was.about.is_of_paper else false);
+        if (moves and (before != null or state.animations != null)) transitions_changed = animations.css_transitions.styleChangeEvent(element, pseudo, .{
             .before = before,
             .after = base,
             .rendered = rendered != .no,
@@ -9126,7 +9130,8 @@ fn resolveAnimated(res: *Resolution, element: *runtime.Instance, effects: []cons
     const cascader: animations.effect_stack.Cascader = .{ .context = &above, .cascadeAbove = AboveCascade.run };
     var animation_block = try animations.effect_stack.animatedBlock(res.allocator, element, effects, pseudo, base, cascader, .animations);
     defer if (animation_block) |*b| b.deinit();
-    var transition_block = try animations.effect_stack.animatedBlock(res.allocator, element, effects, pseudo, base, cascader, .transitions);
+    // (A page is printed as it is when its transitions are over, as in Chrome 160.)
+    var transition_block = if (isOnPaper(res)) null else try animations.effect_stack.animatedBlock(res.allocator, element, effects, pseudo, base, cascader, .transitions);
     defer if (transition_block) |*b| b.deinit();
     if (animation_block == null and transition_block == null) return null;
     @import("../work_counts.zig").add(.animated_styles);
@@ -9135,6 +9140,10 @@ fn resolveAnimated(res: *Resolution, element: *runtime.Instance, effects: []cons
     if (animation_block) |*b| try res.matched.append(res.allocator, .{ .block = b, .source = .{ .origin = .animation } });
     if (transition_block) |*b| try res.matched.append(res.allocator, .{ .block = b, .source = .{ .origin = .transition } });
     return try cascadeRecorded(res, ctx, res.matched.items);
+}
+
+fn isOnPaper(res: *const Resolution) bool {
+    return res.active.media.isOnPaper();
 }
 
 /// Whether a rule of the element says something important of a longhand whose effects could be kept: it goes before them.
@@ -13938,6 +13947,15 @@ pub fn visitFeatureValues(document: *runtime.Instance, context: *anyopaque, visi
     };
 }
 
+/// `visit(context, rule)` for each @page rule of the document's sheets that holds, in their order. (APPROXIMATION: none of a shadow tree.)
+pub fn visitPageRules(document: *runtime.Instance, context: anytype, comptime visit: fn (context: @TypeOf(context), rule: *style_rules.Rule, layer: u16) Error!void) Error!void {
+    const engine = hooks.engineOf(document) orelse return;
+    const active = try engine.ensureActive(document);
+    for (active.sheets.items) |sheet| for (sheet.contents.page_rules.items) |entry| {
+        if (sheet.contents.conditionHolds(entry.condition, &active.media)) try visit(context, entry.rule, if (entry.layer) |own| sheet.layer_order[own] else sheet.import_layer orelse css.cascade.unlayered);
+    };
+}
+
 /// Whether some sheet of the document has a rule for a font.
 pub fn hasFontRules(document: *runtime.Instance) bool {
     const Found = struct {
@@ -13977,10 +13995,18 @@ fn visitFontSheets(engine: *StyleEngine, document: *runtime.Instance, active: *A
     };
 }
 
+/// `document`, which no window shows and nobody has read a style of, is for paper of `size` (what is printed in the margins of a sheet: html.print_margins): its media queries and its lengths of
+/// the viewport are of that.
+/// It has the fonts of `page`, which stays as it is for as long as `document` is asked for a style.
+pub fn setPaper(document: *runtime.Instance, size: @import("platform").Size, page: *runtime.Instance) Error!void {
+    const engine = hooks.engineOf(document) orelse return;
+    (try engine.ensureRare()).paper = .{ .size = size, .page = page };
+}
+
 /// `document`, which no window shows, is a drawing in a picture of `page`'s that has HTML in it, and is laid out as a page of `size` for that (dom.box_paint `DrawingFile`). Its fonts are its own.
 pub fn setPicture(document: *runtime.Instance, size: @import("platform").Size, page: *runtime.Instance) Error!void {
     const engine = hooks.engineOf(document) orelse return;
-    (try engine.ensureRare()).paper = .{ .size = size, .page = page };
+    (try engine.ensureRare()).paper = .{ .size = size, .page = page, .is_printed = false };
 }
 
 /// `document`, which no window shows, is a drawing in a picture that is as large as `size` now, on a page or a part of one that is dark or is not: its lengths of the viewport and its media queries are of that
@@ -13991,16 +14017,23 @@ pub fn setDrawing(document: *runtime.Instance, size: @import("platform").Size, i
     if (paper.*) |*own| {
         if (!own.is_laid_out) own.size = size;
         own.is_dark = is_dark;
-    } else paper.* = .{ .size = size, .page = page, .is_laid_out = false, .is_dark = is_dark };
+    } else paper.* = .{ .size = size, .page = page, .is_printed = false, .is_laid_out = false, .is_dark = is_dark };
 }
 
 pub const Paper = struct {
     size: @import("platform").Size,
     page: *runtime.Instance,
+    is_printed: bool = true,
     /// It has boxes, as a page has.
     is_laid_out: bool = true,
     is_dark: bool = false,
 };
+
+/// Whether `document` is for paper (`setPaper`).
+pub fn isPrinted(document: *runtime.Instance) bool {
+    const engine = hooks.engineOf(document) orelse return false;
+    return ((engine.rare orelse return false).paper orelse return false).is_printed;
+}
 
 /// How large the page is that `document` is laid out as, which no window shows; null for any other.
 pub fn paperOf(document: *runtime.Instance) ?@import("platform").Size {
@@ -14008,7 +14041,7 @@ pub fn paperOf(document: *runtime.Instance) ?@import("platform").Size {
     return if (paper.is_laid_out) paper.size else null;
 }
 
-/// Where `document` is shown that no window shows, but a picture; null for any other.
+/// Where `document` is shown that no window shows, on paper or in a picture; null for any other.
 pub fn placeOf(document: *runtime.Instance) ?Paper {
     const engine = hooks.engineOf(document) orelse return null;
     return (engine.rare orelse return null).paper;

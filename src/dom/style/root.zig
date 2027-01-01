@@ -65,9 +65,15 @@ pub const isBeingRendered = engine.isBeingRendered;
 pub const documentHasBoxes = engine.documentHasBoxes;
 pub const documentIsShown = engine.documentIsShown;
 pub const reportMediaQueryChanges = engine.reportMediaQueryChanges;
+pub const page_rules = @import("page_rules.zig");
+/// What a page needs for paper alone (html.page_print).
+pub const lookAgain = @import("resource_loading.zig").lookAgain;
+pub const askForPaper = @import("resource_loading.zig").askForPaper;
+pub const setPaper = engine.setPaper;
 pub const paperOf = engine.paperOf;
 pub const placeOf = engine.placeOf;
 pub const setPicture = engine.setPicture;
+pub const isPrinted = engine.isPrinted;
 pub const scopeSheets = engine.scopeSheets;
 pub const slotAssignmentChanged = engine.slotAssignmentChanged;
 pub const SlotChange = engine.SlotChange;
@@ -135,6 +141,7 @@ test {
     _ = ua_sheet;
     _ = matched_properties_cache;
     _ = painted;
+    _ = page_rules;
     _ = css_attributes;
     _ = member_values;
 }

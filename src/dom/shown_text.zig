@@ -176,6 +176,50 @@ fn textBefore(node: *NodeBase, styles: anytype) ?*NodeBase {
     }
 }
 
+/// The words in `root` as they are read, with one space between two: what is not displayed is not there, a drawing is no text, and what stands for itself parts a word. OWNED.
+pub fn wordsOf(allocator: Allocator, root: *NodeBase, styles: anytype) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    var has_gap = false;
+    var at = root.firstChild() orelse return out.toOwnedSlice(allocator);
+    while (true) {
+        var into: ?*NodeBase = null;
+        switch (at.node_type) {
+            NodeBase.TEXT_NODE, NodeBase.CDATA_SECTION_NODE => for (if (at.registeredInstance()) |text| character_data.dataOf(text) orelse "" else "") |byte| {
+                if (std.ascii.isWhitespace(byte)) {
+                    has_gap = true;
+                    continue;
+                }
+                if (has_gap and out.items.len != 0) try out.append(allocator, ' ');
+                has_gap = false;
+                try out.append(allocator, byte);
+            },
+            NodeBase.ELEMENT_NODE => if (isDisplayed(at, styles)) {
+                if (standingOf(at, styles) != .in_line) has_gap = true;
+                const data = element_data.ofNode(at);
+                if (data == null or !data.?.name.is(.svg, "svg")) into = at.firstChild();
+            },
+            else => {},
+        }
+        if (into) |child| {
+            at = child;
+            continue;
+        }
+        while (at.next_sibling == null) {
+            at = at.parent_node orelse return out.toOwnedSlice(allocator);
+            if (at == root) return out.toOwnedSlice(allocator);
+            if (standingOf(at, styles) != .in_line) has_gap = true;
+        }
+        at = at.next_sibling.?;
+    }
+}
+
+fn isDisplayed(node: *NodeBase, styles: anytype) bool {
+    const held = (styles.readStyleOf(node.registeredInstance() orelse return false, null) catch return false) orelse return false;
+    defer held.release();
+    return held.style.display().box != .none;
+}
+
 /// How an element stands beside the texts around it: a box in their line, whose texts go on with them; no box there; or something for itself.
 fn standingOf(node: *NodeBase, styles: anytype) enum { in_line, nowhere, apart } {
     const element = node.registeredInstance() orelse return .apart;

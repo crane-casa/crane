@@ -1,4 +1,4 @@
-//! The picture of a document (GitHub #717): what there is to be seen of it as a display list, which a raster makes pixels of.
+//! The picture of a document (GitHub #717): what there is to be seen of it as a display list, which a raster makes pixels of and a PDF writer a file.
 //!
 //! The renderer writes the list (protocol 6.9 `displayList`), from its boxes and from what dom.layout_source tells it of their looks (dom.box_paint). It is made when somebody
 //! asks - Page.captureScreenshot, `crane --screenshot` - and nothing of it is kept after.
@@ -69,10 +69,62 @@ pub fn awaitsImage(document: *runtime.Instance) bool {
     return false;
 }
 
-/// What is seen of `document` in `area`, a part of its page in the coordinates of its viewport; null where no window shows it, or no renderer draws it.
-pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator) (Allocator.Error || platform.Error)!?Picture {
-    if (platform.capabilities.layout == .unsupported or !isShown(document)) return null;
-    const browser = layout_reads.shownDocument(document, .place) orelse return null;
+/// What is seen of `document` in `area`, a part of its page in the coordinates of its viewport; null where no window shows it, or no renderer draws it. error.TooLarge where that is more than a list may
+/// have (`display_list.Budget`).
+pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator) (Allocator.Error || platform.Error || error{TooLarge})!?Picture {
+    const made = try make(document, .{ .area = area }, allocator) orelse return null;
+    return made[0];
+}
+
+/// What a list is of: a part of the page, or all of it on sheets of paper (page_print.zig), of which more is said than what is seen.
+pub const Asked = union(enum) {
+    area: platform.Rect,
+    paper: struct {
+        sheet: platform.PrintSheet,
+        has_backgrounds: bool,
+        /// What this list and the others of the same paper may have together. It stands longer than they do.
+        budget: *platform.display_list.Budget,
+        /// Whether a window shows the document: none does what is printed in the margins (print_margins.zig), and no script asks that for a box.
+        is_shown: bool = true,
+    },
+};
+
+/// How many bytes a picture or a print of a page may take for what is seen of it: BrowserConfig.picture_memory_limit, written once, as the Browser begins.
+pub const MemoryLimit = struct {
+    bytes: ?usize = null,
+
+    pub fn init(_: Allocator) MemoryLimit {
+        return .{};
+    }
+
+    pub fn deinit(_: *MemoryLimit) void {}
+};
+
+/// What the lists that are made for `document` at a time may have together.
+pub fn budgetFor(document: *runtime.Instance) platform.display_list.Budget {
+    var out: platform.display_list.Budget = .{};
+    const scope = document.ctx.browserScope() orelse return out;
+    if (scope.existing(MemoryLimit)) |limit| if (limit.bytes) |bytes| {
+        out.bytes = bytes;
+    };
+    return out;
+}
+
+fn builderFor(document: *runtime.Instance, asked: Asked, allocator: Allocator) platform.display_list.Builder {
+    var out: platform.display_list.Builder = .init(allocator);
+    switch (asked) {
+        .area => out.own = budgetFor(document),
+        .paper => |paper| out.budget = paper.budget,
+    }
+    return out;
+}
+
+/// The list, and of paper how many sheets it has and what else is said of them, which the picture keeps.
+pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Allocator.Error || platform.Error || error{TooLarge})!?struct { Picture, platform.PrintedSheets, dom.print_marks.Marks } {
+    if (platform.capabilities.layout == .unsupported) return null;
+    const is_shown = asked != .paper or asked.paper.is_shown;
+    if (is_shown and !isShown(document)) return null;
+    const browser = (if (is_shown) layout_reads.shownDocument(document, .place) else platform_state.of(document.ctx)) orelse return null;
     const source = platform_state.layoutSourceOf(document.ctx) orelse return null;
     source.pictures_made +%= 1;
     // (A page in a page's picture is the outer one's: its own element asks for it.)
@@ -81,11 +133,18 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
     var keep: std.heap.ArenaAllocator = .init(allocator);
     errdefer keep.deinit();
     var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host, .browser = browser, .documentIn = &focus.contentDocumentOf, .document = document };
+    var marks: dom.print_marks.Marks = .{ .keep = keep.allocator(), .has_backgrounds = false };
+    if (asked == .paper) {
+        marks.has_backgrounds = asked.paper.has_backgrounds;
+        marks.is_page = is_shown;
+        picturing.marks = &marks;
+    }
     source.picturing = &picturing;
     defer source.picturing = null;
     defer picturing.deinit();
-    var to: platform.display_list.Builder = .init(allocator);
+    var to = builderFor(document, asked, allocator);
     defer to.deinit();
+    var printed: platform.PrintedSheets = .{};
     var sizes_known = dom.style.engine.asksForContainers(document);
     while (true) {
         {
@@ -93,19 +152,36 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
             defer reader.deinit();
             const scope: ?dom.style.engine.ReadScope = if (platform.currentLayout(browser, id) != 0) reader.open(document) else null;
             defer if (scope) |open| open.close();
-            if (!try platform.displayList(browser, id, area, &to)) return null;
+            switch (asked) {
+                .area => |area| if (!(platform.displayList(browser, id, area, &to) catch |err| return if (to.isFull()) error.TooLarge else err)) return null,
+                .paper => |paper| {
+                    printed = platform.printList(browser, id, paper.sheet, &to) catch |err| return if (to.isFull()) error.TooLarge else err;
+                    if (printed.count == 0) return null;
+                },
+            }
         }
         // (The pictures that are drawings are read when the page is known to show them, and then it is written once more. So it is where a style that only a picture asks for, a highlight's, is the first
         // one that asks how large a container is, for the layout says that.)
         const has_read = picturing.readDrawings();
         const asks = !sizes_known and dom.style.engine.asksForContainers(document);
         if (!has_read and !asks) break;
-        if (asks) _ = isShown(document);
+        if (asks and is_shown) _ = isShown(document);
         sizes_known = sizes_known or asks;
         to.deinit();
-        to = .init(allocator);
+        to = builderFor(document, asked, allocator);
+        marks.headings = .empty;
     }
-    return .{ .list = to.finish(.{ .x = @floatCast(area.width), .y = @floatCast(area.height) }) catch return error.OutOfMemory, .keep = keep, .canvas = picturing.canvas };
+    if (asked == .paper) try marks.countNodes(document);
+    const size: platform.Size = switch (asked) {
+        .area => |area| .{ .width = area.width, .height = area.height },
+        .paper => |paper| paper: {
+            const all = paper.sheet.step * printed.times * @as(f64, @floatFromInt(printed.count));
+            const along = paper.sheet.width * printed.times;
+            break :paper if (printed.is_vertical) .{ .width = all, .height = along } else .{ .width = along, .height = all };
+        },
+    };
+    const list = to.finish(.{ .x = @floatCast(size.width), .y = @floatCast(size.height) }) catch return error.OutOfMemory;
+    return .{ .{ .list = list, .keep = keep, .canvas = if (asked == .paper) null else picturing.canvas }, printed, marks };
 }
 
 /// Whether a window shows `document` and a renderer lays it out, which it has done then, with the styles of all its boxes: they have a reader of their own, and those of a picture

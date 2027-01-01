@@ -207,11 +207,3 @@ test "a new window's type is a string, and a window that has gone is missed befo
         try client.expect("no such window", if (its[0][0] == 'G') .GET else .POST, its[1], its[2]);
     }
 }
-
-test "a client is told what this browser cannot do yet" {
-    var client: Client = undefined;
-    try client.start(.threads, &pages);
-    defer client.stop();
-    try client.go("/two");
-    try client.expect("unsupported operation", .POST, "/print", "{}");
-}

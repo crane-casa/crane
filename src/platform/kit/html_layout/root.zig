@@ -911,7 +911,8 @@ pub const Layout = struct {
             doc.moves.forgetPlaced(&doc.tree);
             if (made_whole or is_another) doc.places_epoch = doc.epoch;
             if (made_whole or is_another or doc.moved_in_pass) doc.boxes_epoch = doc.epoch;
-            if (self.verify_incremental and (!made_whole or rounds > 0)) {
+            // (On paper every round is a whole layout, and the other one would be of a window.)
+            if (self.verify_incremental and (!made_whole or rounds > 0) and doc.tree.sheets == null) {
                 // (Before the other layout, which reads everything.)
                 if (doc.heldBack(src, document)) |node| std.debug.panic("html_layout: a layout of document {d} keeps boxes of what node {d} has, and its next change would not be told", .{ document.id, node.id });
                 self.check(doc, src, document);
@@ -1382,19 +1383,24 @@ pub const Layout = struct {
         // (What it takes is let go of with the picture: a page's fonts are open in it.)
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
+        const kept = arena.allocator();
+        var brief: scratch_arena.Arena = .init(self.allocator);
+        defer brief.deinit();
         const frame = self.frameOf(document, doc);
-        const reader: source.Reader = .{ .source = src, .scratch = arena.allocator() };
+        const reader: source.Reader = .{ .source = src, .scratch = brief.allocator() };
         var painter: paint.Painter = .{
             .tree = &doc.tree,
             .frame = frame,
             .reader = reader,
-            .cuts = .{ .asked = .{ .tree = &doc.tree, .frame = frame, .reader = reader } },
+            .brief = &brief,
+            .kept = kept,
+            .cuts = .{ .asked = .{ .tree = &doc.tree, .frame = frame, .reader = .{ .source = src, .scratch = kept } } },
             .to = to,
-            .text = .{ .to = to, .scratch = arena.allocator(), .files = &self.font_files, .font_file = src.fontFile, .font_context = src.context },
+            .text = .{ .to = to, .scratch = brief.allocator(), .kept = kept, .files = &self.font_files, .font_file = src.fontFile, .font_context = src.context, .has_unseen = doc.tree.sheets != null },
             .doc = doc,
             .doc_allocator = self.allocator,
             .canvas = canvas,
-            .corners = .{ .tree = &doc.tree, .allocator = arena.allocator() },
+            .corners = .{ .tree = &doc.tree, .allocator = kept },
         };
         var caret: platform.TextCaret = .{};
         if (src.caret) |ask| if (ask(src.context, document, &caret)) {
@@ -1412,7 +1418,7 @@ pub const Layout = struct {
         const seen = self.layoutOf(document) orelse return error.OutOfMemory;
         if (seen.in_pass) return .{};
         const allocator = self.allocator;
-        var its: sheets.Sheets = .{ .width = sheet.width, .height = sheet.height, .gap = sheet.gap, .first = sheet.first, .allocator = allocator };
+        var its: sheets.Sheets = .{ .asked = sheet, .source = src, .allocator = allocator };
         defer its.deinit();
         const doc = try allocator.create(DocumentLayout);
         defer allocator.destroy(doc);
@@ -1434,19 +1440,22 @@ pub const Layout = struct {
         while (true) {
             _ = self.pass(doc, src, document, source.revision(src, document));
             if (doc.revision == null) return error.OutOfMemory;
-            if (doc.tree.root == box_tree.none) return out;
+            if (doc.tree.root == box_tree.none) {
+                try its.tellAll(&doc.tree);
+                return out;
+            }
             // A page that is wider than the paper is laid out once more, on larger sheets.
             const width = its.reach(&doc.tree) / sheet.width;
             if (out.times != 1 or !(sheet.most > 1) or width <= 1 + 1e-6) break;
             out.times = @min(width, sheet.most);
-            its.width, its.height, its.gap, its.first = .{ sheet.width * out.times, sheet.height * out.times, sheet.gap * out.times, sheet.first * out.times };
+            its.times = out.times;
             doc.revision = null;
         }
         seen.in_pass = false;
         // (All that is painted is on one of the sheets: a clip ends where the last one does.)
-        const last = its.areaOf(its.count - 1);
-        try self.paintInto(document, doc, .{ .width = its.width, .height = last.y + last.height }, to);
-        out.count, out.is_first_apart = .{ its.count, its.is_first_apart };
+        try its.tellAll(&doc.tree);
+        try self.paintInto(document, doc, its.canvas(&doc.tree), to);
+        out.count, out.is_vertical = .{ its.count, doc.tree.page.crosses };
         return out;
     }
 
@@ -1860,7 +1869,7 @@ fn layOut(doc: *DocumentLayout, allocator: Allocator, src: *const platform.Layou
     doc.moves.allocator = allocator;
     doc.tree.moves = &doc.moves;
     const reader: source.Reader = .{ .source = src, .scratch = doc.scratch.allocator() };
-    const viewport: platform.Size = if (doc.tree.sheets) |its| .{ .width = its.width, .height = its.height } else reader.viewportSize(document);
+    const viewport: platform.Size = if (doc.tree.sheets) |its| its.window() else reader.viewportSize(document);
     const quirks = reader.quirksMode(document);
     doc.frame = .{ .viewport = viewport, .quirks = quirks };
     doc.moves.viewport = viewport;
@@ -1982,7 +1991,7 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             const files = &layoutOf(browser).font_files;
             var arena = std.heap.ArenaAllocator.init(files.allocator);
             defer arena.deinit();
-            var writer: text_writer.Writer = .{ .to = to, .scratch = arena.allocator(), .files = files, .font_file = font_file };
+            var writer: text_writer.Writer = .{ .to = to, .scratch = arena.allocator(), .kept = arena.allocator(), .files = files, .font_file = font_file };
             writer.oneLine(text_style, text, paint_of, outline) catch return error.OutOfMemory;
             return true;
         }
@@ -1991,7 +2000,7 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             const files = &layoutOf(browser).font_files;
             var arena = std.heap.ArenaAllocator.init(files.allocator);
             defer arena.deinit();
-            var writer: text_writer.Writer = .{ .to = to, .scratch = arena.allocator(), .files = files, .font_file = font_file };
+            var writer: text_writer.Writer = .{ .to = to, .scratch = arena.allocator(), .kept = arena.allocator(), .files = files, .font_file = font_file };
             return draw(context, &.{ .context = &writer, .write = &text_writer.Writer.writeLetters });
         }
 
