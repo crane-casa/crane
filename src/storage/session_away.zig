@@ -10,15 +10,14 @@
 //!     first use, and the page waits
 //!
 //! Each change is said by itself before the script that made it goes on, and not with the others of its task, as localStorage's are (away.zig). What the system has taken of a
-//! process outlives it, and the browser reads all of it before it takes the process for dead (devtools/remote_renderer.zig `threadMain`). So nobody sees the end of a page
+//! process outlives it, and the browser reads all of it before it takes the process for dead (devtools/remote_renderer.zig `readerMain`). So nobody sees the end of a page
 //! whose last change is not here.
 //!
 //! No other process writes to a tab's areas: nothing comes back. And the page never waits for somebody who waits for it: the thread that takes its changes does nothing
 //! but that (ipc.Channel: a listener never blocks), so when the stream is full it is soon less so.
 //!
-//! Chrome: CachedStorageArea in the renderer, whose each change goes to the storage service by itself, where a tab's areas are a namespace that outlives its renderers
-//! (components/services/storage/dom_storage/session_storage_impl.cc). Firefox: SessionStorageManager in the content process, and its areas in the parent
-//! (BackgroundSessionStorageManager), written as the page goes and at checkpoints. WebKit: a SessionStorageManager for each page in the network process.
+//! In Chrome a renderer's copy says each change to the storage service by itself, where a tab's areas outlive its renderers. In Firefox the parent process has them,
+//! written as the page goes and at checkpoints. In WebKit the network process has them, for each page.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
