@@ -46,6 +46,8 @@ pub const Seen = struct {
     pages: std.AutoHashMapUnmanaged(*Instance, Page) = .empty,
     /// The visited link that a node is in, or is; null for none.
     links: std.AutoHashMapUnmanaged(*NodeBase, ?*NodeBase) = .empty,
+    /// The one that was asked of last, if it is in none: a box is asked for its style ten times and more, one after the other.
+    plain: ?*const NodeBase = null,
     /// The styles in which a link is visited, and those that came of them. References, and no holds: a picture's drawings are read between two rounds of it.
     visited: std.AutoHashMapUnmanaged(Key, ?*const ComputedStyle) = .empty,
     looks: std.AutoHashMapUnmanaged(Key, Look) = .empty,
@@ -70,9 +72,13 @@ pub const Seen = struct {
         errdefer held.release();
         const source = self.source;
         const node = bridge.getNodeBase(element) orelse return held;
+        if (node == self.plain and pseudo == null) return held;
         // (The first letter of a block can be in a link that the block is not in.)
         const in = if (pseudo) |name| bridge.getNodeBase(source.outerOf(element, name).node) orelse node else node;
-        const link = (try self.linkOf(in)) orelse return held;
+        const link = (try self.linkOf(in)) orelse {
+            self.plain = in;
+            return held;
+        };
         const key = keyOf(node, pseudo);
         if (self.looks.get(key)) |look| if (look.of == held.style) {
             const out = held_style.hold(element.ctx, look.is);
