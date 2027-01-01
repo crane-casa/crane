@@ -200,7 +200,8 @@ fn mouseCaptureRetargetsPointerupAndClick() !void {
     try page.run("log = [];");
     user_input.pointerDown(&mouse, 0, .{});
     user_input.pointerUp(&mouse, 0, .{});
-    try expectScript(page, "log.join(' ')", "pointerdown@b mousedown@b gotpointercapture@a pointerup@a lostpointercapture@a mouseup@a click@a");
+    try expectScript(page, "log.join(' ')", "pointerdown@b mousedown@b pointerout@b pointerleave@b pointerover@a pointerenter@a mouseover@a mouseenter@a gotpointercapture@a " ++
+        "pointerup@a lostpointercapture@a mouseup@a click@a pointerout@a pointerleave@a pointerover@b pointerenter@b mouseover@b mouseenter@b");
 }
 
 test "a mouse captured in its pointerdown: pointerup, mouseup and click go to the capture target" {

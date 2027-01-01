@@ -30,6 +30,10 @@ pub const Point = struct {
         return .{ .x = a.x - b.x, .y = a.y - b.y };
     }
 
+    pub fn pair(a: Point) [2]f64 {
+        return .{ a.x, a.y };
+    }
+
     /// The point as an event's `long` attributes have it: the pixel it is in, as in Chrome.
     pub fn pixel(a: Point) [2]i32 {
         return .{ toLong(@floor(a.x)), toLong(@floor(a.y)) };

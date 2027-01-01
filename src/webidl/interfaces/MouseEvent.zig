@@ -128,10 +128,10 @@ pub const MouseEvent = struct {
         Meta.BaseType,
         Meta.MixinTypes,
         struct {
-            screenX: i32 = undefined,
-            screenY: i32 = undefined,
-            clientX: i32 = undefined,
-            clientY: i32 = undefined,
+            screenX: f64 = undefined,
+            screenY: f64 = undefined,
+            clientX: f64 = undefined,
+            clientY: f64 = undefined,
             layerX: i32 = undefined,
             layerY: i32 = undefined,
             ctrlKey: bool = undefined,
@@ -291,35 +291,35 @@ pub const MouseEvent = struct {
         }
     }
 
-    pub fn get_screenX(instance: *runtime.Instance) anyerror!i32 {
+    pub fn get_screenX(instance: *runtime.Instance) anyerror!f64 {
         return instance.getState(State).own.screenX;
     }
 
-    pub inline fn direct_screenX(state: *const State) i32 {
+    pub inline fn direct_screenX(state: *const State) f64 {
         return state.own.screenX;
     }
 
-    pub fn get_screenY(instance: *runtime.Instance) anyerror!i32 {
+    pub fn get_screenY(instance: *runtime.Instance) anyerror!f64 {
         return instance.getState(State).own.screenY;
     }
 
-    pub inline fn direct_screenY(state: *const State) i32 {
+    pub inline fn direct_screenY(state: *const State) f64 {
         return state.own.screenY;
     }
 
-    pub fn get_clientX(instance: *runtime.Instance) anyerror!i32 {
+    pub fn get_clientX(instance: *runtime.Instance) anyerror!f64 {
         return instance.getState(State).own.clientX;
     }
 
-    pub inline fn direct_clientX(state: *const State) i32 {
+    pub inline fn direct_clientX(state: *const State) f64 {
         return state.own.clientX;
     }
 
-    pub fn get_clientY(instance: *runtime.Instance) anyerror!i32 {
+    pub fn get_clientY(instance: *runtime.Instance) anyerror!f64 {
         return instance.getState(State).own.clientY;
     }
 
-    pub inline fn direct_clientY(state: *const State) i32 {
+    pub inline fn direct_clientY(state: *const State) f64 {
         return state.own.clientY;
     }
 
