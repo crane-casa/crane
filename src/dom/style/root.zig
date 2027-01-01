@@ -144,4 +144,5 @@ test {
     _ = page_rules;
     _ = css_attributes;
     _ = member_values;
+    _ = @import("font_languages.zig");
 }
