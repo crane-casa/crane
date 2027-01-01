@@ -593,7 +593,14 @@ fn boundsOf(matrix: *const Matrix, rect: Rect) Rect {
         }
     }
     const all = bounds orelse return .{};
-    return .{ .x = all[0], .y = all[1], .width = all[2] - all[0], .height = all[3] - all[1] };
+    return .{ .x = exact(all[0]), .y = exact(all[1]), .width = exact(all[2] - all[0]), .height = exact(all[3] - all[1]) };
+}
+
+/// `n` without the hair that the sines and the sums leave on it: 100 for 99.99999999999997, which a box has that is turned and turned back. The browsers have their numbers of 32 bits
+/// for it; here one is taken where it is no further away than that.
+fn exact(n: f64) f64 {
+    const near: f64 = @as(f32, @floatCast(n));
+    return if (@abs(near - n) <= 1e-12 * @max(1, @abs(n))) near else n;
 }
 
 fn add(bounds: *?[4]f64, corner: [3]f64) void {

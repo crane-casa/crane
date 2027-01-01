@@ -23,6 +23,7 @@
 
 const std = @import("std");
 const sorting = @import("sorting");
+const dropping = @import("dropping");
 const platform = @import("platform");
 const host = @import("host");
 
@@ -77,7 +78,7 @@ pub const Table = struct {
     /// `userDirectory`: a token for every regular file under the directory
     /// at `path`, at any depth (a symbolic link counts as what it names),
     /// with its relative path - the directory's own name, then the path under
-    /// it, '/'-separated (Blink's FileInputType::CreateFileList: the chosen
+    /// it, '/'-separated, and every directory under it that is empty (Blink's FileInputType::CreateFileList: the chosen
     /// directory's parent is the root the relative paths start from). Sorted
     /// by relative path; Chrome lists them in the order the file system
     /// gives (FileSelectHelper's net::DirectoryLister, NO_SORT_RECURSIVE), so
@@ -90,7 +91,7 @@ pub const Table = struct {
         reply.deliver(reply.context, &platform.PickedFiles{ .ptr = files.ptr, .len = files.len });
     }
 
-    const Found = struct { relative: []const u8, full: []const u8, size: u64, modified_ns: i64 };
+    const Found = struct { relative: []const u8, full: []const u8, size: u64, modified_ns: i64, is_directory: bool = false };
 
     fn listDirectory(self: *Table, arena: std.mem.Allocator, path: []const u8) ![]platform.PickedFile {
         const io = host.io();
@@ -102,6 +103,11 @@ pub const Table = struct {
         var walker = try dir.walk(arena);
         defer walker.deinit();
         while (try walker.next(io)) |entry| {
+            // (With the '/' that what is in it goes on with: behind it in the order, if there is anything.)
+            if (entry.kind == .directory) {
+                try found.append(arena, .{ .relative = try std.fmt.allocPrint(arena, "{s}/{s}/", .{ base_name, entry.path }), .full = "", .size = 0, .modified_ns = 0, .is_directory = true });
+                continue;
+            }
             if (entry.kind != .file and entry.kind != .sym_link) continue;
             const stat = entry.dir.statFile(io, entry.basename, .{}) catch continue;
             if (stat.kind != .file) continue;
@@ -117,10 +123,24 @@ pub const Table = struct {
                 return std.mem.lessThan(u8, a.relative, b.relative);
             }
         }.less);
+        // Of the directories the empty ones stay.
+        var kept: usize = 0;
+        for (found.items, 1..) |item, next| {
+            if (item.is_directory and next < found.items.len and std.mem.startsWith(u8, found.items[next].relative, item.relative)) continue;
+            found.items[kept] = item;
+            kept += 1;
+        }
+        dropping.from(&found, kept);
         const out = try arena.alloc(platform.PickedFile, found.items.len);
         var added: usize = 0;
         errdefer for (out[0..added]) |picked| self.release(picked.token);
         for (found.items, out) |item, *picked| {
+            if (item.is_directory) {
+                const relative = item.relative[0 .. item.relative.len - 1];
+                picked.* = .{ .token = .{ .id = 0 }, .name = platform.Str.from(std.fs.path.basename(relative)), .size = 0, .last_modified = .{ .ns_since_epoch = 0 }, .relative_path = platform.Str.from(relative), .is_empty_directory = true };
+                added += 1;
+                continue;
+            }
             const id = try self.add(item.full, item.size, item.modified_ns);
             added += 1;
             picked.* = .{

@@ -416,6 +416,7 @@ pub const Client = struct {
         .{ "get_named_cookie", getNamedCookie },
         .{ "delete_all_cookies", deleteAllCookies },
         .{ "set_permission", setPermission },
+        .{ "generate_test_report", generateTestReport },
         .{ "get_global_privacy_control", getGlobalPrivacyControl },
         .{ "set_global_privacy_control", setGlobalPrivacyControl },
         .{ "get_computed_role", getComputedRole },
@@ -986,6 +987,16 @@ pub const Client = struct {
     /// SetWindowRectAction: the protocol part returns None.
     fn setWindowRect(self: *Client, params: std.json.Value) Outcome {
         var answer = self.send(.set_window_rect, "", "", member(params, "rect") orelse .null);
+        defer answer.deinit(self.allocator);
+        return self.noneOf(&answer);
+    }
+
+    /// GenerateTestReportAction: the protocol part sends the message alone.
+    fn generateTestReport(self: *Client, params: std.json.Value) Outcome {
+        var body: std.json.ObjectMap = .empty;
+        defer body.deinit(self.allocator);
+        body.put(self.allocator, "message", member(params, "message") orelse .null) catch return self.failWords("out of memory", .{});
+        var answer = self.send(.generate_test_report, "", "", .{ .object = body });
         defer answer.deinit(self.allocator);
         return self.noneOf(&answer);
     }

@@ -188,13 +188,7 @@ pub const Document = struct {
         // (A little more than it has: some reader leaves out the last pixel.)
         try (shapes.Box{ .left = 0, .top = 0, .right = @ceil(box.right) - x + 1, .bottom = @ceil(box.bottom) - y + 1 }).array(body);
         try body.print("/Group<</S/Transparency/CS/Device{s}/I true>>", .{if (by == .light) "Gray" else "RGB"});
-        try content.resources(body);
-        var text: Text = .init(self.allocator);
-        defer text.deinit();
-        try text.print("1 0 0 1 {d} {d} cm\n", .{ 0 - x, 0 - y });
-        try text.add(content.text.bytes.items);
-        const ref = try self.file.reserve();
-        try self.file.stream(ref, body.bytes.items, text.bytes.items, .text);
+        const ref = try self.drawing(content, .{ 0 - x, 0 - y });
         return .{ .form = ref, .by = by, .x = x, .y = y };
     }
 
@@ -215,9 +209,22 @@ pub const Document = struct {
             .none => {},
             .sheet => try body.add("/Group<</S/Transparency/CS/DeviceRGB/I true>>"),
         }
-        try content.resources(body);
+        return self.drawing(content, .{ 0, 0 });
+    }
+
+    /// The stream of `content`, which is drawn from another one, moved by `by`; `body` has its entries so far.
+    ///
+    /// A form begins with the colours that hold where it is drawn (8.10), and a pattern with those that its parent's stream begins with (8.7.3), and the content takes black for what is there first. So that
+    /// is said.
+    pub fn drawing(self: *Document, content: *const Content, by: [2]f64) Error!Ref {
+        try content.resources(&self.body);
+        var text: Text = .init(self.allocator);
+        defer text.deinit();
+        try text.add("0 g\n0 G\n");
+        if (by[0] != 0 or by[1] != 0) try text.print("1 0 0 1 {d} {d} cm\n", .{ by[0], by[1] });
+        try text.add(content.text.bytes.items);
         const ref = try self.file.reserve();
-        try self.file.stream(ref, body.bytes.items, content.text.bytes.items, .text);
+        try self.file.stream(ref, self.body.bytes.items, text.bytes.items, .text);
         return ref;
     }
 };
@@ -343,9 +350,11 @@ fn writePage(doc: *Document, page: *const root.Page, ref: Ref, tree: Ref, places
     defer text.deinit();
     var body: Text = .init(allocator);
     defer body.deinit();
-    try body.print("<</Type/Page/Parent {d} 0 R/MediaBox[0 0 ", .{tree});
+    try body.print("<</Type/Page/Parent {d} 0 R/MediaBox [0 0 ", .{tree});
     try body.place(width * points_per_pixel);
     try body.place(height * points_per_pixel);
+    // (Programs look for this one as text, with the spaces that Chrome's files have: GitHub #2585.)
+    _ = body.bytes.pop();
     try body.add("]");
     if (page.turn != 0) try body.print("/Rotate {d}", .{page.turn});
     // (Colours are mixed as the page's are.)

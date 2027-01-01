@@ -24,7 +24,7 @@ const platform_state = @import("platform_state.zig");
 const print_margins = @import("print_margins.zig");
 
 const Allocator = std.mem.Allocator;
-const Failure = Allocator.Error || platform.Error || error{TooLarge};
+const Failure = Allocator.Error || platform.Error || error{ TooLarge, BadList };
 const Instance = runtime.Instance;
 const Longhand = css.properties.Longhand;
 const NodeBase = dom.NodeBase;

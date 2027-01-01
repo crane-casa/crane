@@ -173,7 +173,11 @@ fn isFocusableByDefault(element: *Instance) bool {
     // that are valid links are focusable" (Chrome 157.0.8103.78, Firefox
     // 159.0.1 and Safari 27.2 focus such a link with no tabindex: WebDriver
     // probe, 2026-11-24, lane a11y1; crane/a11y1-svg-link-focus.html).
-    if (named(element, "a")) return dom.element_data.isHyperlink(dom.element_data.of(element) orelse return false);
+    if (named(element, "a")) {
+        if (!dom.element_data.isHyperlink(dom.element_data.of(element) orelse return false)) return false;
+        // One that the user edits is text: a press on it leaves the focus with the editor, and Tab goes past it (Chrome, Firefox and Safari).
+        return isEditingHost(element) or (@import("execcommand/common.zig").editingHostOf(element) catch null) == null;
+    }
     if (element.stateAs(interfaces.HTMLOptionElement.State) != null) return @import("forms/select_picker.zig").optionFocusable(element);
     if (form_associated.isSelect(element)) return !(@import("forms/select_picker.zig").isListbox(element) and @import("forms/select_picker.zig").baseAppearance(element));
     if (form_associated.isButton(element) or form_associated.isTextArea(element)) return true;
@@ -927,7 +931,8 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
         }
         // focus() step 4, here (`focusInView`).
         if (reveal) |how| if (entry == new_focus_target) {
-            const seen = scrolling.reveal(entry, how);
+            // (Of an editor its caret: one that is higher than the window is at its caret when its user begins to write, and where that is seen nothing moves.)
+            const seen: scrolling.Revealed = if (@import("caret_view.zig").revealIn(entry, how)) .whole else scrolling.reveal(entry, how);
             @import("field_caret.zig").focused(entry, if (seen == .in_part) how else null);
         };
         // Steps 4.2-4.4, as 2.2-2.4.
@@ -1863,18 +1868,19 @@ pub fn willEditByUser(element: *Instance) void {
 }
 
 /// Take `element`'s pending edit: whether the user changed its value (it
-/// now differs from what it was when the edit began).
-fn takePendingEdit(element: *Instance) bool {
-    const table = pendingEditsOf(element) orelse return false;
+/// now differs from what it was when the edit began), or it is again what it
+/// was. Null: there is none.
+fn takePendingEdit(element: *Instance) ?enum { changed, as_before } {
+    const table = pendingEditsOf(element) orelse return null;
     const generation = runtime.SlabAllocator.generationOf(element);
     for (table.items[0..table.count], 0..) |edit, index| {
         if (edit.element != @as(*anyopaque, element) or edit.generation != generation) continue;
         std.mem.copyForwards(PendingEdits.Edit, table.items[index .. table.count - 1], table.items[index + 1 .. table.count]);
         table.count -= 1;
-        const now = valueHash(element) orelse return false;
-        return now != edit.original_hash;
+        const now = valueHash(element) orelse return null;
+        return if (now != edit.original_hash) .changed else .as_before;
     }
-    return false;
+    return null;
 }
 
 /// Focus update steps step 2.1 for `entry`: "If entry is an input element,
@@ -1892,9 +1898,13 @@ pub fn commitUserEdit(entry: *Instance) void {
     if (!form_associated.isInput(entry) and !form_associated.isTextArea(entry)) return;
     // A date and time control has said its changes, but for what is typed into its part still.
     if (@import("forms/date_parts.zig").leave(entry)) return;
-    if (!takePendingEdit(entry)) return;
-    // HTML focus update step 2.1: commit user validity before change.
+    const edit = takePendingEdit(entry) orelse return;
+    // HTML focus update step 2.1: commit user validity before change. For a
+    // field that has its old value again too, which the text leaves out: one
+    // that was filled in and emptied is where its user should hear that it is
+    // needed (Chrome, Firefox and Safari; docs/deviations.md, GitHub #1726).
     dom.form_controls.setUserValidity(entry, true) catch {};
+    if (edit == .as_before) return;
     form_associated.fireSimpleEvent(entry, "change", .{ .bubbles = true }) catch {};
 }
 

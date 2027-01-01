@@ -269,6 +269,8 @@ pub const Arrived = struct {
     /// the sheet's own fetches follow (SheetRecord).
     encoding: ?*const css.rules.stylesheet_encoding.Encoding = null,
     referrer_policy: @import("fetch").internal.ReferrerPolicy = .empty,
+    /// Of a link's own sheet: what its document has it in (dom.document_resources). BORROWED.
+    resource: ?*@import("fetch").internal.document_resources.Entry = null,
 
     /// What the sheet is made with, but for what its element says of it.
     pub fn options(self: *const Arrived) sheet.SheetRecord.Options {

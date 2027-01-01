@@ -310,7 +310,10 @@ src/webidl/*/WheelEvent.zig	dom/events	wheel
 src/webidl/*/TouchEvent.zig	dom/events	touch
 src/webidl/*/Touch*.zig	dom/events	touch
 src/webidl/*/DragEvent.zig	editing,dom/events	drag and drop
-src/webidl/*/DataTransfer*.zig	editing,clipboard-apis	drag and drop
+src/webidl/*/DataTransfer*.zig	editing,clipboard-apis,entries-api	drag and drop
+src/webidl/*/FileSystem*Entry.zig	entries-api	entries of a drop
+src/webidl/*/FileSystemDirectoryReader.zig	entries-api	entries of a drop
+src/webidl/*/FileSystem.zig	entries-api	entries of a drop
 src/webidl/*/HashChangeEvent.zig	html/browsers	navigation events
 src/webidl/*/PopStateEvent.zig	html/browsers,navigation-api	navigation events
 src/webidl/*/PageTransitionEvent.zig	html/browsers	navigation events
@@ -554,7 +557,7 @@ src/console/**	console	console
 src/intl/**	css/css-text,html/dom,editing,selection,console,ecmascript	segmentation, locales
 src/urlpattern/**	urlpattern	URLPattern
 src/xml/**	domparsing,dom/nodes,html/the-xhtml-syntax,xhr,domxpath,html/browsers,editing,svg	XML documents
-src/fs/**	fs,file-system-access,FileAPI,storage	the file system
+src/fs/**	fs,file-system-access,entries-api,FileAPI,storage	the file system
 src/storage/files/**	fs,file-system-access,FileAPI,storage,clear-site-data	the file system's files
 src/devtools/**	-	DevTools: no worklist directory
 src/comprehensive_test.zig	none	a test

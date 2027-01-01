@@ -187,6 +187,8 @@ const DocumentEntry = struct {
     /// animations and send events" and constant between them (6.13); null
     /// until first read.
     time: ?f64 = null,
+    /// A client has made the time of its tab run at another rate (`setRate`): the document's time was `time` at the relative time `now`, and goes on from there.
+    since: ?struct { now: f64, time: f64 } = null,
     /// 4.5.18 the pending animation event queue.
     events: std.ArrayListUnmanaged(QueuedEvent) = .empty,
     /// Some animation has something to tell, and nobody sees its element (css_events.
@@ -200,6 +202,13 @@ const DocumentEntry = struct {
     to_sweep: bool = false,
     /// What the document was like when it was looked last who has the names of the timelines of its animations.
     names_settled: ?NamesMoment = null,
+};
+
+/// Who looks into the animations of a tab: its DevTools server, for a client with the domain Animation on (GitHub #2489).
+pub const Watcher = struct {
+    context: *anyopaque,
+    /// `animation` came, or was given something, or it began: called inside whatever does it. What it has come to is there when the task is over.
+    moved: *const fn (context: *anyopaque, animation: *model.Animation) void,
 };
 
 /// What may move who has the name of a timeline: the tree, and what the elements say of names (style/timeline_names.zig).
@@ -262,6 +271,9 @@ pub const Registry = struct {
     /// (css_transitions.Run.start). Kept per tab (its frame clock's): the
     /// browsing contexts of one tab share it.
     transition_generation: u64 = 0,
+    watcher: ?Watcher = null,
+    /// How fast the time of the tab's document timelines goes beside the clock (`setRate`).
+    rate: f64 = 1,
 
     pub fn init(allocator: Allocator) Registry {
         return .{ .allocator = allocator };
@@ -324,6 +336,7 @@ pub const Registry = struct {
             const instance = link.get() orelse continue;
             if (instance.ctx != realm) continue;
             if (hooks.animationOf(instance)) |animation| {
+                self.tellWatcher(animation);
                 animation.letGo();
                 if (animation.is_unseen) free(animation);
             }
@@ -354,6 +367,34 @@ pub const Registry = struct {
         instance.releaseIfUnwrapped(ended);
         invariant.assert(runtime.SlabAllocator.generationOf(instance) != ended, @src());
         if (effect) |own| own.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(own));
+    }
+
+    // inline: a test of one word wherever an animation is given something, and nearly always that is all.
+    inline fn tellWatcher(self: *const Registry, animation: *model.Animation) void {
+        if (self.watcher) |watcher| watcher.moved(watcher.context, animation);
+    }
+
+    /// The time of every document timeline of the tab goes `rate` times as fast as the clock from here on, in the documents that come too: a client looks at the animations slowly, or
+    /// stops them all (CDP's Animation.setPlaybackRate).
+    pub fn setRate(self: *Registry, rate: f64) void {
+        if (rate == self.rate) return;
+        defer self.rate = rate;
+        // (Each style that is made of one of them is another.)
+        self.targets.moved();
+        for (self.documents.items) |*entry| {
+            const document = entry.document.get() orelse continue;
+            const now = relativeTime(document.ctx, update_the_rendering.latestRefresh(document.ctx) orelse continue) orelse continue;
+            const time = self.timeAt(entry, now);
+            entry.time = time;
+            entry.since = .{ .now = now, .time = time };
+            requestFrameFor(document);
+        }
+    }
+
+    /// The animation time of the document of `entry` at its relative time `now`.
+    fn timeAt(self: *const Registry, entry: *const DocumentEntry, now: f64) f64 {
+        const since = entry.since orelse return @max(entry.time orelse 0, now);
+        return since.time + (now - since.now) * self.rate;
     }
 
     /// The index of the effects is one of other values from here on (effect_stack.current), as its `whole` and `given` say.
@@ -426,7 +467,7 @@ pub const Registry = struct {
     fn ensureEntry(self: *Registry, document: *runtime.Instance) !*DocumentEntry {
         if (self.entryFor(document)) |entry| return entry;
         self.retireDocuments();
-        try self.documents.append(self.allocator, .{ .document = Link.to(document) });
+        try self.documents.append(self.allocator, .{ .document = Link.to(document), .since = if (self.rate == 1) null else .{ .now = 0, .time = 0 } });
         return &self.documents.items[self.documents.items.len - 1];
     }
 
@@ -480,6 +521,7 @@ pub fn effectMoved(effect: *model.Effect) void {
 pub fn wake(animation: *model.Animation) void {
     animation.rests = false;
     const registry = of(animation.instance.ctx) orelse return;
+    registry.tellWatcher(animation);
     // Of another document perhaps, where its target is.
     for (registry.documents.items) |*entry| entry.replaces = true;
     // One that has left the global list with its page is never looked at again.
@@ -487,6 +529,11 @@ pub fn wake(animation: *model.Animation) void {
     // (Without it a frame of its own would pass it by: the next that is given anything tries again.)
     registry.awake.append(registry.allocator, Link.to(animation.instance)) catch return;
     animation.in_awake = true;
+}
+
+/// A frame has done what `animation` waited for: it began, or stands.
+pub fn began(animation: *model.Animation) void {
+    (of(animation.instance.ctx) orelse return).tellWatcher(animation);
 }
 
 /// `valuesChanged` for the values of `effect` alone, which was given something:
@@ -570,7 +617,7 @@ pub fn documentTime(document: *runtime.Instance) ?f64 {
     const entry = registry.ensureEntry(document) catch return null;
     if (entry.time) |time| return time;
     const refresh = update_the_rendering.latestRefresh(document.ctx) orelse return null;
-    const time = @max(relativeTime(document.ctx, refresh) orelse return null, 0);
+    const time = registry.timeAt(entry, relativeTime(document.ctx, refresh) orelse return null);
     entry.time = time;
     registry.targets.moved();
     return time;
@@ -957,7 +1004,7 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
     // first read clamps the same way (`documentTime`).
     {
         const entry = registry.ensureEntry(document) catch return;
-        entry.time = @max(entry.time orelse 0, now);
+        entry.time = registry.timeAt(entry, now);
     }
     // (Of those that go by the scrolling, where they are now.)
     sampleTimelines(registry, document, .all);

@@ -35,8 +35,8 @@
 //!   TODO(renderer): a block with no content but a specified size, and an
 //!   empty inline-block with padding or a border, have a height only a
 //!   renderer can answer; both count as empty here.
-//! Bidi (visual left/right) needs the renderer's bidi levels: "left" and
-//! "right" move logically, as Blink does in an LTR block.
+//! What is to the left and the right of a caret, as it is seen, the layout
+//! knows: src/html/caret_sides.zig.
 //!
 //! Portions of this file are translated from Chromium's Blink editing code
 //! (https://github.com/chromium/chromium, revision
@@ -2102,8 +2102,7 @@ fn formOf(p: Position, point: Position) FocusForm {
 /// SelectionModifier::ComputeModifyPosition for the granularities that need no
 /// line boxes: the DOM boundary point the focus moves to (the caret,
 /// for "move"), or null where Blink's modify returns false and the
-/// selection stays. "forward" and "right" move forward, "backward" and
-/// "left" backward (an LTR block; see the file comment for bidi). `cache`
+/// selection stays. `cache`
 /// keeps the inline formatting contexts it lays out for the next call (the
 /// document's Selection owns one; null keeps none).
 pub fn modifyPosition(allocator: std.mem.Allocator, cache: ?*Cache, selection: Selection, extend: bool, forward: bool, granularity: Granularity) ?Modified {

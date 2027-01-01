@@ -381,7 +381,7 @@ pub const Lander = struct {
 
     fn joinOn(self: *Lander, arena: Allocator, state: State, candidates: []const join.Candidate, main: []const u8, at_most: usize) !Step {
         const checkout = try self.checkoutAt(arena, "round", main);
-        const joined = try join.join(arena, checkout, self.tests, main, try join.order(arena, self.git, candidates), at_most);
+        const joined = try join.join(arena, checkout, self.tests, main, try join.order(arena, self.git, main, candidates), at_most);
         for (joined.back) |b| switch (b.why) {
             .nothing_new => {},
             .conflict => {

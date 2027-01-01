@@ -24,6 +24,11 @@ fn rootEditable(node: *Instance) ?*Instance {
     return root;
 }
 
+/// Whether `element` is an editor as a whole: no part of another one.
+pub fn isEditor(element: *Instance) bool {
+    return rootEditable(element) == element;
+}
+
 const Candidate = enum { absent, editable, noneditable_block };
 
 fn candidate(node: *Instance) Candidate {

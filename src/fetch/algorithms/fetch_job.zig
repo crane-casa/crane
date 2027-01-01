@@ -301,6 +301,8 @@ pub const FetchJob = struct {
     /// The fetch was answered from its document's resources: it reports no
     /// Resource Timing entry of its own (document_resources.zig).
     served_from_document: bool = false,
+    /// The one that answered it (the job's reference).
+    served_entry: ?*document_resources.Entry = null,
     /// The entry this fetch's response fills for its document - a preload's,
     /// or a loaded resource's (the job's reference), until the response is
     /// handed over whole (`keepForDocument`).
@@ -570,6 +572,7 @@ pub const FetchJob = struct {
         // A document resource not served, or never filled: its entry is
         // let go - one this fetch was to fill has no response.
         if (self.document_entry) |entry| entry.release();
+        if (self.served_entry) |entry| entry.release();
         if (self.document_registration) |entry| {
             entry.abandon();
             entry.release();
@@ -1546,12 +1549,26 @@ pub const FetchJob = struct {
         const route = self.request.document_resources orelse return;
         self.request.document_resources = null;
         if (!document_resources.step11Applies(self.request)) return;
+        // Who is to hear of each request hears of this one: a service worker, a client that holds requests, one that has the caches off.
+        if (self.request.link_sheet != .no and (self.request.service_worker != null or self.mayBeHeld() or self.goesPastCaches())) self.request.link_sheet = .no;
         if (route.consume(route.context, self.request, self.can_wait_for_document_resource)) |entry| {
             self.document_entry = entry;
             return;
         }
         if (!self.keeps_whole_body) return;
         self.document_registration = route.register(route.context, self.request);
+    }
+
+    fn goesPastCaches(self: *const FetchJob) bool {
+        if (self.request.cache_mode != .default) return true;
+        const o = self.observer() orelse return false;
+        const bypass = o.bypass_cache orelse return false;
+        return bypass(o.context, self.request) != .none;
+    }
+
+    /// What its document has of this fetch's resource, or will have: BORROWED.
+    pub fn documentEntry(self: *const FetchJob) ?*document_resources.Entry {
+        return self.document_registration orelse self.document_entry orelse self.served_entry;
     }
 
     /// Main fetch step 12, "preloaded response candidate is non-null":
@@ -1569,6 +1586,7 @@ pub const FetchJob = struct {
         }
         const response = entry.responseFor(self.allocator) catch return FetchError.OutOfMemory;
         self.served_from_document = true;
+        self.served_entry = entry.retain();
         return self.mainFetchFetched(response);
     }
 

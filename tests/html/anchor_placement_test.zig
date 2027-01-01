@@ -161,3 +161,29 @@ test "a box with a default anchor has the room beside that as it is after a scro
 test "a fixed box that goes with its anchor is scrolled to (GitHub #1749)" {
     try helpers.onFreshThread(scrolledTo);
 }
+
+/// A list whose rows have no box, and of which each keeps the name of its anchor to itself: also once that comes, and goes (GitHub #2419). Chrome 160 and Firefox 162 pass what it is
+/// from, WPT css/css-anchor-position/anchor-scope-display-contents.tentative.html.
+fn scopesWithoutBox() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.body.style.margin = 0;
+        \\document.body.innerHTML = '<style>.row { display: contents } .kept { anchor-scope: --a } .a { anchor-name: --a; height: 20px; width: 40px } .x { position: absolute; left: anchor(--a right); top: anchor(--a top); width: 5px; height: 5px }</style>' +
+        \\  '<div style="position: relative">' + '<div class="row kept"><div class=a></div><div><div class=x></div></div></div>'.repeat(3) + '</div>';
+        \\globalThis.rows = document.getElementsByClassName('row');
+        \\globalThis.at = () => Array.from(document.getElementsByClassName('x'), (x) => x.getBoundingClientRect().top).join();
+    );
+    try expect(page, "at()", "0,20,40");
+    try expect(page, "rows[0].classList.remove('kept'); rows[1].classList.remove('kept'); at()", "20,20,40");
+    try expect(page, "rows[0].classList.add('kept'); at()", "0,20,40");
+    try expect(page, "rows[2].style.anchorScope = 'none'; at()", "0,40,40");
+    try expect(page, "for (const row of rows) { row.className = 'row'; row.style.anchorScope = 'all'; } at()", "0,20,40");
+    try expect(page, "rows[1].style.display = 'block'; at()", "0,20,40");
+    try expect(page, "rows[1].style.display = ''; rows[1].append(rows[2].lastChild); at()", "0,20,20");
+}
+
+test "what keeps the names of its anchors to itself does so without a box too" {
+    try helpers.onFreshThread(scopesWithoutBox);
+}

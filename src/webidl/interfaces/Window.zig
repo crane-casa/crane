@@ -1617,7 +1617,7 @@ pub const Window = struct {
             if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_visualViewport_generation)) return cached;
         }
         const value = try WindowImpl.get_visualViewport(instance);
-        if (value) |child| try @import("dom").same_object_cache.made(instance, child, "visualViewport", .impl_keeps);
+        if (value) |child| try @import("dom").same_object_cache.made(instance, child, "visualViewport", .per_miss);
         state.own.cached_visualViewport = value;
         state.own.cached_visualViewport_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;

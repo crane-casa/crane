@@ -1511,7 +1511,7 @@ pub const Tree = struct {
         self.contents.clearRetainingCapacity();
         self.positioned.clearRetainingCapacity();
         self.sticky.clearRetainingCapacity();
-        self.anchors.clear();
+        self.anchors.clear(allocator);
         self.markers.clearRetainingCapacity();
         self.stretches_down = false;
         self.drawings.clearRetainingCapacity();
@@ -2774,8 +2774,10 @@ pub const Tree = struct {
 
     /// Whether nothing of box `index` is there for a line-clamp container around it:
     /// it, or a box that it is in, comes after the last line. An absolutely positioned
-    /// box does where its containing block does (CSS Overflow 4 5.3.1).
+    /// box does where its containing block does (CSS Overflow 4 5.3.1). Or nobody sees it,
+    /// for its anchor is not seen (`anchors.isOutOfSight`).
     pub fn isSuppressed(self: *const Tree, index: Index) bool {
+        if (self.anchors.unseen != 0 and anchors_mod.isOutOfSight(self, index)) return true;
         if (self.suppressed.count() == 0) return false;
         var at = index;
         while (at != none) : (at = self.containingBlock(at)) {
@@ -4456,6 +4458,7 @@ pub const Builder = struct {
                         }
                         if (kind == .element) {
                             try self.tree.contents.put(self.allocator, child.id, .{ .level = self.tree.levelNode(parent), .skips = style.details and !style.details_open });
+                            if (style.anchors != null or self.tree.anchors.boxless.count() != 0) try anchors_mod.hearBoxless(self.tree, self.allocator, child.id, style);
                             met.* = .{ .style = try self.placed(style), .kind = kind };
                             return .contents;
                         }

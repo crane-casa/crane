@@ -30,6 +30,14 @@
 //!   Which types are kept: dom.document_resources `kept`; which responses
 //!   serve a reuse: `Entry.reusable`.
 //!
+//! - A link's own style sheet stays longer: as long as a link of the document
+//!   uses it (`Entry.users`), another link to it has it at once. Each
+//!   component of a page has a link to the same sheet in its shadow tree, and
+//!   none of them stands there without its style, whatever the server said of
+//!   how long the sheet is fresh. All three browsers have such a list while
+//!   the page loads; after that Firefox's holds as long as this one, and
+//!   Chrome's for what is fresh (GitHub #2542, docs/deviations.md).
+//!
 //! A fetch served from an entry reports no Resource Timing entry of its
 //! own: the resource has one, its first fetch's (Chrome reports a memory
 //! cache hit only for a resource not yet in the document's map -
@@ -72,6 +80,13 @@ pub const Entry = struct {
     /// resource-timing/render-blocking-status-link.html
     /// "link-style-preload-used-immediately").
     upgrade_render_blocking: bool = false,
+    /// How many link elements have the style sheet of it now.
+    users: u32 = 0,
+    /// A body that is longer is not kept.
+    at_most: usize = std.math.maxInt(usize),
+    /// How often the site's caches had been cleared as it was asked for
+    /// (PreflightCache.clearings): cleared since, it answers nothing.
+    clearings: u32 = 0,
 
     pub const State = enum {
         /// Its fetch is still under way: "on response available" waits.
@@ -109,6 +124,10 @@ pub const Entry = struct {
     /// The fetch that fetched it has its response, with its whole body:
     /// `response` is taken. A response that is a network error fails it.
     pub fn fulfill(self: *Entry, response: *InternalResponse) void {
+        if (self.state == .pending and bytesOf(response) > self.at_most) {
+            response.deinit();
+            return self.abandon();
+        }
         if (self.state != .pending or response.response_type == .@"error") {
             response.deinit();
             if (self.state == .pending) self.state = .failed;
@@ -116,6 +135,11 @@ pub const Entry = struct {
         }
         self.response = response;
         self.state = .done;
+    }
+
+    /// How long its body is.
+    pub fn bytes(self: *const Entry) usize {
+        return bytesOf(self.response orelse return 0);
     }
 
     /// Its fetch went with no response to keep.
@@ -165,6 +189,12 @@ pub const Entry = struct {
         return @import("response.zig").networkError(allocator);
     }
 };
+
+fn bytesOf(response: *const InternalResponse) usize {
+    const internal = response.internal orelse response;
+    const body = internal.body orelse return 0;
+    return body.getBytes().len;
+}
 
 fn isHttpError(response: *const InternalResponse) bool {
     const internal = response.internal orelse response;

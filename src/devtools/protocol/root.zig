@@ -17,6 +17,7 @@ pub const protocol_version = "1.3";
 pub const package_version = "0.0.1717327";
 
 pub const Accessibility = @import("Accessibility.zig");
+pub const Animation = @import("Animation.zig");
 pub const Audits = @import("Audits.zig");
 pub const Browser = @import("Browser.zig");
 pub const CSS = @import("CSS.zig");

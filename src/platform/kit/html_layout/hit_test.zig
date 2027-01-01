@@ -500,16 +500,18 @@ noinline fn hitIn(comptime has_items: bool, tree: *const Tree, reader: Reader, m
         if (tree.isSuppressed(index)) continue;
         const element = tree.elementOf(index);
         if (element.id == 0) continue;
-        const names_itself = box.node_kind == .text and box.node.id != 0 and tree.contents.count() != 0 and reader.parent(box.node).id != element.id;
+        const boxless = if (tree.contents.count() != 0) boxlessOf(tree, reader, index, element) else null;
         // (Of the element whose box is right above nothing more is to be said.)
-        if (!tree.any_moved and !names_itself and isAt(out.items, out.items.len, element)) continue;
+        if (!tree.any_moved and boxless == null and isAt(out.items, out.items.len, element)) continue;
         if (isCutOff(tree, &corners, index, map.points.items[index], seen.pixel)) continue;
         while (clipped(tree, &corners, &asked, index, part)) part = parts.next() orelse continue :boxes;
         if (isClippedOut(tree, &paths, &asked, index)) continue;
         // In one space the nearest is the topmost.
         var at = out.items.len;
         if (tree.any_moved) while (at > 0 and seen.place.isAbove(&places.items[at - 1])) : (at -= 1) {};
-        for ([_]?platform.LayoutNode{ if (names_itself) box.node else null, element }) |named| {
+        // (A pseudo-element's box and its text are of one element.)
+        if (boxless) |own| if (at >= 2 and isAt(out.items, at - 1, own) and isAt(out.items, at, element)) continue;
+        for ([_]?platform.LayoutNode{ boxless, element }) |named| {
             const node = named orelse continue;
             if (isAt(out.items, at, node) or isAt(out.items, at + 1, node)) continue;
             if (tree.any_moved) try places.insert(allocator, at, seen.place);
@@ -523,6 +525,22 @@ noinline fn hitIn(comptime has_items: bool, tree: *const Tree, reader: Reader, m
         const root = tree.elementOf(tree.root);
         if (!isAt(out.items, out.items.len, root)) try out.append(allocator, root);
     }
+}
+
+/// What box `index` is named for before `element`, the nearest one with a box: where it is in an element with none there (`display: contents`), the Text node of that, whoever asks knows
+/// its element, or the element whose pseudo-element it is, or is in.
+noinline fn boxlessOf(tree: *const Tree, reader: Reader, index: Index, element: platform.LayoutNode) ?platform.LayoutNode {
+    var at = index;
+    while (tree.get(at).node_kind == .none or tree.get(at).node.id == 0) {
+        at = tree.get(at).parent;
+        if (at == box_tree.none) return null;
+    }
+    const box = tree.get(at);
+    if (box.node_kind == .element or box.node_kind == .document) return null;
+    const around = reader.parent(box.node);
+    if (around.id == element.id) return null;
+    if (box.node_kind == .text) return if (at == index) box.node else null;
+    return if (tree.contents.contains(around.id)) around else null;
 }
 
 /// Whether `node` is the last one of the first `count` in `list`.

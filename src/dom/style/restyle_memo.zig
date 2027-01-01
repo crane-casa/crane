@@ -49,16 +49,7 @@ pub const Key = struct {
     last: *const ComputedStyle,
     was_rendered: element_style.Rendered = .yes,
 
-    pub const Part = enum(u8) {
-        itself,
-        before,
-        after,
-        marker,
-
-        pub fn of(name: []const u8) ?Part {
-            return if (std.meta.stringToEnum(Part, name)) |part| (if (part == .itself) null else part) else null;
-        }
-    };
+    pub const Part = element_style.Part;
 
     fn hash(self: *const Key) u64 {
         var h = (@as(u64, self.path) << 16 | @as(u64, @backingInt(self.part)) << 8 | @as(u8, @bitCast(self.generated))) *% 0x9e3779b97f4a7c15;
