@@ -4077,6 +4077,51 @@ test "a details without a box of its own in an inline box whose style is another
     };
 }
 
+test "a table whose borders collapse is an item: its container hears that they are others, though what is in it wants the width that it did (GitHub #2472)" {
+    for ([_]bool{ false, true }) |by_style| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        // (Between two sides, so that nothing else in the page has it laid out again.)
+        var row_of = flexbox(.row);
+        row_of.position = .fixed;
+        row_of.inset = .{ LayoutLength.fixed(30), LayoutLength.fixed(200), LayoutLength.fixed(200), LayoutLength.fixed(14) };
+        const around = try f.tree.element(body, "div", row_of);
+        var table_style = test_tree.block();
+        table_style.display.inner = .table;
+        table_style.border_collapse = true;
+        const table = try f.tree.element(around, "div", table_style);
+        _ = try f.tree.text(table, "XXXX");
+        var style = test_tree.block();
+        style.display = .{ .box = .internal, .internal = .table_row };
+        style.border = .{ 0, 4, 0, 4 };
+        const row = try f.tree.element(table, "div", style);
+        try f.start();
+        try testing.expectEqual(@as(f64, 44), (try f.rect(table)).width);
+        if (by_style) {
+            f.tree.at(row).style.border = @splat(0);
+            f.restyled(row);
+        } else {
+            f.tree.remove(row);
+            f.removed(table, row);
+        }
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 40), (try f.rect(table)).width);
+    }
+}
+
+test "a fuzz round that once ended with a box that was to be laid out still (version 32, with subgrids; GitHub #2491)" {
+    try fuzzRoundWith(0x9c21b6884a347ace, 32, .{ .subgrids = true, .marks = false, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 28): how wide a list box was whose lines go down was compared with all that is in it, and not with the rows that it shows (GitHub #2451)" {
+    try fuzzRoundWith(0xc5b5f4062787a0aa, 28, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 47): the borders of a table that is an item were others, and its container was not told (GitHub #2472)" {
+    try fuzzRoundWith(0xba966352516e1821, 47, .{ .marks = true, .changes = 3 });
+}
+
 test "a pass that the source finds outdated is made again, whole (GitHub #1046)" {
     var f = try Fixture.init();
     defer f.deinit();
