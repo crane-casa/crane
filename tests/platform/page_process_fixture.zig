@@ -44,6 +44,21 @@ fn echo(channel: platform.PageChannel) u8 {
     }
 }
 
+/// A browser that another program drives: which descriptors it has, and `word` on stderr; then what comes on its pipe goes back on it, until that ends.
+fn driven(word: []const u8) !u8 {
+    const pipe = try platform.devtoolsOpenInheritedPipe(3, 4);
+    var open: [64]u8 = undefined;
+    for (&open, 0..) |*byte, fd| byte.* = if (c.fcntl(@intCast(fd), c.F.GETFD, @as(c_int, 0)) >= 0) '1' else '0';
+    try platform.devtoolsWrite(pipe.write, .from(&open));
+    std.debug.print("{s}", .{word});
+    var buffer: [4096]u8 = undefined;
+    while (true) {
+        const got = try platform.devtoolsRead(pipe.read, &buffer);
+        if (got == 0) return 7;
+        try platform.devtoolsWrite(pipe.write, .from(buffer[0..got]));
+    }
+}
+
 /// Ten megabytes and nine, used and given back. The C library has the first block of such a length in a mapping of its own; once that one
 /// has gone the next ones of its length are a heap's, and these two are the end of it.
 fn freeMuch() void {
@@ -62,10 +77,11 @@ fn freeMuch() void {
 pub fn main(init: std.process.Init) !u8 {
     // (Nobody starts it then.)
     if (comptime platform.capabilities.page_processes == .unsupported) return 1;
-    const inherited = try platform.inheritedPageChannel();
-    const channel = inherited.channel;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const what: []const u8 = if (args.len > 1) args[1] else "";
+    if (std.mem.eql(u8, what, "driven")) return driven(args[2]);
+    const inherited = try platform.inheritedPageChannel();
+    const channel = inherited.channel;
     if (std.mem.eql(u8, what, "echo")) return echo(channel);
     if (comptime platform.capabilities.page_process_copies != .unsupported) if (std.mem.eql(u8, what, "copied") or std.mem.eql(u8, what, "busy")) {
         // Each copy says how many there were before it, whether its threads find the first of them, and then what is

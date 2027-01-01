@@ -656,16 +656,8 @@ pub const SessionLink = struct {
         self.expected.clearRetainingCapacity();
     }
 
-    /// The id of the response `message` is - Crane's encoders and V8's
-    /// inspector both write a response's "id" first - or null for an event.
-    pub fn responseId(message: []const u8) ?i64 {
-        const prefix = "{\"id\":";
-        if (!std.mem.startsWith(u8, message, prefix)) return null;
-        var stop: usize = prefix.len;
-        if (stop < message.len and message[stop] == '-') stop += 1;
-        while (stop < message.len and std.ascii.isDigit(message[stop])) stop += 1;
-        return std.fmt.parseInt(i64, message[prefix.len..stop], 10) catch null;
-    }
+    /// The id of the response `message` is, or null for an event (client.zig).
+    pub const responseId = @import("client.zig").responseId;
 
     /// Nothing more is sent. Set under the queue's lock, where `send`
     /// reads it as it queues: a message another thread sends is queued

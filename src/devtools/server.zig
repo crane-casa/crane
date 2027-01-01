@@ -3544,6 +3544,13 @@ pub const Server = struct {
             session.hears_of_crane = is_on;
             if (is_new) self.tellWhoHolds(session);
         };
+        // The cookies and the permissions of a page that has a process are the browser's.
+        if (session.kind == .page and std.mem.eql(u8, command.method, crane_webdriver.method)) if (session.target) |t| if (t.pending == null and !t.crashed) if (t.context.side.remote) |remote| if (session.page) |page| {
+            if (remote.webDriverCommand(arena, page, &command) catch |err| switch (err) {
+                error.BrowserGone => return pageIsGone(session, command.id),
+                error.OutOfMemory => return dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.internal_error), "Out of memory", null),
+            }) return;
+        };
         // What nothing here takes is refused without the page, which may stand in a dialog.
         if (session.kind == .page and !dispatch.handles(page_domains.Handlers, command.method)) return dispatch.sendNotFound(session.link, &command);
         // Input for a tab whose own dialog is open.
@@ -5395,6 +5402,11 @@ pub const LocalLink = struct {
     /// `outbound.Outbound.listen` of what the server sends.
     pub fn listen(self: *LocalLink, listener: ?outbound.Outbound.Listener) void {
         self.connection.outbound.listen(listener);
+    }
+
+    /// How many messages were taken from the server and not yet returned by `receive`.
+    pub fn taken(self: *const LocalLink) usize {
+        return self.pending.items.len;
     }
 
     /// How many messages the server has sent that nobody took. From any thread.

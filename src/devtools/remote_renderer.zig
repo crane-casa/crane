@@ -52,6 +52,7 @@ const PageElsewhere = @import("html").worker_inspection.PageElsewhere;
 const worker_fetch_observer = @import("worker_fetch_observer.zig");
 const fetch_interception = @import("fetch_interception.zig");
 const fetch_domain = @import("domains/fetch.zig");
+const webdriver_stores = @import("webdriver_stores.zig");
 const WorkerRelay = worker_relay.WorkerRelay;
 const page_domains = @import("domains/page_domains.zig");
 const held_tab = @import("held_tab.zig");
@@ -409,6 +410,8 @@ pub const RemoteRenderer = struct {
         /// What the page's process has said of the session's domains since it attached there.
         /// OWNED.
         kept: page_domains.Kept = .{},
+        /// The commands of WebDriver's that the browser does with the page's word (webdriver_stores.zig).
+        begun: std.ArrayListUnmanaged(webdriver_stores.Begun) = .empty,
         /// What it has said of them for a command whose answer is still to come: none of it holds before. The tab may go on without the page between the two, and
         /// then the next one is asked instead (`beLeft`, Server.goOnElsewhere). OWNED.
         with_answer: page_domains.Kept = .{},
@@ -423,6 +426,9 @@ pub const RemoteRenderer = struct {
                 var kept = one;
                 kept.deinit(allocator);
             }
+            var begun = self.begun;
+            for (begun.items) |one| one.deinit(allocator);
+            begun.deinit(allocator);
             switch (self.whose) {
                 .tab, .worker => {},
                 // The requests that it decided on went with their page.
@@ -981,6 +987,56 @@ pub const RemoteRenderer = struct {
         defer arena.deinit();
         self.noteHeaders(arena.allocator(), raw);
         try self.tell(.{ .message = .{ .line = session.line, .order = order, .raw = self.told_cookies.untell(self.allocator, arena.allocator(), raw) } });
+    }
+
+    /// `command` of `session`, where it is one of WebDriver's that the browser does with the page's word. False: it is the page's alone.
+    pub fn webDriverCommand(self: *RemoteRenderer, arena: Allocator, session: *PageSession, command: *const json_rpc.Command) error{ OutOfMemory, BrowserGone }!bool {
+        var question: []const u8 = "";
+        const begun = try webdriver_stores.begin(self.allocator, arena, command, &question) orelse return false;
+        {
+            lock(&self.lines_lock);
+            defer unlock(&self.lines_lock);
+            errdefer begun.deinit(self.allocator);
+            const waiting = self.lines.getPtr(session.line) orelse return error.BrowserGone;
+            try waiting.begun.append(self.allocator, begun);
+        }
+        _ = session.link.expect(command.id);
+        try self.tell(.{ .message = .{ .line = session.line, .order = .in_order, .raw = question } });
+        return true;
+    }
+
+    /// The page of `line` answers the command `id` with `text`. True: that was the browser's to hear, and the client hears of it here, now or later. The channel's thread.
+    fn finishWebDriver(self: *RemoteRenderer, line: Line, link: *outbound.SessionLink, id: i64, text: []const u8) Allocator.Error!bool {
+        var begun = begun: {
+            lock(&self.lines_lock);
+            defer unlock(&self.lines_lock);
+            const waiting = self.lines.getPtr(line) orelse return false;
+            break :begun for (waiting.begun.items, 0..) |one, i| {
+                if (one.id == id) break waiting.begun.swapRemove(i);
+            } else return false;
+        };
+        var is_over = true;
+        defer if (is_over) begun.deinit(self.allocator);
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        switch (try webdriver_stores.next(&begun, self.allocator, arena.allocator(), self.profile, link.sessionId(), text)) {
+            .as_said => return false,
+            .result => |result| {
+                if (self.isAnswered(line, id)) link.send(try json_rpc.encodeRawResult(link.allocator, id, result, link.sessionId()));
+                return true;
+            },
+            .ask => |question| {
+                {
+                    lock(&self.lines_lock);
+                    defer unlock(&self.lines_lock);
+                    const waiting = self.lines.getPtr(line) orelse return true;
+                    try waiting.begun.append(self.allocator, begun);
+                    is_over = false;
+                }
+                self.tell(.{ .message = .{ .line = line, .order = .in_order, .raw = question } }) catch {};
+                return true;
+            },
+        }
     }
 
     /// The headers that a client's command `raw` gives the page's requests go out with them, whatever
@@ -1625,7 +1681,10 @@ pub const RemoteRenderer = struct {
             .tab, .worker => switch (said) {
                 // Nobody waits for it, or no more: Chrome's browser drops such a one too
                 // (content/browser/devtools/devtools_session.cc, DispatchProtocolResponse).
-                .answer => |id| if (!self.isAnswered(line, id)) return,
+                .answer => |id| {
+                    if (try self.finishWebDriver(line, link, id, text)) return;
+                    if (!self.isAnswered(line, id)) return;
+                },
                 // Other targets, contexts and downloads are the browser's to tell of.
                 .event => |name| if (std.mem.startsWith(u8, name, "Target.") or std.mem.startsWith(u8, name, "Browser.")) return error.Malformed,
                 .failure => {},

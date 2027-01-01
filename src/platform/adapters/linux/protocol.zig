@@ -583,6 +583,7 @@ pub const protocol = struct {
     pub const devtoolsTlsWrite = devtools_transport.devtoolsTlsWrite;
     pub const devtoolsTlsClose = devtools_transport.devtoolsTlsClose;
     pub const startPageProcess = posix.startPageProcess;
+    pub const startDrivenBrowser = posix.startDrivenBrowser;
     pub const holdOwnProgram = posix.holdOwnProgram;
     pub const letOwnProgramGo = posix.letOwnProgramGo;
     pub const pageProcessRoom = posix.pageProcessRoom;

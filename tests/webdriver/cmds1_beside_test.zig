@@ -4,6 +4,8 @@
 const std = @import("std");
 const testing = std.testing;
 const webdriver = @import("webdriver");
+const in_process = @import("webdriver_in_process");
+const platform = @import("platform");
 const give_up = @import("give_up");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 const forms = @import("session_site.zig").Client.forms;
@@ -75,7 +77,11 @@ test "a command of one session waits for no other session's" {
         var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
-        var server: webdriver.Server = .init(testing.allocator, .{ .port = 0, .process_per_tab = form == .processes });
+        var here: in_process.Options = .{};
+        if (comptime platform.capabilities.page_processes != .unsupported) if (form == .processes) {
+            here.page_processes = .{};
+        };
+        var server: webdriver.Server = .init(testing.allocator, .{ .port = 0 }, here.starter());
         defer server.deinit();
         try server.listen();
         const port = server.port();

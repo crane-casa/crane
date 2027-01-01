@@ -23,6 +23,7 @@ const dom = @import("dom");
 const interfaces = @import("interfaces");
 const browser_mod = @import("browser");
 const cookiestore = @import("cookiestore");
+const wire = @import("wire.zig");
 const protocol = @import("protocol.zig");
 const node_references = @import("node_references.zig");
 const retrieval = @import("retrieval.zig");
@@ -41,87 +42,7 @@ const Browser = browser_mod.Browser;
 const BrowsingContext = dom.browser_state.BrowsingContext;
 
 /// The commands the remote end runs on its Browser's thread.
-pub const Command = enum {
-    // 11.2-11.4
-    get_window_handles,
-    switch_to_window,
-    // 10.6
-    get_title,
-    // 11.6-11.7
-    switch_to_frame,
-    switch_to_parent_frame,
-    // 12.3
-    find_element,
-    find_elements,
-    find_element_from_element,
-    find_elements_from_element,
-    find_element_from_shadow_root,
-    find_elements_from_shadow_root,
-    get_active_element,
-    get_element_shadow_root,
-    // 13.2
-    execute_script,
-    execute_async_script,
-    // 11.8
-    get_window_rect,
-    set_window_rect,
-    maximize_window,
-    minimize_window,
-    fullscreen_window,
-    // 12.4
-    is_element_selected,
-    get_element_attribute,
-    get_element_property,
-    get_element_css_value,
-    get_element_text,
-    get_element_tag_name,
-    get_element_rect,
-    is_element_enabled,
-    // 17.1-17.2
-    take_screenshot,
-    print_page,
-    take_element_screenshot,
-    // 12.4.9-12.4.10
-    get_computed_role,
-    get_computed_label,
-    // 12.5
-    element_click,
-    element_clear,
-    element_send_keys,
-    // 13.1
-    get_page_source,
-    // 14
-    get_all_cookies,
-    get_named_cookie,
-    add_cookie,
-    delete_cookie,
-    delete_all_cookies,
-    /// The Storage Access API's extension command (8.1).
-    set_storage_access,
-    // 15.7-15.8
-    perform_actions,
-    release_actions,
-    // Permissions B.1.1
-    set_permission,
-    // Reporting 7.1
-    generate_test_report,
-    // WebAuthn 11.3-11.10
-    add_virtual_authenticator,
-    remove_virtual_authenticator,
-    add_credential,
-    get_credentials,
-    remove_credential,
-    remove_all_credentials,
-    set_user_verified,
-    set_credential_properties,
-    // Of a page that has a process of its own (GitHub #691): what the cookie commands and Set
-    // Permission are about, which the browser's process then does (`state_commands.BrowserPart`).
-    cookie_scope,
-    permission_key,
-    permission_heard,
-    // Answered once the page has done what the command before had it queue (`state_commands.settle`).
-    settle,
-};
+pub const Command = wire.Command;
 
 /// The session timeouts a command reads (8.4): the script timeout, null
 /// for none, and the implicit wait timeout.
@@ -145,10 +66,7 @@ pub const Request = struct {
     strict_file_interactability: bool = false,
 };
 
-pub const Failure = struct {
-    code: ErrorCode,
-    message: []const u8,
-};
+pub const Failure = wire.Failure;
 
 /// A command's answer: success with its data as JSON text, or an error.
 /// BORROWED for the completion's call.
