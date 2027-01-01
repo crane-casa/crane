@@ -290,3 +290,16 @@ test "an agent's picture right after its click has what a short transition comes
     defer picture.deinit();
     try picture.expect(300, 200, .{ .{ 10, 10, blue }, .{ 30, 10, red } });
 }
+
+test "an agent's picture waits for a smooth scroll, which ends soon (GitHub #1406)" {
+    if (comptime platform.capabilities.layout == .unsupported or platform.capabilities.image_encoding == .unsupported) return error.SkipZigTest;
+    var h: Harness = .{};
+    try h.start();
+    defer h.stop();
+    _ = try h.tool("resize_page", "{\"pageId\":1,\"width\":300,\"height\":200}");
+    const page = "{\"pageId\":1,\"function\":\"() => { document.write(`" ++ markup ++ "`); document.close(); scrollTo({ left: 490, top: 990, behavior: 'smooth' }); }\"}";
+    try testing.expect(!(try h.tool("evaluate_script", page)).is_error);
+    const picture = try taken(&h, "{\"pageId\":1}", "viewport");
+    defer picture.deinit();
+    try picture.expect(300, 200, .{ .{ 9, 9, green }, .{ 10, 10, blue }, .{ 209, 109, blue }, .{ 210, 110, green } });
+}

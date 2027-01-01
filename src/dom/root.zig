@@ -113,6 +113,7 @@ pub const update_the_rendering = @import("update_the_rendering.zig");
 /// CSSOM View §13.2: pending scroll events and update-the-rendering step 9.
 pub const scroll_events = @import("scroll_events.zig");
 pub const scroll_promises = @import("scroll_promises.zig");
+pub const smooth_scrolls = @import("smooth_scrolls.zig");
 /// HTML 8.1.7.3 steps 20–21: Long Animation Frames rendering time and Paint Timing.
 pub const frame_timing = @import("frame_timing.zig");
 pub const paint_timing = @import("paint_timing.zig");
@@ -516,6 +517,7 @@ pub const NewRect = client_rects.NewRect;
 pub const modifier_state = @import("modifier_state.zig");
 pub const target_element = @import("target_element.zig");
 pub const fragment_scroll = @import("fragment_scroll.zig");
+pub const text_directives = @import("text_directives.zig");
 pub const ancestor_revealing = @import("ancestor_revealing.zig");
 pub const shadow_hosts = @import("shadow_hosts.zig");
 pub const declarative_shadow = @import("declarative_shadow.zig");

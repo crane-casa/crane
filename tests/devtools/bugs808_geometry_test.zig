@@ -297,6 +297,9 @@ fn intoView(tab: *Tab) !void {
     try Reveal.expect(tab, "f.contentDocument.getElementById('in')", "", "0 0");
     const id = try tab.rec.send("DOM.scrollIntoViewIfNeeded", try std.fmt.allocPrint(tab.arena.allocator(), "{{\"objectId\":\"{s}\"}}", .{try tab.object("none")}), tab.session);
     try testing.expect((try tab.rec.errorCode(id)) != null);
+    // At once, whatever the style of the page says: who sends it clicks there next (Chrome 160 too; GitHub #1406).
+    _ = try tab.run("document.documentElement.style.scrollBehavior = 'smooth'; scrollTo({{ left: 0, top: 0, behavior: 'instant' }})", .{});
+    try Reveal.expect(tab, "far", "", "0 710");
 }
 
 test "DOM.scrollIntoViewIfNeeded scrolls the page to a node that is not in view, and to a part of one" {
