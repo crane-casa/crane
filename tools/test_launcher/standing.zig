@@ -25,7 +25,7 @@ const looks = 20;
 const between = std.time.ns_per_s / looks;
 /// What is kept of the debugger's words: a test process has some ten threads, and V8's helpers stand alike.
 const most_stacks = 48 << 10;
-const debugger_limit: Io.Duration = .fromSeconds(60);
+const debugger_limit: Io.Duration = .fromSeconds(30);
 
 pub const Kind = enum {
     /// It computes: a loop without end, or work that is too much for the limit.
@@ -216,10 +216,23 @@ fn writeStacks(w: *Io.Writer, gpa: Allocator, io: Io, spawner: *Spawner, pid: st
     try w.writeAll("launcher: no stacks: this machine has no debugger\n");
 }
 
+extern "c" fn setpriority(which: c_int, who: c_uint, priority: c_int) c_int;
+
+/// The tests that run beside it come before it: nice 19.
+fn giveWay(pid: std.posix.pid_t) void {
+    const of_process = 0;
+    switch (builtin.os.tag) {
+        .linux => _ = std.os.linux.syscall3(.setpriority, of_process, @intCast(pid), 19),
+        .macos => _ = setpriority(of_process, @intCast(pid), 19),
+        else => {},
+    }
+}
+
 /// What the program `argv` prints, as much of it as is kept and comes before `debugger_limit`. It is ended then.
 fn writeWordsOf(w: *Io.Writer, gpa: Allocator, io: Io, spawner: *Spawner, name: []const u8, argv: []const []const u8) !void {
     var child = try spawner.spawn(.{ .argv = argv, .stdin = .ignore, .stdout = .pipe, .stderr = .pipe });
     defer child.kill(io);
+    giveWay(child.id.?);
     var streams: Io.File.MultiReader.Buffer(2) = undefined;
     var mr: Io.File.MultiReader = undefined;
     mr.init(gpa, io, streams.toStreams(), &.{ child.stdout.?, child.stderr.? });
