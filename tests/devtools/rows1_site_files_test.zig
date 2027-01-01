@@ -22,8 +22,14 @@ const helpers =
 const pages = [_]events.Page{
     .{ "/page", helpers, "" },
     .{ "/clear", "x", "Clear-Site-Data: \"storage\"\r\n" },
+    .{ "/eval.js", "const name = e => e.name, text = (b, n) => new TextDecoder().decode(b.slice(0, n)), bytes = s => new TextEncoder().encode(s); const open = async n => (await (await navigator.storage.getDirectory()).getFileHandle(n, { create: true })).createSyncAccessHandle(); onmessage = async e => postMessage(String(await new Function('return (async () => {' + e.data + '})()').call().catch(x => 'threw:' + x.name)))", "" },
     .{ "/worker.js", "onmessage = async () => { const d = await navigator.storage.getDirectory(); const f = await d.getFileHandle('from a page'); postMessage(await (await f.getFile()).text()) }", "" },
 };
+
+/// In a dedicated worker of the page: what the async function `body` comes to, with `h` a synchronous handle on the file `f`.
+fn inWorker(comptime body: []const u8) []const u8 {
+    return "new Promise(done => { const w = new Worker('/eval.js'); w.onmessage = e => { w.terminate(); done(e.data) }; w.postMessage(" ++ "`" ++ body ++ "`" ++ ") })";
+}
 
 fn eachForm(steps: *const fn (tab: Tab) anyerror!void) !void {
     for (events.forms) |in_own_process| {
@@ -153,6 +159,40 @@ test "a page of no site is refused" {
     try eachForm(struct {
         fn steps(tab: Tab) !void {
             try tab.expect("SecurityError", "new Promise(done => { onmessage = e => done(e.data); const f = document.createElement('iframe'); f.sandbox = 'allow-scripts'; f.srcdoc = `<script>navigator.storage.getDirectory().then(() => 'answered', e => e.name).then(said => parent.postMessage(said, '*'))</` + 'script>'; document.body.append(f) })");
+        }
+    }.steps);
+}
+
+test "a worker reads and writes a file in its own calls, alone, and what it wrote is the file's" {
+    try eachForm(struct {
+        fn steps(tab: Tab) !void {
+            try tab.expect("put", "put('f', 'hello world')");
+            try tab.expect("11 hello 5 world 6 0 11", inWorker("const h = await open('f'); const b = new Uint8Array(8); const out = [h.getSize()]; h.read(b.subarray(0, 5)); out.push(text(b, 5), 5); const n = h.read(b, { at: 6 }); out.push(text(b, n)); out.push(6, h.read(b, { at: 100 })); h.write(bytes('')); out.push(h.getSize()); h.close(); return out.join(' ')"));
+            // The cursor goes on behind what was read and written; a gap is zeros.
+            try tab.expect("3 3 12 HEY\x00\x00\x00\x00\x00\x00END 2 HE", inWorker("const h = await open('f'); h.truncate(0); const out = [h.write(bytes('HEY')), h.write(bytes('END'), { at: 9 })]; h.flush(); out.push(h.getSize()); const b = new Uint8Array(20); out.push(text(b, h.read(b, { at: 0 }))); h.truncate(2); out.push(h.getSize(), text(b, h.read(b, { at: 0 }))); h.close(); h.close(); return out.join(' ')"));
+            try tab.expect("HE", "text('f')");
+            try tab.expect("InvalidStateError InvalidStateError TypeError TypeError", inWorker("const h = await open('f'); const say = f => { try { return f() } catch (e) { return e.name } }; const big = say(() => h.truncate(2 ** 53 * 1024)), less = say(() => h.read(new Uint8Array(1), { at: -1 })); h.close(); return [say(() => h.getSize()), say(() => h.write(bytes('x'))), big, less].join(' ')"));
+            // Shared memory too, as a program in WebAssembly has it.
+            try tab.expect("HE", inWorker("const h = await open('f'); const b = new Uint8Array(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer, 8, 4); const n = h.read(b, { at: 0 }); h.close(); return String.fromCharCode(...[...b].slice(0, n))"));
+            // One has it, and no other, and no stream.
+            try tab.expect("NoModificationAllowedError NoModificationAllowedError NotReadableError true", inWorker("const d = await navigator.storage.getDirectory(), f = await d.getFileHandle('f'); const was = await f.getFile(); const h = await open('f'); const out = [await open('f').catch(name), await f.createWritable().catch(name)]; h.write(bytes('x'), { at: 0 }); out.push(await was.text().catch(name)); h.close(); const again = await open('f'); out.push(again.getSize() === 2); again.close(); return out.join(' ')"));
+            // A worker that ends with a handle gives it back, and the file has what was written.
+            try tab.expect("ended", inWorker("const h = await open('f'); h.write(bytes('last words'), { at: 0 }); return 'ended'"));
+            try tab.expect("last words", "(async () => { const h = await file('f'); for (;;) { try { const s = await h.createWritable(); await s.abort(); return text('f') } catch (e) { if (e.name !== 'NoModificationAllowedError') return e.name } } })()");
+            // Only a dedicated worker has it.
+            try tab.expect("undefined false", "file('f').then(h => typeof h.createSyncAccessHandle + ' ' + ('FileSystemSyncAccessHandle' in self))");
+        }
+    }.steps);
+}
+
+test "a site's room and its clearing hold for a handle as well" {
+    try eachForm(struct {
+        fn steps(tab: Tab) !void {
+            _ = try tab.ok("Storage.overrideQuotaForOrigin", .{ .origin = tab.fx.origin, .quotaSize = 1_000_000 });
+            try tab.expect("QuotaExceededError QuotaExceededError 900000", inWorker("const h = await open('f'); const say = f => { try { return f() } catch (e) { return e.name } }; h.write(new Uint8Array(900000)); const out = [say(() => h.write(new Uint8Array(200000))), say(() => h.truncate(2e6)), h.getSize()]; h.close(); return out.join(' ')"));
+            _ = try tab.ok("Storage.overrideQuotaForOrigin", .{ .origin = tab.fx.origin });
+            try tab.expect("InvalidStateError InvalidStateError closed", inWorker("const h = await open('f'); await fetch('/clear'); const say = f => { try { return f() } catch (e) { return e.name } }; return [say(() => h.write(new Uint8Array(1))), say(() => h.getSize()), h.close() ?? 'closed'].join(' ')"));
+            try tab.expect(" 0", "(async () => await names() + ' ' + (await navigator.storage.estimate()).usage)()");
         }
     }.steps);
 }
