@@ -21,7 +21,7 @@ pub const SavedFile = struct {
     taken: Taken,
     /// The file's path while it is written; null once it has its name or is gone. OWNED.
     partial: ?[]const u8,
-    file: ?platform.FileWriter,
+    file: ?platform.OpenFile,
 
     /// What becomes of a file that has the name when this one is whole.
     pub const Taken = enum {

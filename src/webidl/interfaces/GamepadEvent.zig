@@ -201,20 +201,17 @@ pub const GamepadEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
-    pub inline fn kept_gamepad(state: *const State) ?*runtime.Instance {
-        const cached = state.own.cached_gamepad orelse return null;
-        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gamepad_generation)) cached else null;
-    }
-
-    pub fn get_gamepad(instance: *runtime.Instance) anyerror!*runtime.Instance {
+    pub fn get_gamepad(instance: *runtime.Instance) anyerror!?*runtime.Instance {
         if (comptime !implemented.get_gamepad) @compileError("GamepadEventImpl declares no get_gamepad: GamepadEvent.gamepad is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (kept_gamepad(state)) |cached| return cached;
+        if (state.own.cached_gamepad) |cached| {
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gamepad_generation)) return cached;
+        }
         const value = try GamepadEventImpl.get_gamepad(instance);
-        try @import("dom").same_object_cache.made(instance, value, "gamepad", .impl_keeps);
+        if (value) |child| try @import("dom").same_object_cache.made(instance, child, "gamepad", .impl_keeps);
         state.own.cached_gamepad = value;
-        state.own.cached_gamepad_generation = runtime.SlabAllocator.generationOf(value);
+        state.own.cached_gamepad_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 
@@ -223,7 +220,7 @@ pub const GamepadEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_gamepad = false, // GamepadEventImpl.get_gamepad is a NotImplemented stub
+        .get_gamepad = @hasDecl(GamepadEventImpl, "get_gamepad"),
         .call_constructor = @hasDecl(GamepadEventImpl, "call_constructor"),
     };
 };

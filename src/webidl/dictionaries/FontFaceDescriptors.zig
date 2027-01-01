@@ -18,6 +18,7 @@ pub const FontFaceDescriptors = struct {
     ascentOverride: ?typedefs.CSSOMString = null,
     descentOverride: ?typedefs.CSSOMString = null,
     lineGapOverride: ?typedefs.CSSOMString = null,
+    sizeAdjust: ?typedefs.CSSOMString = null,
     width: ?typedefs.CSSOMString = null,
 
     /// Optional members' IDL default values: a member the value leaves
@@ -33,5 +34,6 @@ pub const FontFaceDescriptors = struct {
         .{ "ascentOverride", .{ .string = "normal" } },
         .{ "descentOverride", .{ .string = "normal" } },
         .{ "lineGapOverride", .{ .string = "normal" } },
+        .{ "sizeAdjust", .{ .string = "100%" } },
     };
 };

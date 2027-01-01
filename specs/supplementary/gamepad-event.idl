@@ -1,0 +1,8 @@
+// GamepadEvent's `gamepad` is null where nobody gave it one (GitHub #276). The Gamepad specification (https://w3c.github.io/gamepad/#gamepadevent-interface)
+// has `Gamepad? gamepad = null` in GamepadEventInit and a type that is never null in the event: `new GamepadEvent("x").gamepad` has no value
+// that its IDL allows. Chrome 160, Firefox 162 and Safari 27.3 answer null.
+
+[Exposed=Window]
+partial interface GamepadEvent {
+  [SameObject] readonly attribute Gamepad? gamepad;
+};

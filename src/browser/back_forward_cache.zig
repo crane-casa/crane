@@ -386,6 +386,14 @@ pub const BackForwardCache = struct {
         for (page.frames) |frame| {
             if (frame.realm.hasEngine()) dom.window_documents.resumeTimers(frame.realm);
         }
+        // What came and went of its user's gamepads meanwhile (GitHub #276).
+        gamepadsResumed(page.document, page.document_generation);
+        for (page.frames) |frame| gamepadsResumed(frame.document, frame.document_generation);
+    }
+
+    fn gamepadsResumed(document: *anyopaque, generation: u64) void {
+        const instance: *runtime.Instance = @ptrCast(@alignCast(document));
+        if (runtime.SlabAllocator.generationOf(instance) == generation) @import("html").gamepads.resumed(instance);
     }
 
     /// Whether `object` (a Window or a Document) is a page this cache holds.

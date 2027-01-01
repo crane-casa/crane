@@ -69,6 +69,8 @@ pub const Service = enum(u16) {
     /// Shared workers.
     workers,
     service_workers,
+    /// The files of a site (File System).
+    files,
 
     pub const count = @typeInfo(Service).@"enum".field_names.len;
 };
