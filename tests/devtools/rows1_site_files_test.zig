@@ -215,3 +215,46 @@ test "a handle is sent to another window and kept in a database, and is the same
         }
     }.steps);
 }
+
+test "a handle that is moved stands for its file still, and a directory moves with all that is in it" {
+    try eachForm(struct {
+        fn steps(tab: Tab) !void {
+            try tab.expect("put", "put('a/b', 'text')");
+            try tab.expect("c c text  a/,c", "(async () => { const h = await file('a/b'); await h.move(await root(), 'c'); return [h.name, (await h.getFile()).name, await (await h.getFile()).text(), await names(await (await root()).getDirectoryHandle('a')), await names()].join(' ') })()");
+            try tab.expect("InvalidModificationError TypeError NotFoundError", "(async () => { const d = await root(); const a = await d.getDirectoryHandle('a'); return [await a.move(a).catch(name), await a.move('x/y').catch(name), await (await file('gone')).getFile().then(async () => { const h = await file('gone'); await d.removeEntry('gone'); return h.move('back').catch(name) })].join(' ') })()");
+            try tab.expect("put", "put('from/in/f', 'deep')");
+            try tab.expect("to/deeper true", "(async () => { const d = await root(), h = await d.getDirectoryHandle('from'), to = await d.getDirectoryHandle('to', { create: true }); await h.move(to, 'deeper'); return (await d.resolve(h)).join('/') + ' ' + (await text('to/deeper/in/f') === 'deep') })()");
+        }
+    }.steps);
+}
+
+test "a page that is kept for going back gives up the files that another page wants, and only then" {
+    try eachForm(struct {
+        fn steps(tab: Tab) !void {
+            const take = "new Promise(done => { globalThis.w = new Worker('/eval.js'); w.onmessage = e => done(e.data); w.postMessage(\"globalThis.h = await open('f'); h.write(bytes('mine'), { at: 0 }); return 'has it'\") })";
+            try tab.expect("has it", take);
+            // Nobody wants it: the page is shown again, and its worker has the file.
+            try tab.go("/page?1");
+            try tab.expect("put", "put('another', 'x')");
+            try tab.fx.goToEntry(-1);
+            try tab.expect("NoModificationAllowedError", "file('f').then(h => h.createWritable()).catch(name)");
+            try tab.expect("mine", "new Promise(done => { w.onmessage = e => done(e.data); w.postMessage(\"const b = new Uint8Array(9); return text(b, h.read(b, { at: 0 }))\") })");
+            // As a site whose every page opens its database.
+            try tab.go("/page?2");
+            try tab.expect("mine", inWorker("const h = await open('f'); const b = new Uint8Array(9); const n = h.read(b, { at: 0 }); h.close(); return text(b, n)"));
+            try tab.fx.goToEntry(-1);
+            try tab.expect("undefined", "typeof w");
+            // A stream of the page's own.
+            try tab.expect("open", "(async () => { globalThis.s = await (await file('another')).createWritable(); await s.write('never'); return 'open' })()");
+            try tab.go("/page?3");
+            try tab.expect("x undefined", "(async () => await text('another') + ' ' + await (await root()).removeEntry('another'))()");
+            try tab.fx.goToEntry(-1);
+            try tab.expect("undefined", "typeof s");
+            // One that is shown gives nothing up.
+            try tab.expect("has it", take);
+            const second = try tab.opened("/page", null);
+            try second.expect("NoModificationAllowedError", "file('f').then(h => h.createWritable()).catch(name)");
+            try tab.expect("mine", "new Promise(done => { w.onmessage = e => done(e.data); w.postMessage(\"const b = new Uint8Array(9); return text(b, h.read(b, { at: 0 }))\") })");
+        }
+    }.steps);
+}
