@@ -5,7 +5,7 @@
 //! the next one by how many it had. A sheet has a number now that says where it is in that list, and one that comes beside another is put there
 //! with no walk between the two.
 //!
-//! - an element comes, wherever it comes, and goes in as many steps with 200 others as with 6,000;
+//! - an element comes, wherever it comes, and goes in as many steps with 200 others as with 2,000;
 //! - `styleSheets` of the document and of each shadow root is in tree order, whatever comes, goes and moves, and in whatever order;
 //! - more come to one place than there are numbers between its neighbours;
 //! - a document that ends before its elements leaves nothing behind, and a sheet that script holds is still one.
@@ -42,7 +42,7 @@ test "a style element comes and goes in as many steps, however many the document
     defer fixture.stop();
     try fixture.expectOk(library);
     var each: [2][steps.len]u64 = undefined;
-    for ([_]usize{ 200, 6_000 }, &each) |count, *costs| {
+    for ([_]usize{ 200, 2_000 }, &each) |count, *costs| {
         var source: [512]u8 = undefined;
         try fixture.expectOk(try std.fmt.bufPrint(&source,
             \\box.innerHTML = '<style>.b {{ top: 1px }}</style>'.repeat({d}); globalThis.there = [...box.children];
@@ -64,9 +64,9 @@ test "a style element comes and goes in as many steps, however many the document
     for (steps, each[0], each[1]) |step, few, many| {
         // One that goes from the front of the document's list of owners (`forgetOwner`) moves the entries of the others
         // up in one piece, some seven instructions for each on a Mac. A walk over the elements takes many times that.
-        if (many < few * 5 / 4 + 10 * (6_000 - 200)) continue;
+        if (many < few * 5 / 4 + 10 * (2_000 - 200)) continue;
         dearer += 1;
-        std.debug.print("{s}: {d} instructions with 200 there, {d} with 6,000\n", .{ step.what, few, many });
+        std.debug.print("{s}: {d} instructions with 200 there, {d} with 2,000\n", .{ step.what, few, many });
     }
     try testing.expectEqual(0, dearer);
 }

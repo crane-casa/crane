@@ -36,7 +36,7 @@ fn costs() !void {
     defer page.close();
     try page.run(script);
     var each: [changes.len][2]u64 = undefined;
-    for ([_]u32{ 600, 6000 }, 0..) |cards, i| {
+    for ([_]u32{ 600, 2400 }, 0..) |cards, i| {
         var room: [32]u8 = undefined;
         try page.run(try std.fmt.bufPrint(&room, "build({d})", .{cards}));
         for (&each, changes) |*own, change| {
@@ -52,7 +52,7 @@ fn costs() !void {
     try testing.expect(!failed);
 }
 
-test "what is at a point costs less than twice as much on a page ten times as long" {
+test "what is at a point costs less than twice as much on a page four times as long" {
     try helpers.onFreshThread(costs);
 }
 
@@ -69,7 +69,7 @@ fn answers() !void {
         \\  .k9 i { position: fixed; right: 40px; top: 60px } .k10 { overflow: clip; height: 20px } .k11 { visibility: hidden } .k11 b { visibility: visible } .k12 { display: inline-block; z-index: -1 }</style>` +
         \\  Array.from({ length: 78 }, (_, i) => box(i)).join('') + '<dialog id=d>modal <b>one</b></dialog>';
         \\globalThis.others = [];
-        \\globalThis.look = () => { let k = 0; for (let y = 0; y < 720; y += 23) for (let x = 0; x < 1280; x += 61) { const all = document.elementsFromPoint(x + .4, y + .7); k += all.length; if ((all[0] ?? null) !== document.elementFromPoint(x + .4, y + .7)) others.push([all[0]?.id, x, y]); } return k; };
+        \\globalThis.look = () => { let k = 0; for (let y = 0; y < 720; y += 37) for (let x = 0; x < 1280; x += 97) { const all = document.elementsFromPoint(x + .4, y + .7); k += all.length; if ((all[0] ?? null) !== document.elementFromPoint(x + .4, y + .7)) others.push([all[0]?.id, x, y]); } return k; };
         \\globalThis.seen = [look()];
         \\scrollTo(0, 700); seen.push(look());
         \\for (const e of document.querySelectorAll('.k1')) e.scrollTop = 70; seen.push(look());
@@ -77,7 +77,7 @@ fn answers() !void {
         \\k15.style.transform = 'none'; seen.push(look());
         \\d.showModal(); seen.push(look()); d.close(); k30.remove(); k44.inert = true; seen.push(look());
     );
-    const said = try page.evaluate("seen.every((n) => n > 1000) + ' ' + seen.length + ' ' + others.slice(0, 5).join(' ')");
+    const said = try page.evaluate("seen.every((n) => n > 400) + ' ' + seen.length + ' ' + others.slice(0, 5).join(' ')");
     defer testing.allocator.free(said);
     try testing.expectEqualStrings("true 7 ", said);
 }

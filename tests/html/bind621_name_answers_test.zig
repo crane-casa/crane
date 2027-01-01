@@ -148,9 +148,14 @@ test "every kind of collection answers for its elements' names after every chang
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(model);
+    // Another walk in each run, and a day has some hundreds. (It was one of 2,500 steps, the same in every run.)
+    const seed = testing.random_seed % 1_000_000 + 1;
+    errdefer std.debug.print("seed {d}\n", .{seed});
+    var buffer: [64]u8 = undefined;
+    try fixture.expectOk(try std.fmt.bufPrint(&buffer, "globalThis.first_seed = {d}; 'ok'", .{seed}));
     try fixture.expectOk(
         \\(() => {
-        \\  let seed = 11;
+        \\  let seed = first_seed;
         \\  const random = (n) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
         \\  const make = (tag) => random(9) ? document.createElement(tag) : document.createElementNS('http://www.w3.org/2000/svg', tag);
         \\  const form = document.body.appendChild(document.createElement('form'));
@@ -160,7 +165,7 @@ test "every kind of collection answers for its elements' names after every chang
         \\  const lists = [['children', box.children], ['children of another', other.children], ['tags', form.getElementsByTagName('*')], ['classes', document.getElementsByClassName('k')], ['controls', form.elements, true], ['fieldset', set.elements], ['options', select.options], ['inputs', box.getElementsByTagNameNS(html, 'input')]];
         \\  const parents = [box, other, set, select];
         \\  const anyNode = () => { const all = form.querySelectorAll('*'); return all[random(all.length)]; };
-        \\  for (let step = 0; step < 2500; step++) {
+        \\  for (let step = 0; step < 700; step++) {
         \\    const node = anyNode(), name = names[random(names.length)], movable = node.parentNode !== form;
         \\    switch (random(14)) {
         \\      case 0: node.id = name; break;

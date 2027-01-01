@@ -711,7 +711,7 @@ pub const Paper = struct {
 };
 
 /// Whether nothing failed in `a` but tests that stand in the landing program's `known.txt` with their issue, and that passed
-/// alone right behind; they go into `into`. In the week before January 1, 2027 four proofs of changes that had nothing to do with
+/// alone right behind, or whose own words stand there; they go into `into`. In the week before January 1, 2027 four proofs of changes that had nothing to do with
 /// such a test ended by one, and each lane proved the whole again. One that fails alone too may be the change's own doing.
 fn isKnown(r: *const Run, a: *const Asked, found: []const results.Failure, into: *std.ArrayList([]const u8)) !bool {
     // The tests that the change brings are to pass each time, and what stands behind the tests in a command has not run.
@@ -722,11 +722,13 @@ fn isKnown(r: *const Run, a: *const Asked, found: []const results.Failure, into:
     };
     var names: std.ArrayList([]const u8) = .empty;
     for (found) |several| for (try results.apart(r.arena, several)) |f| {
-        if (!results.passedAlone(f)) return false;
         var lines_ = std.mem.tokenizeAny(u8, text, "\r\n");
         const line = while (lines_.next()) |l| {
             const name, const issue = std.mem.cutScalar(u8, l, '\t') orelse continue;
-            if (std.mem.startsWith(u8, issue, "#") and std.mem.eql(u8, name, f.names[0])) break l;
+            if (!std.mem.startsWith(u8, issue, "#")) continue;
+            // What it says has the issue: that is main's, and may fail each time.
+            if (results.saysKnown(name, f)) break try std.fmt.allocPrint(r.arena, "{s}\t{s}", .{ f.names[0], issue });
+            if (results.passedAlone(f) and std.mem.eql(u8, name, f.names[0])) break l;
         } else return false;
         try names.append(r.arena, line);
     };
@@ -1048,29 +1050,33 @@ test "a test that has an issue and passed alone ends no proof, and the paper nam
     const arena = arena_state.allocator();
     const known = "b_test.test.an icon is fetched in a worker";
     const other = "b_test.test.nobody has asked for it";
-    for ([_]struct { name: []const u8, word: []const u8, alone: []const u8, handed_in: bool }{
+    for ([_]struct { name: []const u8, word: []const u8, alone: []const u8, handed_in: bool, panic: []const u8 = "no end" }{
         .{ .name = known, .word = "FLAKY", .alone = "pass pass", .handed_in = true },
         .{ .name = known, .word = "FAIL", .alone = "fail fail", .handed_in = false },
         .{ .name = known, .word = "FLAKY", .alone = "pass fail", .handed_in = false },
         .{ .name = other, .word = "FLAKY", .alone = "pass pass", .handed_in = false },
+        // What it says has an issue, whatever the test: it may fail each time.
+        .{ .name = other, .word = "FAIL", .alone = "crash crash", .handed_in = true, .panic = "panic: a style differs in its flags" },
+        .{ .name = other, .word = "FAIL", .alone = "crash crash", .handed_in = false, .panic = "panic: a style is gone" },
     }) |case| {
         var tmp = testing.tmpDir(.{});
         defer tmp.cleanup();
         var lane: Lane = try .init(arena, &tmp.sub_path);
         defer lane.deinit();
         try Io.Dir.cwd().createDirPath(testing.io, lane.settings.state);
-        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/known.txt", .{lane.settings.state}), .data = known ++ "\t#2486\n" ++ other ++ "\twithout an issue\n" });
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/known.txt", .{lane.settings.state}), .data = known ++ "\t#2486\n" ++ other ++ "\twithout an issue\n»a style differs«\t#2634\n" });
         const said = try std.fmt.allocPrint(arena,
             \\test-launch
             \\+- test tests-csp 2 pass, 1 fail (3 total)
             \\test_launcher: tests-csp: seed 0x1, batch 1: PASS 2 SKIP 0 FAIL 0 FLAKY 1; wall 1 s
             \\error: '{s}' failed:
             \\       {s} {s} (first run: timeout, batch 1 position 0, seed 0x1; alone: {s})
+            \\       {s}
             \\failed command: x
             \\
             \\{s}
             \\Build Summary: 3/5 steps succeeded (1 failed); 2/3 tests passed (1 failed)
-        , .{ case.name, case.word, case.name, case.alone, both_pass });
+        , .{ case.name, case.word, case.name, case.alone, case.panic, both_pass });
         var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{
             .{ .name = "tests-csp", .exit = 1, .log = try lane.log(lane.tip, 1, said) },
             .{ .name = "check", .log = try lane.log(lane.tip, 0, "") },
@@ -1080,9 +1086,10 @@ test "a test that has an issue and passed alone ends no proof, and the paper nam
         errdefer std.debug.print("{s} {s}, alone {s}:\n{s}\n", .{ case.word, case.name, case.alone, lane.text.written() });
         try testing.expectEqual(@as(u8, if (case.handed_in) 0 else 1), try lane.prove_(&fake, .{ .red = "HEAD~1", .message = try lane.message() }));
         if (case.handed_in) {
-            try lane.expectSaid("known: " ++ known ++ ": #2486");
+            const line = try std.fmt.allocPrint(arena, "{s}\t{s}", .{ case.name, if (std.mem.eql(u8, case.name, known)) "#2486" else "#2634" });
+            try lane.expectSaid(try std.fmt.allocPrint(arena, "known: {s}: {s}", .{ case.name, line[case.name.len + 1 ..] }));
             const paper = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/x.json", .{lane.settings.ready}), arena, .unlimited);
-            try testing.expect(std.mem.find(u8, paper, known ++ "\\t#2486") != null);
+            try testing.expect(std.mem.find(u8, paper, try std.mem.replaceOwned(u8, arena, line, "\t", "\\t")) != null);
         } else {
             // What passed is kept, which nobody knew who proved the whole again.
             try lane.expectSaid("1 of 3 jobs failed; the same command at this commit asks for what failed alone");
