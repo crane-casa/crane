@@ -221,6 +221,8 @@ pub const WindowTask = struct {
     window_id: i64,
     change: viewport.WindowChange,
     reply: Answer,
+    /// It came where there was no such tab yet, and is posted again, behind what makes it.
+    is_again: bool = false,
 
     pub const Answer = union(enum) {
         get_for_target: Reply(B.getWindowForTarget),
@@ -281,6 +283,14 @@ pub const WindowTask = struct {
         // The side is held until here (BrowserSide.retain): the task frees
         // itself, then lets it go.
         const side = task.side;
+        // A tab that the client has just made may wait to be made still: a session's messages go in front of that beside a script, a dialog or a debugger's
+        // pause (BrowserHost.postSessionMessageBesideDialogs). It has its window then, and the client hears of it: behind what was posted before. (Refused, the post
+        // has run `drop`, which answers.)
+        if (!task.is_again and viewport.windowBounds(b.scope, task.tab) == null) {
+            task.is_again = true;
+            _ = side.host.post(task, run, drop);
+            return;
+        }
         defer side.release();
         defer side.allocator.destroy(task);
         switch (task.reply) {
