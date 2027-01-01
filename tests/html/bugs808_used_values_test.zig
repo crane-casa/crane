@@ -63,7 +63,7 @@ test "the size, margins and paddings of a box are used values in px (CSSOM 9; Gi
         .{ "<div style='height:100px'><span><div id=t style='height:50%'></div></span></div>", "height", "50px" },
         .{ "<div id=t style='width:10%;height:20px;transform:scale(2)'></div>", "width height", "40px | 20px" },
         .{ "<div id=t style='width:calc(50% + 7px);margin-left:calc(1% - 9px)'></div>", "width margin-left", "207px | -5px" },
-        .{ "<div id=t style='width:33.333%;margin-left:7.77%'></div>", "width margin-left", "133.332px | 31.08px" },
+        .{ "<div id=t style='width:33.333%;margin-left:7.77%'></div>", "width margin-left", "133.328px | 31.0781px" },
         .{ "<div id=t style='width:50%;height:20px;margin:10%;padding:1%'></div>", "inline-size block-size margin-inline-start margin-block-end padding-inline-end padding-block-start", "200px | 20px | 40px | 40px | 4px | 4px" },
         .{ "<table id=t style='width:50%;margin:auto'><tr><td>a</table>", "width margin-left", "200px | 100px" },
         .{ "<div id=t style='top:10%;left:25%'></div>", "sides", "10% | auto | auto | 25%" },

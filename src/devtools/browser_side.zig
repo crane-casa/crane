@@ -82,7 +82,8 @@ pub const TargetEvent = union(enum) {
     /// `Record.group`), and whether the one that it left is gone.
     /// `held`: OWNED with a reference each, the links of its tab's page halves that wait for this
     /// to be heard (outbound.zig `SessionLink.hold`): `drop` lets them go.
-    navigated: struct { navigable: u64, url: []u8, cross_document: bool = true, page: ?struct { number: u16, left_is_gone: bool } = null, held: []*SessionLink = &.{} },
+    /// `document`: the number of the one that the tab shows with it (host_bridge.shownBy); 0: it is a frame's, or shows no other one.
+    navigated: struct { navigable: u64, url: []u8, cross_document: bool = true, document: u64 = 0, page: ?struct { number: u16, left_is_gone: bool } = null, held: []*SessionLink = &.{} },
     /// A tab's document title is known or changed (read when the parser
     /// pops its title element, as script changes it, at its document's
     /// DOMContentLoaded and load, and of a tab already open when the remote
@@ -270,7 +271,7 @@ pub const CrashKeep = struct {
         allocator.free(tab.entries);
         var history = tab.history;
         if (history) |*h| h.deinit(allocator);
-        if (tab.session_storage) |areas| areas.destroy();
+        if (tab.session_storage) |areas| areas.release();
     }
 
     /// Free a kept jar this keep owned (taken from it).
@@ -796,6 +797,7 @@ pub const BrowserSide = struct {
             .navigable = navigable,
             .url = owned,
             .cross_document = how != .same_document,
+            .document = if (how == .committed) if (self.browser) |b| host_bridge.shownBy(b, navigable).document else 0 else 0,
             .page = if (records) |known| switch (how) {
                 .there => .{ .number = known.groupOf(navigable), .left_is_gone = false },
                 .committed => .{ .number = known.groupOf(navigable), .left_is_gone = known.turn.tab == navigable and !known.turn.left_is_kept },

@@ -500,7 +500,7 @@ test "what a request says is what the browser's process hears" {
         .emulated_latency_ms = 3,
         .max_recv_speed_bps = 4,
         .max_send_speed_bps = 5,
-        .cookies = .{ .is_top_level_navigation = true, .client_has_cross_site_ancestor = false, .initiator = "https://b.test", .url_list = &.{ "https://b.test/", "https://a.test/x" }, .dropped_cross_site = true, .method = "PATCH", .top_level_site = null },
+        .cookies = .{ .is_top_level_navigation = true, .client_has_cross_site_ancestor = false, .has_storage_access = false, .initiator = "https://b.test", .url_list = &.{ "https://b.test/", "https://a.test/x" }, .dropped_cross_site = true, .method = "PATCH", .top_level_site = null },
         .cookie_given = true,
         .offline = true,
         .nobodys = true,

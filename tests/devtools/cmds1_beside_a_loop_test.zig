@@ -212,6 +212,7 @@ fn leavesABreakpoint(fx: *events.Fixture) !void {
     const page: Tab = .first(fx);
     try page.go("/page");
     _ = try loopsAtABreakpoint(page, false);
+    @import("page_ways.zig").setLimits(fx.server, .{ .busy_ms = 1 });
     try page.goOn("/other");
     try page.expect("other", "document.title");
 }

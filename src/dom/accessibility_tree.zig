@@ -890,7 +890,7 @@ pub const Tree = struct {
                 if (eq(tag, "g")) return .Group;
                 // An SVG link by href or xlink:href (SVGAElement's
                 // IsLinkable; svg-aam/role/roles.html: link in all three).
-                if (eq(tag, "a")) return if (attribute(dom, "href") != null or xlinkHref(dom) != null) .Link else .Group;
+                if (eq(tag, "a")) return if (attribute(dom, "href") != null or xlinkHref(dom) != null or a11y.hearsPresses(dom)) .Link else .Group;
                 if (oneOf(tag, .{ "rect", "circle", "ellipse", "line", "path", "polygon", "polyline" })) return .GraphicsSymbol;
                 if (eq(tag, "image")) return .Image;
                 if (eq(tag, "use")) return .GraphicsObject;
@@ -901,7 +901,8 @@ pub const Tree = struct {
             return .GenericContainer;
         }
         if (eq(tag, "img")) return .Image;
-        if (eq(tag, "a")) return if (attribute(dom, "href") != null) .Link else .GenericContainer;
+        // (One that hears that it is pressed is one too: `accessibility.hearsPresses`.)
+        if (eq(tag, "a")) return if (attribute(dom, "href") != null or a11y.hearsPresses(dom)) .Link else .GenericContainer;
         if (eq(tag, "button")) return buttonRole(dom);
         if (eq(tag, "details")) return .Details;
         if (eq(tag, "summary")) {

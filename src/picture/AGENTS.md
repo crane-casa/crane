@@ -5,7 +5,7 @@ this file says what is particular here.
 
 - **Every part compiles and tests alone, in seconds, without the browser, the engine or the bindings.** A part imports `std`, `invariant` and the parts before it in build.zig's `picture_parts`, and nothing
   else: a new one is a line there.
-  `zig build picture-test -j2` runs them all, `zig build picture-test-display_list -j2` one.
+  `zig build picture-test -j2` runs them all, `zig build picture-test-display_list -j2` one. `-Dspec=html` has them beside the html tests, and no other directory's run does.
 - **Quicker still**, on the machine where you compile, from the repository's root (one part, with its imports by hand):
 
   ```

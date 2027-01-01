@@ -22,6 +22,9 @@ const platform = @import("platform");
 const storage = @import("storage");
 const CookiePersistence = @import("storage_integration.zig").CookiePersistence;
 const CookieChannel = @import("away.zig").CookieChannel;
+const controls_mod = @import("controls.zig");
+const CookieControls = controls_mod.CookieControls;
+const Access = controls_mod.Access;
 const persistence_log = std.log.scoped(.cookie_persistence);
 
 fn nowMillis() i64 {
@@ -46,6 +49,8 @@ pub const ChangeHook = struct {
 /// allocates nothing; the hearer outlives its `stopHearing`.
 pub const Hearer = struct {
     hook: ChangeHook,
+    /// Told with the hook's context that others have cookies now than before, or fewer (`CookieJar.control`).
+    controlled: ?*const fn (context: ?*anyopaque) void = null,
     /// The jar's list's (infra.Hearers), these three.
     next: ?*Hearer = null,
     calls: std.atomic.Value(u32) = .init(0),
@@ -95,6 +100,8 @@ pub const RetrieveOptions = struct {
     partition_key: ?PartitionKey = null,
     /// Filter by cookie name (null for all)
     name: ?[]const u8 = null,
+    /// Those that are in no partition are kept from who asks (`CookieJar.blocks`): `retrieve` says it itself.
+    only_partitioned: bool = false,
     /// What the copies and their list are made with - the caller frees
     /// them with it: the calling Browser's cache of the jar's heap when the
     /// jar is its Profile's (dom.browser_state.profileMemoryOf; GH #413,
@@ -163,6 +170,9 @@ pub const CookieJar = struct {
     /// has one (`attachProfile`; storage_integration.zig): every change to
     /// `cookies` is recorded there. Null: the jar is in memory alone.
     persistence: ?*CookiePersistence = null,
+
+    /// Who below another site's page has the cookies that are in no partition (`control`). In a page's process the browser's jar knows.
+    controls: CookieControls = .{},
 
     /// The jar of a page's process (GitHub #691): it holds no cookie, and the entry points
     /// in http_integration.zig and algorithms.zig ask the browser's process here
@@ -287,6 +297,31 @@ pub const CookieJar = struct {
         self.pending.deinit(self.allocator);
         if (self.persistence) |persistence| persistence.destroy();
         self.persistence = null;
+        self.controls.deinit(self.allocator);
+    }
+
+    /// `CookieControls.set`. What was read before is not true any more, and no cookie has changed: who keeps an answer hears of that alone (`ControlHook`).
+    pub fn control(self: *Self, top_level_site: ?[]const u8, domain: ?[]const u8, access: Access) std.mem.Allocator.Error!void {
+        {
+            self.lock();
+            defer self.unlock();
+            try self.controls.set(self.allocator, top_level_site, domain, access);
+        }
+        self.hearers.tell(null, {}, struct {
+            fn to(_: void, hearer: *Hearer) void {
+                if (hearer.controlled) |controlled| controlled(hearer.hook.context);
+            }
+        }.to);
+    }
+
+    /// Whether the cookies of `host` that are in no partition are kept from `user` (`CookieControls.blocks`). Any thread, the jar not held.
+    pub fn blocks(self: *Self, user: ?PartitionKey, host: []const u8) std.mem.Allocator.Error!bool {
+        const its = user orelse return false;
+        if (!its.has_cross_site_ancestor or its.has_storage_access) return false;
+        if (self.away) |away| return away.blocks(its, host) catch |err| if (err == error.OutOfMemory) error.OutOfMemory else true;
+        self.lock();
+        defer self.unlock();
+        return self.controls.blocks(self.allocator, its, host);
     }
 
     /// The Browser has a profile directory (D6, the user's ruling
@@ -426,7 +461,9 @@ pub const CookieJar = struct {
     /// Retrieve cookies matching the given options
     /// (layered cookies "Retrieve Cookies"), sorted, their last-access-time
     /// updated. The list and its cookies are the caller's.
-    pub fn retrieve(self: *Self, options: RetrieveOptions) !std.ArrayListUnmanaged(Cookie) {
+    pub fn retrieve(self: *Self, asked: RetrieveOptions) !std.ArrayListUnmanaged(Cookie) {
+        var options = asked;
+        options.only_partitioned = asked.only_partitioned or try self.controls.blocks(self.allocator, asked.partition_key, asked.host);
         // The caller's memory for the copies and the list (`options.memory`).
         const memory = options.memory orelse self.allocator;
         var result: std.ArrayListUnmanaged(Cookie) = .empty;
@@ -631,7 +668,7 @@ pub const CookieJar = struct {
                 // Partitioned cookie but no partition key in request
                 return false;
             }
-        }
+        } else if (options.only_partitioned) return false;
 
         return true;
     }

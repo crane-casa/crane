@@ -7,7 +7,8 @@
 //! by side on other machines, from a checkout of its own, so that the work can go on:
 //! - `crane-check` and the lints
 //! - the test directories that the change reaches (reaches.txt), and those of `--tests`
-//! - the new and changed tests, in src/ too, ten times in one process and five times alone
+//! - the new and changed tests, in src/ too, ten times in one process and five times alone: by the command
+//!   of their directory where that is asked, since it makes their programs, else by one of its own
 //! - the same tests at `--red`, the commit that has them and not the repair: at least one
 //!   must fail there and pass now. A change that has nothing to fail says why.
 //!
@@ -94,12 +95,16 @@ pub const Change = struct {
     also: []const []const u8 = &.{},
     /// Whether it has to do with what a Crane without processes for its pages leaves out.
     in_both_forms: bool = false,
+    /// Whether the build of its commit knows -Danalyzed-tests.
+    analyzed_tests: bool = false,
 };
 
 pub const Check = struct {
     name: []const u8,
     command: []const u8,
     kind: enum { build, directory, repeated, red },
+    /// The new and changed files whose tests it repeats.
+    files: []const []const u8 = &.{},
 };
 
 /// Whether a file is of the processes that pages have, of what stands on them, or a test of these.
@@ -138,12 +143,24 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
         // With a seed of its own each time, as in front of main: with the one that is made of the program's bytes
         // the build leaves out what it ran before, and a proof that ran nothing says nothing. On December 31, 2026
         // one of a change that touched nothing of the directory was refused for it: 0 tests ran, and its files had 1973.
-        const own = if (std.mem.eql(u8, d, "browser")) "zig build test-browser -Dlaunch-seed=random -j4 --summary line" else try std.fmt.allocPrint(arena, "zig build test-launch -Dspec={s} -Dlaunch-seed=random -j4 --summary line", .{d});
+        // The new and changed tests are repeated by the same command, for it makes their programs: in a job of its own the
+        // repetition made them a second time from nothing, in 131 of a day's 158 (GitHub #2607).
+        var its: std.ArrayList([]const u8) = .empty;
+        for (change.tests) |path| if (homeOf(path)) |home| {
+            if (std.mem.eql(u8, home, d)) try its.append(arena, path);
+        };
+        const repeats = if (its.items.len > 0) try std.fmt.allocPrint(arena, " {s}", .{try verifyWords(arena, its.items, change.touched)}) else "";
+        const own = if (std.mem.eql(u8, d, "browser"))
+            try std.fmt.allocPrint(arena, "zig build test-browser{s} -Dlaunch-seed=random -j4 --summary line", .{repeats})
+        else
+            try std.fmt.allocPrint(arena, "zig build test-launch{s} -Dspec={s} -Dlaunch-seed=random -j4 --summary line", .{ repeats, d });
         try out.append(arena, .{
+            .files = its.items,
             .name = try std.fmt.allocPrint(arena, "tests-{s}", .{d}),
             .kind = .directory,
-            // Behind the first command, for its caches: half as long again, up to four and a half minutes.
-            .command = if (of_processes) try std.fmt.allocPrint(arena, "{s} && zig build check-tests -Dspec={s} -Dplatform-without=page_processes -j4 --summary line", .{ own, d }) else own,
+            // Behind the first command, for its caches. The analysis alone: for the code and the link of these programs
+            // a proof took five minutes more for each directory, and nobody ran them (GitHub #2603).
+            .command = if (of_processes) try std.fmt.allocPrint(arena, "{s} && zig build check-tests {s}-Dspec={s} -Dplatform-without=page_processes -j4 --summary line", .{ own, if (change.analyzed_tests) "-Danalyzed-tests " else "", d }) else own,
         });
     }
     const has_lists = for (change.paths) |p| {
@@ -172,14 +189,37 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
         "zig build crane-check lints test-launch -Dspec=infra -Dlaunch-seed=random -j4 --summary line";
     // On December 31, 2026 a change (GitHub #2383) was handed in that did not compile for a program with every page in its one process.
     try out.append(arena, .{ .name = "check", .kind = .build, .command = if (change.in_both_forms) try std.mem.concat(arena, u8, &.{ whole, " && zig build crane-check -Dplatform-without=page_processes -j4 --summary line" }) else whole });
-    if (change.tests.len > 0) try out.append(arena, .{ .name = "repeated", .kind = .repeated, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s}{s} -j4 --summary line", .{ try std.mem.join(arena, ",", change.tests), try touchedWord(arena, change.touched) }) });
+    // What no directory of these has: the tests of a tool, or of a module whose directory the change does not ask.
+    var apart: std.ArrayList([]const u8) = .empty;
+    for (change.tests) |path| {
+        const has = if (homeOf(path)) |home| for (directories.items) |d| {
+            if (std.mem.eql(u8, d, home)) break true;
+        } else false else false;
+        if (!has) try apart.append(arena, path);
+    }
+    if (apart.items.len > 0) try out.append(arena, .{ .name = "repeated", .kind = .repeated, .files = apart.items, .command = try std.fmt.allocPrint(arena, "zig build {s} -j4 --summary line", .{try verifyWords(arena, apart.items, change.touched)}) });
     // A test that never ends is no reason to wait for it fifteen times.
-    if (change.red_tests.len > 0) try out.append(arena, .{ .name = "red", .kind = .red, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s}{s} -Dlaunch-timeout=60 -j4 --summary line", .{ try std.mem.join(arena, ",", change.red_tests), try touchedWord(arena, change.red_touched) }) });
+    if (change.red_tests.len > 0) try out.append(arena, .{ .name = "red", .kind = .red, .command = try std.fmt.allocPrint(arena, "zig build {s} -Dlaunch-timeout=60 -j4 --summary line", .{try verifyWords(arena, change.red_tests, change.red_touched)}) });
     return out.items;
 }
 
-fn touchedWord(arena: Allocator, ids: ?[]const u8) ![]const u8 {
-    return std.fmt.allocPrint(arena, "{s}{s}", .{ if (ids != null) " -Dverify-touched=" else "", ids orelse "" });
+/// The step that repeats the tests of `files`, and what it has to know of them.
+fn verifyWords(arena: Allocator, files: []const []const u8, touched: ?[]const u8) ![]const u8 {
+    return std.fmt.allocPrint(arena, "test-verify -Dverify-files={s}{s}{s}", .{ try std.mem.join(arena, ",", files), if (touched != null) " -Dverify-touched=" else "", touched orelse "" });
+}
+
+/// The parts of src/ whose tests are in another directory's run than the one of their own name.
+const homes = [_][2][]const u8{ .{ "picture", "html" }, .{ "webcrypto", "html" }, .{ "credentials", "html" }, .{ "referrer_policy", "fetch" } };
+
+/// The directory below tests/ whose run (`-Dspec=`) has the program with the tests of `path`, or null for a file of a tool.
+/// Asked of the build for each file of src/ that had tests on January 1, 2027. Where it is wrong, the step says by name that
+/// none of its programs has the file, and the proof fails.
+fn homeOf(path: []const u8) ?[]const u8 {
+    if (std.mem.cutPrefix(u8, path, "src/runtime/engines/")) |below| return std.mem.cutScalar(u8, below, '/').?[0];
+    if (std.mem.cutPrefix(u8, path, "tests/")) |below| return (std.mem.cutScalar(u8, below, '/') orelse return null)[0];
+    const own, _ = std.mem.cutScalar(u8, std.mem.cutPrefix(u8, path, "src/") orelse return null, '/') orelse return null;
+    for (homes) |home| if (std.mem.eql(u8, home[0], own)) return home[1];
+    return own;
 }
 
 fn addOnce(arena: Allocator, names: *std.ArrayList([]const u8), name: []const u8) !void {
@@ -275,6 +315,8 @@ const Run = struct {
 const Asked = struct {
     check: Check,
     ask: Ask,
+    /// Of the tests that it repeats, as their files have them now.
+    titles: []const []const u8 = &.{},
     tries: u8 = 0,
     /// Where it was tried.
     places: std.ArrayList([]const u8) = .empty,
@@ -349,16 +391,15 @@ fn endLeftOver(r: *const Run, place: []const u8, commits: []const []const u8) !v
     try Io.Dir.cwd().writeFile(r.io, .{ .sub_path = path, .data = try std.mem.join(r.arena, "\n", commits) });
 }
 
-/// Has every job done that did not pass at this commit before, and waits for all.
-///
-/// `titles` are those of the tests that the change brings now: what an earlier call repeated may lack some of them.
-fn finish(r: *const Run, asked: []Asked, titles: []const []const u8) !void {
+/// Has every job done that did not pass at this commit before, and waits for all. What an earlier call repeated may lack
+/// some of the tests that the change brings now.
+fn finish(r: *const Run, asked: []Asked) !void {
     for (asked) |*a| {
         const passed = switch (try r.jobs.state(r.arena, a.ask)) {
             .ended => |code| if (code != 0)
                 a.check.kind == .red and try isAnswer(r.arena, try r.jobs.log(r.arena, a.ask), code)
             else
-                a.check.kind != .repeated or (try differences(r.arena, titles, try results.verified(r.arena, try r.jobs.log(r.arena, a.ask))))[0].len == 0,
+                a.titles.len == 0 or (try differences(r.arena, a.titles, try results.verified(r.arena, try r.jobs.log(r.arena, a.ask))))[0].len == 0,
             .running => true,
             .absent => false,
         };
@@ -452,12 +493,8 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
 
     var change: Change = .{ .paths = try r.lines(&.{ "diff", "--name-only", "--no-renames", base, tip }), .also = options.tests };
     var tests: std.ArrayList([]const u8) = .empty;
-    var titles: std.ArrayList([]const u8) = .empty;
     for (change.paths) |p| if (reaches.mayHoldTests(p)) {
-        const of = try r.titles(tip, p);
-        if (of.len == 0) continue;
-        try tests.append(arena, p);
-        try titles.appendSlice(arena, of);
+        if ((try r.titles(tip, p)).len > 0) try tests.append(arena, p);
     };
     change.tests = tests.items;
 
@@ -513,6 +550,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         change.in_both_forms = true;
         break;
     };
+    change.analyzed_tests = std.mem.find(u8, (try reaches.textAt(arena, git, tip, "build.zig")) orelse "", "\"analyzed-tests\"") != null;
     const checks = try plan(arena, change);
     const asked = try arena.alloc(Asked, checks.len);
     const place = std.fs.path.basename(root);
@@ -552,14 +590,18 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
             },
         };
     }
-    try finish(r, asked, titles.items);
+    for (asked) |*a| {
+        var of: std.ArrayList([]const u8) = .empty;
+        for (a.check.files) |path| try of.appendSlice(arena, try r.titles(tip, path));
+        a.titles = of.items;
+    }
+    try finish(r, asked);
 
     // What they said.
     var bad: usize = 0;
-    var passed: []const []const u8 = &.{};
-    for (asked) |*a| if (a.check.kind == .repeated) {
-        passed = try results.verified(arena, a.log);
-    };
+    var repeated: std.ArrayList([]const u8) = .empty;
+    for (asked) |*a| if (a.check.files.len > 0) try repeated.appendSlice(arena, try results.verified(arena, a.log));
+    const passed = repeated.items;
     var passed_count = passed.len;
     var turned_names: []const []const u8 = &.{};
     var known: std.ArrayList([]const u8) = .empty;
@@ -579,21 +621,21 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
             bad += 1;
             try r.say("== {s}: {s}", .{ a.check.name, try logOf(r, a) });
             try results.write(r.out, found);
-        } else switch (a.check.kind) {
-            .repeated => {
-                const lacking, const unknown = try differences(arena, titles.items, passed);
+        } else {
+            if (a.check.files.len > 0) {
+                const lacking, const unknown = try differences(arena, a.titles, try results.verified(arena, a.log));
                 // A kept job was asked for the files that the change had then; what landed since is no longer among them.
                 const fell_away = unknown.len > 0 and !std.mem.eql(u8, verifyFilesOf(a.log) orelse verifyFilesOf(a.check.command).?, verifyFilesOf(a.check.command).?);
-                if (lacking.len == 0 and (unknown.len == 0 or fell_away)) {
-                    passed_count -= @intCast(unknown.len);
+                if (lacking.len > 0 or unknown.len > 0 and !fell_away) {
+                    bad += 1;
+                    try r.say("== {s}: what it repeated are not the tests that the files have: {s}", .{ a.check.name, try logOf(r, a) });
+                    for (lacking) |t| try r.say("  it did not run: {s}", .{t});
+                    if (!fell_away) for (unknown) |t| try r.say("  no file has it: {s}", .{t});
                     continue;
                 }
-                bad += 1;
-                try r.say("== repeated: not the tests that the files have: {s}", .{try logOf(r, a)});
-                for (lacking) |t| try r.say("  it did not run: {s}", .{t});
-                if (!fell_away) for (unknown) |t| try r.say("  no file has it: {s}", .{t});
-            },
-            .directory => {
+                passed_count -= @intCast(unknown.len);
+            }
+            if (a.check.kind == .directory) {
                 const directory = a.check.name["tests-".len..];
                 var written_: usize = 0;
                 for (try r.lines(&.{ "ls-tree", "-r", "--name-only", tip, "--", try std.fmt.allocPrint(arena, "tests/{s}/", .{directory}) })) |p| {
@@ -603,8 +645,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
                 if (ran >= written_) continue;
                 bad += 1;
                 try r.say("== {s}: {d} tests ran, and its files have {d}: {s}", .{ a.check.name, ran, written_, try logOf(r, a) });
-            },
-            else => {},
+            }
         }
     }
     if (bad > 0) {
@@ -772,10 +813,11 @@ test "a change's jobs come from its files" {
         .red_tests = &.{"tests/dom/node_test.zig"},
         .also = &.{"browser"},
     });
-    try testing.expectEqualStrings("tests-browser tests-dom tests-html tests-v8 check repeated red", try listOf(arena, engine));
+    try testing.expectEqualStrings("tests-browser tests-dom tests-html tests-v8 check red", try listOf(arena, engine));
     try testing.expectEqualStrings("zig build test-browser -Dlaunch-seed=random -j4 --summary line", engine[0].command);
-    try testing.expectEqualStrings("zig build test-launch -Dspec=dom -Dlaunch-seed=random -j4 --summary line", engine[1].command);
-    try testing.expectEqualStrings("zig build test-verify -Dverify-files=tests/dom/node_test.zig,tests/v8/a_test.zig -j4 --summary line", engine[5].command);
+    try testing.expectEqualStrings("zig build test-launch test-verify -Dverify-files=tests/dom/node_test.zig -Dspec=dom -Dlaunch-seed=random -j4 --summary line", engine[1].command);
+    try testing.expectEqualStrings("zig build test-launch -Dspec=html -Dlaunch-seed=random -j4 --summary line", engine[2].command);
+    try testing.expectEqualStrings("zig build test-launch test-verify -Dverify-files=tests/v8/a_test.zig -Dspec=v8 -Dlaunch-seed=random -j4 --summary line", engine[3].command);
     // The tests that read all sources are part of the check, as the lints are; where they have a job of their own, once is enough.
     try testing.expectEqualStrings("zig build crane-check lints test-launch -Dspec=infra -Dlaunch-seed=random -j4 --summary line", engine[4].command);
     // What the switch takes out has to compile in both forms before it is handed in.
@@ -794,6 +836,9 @@ test "a change's jobs come from its files" {
         const without = try plan(arena, .{ .paths = &.{path}, .also = &.{"browser"} });
         try testing.expectEqualStrings(both, without[0].command);
     }
+    // Nobody runs the second form here: its analysis says whether it compiles.
+    const analyzed = try plan(arena, .{ .paths = &.{"src/devtools/x.zig"}, .also = &.{"dom"}, .analyzed_tests = true });
+    try testing.expectEqualStrings("zig build test-launch -Dspec=dom -Dlaunch-seed=random -j4 --summary line && zig build check-tests -Danalyzed-tests -Dspec=dom -Dplatform-without=page_processes -j4 --summary line", analyzed[0].command);
     try testing.expectEqualStrings("zig build test-browser -Dlaunch-seed=random -j4 --summary line", (try plan(arena, .{ .paths = &.{"src/browser/AGENTS.md"}, .also = &.{"browser"} }))[0].command);
     try testing.expectEqualStrings("tests-storage check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/storage/x/y.zig"} })));
     // A list that the tools' tests hold against the tree is asked for, though no code changed.
@@ -803,6 +848,28 @@ test "a change's jobs come from its files" {
         try testing.expect(std.mem.find(u8, list[2].command, "-Dtest-filter='ab_dirs.test.*'") != null and std.mem.find(u8, list[2].command, "-Dtest-filter='config.test.*'") != null);
     }
     try testing.expectEqualStrings("tests-html check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/platform/kit/html_layout/block.zig"} })));
+}
+
+test "a changed test is repeated by the command that makes its program, and by one of its own where no directory of the change does" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const files = [_][]const u8{ "tests/browser/x_test.zig", "tests/dom/node_test.zig", "src/dom/node.zig", "tools/lander/prove.zig", "src/picture/raster/scan.zig", "src/runtime/engines/v8/heap.zig" };
+    // (The first is one of the processes' files: what stands behind the commands for these is another test's.)
+    const checks = try plan(arena, .{ .paths = files[1..], .tests = &files, .touched = "1f", .also = &.{"browser"} });
+    try testing.expectEqualStrings("tests-browser tests-dom tests-html tests-v8 tests-runtime check repeated", try listOf(arena, checks));
+    try testing.expectEqualStrings("zig build test-browser test-verify -Dverify-files=tests/browser/x_test.zig -Dverify-touched=1f -Dlaunch-seed=random -j4 --summary line", checks[0].command);
+    try testing.expectEqualStrings("zig build test-launch test-verify -Dverify-files=tests/dom/node_test.zig,src/dom/node.zig -Dverify-touched=1f -Dspec=dom -Dlaunch-seed=random -j4 --summary line", checks[1].command);
+    try testing.expectEqualStrings("zig build test-launch test-verify -Dverify-files=src/picture/raster/scan.zig -Dverify-touched=1f -Dspec=html -Dlaunch-seed=random -j4 --summary line", checks[2].command);
+    try testing.expectEqualStrings("zig build test-launch test-verify -Dverify-files=src/runtime/engines/v8/heap.zig -Dverify-touched=1f -Dspec=v8 -Dlaunch-seed=random -j4 --summary line", checks[3].command);
+    try testing.expectEqualStrings("zig build test-launch -Dspec=runtime -Dlaunch-seed=random -j4 --summary line", checks[4].command);
+    try testing.expectEqualStrings("zig build test-verify -Dverify-files=tools/lander/prove.zig -Dverify-touched=1f -j4 --summary line", checks[6].command);
+    // Each file is repeated once.
+    for (files) |file| {
+        var n: usize = 0;
+        for (checks) |c| n += std.mem.count(u8, c.command, file);
+        try testing.expectEqual(1, n);
+    }
 }
 
 test "code needs a failing test; documents, tests and data do not" {
@@ -919,6 +986,8 @@ const Lane = struct {
 const both_pass = "VERIFY PASS a_test.test.one: batched 10/10 in one process, alone 5/5\nVERIFY PASS a_test.test.two: batched 10/10 in one process, alone 5/5";
 const one_fails = "VERIFY FAIL a_test.test.one: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n+- test-verify tests-csp failure\nfailed command: x";
 const both_ran = "test_launcher: tests-csp: seed 0x1, batch 1: PASS 2 SKIP 0 FAIL 0; wall 1 s";
+/// What the command of the directory says that repeats its changed tests as well.
+const ran_and_repeated = both_ran ++ "\n" ++ both_pass;
 
 test "a change that passes is handed in: its branch, a paper for whoever lands it, and its times" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -929,24 +998,23 @@ test "a change that passes is handed in: its branch, a paper for whoever lands i
     var lane: Lane = try .init(arena, &tmp.sub_path);
     defer lane.deinit();
     var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{
-        .{ .name = "tests-csp", .log = try lane.log(lane.tip, 0, both_ran) },
+        .{ .name = "tests-csp", .log = try lane.log(lane.tip, 0, ran_and_repeated) },
         .{ .name = "check", .log = try lane.log(lane.tip, 0, "") },
-        .{ .name = "repeated", .log = try lane.log(lane.tip, 0, both_pass) },
         .{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, one_fails) },
     } };
     defer fake.deinit();
     // Without a message it says that all is well, and hands nothing in.
     try testing.expectEqual(0, try lane.prove_(&fake, .{ .red = "HEAD~1" }));
-    try lane.expectSaid("4 jobs passed; with --message=<file> it is handed in");
+    try lane.expectSaid("3 jobs passed; with --message=<file> it is handed in");
     try testing.expectEqual(null, try lane.repository.git.commit(arena, "ready/x"));
-    try testing.expectEqual(4, fake.started.items.len);
+    try testing.expectEqual(3, fake.started.items.len);
 
     const message = try lane.message();
     try testing.expectEqual(0, try lane.prove_(&fake, .{ .red = "HEAD~1", .message = message }));
-    try lane.expectSaid("is handed in: 4 jobs passed, 2 tests repeated, 1 seen to fail at ");
+    try lane.expectSaid("is handed in: 3 jobs passed, 2 tests repeated, 1 seen to fail at ");
     try testing.expectEqual(1, std.mem.count(u8, lane.text.written(), "\n"));
     // What passed is not done again.
-    try testing.expectEqual(4, fake.started.items.len);
+    try testing.expectEqual(3, fake.started.items.len);
     try testing.expectEqualStrings(lane.tip, (try lane.repository.git.commit(arena, "ready/x")).?);
     const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(arena, &.{ lane.settings.ready, "x.json" }), arena, .unlimited);
     const paper = try std.json.parseFromSliceLeaky(Paper, arena, text, .{});
@@ -957,7 +1025,7 @@ test "a change that passes is handed in: its branch, a paper for whoever lands i
     try testing.expectEqualStrings("Merge lane/x: a change\n", try Io.Dir.cwd().readFileAlloc(testing.io, paper.message, arena, .unlimited));
     try testing.expectEqualStrings(lane.red, paper.red.?.commit);
     try testing.expectEqualDeep(@as([]const []const u8, &.{"a_test.test.one"}), paper.red.?.tests);
-    try testing.expectEqual(3, paper.logs.len);
+    try testing.expectEqual(2, paper.logs.len);
     const events = (try change_times.parse(arena, try Io.Dir.cwd().readFileAlloc(testing.io, lane.settings.events, arena, .unlimited))).records;
     try testing.expectEqual(4, events.len);
     for (events, [_]change_times.Event{ .started, .red, .green, .@"handed-in" }) |e, expected| {
@@ -969,7 +1037,7 @@ test "a change that passes is handed in: its branch, a paper for whoever lands i
     const dropped = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/dropped", .{std.fs.path.dirname(lane.settings.events).?}), arena, .unlimited);
     // Counted as words: the directory of a test has a name by lot, and `-p` may be in it.
     var trees = std.mem.tokenizeAny(u8, dropped, " \n");
-    for (1..5) |n| try testing.expect(std.mem.endsWith(u8, trees.next().?, &.{ '-', 'p', '0' + @as(u8, @intCast(n)) }));
+    for (1..4) |n| try testing.expect(std.mem.endsWith(u8, trees.next().?, &.{ '-', 'p', '0' + @as(u8, @intCast(n)) }));
     try testing.expectEqual(null, trees.next());
     try testing.expectEqual(1, std.mem.count(u8, (try lane.repository.git.run(arena, &.{ "worktree", "list" })).?, "\n") + 1);
 }
@@ -1000,12 +1068,12 @@ test "a test that has an issue and passed alone ends no proof, and the paper nam
             \\       {s} {s} (first run: timeout, batch 1 position 0, seed 0x1; alone: {s})
             \\failed command: x
             \\
+            \\{s}
             \\Build Summary: 3/5 steps succeeded (1 failed); 2/3 tests passed (1 failed)
-        , .{ case.name, case.word, case.name, case.alone });
+        , .{ case.name, case.word, case.name, case.alone, both_pass });
         var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{
             .{ .name = "tests-csp", .exit = 1, .log = try lane.log(lane.tip, 1, said) },
             .{ .name = "check", .log = try lane.log(lane.tip, 0, "") },
-            .{ .name = "repeated", .log = try lane.log(lane.tip, 0, both_pass) },
             .{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, one_fails) },
         } };
         defer fake.deinit();
@@ -1017,7 +1085,7 @@ test "a test that has an issue and passed alone ends no proof, and the paper nam
             try testing.expect(std.mem.find(u8, paper, known ++ "\\t#2486") != null);
         } else {
             // What passed is kept, which nobody knew who proved the whole again.
-            try lane.expectSaid("1 of 4 jobs failed; the same command at this commit asks for what failed alone");
+            try lane.expectSaid("1 of 3 jobs failed; the same command at this commit asks for what failed alone");
             try testing.expectEqual(null, try lane.repository.git.commit(arena, "ready/x"));
         }
     }
@@ -1032,7 +1100,7 @@ test "what a kept job repeated is asked for no more than the change has now, and
     var lane: Lane = try .init(arena, &tmp.sub_path);
     defer lane.deinit();
     const gone = "VERIFY PASS gone_test.test.it has landed since: batched 10/10 in one process, alone 5/5\n" ++ both_pass;
-    const command = "crane-remote: command: zig build test-verify -Dverify-files={s} -j4 --summary line\n{s}";
+    const command = "crane-remote: command: zig build test-launch test-verify -Dverify-files={s} -Dspec=csp -Dlaunch-seed=random -j4 --summary line\n" ++ both_ran ++ "\n{s}";
     for ([_]struct { files: []const u8, said: []const u8, more: usize, ends: u8 }{
         // Another branch brought that file to main between the two calls.
         .{ .files = "tests/csp/a_test.zig,tests/csp/gone_test.zig", .said = gone, .more = 0, .ends = 0 },
@@ -1041,17 +1109,16 @@ test "what a kept job repeated is asked for no more than the change has now, and
         .{ .files = "tests/csp/a_test.zig", .said = gone, .more = 0, .ends = 1 },
     }) |case| {
         var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{
-            .{ .name = "tests-csp", .log = try lane.log(lane.tip, 0, both_ran) },
+            .{ .name = "tests-csp", .log = try lane.log(lane.tip, 0, try std.fmt.allocPrint(arena, command, .{ case.files, case.said })) },
             .{ .name = "check", .log = try lane.log(lane.tip, 0, "") },
-            .{ .name = "repeated", .log = try lane.log(lane.tip, 0, try std.fmt.allocPrint(arena, command, .{ case.files, case.said })) },
             .{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, one_fails) },
         } };
         defer fake.deinit();
         errdefer std.debug.print("{s}:\n{s}\n", .{ case.files, lane.text.written() });
         _ = try lane.prove_(&fake, .{ .red = "HEAD~1" });
-        try testing.expectEqual(4, fake.started.items.len);
+        try testing.expectEqual(3, fake.started.items.len);
         try testing.expectEqual(case.ends, try lane.prove_(&fake, .{ .red = "HEAD~1" }));
-        try testing.expectEqual(4 + case.more, fake.started.items.len);
+        try testing.expectEqual(3 + case.more, fake.started.items.len);
     }
 }
 
@@ -1102,15 +1169,16 @@ test "what is not as it must be is refused, each with its reason, and nothing is
     var lane: Lane = try .init(arena, &tmp.sub_path);
     defer lane.deinit();
     const good = [_]jobs_.Fake.End{
-        .{ .name = "tests-csp", .log = try lane.log(lane.tip, 0, both_ran) },
+        .{ .name = "tests-csp", .log = try lane.log(lane.tip, 0, ran_and_repeated) },
         .{ .name = "check", .log = try lane.log(lane.tip, 0, "") },
-        .{ .name = "repeated", .log = try lane.log(lane.tip, 0, both_pass) },
         .{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, one_fails) },
     };
     const Case = struct { name: []const u8, exit: u8 = 0, log: []const u8, says: []const u8 };
     for ([_]Case{
-        .{ .name = "tests-csp", .log = try lane.log(lane.tip, 0, "test_launcher: tests-csp: seed 0x1, batch 1: PASS 1 SKIP 0 FAIL 0; wall 1 s"), .says = "== tests-csp: 1 tests ran, and its files have 2" },
-        .{ .name = "repeated", .log = try lane.log(lane.tip, 0, "VERIFY PASS a_test.test.one: batched 10/10 in one process, alone 5/5\nVERIFY PASS a_test.test.old: batched 10/10 in one process, alone 5/5"), .says = "  it did not run: two\n  no file has it: a_test.test.old" },
+        .{ .name = "tests-csp", .log = try lane.log(lane.tip, 0, "test_launcher: tests-csp: seed 0x1, batch 1: PASS 1 SKIP 0 FAIL 0; wall 1 s\n" ++ both_pass), .says = "== tests-csp: 1 tests ran, and its files have 2" },
+        // Every test passes once, and the new one not each time.
+        .{ .name = "tests-csp", .exit = 1, .log = try lane.log(lane.tip, 1, both_ran ++ "\nVERIFY PASS a_test.test.one: batched 10/10 in one process, alone 5/5\nVERIFY FAIL a_test.test.two: batched 9/10 in one process, alone 5/5\n  first failure: batched run 3: fail\n+- test-verify tests-csp failure\nfailed command: x"), .says = "VERIFY FAIL a_test.test.two: batched 9/10" },
+        .{ .name = "tests-csp", .log = try lane.log(lane.tip, 0, both_ran ++ "\nVERIFY PASS a_test.test.one: batched 10/10 in one process, alone 5/5\nVERIFY PASS a_test.test.old: batched 10/10 in one process, alone 5/5"), .says = "  it did not run: two\n  no file has it: a_test.test.old" },
         .{ .name = "check", .exit = 1, .log = try lane.log(lane.tip, 1, "src/csp/a.zig is wrong\ntest\n+- run exe lint_x failure\nfailed command: x"), .says = "run exe lint_x failure\n  src/csp/a.zig is wrong" },
         .{ .name = "check", .log = try lane.log(lane.red, 0, ""), .says = "== check: it ran at " },
         .{ .name = "red", .log = try lane.log(lane.red, 0, both_pass), .says = "no test failed that passes now" },
@@ -1124,7 +1192,7 @@ test "what is not as it must be is refused, each with its reason, and nothing is
         defer fake.deinit();
         try testing.expectEqual(1, try lane.prove_(&fake, .{ .red = "HEAD~1", .message = try lane.message() }));
         try lane.expectSaid(case.says);
-        try lane.expectSaid("1 of 4 jobs failed");
+        try lane.expectSaid("1 of 3 jobs failed");
     }
     var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &good };
     defer fake.deinit();
@@ -1394,24 +1462,23 @@ test "a test that stands beside the code in src/ is repeated and seen to fail as
     try lane.write("src/csp/parse.zig", "// right\ntest \"three\" {}\ntest {}\n");
     lane.tip = try lane.repository.commit("green", 1_700_000_300);
     var ends = [_]jobs_.Fake.End{
-        .{ .name = "tests-csp", .log = try lane.log(lane.tip, 0, both_ran) },
+        .{ .name = "tests-csp", .log = try lane.log(lane.tip, 0, both_ran ++ "\nVERIFY PASS parse.test.three: batched 10/10 in one process, alone 5/5") },
         .{ .name = "check", .log = try lane.log(lane.tip, 0, "") },
-        .{ .name = "repeated", .log = try lane.log(lane.tip, 0, "VERIFY PASS parse.test.three: batched 10/10 in one process, alone 5/5") },
         .{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, "VERIFY FAIL parse.test.three: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n+- test-verify src-csp failure\nfailed command: x") },
     };
     {
         var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &ends };
         defer fake.deinit();
         try testing.expectEqual(0, try lane.prove_(&fake, .{ .red = "HEAD~1", .message = try lane.message() }));
-        try lane.expectSaid("4 jobs passed, 1 tests repeated, 1 seen to fail at ");
-        for (fake.started.items) |a| if (std.mem.eql(u8, a.name, "repeated") or std.mem.eql(u8, a.name, "red")) {
+        try lane.expectSaid("3 jobs passed, 1 tests repeated, 1 seen to fail at ");
+        for (fake.started.items) |a| if (std.mem.eql(u8, a.name, "tests-csp") or std.mem.eql(u8, a.name, "red")) {
             try testing.expect(std.mem.find(u8, a.command, "-Dverify-files=src/csp/parse.zig ") != null);
             // The build of this tree does not know the word for it.
             try testing.expect(std.mem.find(u8, a.command, "verify-touched") == null);
         };
     }
     // No program had it: that is said, and it is not handed in.
-    ends[2].log = try lane.log(lane.tip, 0, "");
+    ends[0].log = try lane.log(lane.tip, 0, both_ran);
     var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &ends };
     defer fake.deinit();
     try testing.expectEqual(1, try lane.prove_(&fake, .{ .no_red = "x", .message = try lane.message() }));
@@ -1425,7 +1492,7 @@ test "a test that stands beside the code in src/ is repeated and seen to fail as
         defer other.deinit();
         _ = try lane.prove_(&other, .{ .no_red = "x", .base = "HEAD~1" });
         const command = for (other.started.items) |a| {
-            if (std.mem.eql(u8, a.name, "repeated")) break a.command;
+            if (std.mem.eql(u8, a.name, "tests-csp")) break a.command;
         } else return error.NotAsked;
         const id = try std.fmt.allocPrint(arena, " -Dverify-touched={x} ", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "four")))});
         try testing.expect(std.mem.find(u8, command, id) != null);
@@ -1481,9 +1548,8 @@ test "a job that never began is given again, to another place, and three times a
     var lane: Lane = try .init(arena, &tmp.sub_path);
     defer lane.deinit();
     var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{
-        .{ .name = "tests-csp", .log = try lane.log(lane.tip, 0, both_ran) },
+        .{ .name = "tests-csp", .log = try lane.log(lane.tip, 0, ran_and_repeated) },
         .{ .name = "check", .exit = 3, .log = "crane-pool: x's home is CLOSED for a timed window\n" },
-        .{ .name = "repeated", .log = try lane.log(lane.tip, 0, both_pass) },
     } };
     defer fake.deinit();
     try testing.expectEqual(1, try lane.prove_(&fake, .{ .no_red = "a change of names" }));
