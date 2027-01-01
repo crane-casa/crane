@@ -1022,6 +1022,30 @@ test "whose test failed each time goes back while other checks run, once the tre
     }
 }
 
+test "a repeated test is asked for with its own seed, and one that names none is never chance" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = try .init(arena, &tmp.sub_path);
+    const said = "VERIFY FAIL old_test.test.{s}: batched 9/10 in one process, alone 5/5\n  first failure: batched run 2: fail\n{s}test-verify\n+- test-verify tests-fetch failure\nfailed command: x";
+    const with = try std.fmt.allocPrint(arena, said, .{ "x", "  its seed: 0x5a3bf37e\n" });
+    try testing.expectEqual(.chance, (try t.verdict(arena, &.{try t.end(arena, "repeated", "words", 1, with)})).green[0].kind);
+    try testing.expect(std.mem.find(u8, t.fake.started.getLast().command, " -Dlaunch-seed=0x5a3bf37e ") != null);
+    // It passed with other seeds, and that says nothing: the network alone reaches it.
+    const without = (try t.verdict(arena, &.{try t.end(arena, "repeated", "words", 1, try std.fmt.allocPrint(arena, said, .{ "x", "" }))})).red;
+    try testing.expectEqual(1, without.out[0].member);
+    // Two that failed with two seeds are two questions.
+    const two = try std.mem.concat(arena, u8, &.{ "VERIFY FAIL old_test.test.y: batched 9/10 in one process, alone 5/5\n  first failure: batched run 2: fail\n  its seed: 0x77\n", with });
+    try testing.expectEqual(2, (try t.verdict(arena, &.{try t.end(arena, "repeated", "words", 1, two)})).green.len);
+    var seeds: std.ArrayList(u8) = .empty;
+    for (t.fake.started.items) |a| for ([_][]const u8{ "0x5a3bf37e", "0x77" }) |seed| {
+        if (std.mem.find(u8, a.command, seed) != null) try seeds.print(arena, "{s} ", .{seed});
+    };
+    try testing.expectEqualStrings("0x77 0x5a3bf37e ", seeds.items);
+}
+
 test "a test that nobody changed runs alone, then on what was there before: chance, or his who is alone in its area" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -1215,7 +1239,7 @@ test "a question is asked in the build of its check, and one run that failed is 
     var t: Trial = try .init(arena, &tmp.sub_path);
     const name = "old_test.test.x";
     // The thread checker has each test once.
-    const once = "VERIFY FAIL old_test.test.x: batched 0/1 in one process, alone 0/0\n  first failure: batched run 1: fail\n+- test-verify tests-html failure\nfailed command: x";
+    const once = "VERIFY FAIL old_test.test.x: batched 0/1 in one process, alone 0/0\n  first failure: batched run 1: fail\n  its seed: 0x9\ntest-verify\n+- test-verify tests-html failure\nfailed command: x";
     for ([_][2][]const u8{
         .{ "zig build test-verify -Dverify-files={tests} -Dsanitize-thread -j6 --summary line", " -Dsanitize-thread" },
         .{ "zig build test -Dplatform-without=page_processes -Dstrip-tests -Dlaunch-seed=random -j8 --summary line", " -Dplatform-without=page_processes" },
