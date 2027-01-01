@@ -671,4 +671,9 @@ pub const names = error{
     NoJobThread,
     Unencodable,
     InvalidFree,
+    NotEmpty,
+    Locked,
+    Changed,
+    Security,
+    BadList,
 };
