@@ -38,6 +38,8 @@ pub const WorkerRegistry = struct {
     /// The number of the last subtree walk (`markSubtreeLocked`). Under
     /// `mutex`.
     walk: u64 = 0,
+    /// How long a terminated worker has for its end before the process ends without it (`joinThoseThatEnd`). A test makes it shorter.
+    stuck_after_ms: u64 = 2000,
     /// What tabs of other processes were given while a worker of theirs may
     /// still wait to be made here (`giveAhead`), the newest of each. Under
     /// `mutex`.
@@ -420,14 +422,11 @@ pub const WorkerRegistry = struct {
         }
     }
 
-    /// How long a terminated worker has for its end before the process ends without it.
-    const stuck_after_ms: u64 = 2000;
-
     /// `joinAll` for a process that ends behind it: but for the workers that do not end. V8 takes every
     /// check for a request to stop out of some loops (GitHub #1613), and such a worker ends with the
     /// process alone, as in Chrome, Firefox and Safari.
     pub fn joinThoseThatEnd(self: *WorkerRegistry) void {
-        const until_ns = platform.monotonicNow().ns + stuck_after_ms * std.time.ns_per_ms;
+        const until_ns = platform.monotonicNow().ns + self.stuck_after_ms * std.time.ns_per_ms;
         while (self.someRun()) {
             if (platform.monotonicNow().ns >= until_ns) return log.warn("a worker's script cannot be stopped: the browser ends without it", .{});
             platform.sleepThread(std.time.ns_per_ms);
