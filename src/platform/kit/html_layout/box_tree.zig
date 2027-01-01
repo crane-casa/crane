@@ -1120,6 +1120,8 @@ pub const Tree = struct {
     /// Some block's first letter looks otherwise (first_letter.zig): such a tree too. And which part of its text each box shows where one text is in several.
     has_letters: bool = false,
     text_cuts: std.AutoArrayHashMapUnmanaged(Index, first_letter.Cut) = .empty,
+    /// Those of them that are as high as several lines (`initial-letter`).
+    initials: std.AutoArrayHashMapUnmanaged(Index, first_letter.Initial) = .empty,
     /// The first lines that look otherwise, by the box that each is in, and the boxes that stand on them (first_line.zig). `has_first_lines`: some box has a style for one.
     has_first_lines: bool = false,
     /// How often a box was made or went whose contents are arranged once all of it has its boxes (`arranges`), or came to have such a style.
@@ -1402,6 +1404,7 @@ pub const Tree = struct {
         self.shared.deinit(allocator);
         self.across.deinit(allocator);
         self.text_cuts.deinit(allocator);
+        self.initials.deinit(allocator);
         self.dropFirstLines(allocator);
         self.first_lines.deinit(allocator);
         self.under.deinit(allocator);
@@ -1491,6 +1494,7 @@ pub const Tree = struct {
         self.subgrids.clearRetainingCapacity();
         dropping.all(&self.percent_tables);
         self.text_cuts.clearRetainingCapacity();
+        dropping.all(&self.initials);
         self.dropFirstLines(allocator);
         self.has_first_lines = false;
         self.has_run_ins = false;
@@ -1546,7 +1550,7 @@ pub const Tree = struct {
         const by_place = .{
             "line_tops",      "grid_lines",   "columns",    "line_boxes",  "pieces",     "line_places", "across",   "answers", "offsets", "content_ends",
             "content_shifts", "legend_rooms", "rooms",      "trimmed",     "line_areas", "suppressed",  "naturals", "fitted",  "sticky",  "positioned",
-            "markers",        "spans",        "collapsing", "node_styles", "captions",   "drawings",
+            "markers",        "spans",        "collapsing", "node_styles", "captions",   "drawings",    "initials",
         };
         inline for (by_place) |name| for (@field(self, name).keys()) |index| if (!self.isBox(index)) return name;
         var nodes = self.by_node.iterator();
@@ -1958,6 +1962,7 @@ pub const Tree = struct {
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
         if (box.html_role == .fieldset or box.html_role == .turned) _ = self.legend_rooms.swapRemove(index);
         if (box.kind == .text and self.text_cuts.count() != 0) _ = self.text_cuts.swapRemove(index);
+        if (box.node_kind == .first_letter) _ = self.initials.swapRemove(index);
         if (self.hasArranged() and arranges(box.style)) self.arranged +%= 1;
         if (box.flags.beside_floats) {
             _ = self.rooms.swapRemove(index);

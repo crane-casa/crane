@@ -4797,13 +4797,17 @@ const Fuzz = struct {
         };
     }
 
-    /// Some blocks have a first letter that is twice as large, or a first line of their own style; some boxes are parts of rubies, and some have their edges in each piece.
+    /// Some blocks have a first letter that is twice as large, or as high as several lines, or a first line of their own style; some boxes are parts of rubies, and some have their edges in each piece.
     fn asArranged(self: *Fuzz, s: *LayoutStyle) void {
         const r = self.rand;
         s.frames_each_piece = r.uintLessThan(u8, 4) == 0;
         if (s.display.box != .normal) return;
         const is_block = s.display.outer == .block and (s.display.inner == .flow or s.display.inner == .flow_root);
         if (is_block and r.uintLessThan(u8, 5) == 0) s.first_letter = if (r.boolean()) .of_one else .of_two;
+        if (s.first_letter != .as_it_is and r.boolean()) {
+            s.initial_size = 1 + @as(f32, @floatFromInt(r.uintLessThan(u8, 7))) / 2;
+            s.initial_sink = r.uintLessThan(u8, 4);
+        }
         if (is_block and r.uintLessThan(u8, 5) == 0) s.has_first_line = true;
         if (s.display.outer != .inline_ or s.display.inner != .flow) return;
         switch (r.uintLessThan(u8, 12)) {

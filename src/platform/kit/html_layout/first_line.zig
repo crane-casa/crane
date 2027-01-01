@@ -161,6 +161,8 @@ fn style(b: *Builder, line: Index, kept: *Kept) Allocator.Error!void {
             kept.boxes.appendAssumeCapacity(.{ .box = at, .style = its });
             try by_box.put(b.reader.scratch, at, its);
         }
+        // (An initial letter is on the line whatever that holds, and its size is no matter of the line's: the looks of its text are. `first_letter.zig`.)
+        if (box.kind == .atomic_inline and box.node_kind == .first_letter) try tree.under.put(b.allocator, box.first_child, .{ .style = tree.get(box.first_child).style, .count = 1, .line = line });
         // (What is in a box of its own has none of the line's.)
         at = if (is_on_lines) tree.following(at, line) else behind(tree, at, line);
     }
