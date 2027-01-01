@@ -877,6 +877,7 @@ pub const Animation = struct {
             // 12.4-12.5.
             self.ready.resolve(self.instance);
             self.updateFinishedState(false, false);
+            registry.began(self);
         } else if (self.pending_pause) {
             self.pending_pause = false;
             // 10.2.
@@ -886,6 +887,7 @@ pub const Animation = struct {
             self.start_time = null;
             self.ready.resolve(self.instance);
             self.updateFinishedState(false, false);
+            registry.began(self);
         }
     }
 
