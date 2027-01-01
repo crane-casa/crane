@@ -136,6 +136,8 @@ pub const FileRelay = struct {
     mutex: std.Io.Mutex = .init,
     /// Under `mutex`: the open files that the process has.
     opened: std.AutoArrayHashMapUnmanaged(store.Id, void) = .empty,
+    /// Under `mutex`: how many answers the process owes of an open file (`Contended`), also of one that it has let go meanwhile.
+    owed: std.AutoArrayHashMapUnmanaged(store.Id, u32) = .empty,
     is_over: bool = false,
 
     /// Before `channel` runs.
@@ -153,13 +155,17 @@ pub const FileRelay = struct {
         const allocator = self.allocator;
         var left: @FieldType(FileRelay, "opened") = .empty;
         defer left.deinit(allocator);
+        var owed: @FieldType(FileRelay, "owed") = .empty;
+        defer owed.deinit(allocator);
         {
             self.lock();
             defer self.unlock();
             self.is_over = true;
             std.mem.swap(@TypeOf(left), &left, &self.opened);
+            std.mem.swap(@TypeOf(owed), &owed, &self.owed);
         }
         for (left.keys()) |open| self.files.holderGone(open);
+        for (owed.keys()) |open| self.files.holderGone(open);
         self.release();
     }
 
@@ -167,6 +173,7 @@ pub const FileRelay = struct {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         self.answerer.release();
         self.opened.deinit(self.allocator);
+        self.owed.deinit(self.allocator);
         self.allocator.destroy(self);
     }
 
@@ -288,6 +295,8 @@ pub const FileRelay = struct {
         self.lock();
         defer self.unlock();
         if (self.is_over) return .breaks;
+        const owed = self.owed.getOrPutValue(self.allocator, open, 0) catch return .stays;
+        owed.value_ptr.* += 1;
         self.answerer.tell(.{ .open = open });
         return .asked;
     }
@@ -312,8 +321,19 @@ pub const FileRelay = struct {
                 self.forget(open);
                 self.files.letGo(open);
             },
-            // It is the page's until it lets it go: a script of it that runs still finds the file gone.
-            .contention => |c| if (self.has(c.open)) self.files.contentionAnswered(c.open, c.breaks),
+            // It is the page's until it lets it go: a script of it that runs still finds the file gone. And it may have let it go already, on
+            // another thread than that which answers.
+            .contention => |c| if (self.isOwed(c.open)) self.files.contentionAnswered(c.open, c.breaks),
         }
+    }
+
+    /// An answer about `open` has come. Whether one was asked for.
+    fn isOwed(self: *FileRelay, open: store.Id) bool {
+        self.lock();
+        defer self.unlock();
+        const owed = self.owed.getPtr(open) orelse return false;
+        owed.* -= 1;
+        if (owed.* == 0) _ = self.owed.swapRemove(open);
+        return true;
     }
 };
