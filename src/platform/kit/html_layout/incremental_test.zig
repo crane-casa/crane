@@ -4313,6 +4313,7 @@ const Fuzz = struct {
             out.scopes = some[2..].ptr;
             out.scope_count = 1 + r.uintLessThan(u32, 2);
         }
+        out.sight = @bitCast(r.uintLessThan(u8, 8));
         if (r.uintLessThan(u8, 3) == 0) {
             self.anchors.?.* += 1;
             s.position = if (r.uintLessThan(u8, 4) == 0) .fixed else .absolute;
@@ -4903,7 +4904,7 @@ const Fuzz = struct {
         &.{ "holds", "transformed", "preserves_3d", "stacks", "clip_path" },
         &.{ "overflow_x", "overflow_y" },
         &.{ "border", "border_hidden" },
-        &.{ "steps", "step_count" },
+        &.{ "steps", "step_count", "anchors" },
     };
 
     /// The first field of the group that field `name` of a style is in. (`calculates`: the lengths have steps, which are the style's: they are one group.)

@@ -2140,7 +2140,9 @@ pub const BoxFlags = packed struct(u32) {
     /// Positioning 1 3.3; GitHub #1749).
     goes_across: bool = false,
     goes_down: bool = false,
-    _: u26 = 0,
+    /// Nobody sees it, for what its `position-visibility` says of its anchor or of its room, or that of a box that it is in (6.6; GitHub #2408).
+    out_of_sight: bool = false,
+    _: u25 = 0,
 };
 
 /// Which boxes a hit test finds (`hitTest`): those a pointer finds, or also
@@ -2872,6 +2874,19 @@ pub const LayoutAnchors = extern struct {
     option_count: u32 = 0,
     /// `position-try-order` (6.2).
     order: Order = .normal,
+    /// `position-visibility` (6.6); `always` is none of the three.
+    sight: Sight = .{},
+
+    /// When nobody sees the box, nor what is in it.
+    pub const Sight = packed struct(u8) {
+        /// Where it asks for its default anchor, and there is none.
+        anchor_valid: bool = false,
+        /// Where its default anchor is not seen itself, or is cut off as a whole by what is between it and the box's containing block.
+        anchor_visible: bool = true,
+        /// Where it has no room, its fallbacks neither.
+        no_overflow: bool = false,
+        _: u5 = 0,
+    };
 
     pub const Name = extern struct { name: u64 = 0, tree: u64 = 0 };
 

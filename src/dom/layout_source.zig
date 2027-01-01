@@ -3734,7 +3734,7 @@ pub const layout_longhands = [_]Longhand{
     .row_rule_style,          .font_synthesis_small_caps, .font_variant_emoji,        .ruby_overhang,
     .overflow_anchor,         .anchor_name,               .anchor_scope,              .position_anchor,
     .position_area,           .position_try_fallbacks,    .position_try_order,        .field_sizing,
-    .initial_letter,
+    .initial_letter,          .position_visibility,
 } ++ longhands_of_own_fonts ++ snapping_longhands;
 
 /// Where a scroll container comes to rest (`noteSnapped`): it is snapped anew behind a layout, and so a change of one of these asks for one.
@@ -4015,7 +4015,7 @@ const rare_groups = blk: {
 /// Those that hold what `anchorsOf` reads.
 const anchor_groups = blk: {
     var out: css.computed_style.Held = .empty;
-    for ([_]Longhand{ .anchor_name, .anchor_scope, .position_anchor, .position_area, .position_try_fallbacks, .position_try_order }) |l| out.set(css.computed_style.groups.location[@backingInt(l)].group);
+    for ([_]Longhand{ .anchor_name, .anchor_scope, .position_anchor, .position_area, .position_try_fallbacks, .position_try_order, .position_visibility }) |l| out.set(css.computed_style.groups.location[@backingInt(l)].group);
     break :blk out;
 };
 
@@ -5187,6 +5187,8 @@ fn anchorsOf(computed: Read, grids: std.mem.Allocator, questions: []const platfo
         },
         else => {},
     };
+    const sight = computed.get(.position_visibility).position_visibility;
+    anchors.sight = .{ .anchor_valid = sight.anchor_valid, .anchor_visible = sight.anchor_visible, .no_overflow = sight.no_overflow };
     if (computed.get(.position_area) == .position_area and anchors.default != .none) {
         const area = computed.get(.position_area).position_area;
         anchors.area = .of(area.first.name(), area.second.name());
