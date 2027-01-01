@@ -44,6 +44,8 @@ const document_watch = @import("document_watch.zig");
 const DownloadStore = @import("html").downloads.Store;
 const printing = @import("printing.zig");
 const browser_page_picture = @import("browser").page_picture;
+const Cast = @import("../screencast.zig").Cast;
+const Asked = @import("../screencast.zig").Asked;
 const P = protocol.Page;
 
 const log = std.log.scoped(.devtools);
@@ -67,6 +69,9 @@ pub const State = struct {
     pictures: std.ArrayListUnmanaged(*PictureWait) = .empty,
     /// Page.printToPDF calls that wait for what the page loads for them.
     prints: printing.Waiting = .empty,
+    /// Page.startScreencast's, OWNED; and how many there have been.
+    cast: ?*Cast = null,
+    casts: i64 = 0,
     /// While this session's Page.navigate runs: same-document navigations
     /// it makes wait here, so its answer goes first (Chrome answers a
     /// fragment navigation before navigatedWithinDocument).
@@ -334,6 +339,7 @@ pub fn sessionEnded(session: *PageSession) void {
     }
     s.pictures.deinit(session.allocator);
     printing.sessionEnded(session, &s.prints);
+    endCast(session);
     for (s.deferred.items) |d| session.allocator.free(d.url);
     s.deferred.deinit(session.allocator);
     for ([_]?[]u8{ s.script_on_next_load, s.script_on_load }) |script| if (script) |source| session.allocator.free(source);
@@ -368,6 +374,7 @@ pub fn disable(session: *PageSession, params: P.disable.Params) !P.disable.Resul
     s.intercept_file_chooser_cancel = false;
     s.bypass_csp = false;
     countBypass(session);
+    endCast(session);
     return .{};
 }
 
@@ -1181,7 +1188,7 @@ fn pictureOf(session: *PageSession, params: P.captureScreenshot.Params) ![]const
     const browser = session.browser orelse return session.fail(unable);
     const document = @import("dom.zig").topDocument(session) orelse return session.fail(unable);
     const m = metricsOf(document);
-    const seen = visualViewport(session, .{ .width = m.width, .height = m.height, .scale = 1 });
+    const seen = seenOf(session, document);
     const device_scale = if (interfaces.Document.get_defaultView(document) catch null) |window| interfaces.Window.get_devicePixelRatio(window) catch 1 else 1;
     var scale = device_scale;
     // Of the viewport, as the picture is asked for.
@@ -1205,24 +1212,17 @@ fn pictureOf(session: *PageSession, params: P.captureScreenshot.Params) ![]const
     area.y = std.math.clamp(area.y, -furthest, furthest);
 
     const format = params.format orelse .png;
-    const quality = params.quality orelse -1;
-    const background: platform.display_list.Color = if (session.states.Emulation.background) |color| .{
-        .red = @as(f32, @floatFromInt(std.math.clamp(color.r, 0, 255))) / 255,
-        .green = @as(f32, @floatFromInt(std.math.clamp(color.g, 0, 255))) / 255,
-        .blue = @as(f32, @floatFromInt(std.math.clamp(color.b, 0, 255))) / 255,
-        .alpha = @floatCast(std.math.clamp(color.a orelse 1, 0, 1)),
-    } else .white;
     const file = browser_page_picture.ofTraversable(browser, session.tab, session.allocator, .{
         .area = area,
         .scale = scale,
         .device_scale = device_scale,
-        .background = background,
+        .background = groundOf(session),
         .mime_type = switch (format) {
             .png => "image/png",
             .jpeg => "image/jpeg",
             .webp => "image/webp",
         },
-        .quality = @as(f64, @floatFromInt(if (quality < 0 or quality > 100) screenshot_quality else quality)) / 100,
+        .quality = qualityOf(params.quality),
     }) catch |err| {
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -1233,29 +1233,113 @@ fn pictureOf(session: *PageSession, params: P.captureScreenshot.Params) ![]const
         return session.fail(unable);
     };
     defer session.allocator.free(file);
+    return base64Of(session.allocator, file);
+}
+
+fn base64Of(allocator: Allocator, file: []const u8) Allocator.Error![]const u8 {
     const encoder = std.base64.standard.Encoder;
-    return encoder.encode(try session.allocator.alloc(u8, encoder.calcSize(file.len)), file);
+    return encoder.encode(try allocator.alloc(u8, encoder.calcSize(file.len)), file);
 }
 
 /// The page on paper (printing.zig).
 pub const printToPDF = printing.printToPDF;
 
+/// 0 to 1.
+fn qualityOf(asked: ?i64) f64 {
+    const quality = asked orelse -1;
+    return @as(f64, @floatFromInt(if (quality < 0 or quality > 100) screenshot_quality else quality)) / 100;
+}
+
+/// What is under a page that has no ground of its own, in this session's pictures.
+fn groundOf(session: *const PageSession) platform.display_list.Color {
+    const color = session.states.Emulation.background orelse return .white;
+    return .{
+        .red = @as(f32, @floatFromInt(std.math.clamp(color.r, 0, 255))) / 255,
+        .green = @as(f32, @floatFromInt(std.math.clamp(color.g, 0, 255))) / 255,
+        .blue = @as(f32, @floatFromInt(std.math.clamp(color.b, 0, 255))) / 255,
+        .alpha = @floatCast(std.math.clamp(color.a orelse 1, 0, 1)),
+    };
+}
+
+/// How far the tab's page, `document`, is scrolled, and what of it is seen: in its own pixels, each of which is shown `scale` of the window's wide.
+pub const Seen = struct { x: f64, y: f64, width: f64, height: f64, scale: f64 };
+
+pub fn seenOf(session: *PageSession, document: *runtime.Instance) Seen {
+    const m = metricsOf(document);
+    const seen = visualViewport(session, .{ .width = m.width, .height = m.height, .scale = 1 });
+    return .{ .x = m.x, .y = m.y, .width = seen.width, .height = seen.height, .scale = seen.scale };
+}
+
+/// A picture of what the window shows, for a client that sees every frame (screencast.zig).
+pub const Picture = struct {
+    session: *PageSession,
+    area: platform.Rect,
+    list: html_picture.Picture,
+
+    const html_picture = @import("html").page_picture;
+
+    /// Null: there is nothing to be seen.
+    pub fn of(session: *PageSession, document: *runtime.Instance, area: platform.Rect) !?Picture {
+        return .{ .session = session, .area = area, .list = (try html_picture.of(document, area, session.allocator)) orelse return null };
+    }
+
+    pub fn deinit(self: *Picture) void {
+        self.list.deinit();
+    }
+
+    /// `scale` pixels to one of the page's, as text; where that is less than one, the sides of its boxes are on whole ones of the page's. OWNED by the session's allocator.
+    pub fn encode(self: *const Picture, scale: f64, mime_type: []const u8, quality: f64) ![]const u8 {
+        const file = try browser_page_picture.encoded(&self.list, self.area, self.session.allocator, .{ .scale = scale, .device_scale = 1, .background = groundOf(self.session), .mime_type = mime_type, .quality = quality });
+        defer self.session.allocator.free(file);
+        return base64Of(self.session.allocator, file);
+    }
+};
+
+/// The page as it changes, until `stopScreencast` (screencast.zig). PageHandler::StartScreencast, whose words these are.
 pub fn startScreencast(session: *PageSession, params: P.startScreencast.Params) !P.startScreencast.Result {
-    _ = params;
-    return session.fail("Screencast is not supported without a renderer");
+    const s = state(session);
+    if (s.cast != null) return session.fail("Screencast is already active");
+    if (params.maxFramesInFlight) |most| if (most <= 0) return session.failWithCode(.invalid_params, "maxFramesInFlight must be a positive integer");
+    if (params.everyNthFrame) |nth| if (nth <= 0) return session.failWithCode(.invalid_params, "everyNthFrame must be a positive integer");
+    const document = @import("dom.zig").topDocument(session) orelse return session.fail("Internal error");
+    s.casts += 1;
+    session.emit(P.screencastVisibilityChanged, .{ .visible = isVisible(document) });
+    s.cast = try .start(session, document, .{
+        .number = s.casts,
+        .is_jpeg = params.format == .jpeg,
+        .quality = qualityOf(params.quality),
+        .max_width = params.maxWidth orelse 0,
+        .max_height = params.maxHeight orelse 0,
+        .every_nth = params.everyNthFrame orelse 1,
+        .most_in_flight = params.maxFramesInFlight orelse 3,
+    });
+    return .{};
 }
 
-/// Nothing to stop or acknowledge with no screencast running.
 pub fn stopScreencast(session: *PageSession, params: P.stopScreencast.Params) !P.stopScreencast.Result {
-    _ = session;
     _ = params;
+    endCast(session);
+    // (A command that begins with "stop" is taken for one that changes nothing that is kept.)
+    session.changed(.Page);
     return .{};
 }
 
+/// `sessionId`: the cast's number, which each of its frames says. One that is over counts none.
 pub fn screencastFrameAck(session: *PageSession, params: P.screencastFrameAck.Params) !P.screencastFrameAck.Result {
-    _ = session;
-    _ = params;
+    const cast = state(session).cast orelse return .{};
+    if (cast.asked.number == params.sessionId) cast.acknowledged(@import("dom.zig").topDocument(session));
     return .{};
+}
+
+fn endCast(session: *PageSession) void {
+    const s = state(session);
+    const cast = s.cast orelse return;
+    s.cast = null;
+    cast.stop(@import("dom.zig").topDocument(session));
+}
+
+fn isVisible(document: *runtime.Instance) bool {
+    return (interfaces.Document.get_visibilityState(document) catch return true) == ._visible_;
 }
 
 // ============================================================================
@@ -1351,6 +1435,8 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
         },
         .committed => |committed| {
             const bc = frames.navigable(session, navigable) orelse return;
+            // (Chrome shows each page in a widget of its own, which says so.)
+            if (navigable == session.tab and s.cast != null) if (frames.documentOf(bc)) |document| session.emit(P.screencastVisibilityChanged, .{ .visible = isVisible(document) });
             unschedule(session, navigable, null);
             if (navigable == session.tab) {
                 if (s.script_on_load) |old| session.allocator.free(old);
@@ -1865,6 +1951,8 @@ pub const Kept = struct {
     bypass_csp: bool = false,
     scripts: []const Script = &.{},
     next_script: u64 = 1,
+    cast: ?Asked = null,
+    casts: i64 = 0,
 };
 
 pub fn keep(session: *PageSession, _: Allocator) Allocator.Error!Kept {
@@ -1877,6 +1965,8 @@ pub fn keep(session: *PageSession, _: Allocator) Allocator.Error!Kept {
         .bypass_csp = s.bypass_csp,
         .scripts = s.scripts.items,
         .next_script = s.next_script,
+        .cast = if (s.cast) |cast| cast.asked else null,
+        .casts = s.casts,
     };
 }
 
@@ -1890,6 +1980,12 @@ pub fn restore(session: *PageSession, kept: *const Kept) void {
     s.intercept_file_chooser_cancel = kept.intercept_file_chooser_cancel;
     s.bypass_csp = kept.bypass_csp;
     countBypass(session);
+    s.casts = kept.casts;
+    endCast(session);
+    if (kept.cast) |asked| if (@import("dom.zig").topDocument(session)) |document| {
+        session.emit(P.screencastVisibilityChanged, .{ .visible = isVisible(document) });
+        s.cast = Cast.start(session, document, asked) catch null;
+    };
     s.next_script = kept.next_script;
     for (s.scripts.items) |script| freeScript(session.allocator, script);
     s.scripts.clearRetainingCapacity();

@@ -28,11 +28,34 @@ pub const Picture = struct {
         self.keep.deinit();
     }
 
+    /// All that it is made of, into `hasher`: the same for two that look the same, but for what the numbers in the list do not say.
+    pub fn fingerprint(self: *const Picture, hasher: *std.hash.Wyhash) void {
+        const list = &self.list.list;
+        inline for (@typeInfo(platform.display_list.Tables).@"struct".field_names) |name| {
+            const entries = std.mem.sliceAsBytes(@field(list.tables, name));
+            hasher.update(std.mem.asBytes(&entries.len));
+            hasher.update(entries);
+        }
+        for (list.images) |*image| {
+            hasher.update(std.mem.asBytes(&[_]usize{ image.width, image.height, image.pixels.len, image.encoded.len }));
+            hasher.update(image.pixels);
+            hasher.update(image.encoded);
+        }
+        // (A font's file is its key's for as long as the process runs.)
+        for (list.fonts) |*font| hasher.update(std.mem.asBytes(&[_]u64{ font.key, font.data.len, font.face, font.axes.start, font.axes.len }));
+        if (self.canvas) |canvas| hasher.update(std.mem.asBytes(&[_]f32{ canvas.red, canvas.green, canvas.blue, canvas.alpha }));
+    }
+
     /// `asked`, or the page's own canvas in its place. (Whoever wants nothing under a page, for a picture that is to be laid on something, has nothing there.)
     fn under(self: *const Picture, asked: platform.display_list.Color) platform.display_list.Color {
         return if (asked.alpha == 1) self.canvas orelse asked else asked;
     }
 };
+
+/// How many pictures have been asked for of the pages of `scope`'s Browser.
+pub fn madeIn(scope: *runtime.BrowserScope) u64 {
+    return if (platform_state.layoutSourceIn(scope)) |source| source.pictures_made else 0;
+}
 
 /// Whether an image that `document` has asked for is not there yet: it is on its way, or it has come and nobody has read it. (One that waits until it comes near the window is not asked for.)
 pub fn awaitsImage(document: *runtime.Instance) bool {
@@ -70,6 +93,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
     if (is_shown and !isShown(document)) return null;
     const browser = (if (is_shown) layout_reads.shownDocument(document, .place) else platform_state.of(document.ctx)) orelse return null;
     const source = platform_state.layoutSourceOf(document.ctx) orelse return null;
+    source.pictures_made +%= 1;
     // (A page in a page's picture is the outer one's: its own element asks for it.)
     if (source.picturing != null) return null;
     const id = dom.layout_source.nodeId(document);

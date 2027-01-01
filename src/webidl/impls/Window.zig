@@ -155,6 +155,8 @@ pub const InternalState = struct {
     /// the page's first Window also stored its Location on a script-visible
     /// `__internal` object.
     location: ?*runtime.Instance = null,
+    /// What the Location navigates, for the one that is made (dom.window_globals.setNavigableOfWindow).
+    navigable: ?struct { callback: @import("dom").window_globals.NavigateCallback, context: ?*anyopaque } = null,
     history: ?*runtime.Instance = null,
     /// A Navigator this Window made itself (`get_navigator`) is kept by an
     /// edge from the Window's global object (engine.traceChild), as
@@ -448,6 +450,7 @@ pub fn installHooks() void {
         .adopt_browsing_context = &replaceBrowsingContext,
         .swap_current_event = &swapCurrentEvent,
         .location = &locationOf,
+        .set_navigable = &setNavigable,
         .perform_scroll = &performViewportScroll,
         .scroll_position = &scrollPositionOf,
         .last_scroll_position = &lastScrollPositionOf,
@@ -1743,7 +1746,17 @@ pub fn get_location(instance: *runtime.Instance) anyerror!*runtime.Instance {
         return err;
     };
     internal.location = location;
+    // What an earlier one would have been told (setNavigable).
+    @import("dom").window_globals.setLocationWindow(location, instance);
+    if (internal.navigable) |navigable| @import("dom").window_globals.setLocationNavigable(location, navigable.callback, navigable.context);
     return location;
+}
+
+/// dom.window_globals.setNavigableOfWindow.
+fn setNavigable(instance: *runtime.Instance, callback: @import("dom").window_globals.NavigateCallback, context: ?*anyopaque) void {
+    const internal = getInternal(instance) orelse return;
+    internal.navigable = .{ .callback = callback, .context = context };
+    if (internal.location) |location| @import("dom").window_globals.setLocationNavigable(location, callback, context);
 }
 
 /// The Window's members its global object keeps by an edge
@@ -2349,8 +2362,8 @@ fn checkTopLevelSize(instance: *runtime.Instance, internal: *InternalState, size
 /// child's LocalFrameView from its LayoutEmbeddedContent, Gecko the
 /// subdocument frame from its nsSubDocumentFrame, WebKit the child's
 /// FrameView from its RenderWidget) [ruling lazy635-11]. Read from the
-/// renderer each time (html.layout_reads on the parent document), never
-/// kept: the parent's next layout moves it, and the child's layout input
+/// renderer (html.layout_reads on the parent document), and kept for no longer
+/// than that stands: the parent's next layout moves it, and the child's layout input
 /// revision reads innerWidth and innerHeight, so the child is laid out again
 /// when its container resizes. 0 by 0 where that has no box - `display:
 /// none`, or so is the frame around it: "zero if there is no viewport" (GitHub
@@ -2390,13 +2403,20 @@ fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
 /// `.unplaced` is the default size, above, and `.unknown` a box that could not be
 /// read (html.layout_reads.BoxRead.unknown: its layout ran out of memory part way).
 ///
-/// Once in a read, whoever asks in it: each of the questions here has the document
+/// Once in a read, whoever asks in it, and not again in the next while the page
+/// around stands still (GitHub #2292): each of the questions here has the document
 /// of the container laid out for its own window, which asks the container of that
 /// (dom.frame_reads; GitHub #1373).
 fn containerRead(window: *runtime.Instance, container: *runtime.Instance) Viewport {
     const read: @import("dom").frame_reads.Read = .begin(window);
     defer read.end();
-    if (read.viewport()) |known| return known;
+    if (read.viewport()) |known| {
+        if (read.check(.viewport)) |checking| {
+            defer checking.end();
+            invariant.assert(std.meta.eql(known, readContainer(container)), @src());
+        }
+        return known;
+    }
     const found = readContainer(container);
     read.keepViewport(found);
     return found;

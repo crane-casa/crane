@@ -3839,6 +3839,17 @@ class CraneInSandboxAllocator final : public v8::Allocator {
     bool ended_ = false;
 };
 
+/// What the array buffers of one isolate hold (young_rounds.zig `Buffers`, field for field):
+/// now, on whatever thread one is made or freed, and what the agent has noted of it.
+struct CraneBufferCount {
+    std::atomic<size_t> held{0};
+    size_t after = 0;
+    size_t before = 0;
+    size_t grown = 0;
+    size_t due = 0;
+};
+static_assert(sizeof(std::atomic<size_t>) == sizeof(size_t));
+
 /// An isolate's ArrayBuffer allocator: the process's in-sandbox allocator,
 /// zero-filling only where V8 asks for zeroes (gin's ArrayBufferAllocator
 /// does the same over PartitionAlloc, chromium gin/array_buffer.cc; V8's
@@ -3850,12 +3861,17 @@ class CraneArrayBufferAllocator final : public ArrayBuffer::Allocator {
     explicit CraneArrayBufferAllocator(CraneInSandboxAllocator* memory)
         : memory_(memory), v8_default_(ArrayBuffer::Allocator::NewDefaultAllocator()) {}
 
-    void* Allocate(size_t length) override { return memory_->Allocate(length, CraneInSandboxAllocator::For::kBuffer); }
+    void* Allocate(size_t length) override { return counted(memory_->Allocate(length, CraneInSandboxAllocator::For::kBuffer), length); }
     void* AllocateUninitialized(size_t length) override {
         const bool small = length <= CraneInSandboxAllocator::kMaxOnHeapTypedArray;
-        return memory_->AllocateUninitialized(length, small ? CraneInSandboxAllocator::For::kSmallTypedArray : CraneInSandboxAllocator::For::kBuffer);
+        return counted(memory_->AllocateUninitialized(length, small ? CraneInSandboxAllocator::For::kSmallTypedArray : CraneInSandboxAllocator::For::kBuffer), length);
     }
-    void Free(void* data, size_t) override { memory_->Free(data, CraneInSandboxAllocator::For::kBuffer); }
+    void Free(void* data, size_t length) override {
+        if (data) count_.held.fetch_sub(length, std::memory_order_relaxed);
+        memory_->Free(data, CraneInSandboxAllocator::For::kBuffer);
+    }
+    /// BORROWED: this one's, which its isolate and each of its stores keep.
+    CraneBufferCount* count() { return &count_; }
     /// No buffer can have more: V8 refuses a larger one at once, and collects the whole heap four times and more
     /// before it gives up one that this allocator refuses (src/heap/heap.cc AllocateExternalBackingStore).
     size_t MaxAllocationSize() const override { return std::min(CraneInSandboxAllocator::kMaxReservation, v8_default_->MaxAllocationSize()); }
@@ -3864,8 +3880,14 @@ class CraneArrayBufferAllocator final : public ArrayBuffer::Allocator {
     PageAllocator* GetPageAllocator() override { return v8_default_->GetPageAllocator(); }
 
  private:
+    void* counted(void* block, size_t length) {
+        if (block) count_.held.fetch_add(length, std::memory_order_relaxed);
+        return block;
+    }
+
     /// The process's allocator: never deleted, so valid for any BackingStore.
     CraneInSandboxAllocator* memory_;
+    CraneBufferCount count_;
     std::unique_ptr<ArrayBuffer::Allocator> v8_default_;
 };
 
@@ -3878,6 +3900,7 @@ static ArrayBuffer::Allocator* newArrayBufferAllocator() {
 #ifdef V8_ENABLE_SANDBOX
     if (g_platform.sandbox_allocator) return new CraneArrayBufferAllocator(g_platform.sandbox_allocator);
 #endif
+    // (That one counts nothing.)
     return ArrayBuffer::Allocator::NewDefaultAllocator();
 }
 
@@ -7301,6 +7324,9 @@ struct IsolateData {
     /// every array of it shares (V8's template instantiation cache), where each
     /// array made eight of its own.
     Global<FunctionTemplate> observable_array_handler;
+    /// Where a realm keeps the handler that it prepared (observableArrayHandler): a slot
+    /// like those of `prepared_slots`, 0 before the first.
+    uint16_t observable_array_slot = 0;
 
     /// GitHub #652: the template of every promise reaction's holder
     /// (v8_Promise_React), made at the isolate's first reaction and released
@@ -12719,6 +12745,15 @@ extern "C" const size_t* v8_Isolate_SetRoundHooks(Isolate* isolate, const CraneR
     record->round_hooks = hooks ? *hooks : CraneRoundHooks{};
     record->round_agent = agent;
     return &record->instance_bytes_young;
+}
+
+/// What the array buffers of `isolate` hold (young_rounds.zig `Buffers`): BORROWED for the
+/// isolate's life; null where nobody counts them.
+extern "C" CraneBufferCount* v8_Isolate_BufferCount(Isolate* isolate) {
+#ifdef V8_ENABLE_SANDBOX
+    if (g_platform.sandbox_allocator && isolateData(isolate)) return static_cast<CraneArrayBufferAllocator*>(isolate->GetArrayBufferAllocator())->count();
+#endif
+    return nullptr;
 }
 
 /// What the agent's objects that are no nodes hold which were made since the last collection
@@ -27373,6 +27408,25 @@ MaybeLocal<Value> ObservableArrayOrdinaryGet(Isolate* isolate, Local<Context> co
 
 extern "C" {
 
+/// The handler of a new array of the realm `ctx`, which is entered: a copy of the one that
+/// the realm prepared, for preparedObject's reasons and by its rules. Empty when V8 could
+/// not make it.
+///
+/// The prepared one is an instance of the template whose prototype is set to null once, as
+/// Blink's GetProxyHandlerObject does for each: V8 finds the map for that through the
+/// transition and each of the eight traps again, 3,300 of the 15,600 instructions of a new
+/// shadow root whose array is read (GitHub #2421). A copy has the map as it is.
+static Local<Object> observableArrayHandler(Isolate* isolate, IsolateData* record, Local<Context> ctx) {
+    Local<Object> prepared = preparedIn(ctx, record->observable_array_slot);
+    if (prepared.IsEmpty()) {
+        if (record->observable_array_slot == 0) record->observable_array_slot = newPreparedSlot(record);
+        if (!record->observable_array_handler.Get(isolate)->InstanceTemplate()->NewInstance(ctx).ToLocal(&prepared)) return Local<Object>();
+        if (!prepared->SetPrototype(ctx, Null(isolate)).FromMaybe(false)) return Local<Object>();
+        prepareIn(isolate, record, ctx, record->observable_array_slot, prepared);
+    }
+    return prepared->Clone(isolate);
+}
+
 /// WebIDL 3.10 "create an observable array exotic object" in `context`'s
 /// realm, its traps the eight native `traps` (in this order: defineProperty,
 /// deleteProperty, get, getOwnPropertyDescriptor, has, ownKeys,
@@ -27428,9 +27482,9 @@ Global<Object>* v8_ObservableArray_New(Global<Context>* context, int32_t number,
     // 2-5. Let handler be OrdinaryObjectCreate(null, << [[Type]],
     // [[SetAlgorithm]], [[DeleteAlgorithm]], [[BackingList]] >>), its prototype
     // null: a trap the handler does not have reads undefined, never a property
-    // a page put on Object.prototype. An instance of the template, its
-    // prototype then set to null, as Blink's GetProxyHandlerObject does: its
-    // traps are added through V8's ordinary property addition, which sets the
+    // a page put on Object.prototype. A copy of the realm's prepared handler
+    // (observableArrayHandler), an instance of the template: its
+    // traps were added through V8's ordinary property addition, which sets the
     // map's may-have-interesting-properties flag that the builtin
     // ProxyGetProperty's GetInterestingMethod reads ("get" is an interesting
     // name: 15.7.112.43 src/objects/name-inl.h:256; Object::New's dictionary
@@ -27439,10 +27493,9 @@ Global<Object>* v8_ObservableArray_New(Global<Context>* context, int32_t number,
     // (ObservableArrayField): they were private properties, 1,000 instructions
     // to look one up through the API (GitHub #678). So is the Proxy, once there
     // is one.
-    Local<Object> handler;
-    if (!record->observable_array_handler.Get(isolate)->InstanceTemplate()->NewInstance(ctx).ToLocal(&handler)) return nullptr;
+    Local<Object> handler = observableArrayHandler(isolate, record, ctx);
+    if (handler.IsEmpty()) return nullptr;
     handler->SetInternalField(kObservableArrayNumber, Integer::New(isolate, number));
-    if (!handler->SetPrototype(ctx, Null(isolate)).FromMaybe(false)) return nullptr;
     // 22. Return ! ProxyCreate(innerArray, handler).
     Local<Proxy> proxy;
     if (!Proxy::New(ctx, inner_array, handler).ToLocal(&proxy)) return nullptr;

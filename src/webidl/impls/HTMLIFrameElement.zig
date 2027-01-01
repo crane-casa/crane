@@ -852,9 +852,6 @@ fn updateIframeLocation(realm_ptr: ?*anyopaque, url: []const u8, same_document: 
     // The realm's Window.
     const window = windowOfRealm(realm) orelse return;
 
-    // The Window's Location, when it has made one.
-    const location = dom_module.window_globals.location(window) orelse return;
-
     // Record it as the realm's document URL too - only top-level pages and
     // workers ever did, so `document.URL` inside an iframe was "".
     // Document.get_URL and, through it, Location read this. A document's
@@ -862,8 +859,9 @@ fn updateIframeLocation(realm_ptr: ?*anyopaque, url: []const u8, same_document: 
     // same document) leaves that.
     if (same_document) realm.updateDocumentUrl(url) catch {} else realm.setDocumentUrl(url) catch {};
 
-    // Update Location's URL
-    dom_module.window_globals.setLocationUrl(location, url) catch {};
+    // The Window's Location, when it has made one: one that is made later reads
+    // the document's.
+    if (dom_module.window_globals.location(window)) |location| dom_module.window_globals.setLocationUrl(location, url) catch {};
 }
 
 // ============================================================================
@@ -10100,8 +10098,7 @@ fn attachRealm(
     integration.deinit_callback = &leaveLiveNavigables;
     joinLiveNavigables(integration);
 
-    // The Window's Location (HTML 7.2.1 - made with the Window, in its
-    // realm), and its navigate callback for programmatic navigation
+    // What the Window's Location navigates, for programmatic navigation
     // (iframe.contentWindow.location = 'url', location.assign()).
     giveLocationNavigateCallback(window_instance, integration);
 
@@ -11784,12 +11781,9 @@ fn hostTraversableIsNavigating(record: *anyopaque) bool {
 }
 
 /// `window`'s Location navigates `integration`'s navigable (HTML
-/// Location-object navigate), and names `window` as its own.
+/// Location-object navigate). None is made for it: a script that asks makes one.
 fn giveLocationNavigateCallback(window: *runtime.Instance, integration: *IFrameIntegration) void {
-    if (interfaces.Window.get_location(window)) |location| {
-        dom_module.window_globals.setLocationWindow(location, window);
-        dom_module.window_globals.setLocationNavigable(location, &navigateFromLocation, @ptrCast(integration));
-    } else |err| log.debug("a navigable's Location was not made: {}", .{err});
+    dom_module.window_globals.setNavigableOfWindow(window, &navigateFromLocation, @ptrCast(integration));
 }
 
 /// The host page's realms are the host's to end (Context.deinit): the

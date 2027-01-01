@@ -343,7 +343,7 @@ pub const Entry = struct {
     /// (`SerializedState.Attached`), which a saved history outlives - as
     /// Chrome's PageState keeps wire bytes only, whose blobs never
     /// deserialize again (V8ScriptValueSerializer::AttachBlob, chromium
-    /// a2f044cad5e0). Never pending: `save` saves listed entries.
+    /// a2f044cad5e0). Not pending, whatever the entry is: `ahead` says so itself.
     fn cloneSaved(self: *const Entry, allocator: Allocator) !Entry {
         var copy: Entry = .{
             .id = self.id,
@@ -1767,7 +1767,7 @@ pub const JointHistory = struct {
     ///
     /// Not while a traversal runs, nor while a page is still to come whose step the history is at already (`held`): any step may be the one that they go to
     /// or come from. The next that is made has them all before it.
-    fn forgetSteps(self: *JointHistory) bool {
+    pub fn forgetSteps(self: *JointHistory) bool {
         if (self.apply != null) return false;
         for (self.held.values()) |shown| if (shown != null) return false;
         const before = self.entries.len();
@@ -3580,6 +3580,54 @@ pub const JointHistory = struct {
         if (target < 0 or target >= length) return null;
         if (target >= kept) return .pushed;
         return .{ .listed = self.entries.steps.items[@intCast(target)].step };
+    }
+
+    /// The history as it is once the queue has come to all that scripts have added to it (`pending`): one of its own, which the caller ends, or null where
+    /// nothing of theirs waits, and this one is it. For whoever asks from outside the page and goes by the answer: the list that a client has
+    /// (`navigationEntries`), the step of an entry of it (`stepOfRecord`), and one from there (`stepFrom`).
+    ///
+    /// HTML lists such an entry in parallel (7.4.2.3.3, "finalize a same-document navigation"), behind nothing of the page's. Here a task of the queue does
+    /// (TraversalQueue), and a client's command may come before it, even between two steps of the script that added the entry. So nothing is listed for the
+    /// question: the page has its steps when it has them without it. (GitHub #2449)
+    pub fn ahead(self: *const JointHistory, allocator: Allocator) !?JointHistory {
+        const waits = for (self.entries.pending.items) |entry| {
+            // Made by no script (`takeUp`).
+            if (!entry.stands_in) break true;
+        } else false;
+        if (!waits) return null;
+        var its: JointHistory = .init(allocator);
+        errdefer its.deinit();
+        its.most_steps = self.most_steps;
+        its.top_navigable = self.top_navigable;
+        its.next_id = self.next_id;
+        var all = self.entries.all();
+        while (all.next()) |entry| {
+            var copy = try entry.cloneSaved(allocator);
+            errdefer copy.deinit(allocator);
+            // Whose it is, to be told from others: nothing here ends one.
+            copy.document = entry.document;
+            copy.pending = entry.pending;
+            copy.pending_push = entry.pending_push;
+            copy.pending_replaces = entry.pending_replaces;
+            copy.pending_transition = entry.pending_transition;
+            copy.stands_in = entry.stands_in;
+            _ = try its.add(copy);
+        }
+        for (self.entries.nested.values()) |record| {
+            var copy = try record.clone(allocator);
+            errdefer copy.deinit(allocator);
+            try its.entries.nest(copy);
+        }
+        its.held = try self.held.clone(allocator);
+        // An apply that runs has come to its step for a push where a page of that step is shown.
+        its.current_step = if (self.hasPendingPush()) self.committedStep() else self.viewStep();
+        its.flushPending();
+        return its;
+    }
+
+    /// Whether `step` is that of an entry which a script has added and which is not listed yet (`ahead`).
+    pub fn isAdded(self: *const JointHistory, step: u32) bool {
+        return self.hasPendingPush() and step > self.committedStep();
     }
 
     /// A navigable was destroyed: its entries go - "destroy a child

@@ -3186,3 +3186,17 @@ kind = user-ruling
 why = 6 -> 0 in generation 302 (main 3f6f0450f), as in generation 291: the page's iframe has onload="window.resolveLoadPromise()", and the function is defined by the script after it (resources/parseHTMLUnsafe-url-tests.js), so a frame that loads before that script has come ends the test with "window.resolveLoadPromise is not a function", which is what this run said; lost in none of three re-runs. The fault of the test that is reported as web-platform-tests/wpt#65281 (GitHub #356).
 date = 2026-12-31
 decision = as for generation 283, main's ruling train-243 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[fetch/api/abort/general.any.js]
+generation = 303
+kind = user-ruling
+why = 244 -> 242 in generation 303 (main 0b597145a): "Underlying connection is closed when aborting after receiving response - no-cors" in two of its pages, each for a known cause of its own, and lost in none of three re-runs. The worker page read nothing where the server had said "open": the race of the web tests' own server, as in generations 258, 261, 288 and 293 (web-platform-tests/wpt#67022, GitHub #738). The window page read "closed": the body is refused, the connection closes, and the server knew it before the test looked, as in generation 247 (web-platform-tests/wpt#66863, GitHub #376).
+date = 2026-12-31
+decision = as for generation 288, main's ruling train-248 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[resource-timing/iframe-sequence-of-events.html]
+generation = 304
+kind = user-ruling
+why = 19 -> 18 in generation 304 (main 73d74b25a), as in generation 301: "A iframe should report its RT entry when the response is done and before it is completely loaded", lost in none of three re-runs: the test asks for a number greater than its own time and got the same one, the fault of the test that is reported as web-platform-tests/wpt#67213 (GitHub #2187).
+date = 2026-12-31
+decision = as for generation 284, main's ruling train-244 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
