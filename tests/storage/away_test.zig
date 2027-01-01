@@ -30,6 +30,8 @@ const Page = struct {
     events: std.ArrayList(u8) = .empty,
     /// The last of its own writes that is back.
     back: u64 = 0,
+    /// While it is there and not set, the page's process reads no word: its next one holds the thread that does.
+    reads: ?*std.Io.Event = null,
 
     const Told = struct {
         arena: std.heap.ArenaAllocator,
@@ -64,6 +66,7 @@ const Page = struct {
 
     fn hear(context: *anyopaque, change: *const UserAgentStorage.Change) void {
         const self: *Page = @ptrCast(@alignCast(context));
+        if (self.reads) |event| event.waitUncancelable(testing.io);
         self.keep(change) catch @panic("no memory");
     }
 
@@ -257,6 +260,42 @@ test "a page that hears of its write after another one's has the other one's, fo
     try its.one.settle();
     try its.expectOneArea(.{ one, two });
     try testing.expectEqualStrings("the second's", one.map.get("a").?);
+}
+
+test "a page that reads nothing holds up nobody who writes, however much there is for it to hear" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var its: Fixture = undefined;
+    try its.init();
+    defer its.deinit();
+    const one = (try its.one.areas.acquire(&its.one.storage, key)).?;
+    defer its.one.areas.release(one);
+    const two = (try its.two.areas.acquire(&its.two.storage, key)).?;
+    defer its.two.areas.release(two);
+    var reads: std.Io.Event = .unset;
+    its.one.reads = &reads;
+    {
+        // (Also where the test fails: its channel ends with what it has read.)
+        defer reads.set(testing.io);
+        const text = try allocator.alloc(u8, 1 << 20);
+        defer allocator.free(text);
+        @memset(text, 'x');
+        // It writes too, first, and has no word of that. Then 64 MB for it, far more than a stream holds: each word is queued with the area held, and nobody waits for it to go.
+        var held: Held = .{};
+        held.goes.set(testing.io);
+        its.one.relay.probe = .{ .context = &held, .applied = Held.applied };
+        try its.one.set(one, "a", "its own");
+        its.one.areas.checkpointAll();
+        held.came.waitUncancelable(testing.io);
+        for (0..64) |i| {
+            text[0] = '0' + @as(u8, @intCast(i));
+            try its.two.set(two, "a", text);
+            its.two.areas.checkpointAll();
+            try its.two.settle();
+        }
+    }
+    try its.one.settle();
+    try its.expectOneArea(.{ one, two });
+    try testing.expectEqual(1 << 20, one.map.get("a").?.len);
 }
 
 const Held = struct {
