@@ -1487,7 +1487,7 @@ pub const Tree = struct {
         self.flex_lines.clearRetainingCapacity();
         for (self.subgrids.values()) |*kept| kept.deinit(allocator);
         self.subgrids.clearRetainingCapacity();
-        self.percent_tables.clearRetainingCapacity();
+        dropping.all(&self.percent_tables);
         self.text_cuts.clearRetainingCapacity();
         self.dropFirstLines(allocator);
         self.has_first_lines = false;
