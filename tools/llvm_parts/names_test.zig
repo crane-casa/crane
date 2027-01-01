@@ -19,6 +19,8 @@ const Function = struct {
     calls: ?usize = null,
     /// Whose address it gives away.
     gives: ?usize = null,
+    /// Whether it says how long the text is, too.
+    with_length: bool = false,
     /// The line where it says that it is, as `@src()` does.
     line: ?i32 = null,
     /// Whether the program has it only because it had a use for it before.
@@ -64,6 +66,10 @@ fn programFor(arena: Allocator, functions: []const Function, first_constant: usi
             constant.ptrConst(&b).global.setUnnamedAddr(.unnamed_addr, &b);
             const back = try wip.call(.normal, .default, .none, length.typeOf(&b), length.toValue(&b), &.{constant.toValue(&b)}, "");
             value = try wip.bin(.xor, value, try wip.conv(.unsigned, back, .unneeded, of, ""), "");
+            if (f.with_length) {
+                const takes = b.getGlobal(try b.strtabString("takes")) orelse (try b.addFunction(try b.fnType(.void, &.{ .ptr, .i64 }, .normal), try b.strtabString("takes"), .default)).ptrConst(&b).global;
+                _ = try wip.call(.normal, .default, .none, takes.typeOf(&b), takes.toValue(), &.{ constant.toValue(&b), try b.intValue(.i64, text.len) }, "");
+            }
         }
         if (f.line) |line| {
             const constant = try b.addVariable(try b.strtabStringFmt("__anon_{d}", .{first_constant + functions.len + i}), place, .default);
@@ -522,9 +528,9 @@ test "where a check stands in the source, which its text says, is not in the nam
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const functions = [_]Function{
-        .{ .name = "invariant.failed__func_7", .says = "a tree without a root at dom:tree.zig:98:13 in remove" },
-        .{ .name = "invariant.failed__func_8", .says = "a tree without a root at dom:tree.zig:107:9 in remove" },
-        .{ .name = "invariant.failed__func_9", .says = "a tree without a root at dom:tree.zig:98:13 in insert" },
+        .{ .name = "invariant.failed__func_7", .says = "a tree without a root at dom:tree.zig:98:13 in remove", .with_length = true },
+        .{ .name = "invariant.failed__func_8", .says = "a tree without a root at dom:tree.zig:107:9 in remove", .with_length = true },
+        .{ .name = "invariant.failed__func_9", .says = "a tree without a root at dom:tree.zig:98:13 in insert", .with_length = true },
         .{ .name = "tree.remove", .calls = 0 },
         .{ .name = "tree.take", .calls = 1 },
         .{ .name = "tree.insert", .calls = 2 },
