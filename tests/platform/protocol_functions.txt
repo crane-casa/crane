@@ -1,0 +1,2 @@
+# The operations of the platform protocol (src/platform/protocol.zig; docs/platform-protocol.md, section 6), a line each and in order.
+# protocol_conformance_test.zig holds the protocol to them, so that none goes by accident. What each does stands at its declaration.

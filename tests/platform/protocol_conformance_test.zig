@@ -74,103 +74,43 @@ test "conformance: the check reads an operation's type and compiles nothing of i
 
 test "conformance: the bound platform matches every operation" {
     @setEvalBranchQuota(100_000);
-    comptime var count: usize = 0;
     inline for (@typeInfo(platform).@"struct".decl_names) |decl_name| {
-        const T = @TypeOf(@field(platform, decl_name));
-        if (@typeInfo(T) != .@"fn") continue;
-        const f = @typeInfo(T).@"fn";
-        if (f.attrs.@"callconv" != .@"inline") continue;
+        const f = operationOf(decl_name) orelse continue;
         try testing.expectEqual(platform.Conformance.matches, comptime platform.conformance(platform.adapter, decl_name, f));
-        count += 1;
     }
-    // Every operation of the contract is declared (section 6): pin the count,
-    // so an operation removed by accident shows here. 221 since D3 (the user,
-    // 2026-11-09 22:21 UTC) removed replacedElementBox; 228 since lane h1
-    // added the address-space group (6.11: pageSize, reserveAddressSpace,
-    // labelAddressSpace, commitPages, decommitPages, protectPages,
-    // releaseAddressSpace); 230 since lane tls1 added a thread's alternate
-    // signal stack (6.4: attachSignalStack, detachSignalStack); 232 since
-    // lane quick1 added image encoding (imageEncodingMimeTypeSupported,
-    // encodeImage); 235 since lane quick1 b3 added zlib's raw inflate
-    // (createDeflateDecoder, decompressDeflate, destroyDeflateDecoder); 237
-    // since lane idle1 added releaseFreeMemory (6.1) and detachThread (6.4);
-    // 245 since lane cdpt added the DevTools transport (devtoolsListen,
-    // devtoolsAccept, devtoolsRead, devtoolsWrite, devtoolsShutdown,
-    // devtoolsClose, devtoolsCloseListener, devtoolsOpenInheritedPipe); 246
-    // since lane tpw added devtoolsReadTimeout (a pipe reader that ends on
-    // its connection's shutdown without the client's EOF); 249 since lane tpc
-    // made the waits block with no timeout on a wake (devtoolsWakeNew,
-    // devtoolsWake, devtoolsWakeClose; devtoolsReadOrWake replaced
-    // devtoolsReadTimeout); 251 since lane cdpd1 added the files a host
-    // names by path (6.10.3: userFile, userDirectory); 254 since lane mcp1
-    // added the MCP server's file operations (6.5: writeFilePrivate,
-    // realPath, tempDirectory); 255 since lane hard1-b added
-    // currentThreadToken (6.4: inline thread identity token for heap hot paths);
-    // 262 since lane mcp-http1 added non-loopback listener and TLS server ops
-    // (6.12: devtoolsListenAddress, devtoolsTlsServerNew, devtoolsTlsServerClose,
-    // devtoolsTlsAccept, devtoolsTlsRead, devtoolsTlsWrite, devtoolsTlsClose);
-    // 263 since lane retain1 added initializeBeforeThreadCreation (6.1);
-    // 265 since lane cli1 added defaultLogDirectory (6.1: the CLI's crash
-    // log, GitHub #113) and readFilePrivate (6.5: --mcp-token-file, #110);
-    // 266 since lane tls1 added systemTrustAnchors (6.7: the platform's TLS
-    // trust store, GitHub #132); 268 since lane cli3 added
-    // defaultConfigDirectory (6.1: the CLI's settings file) and
-    // hostRequestBlocking (6.7: the host's own requests), for the opt-in
-    // crash reports (#129); 269 since lane imgdecode1 added
-    // decodeImageMetadata (6.10: an image's header, without its pixels,
-    // [ruling imgdecode1-1]); 271 since lane geo2 added setLayoutSource and
-    // discardLayout (6.9: how a layout reads Crane's tree, and a document's
-    // end; GitHub #511); 272 since lane bst598 added boxSize (6.9: a box's
-    // sizes alone, what offsetWidth and client* read; GitHub #585 - its
-    // LayoutSource.pulledInputs is a member of the source, not an
-    // operation, and is not counted here); 273 since contentBox (6.9: a box's
-    // content box, what an img's width and height and a ResizeObserver read;
-    // GitHub #875); 274 since currentLayout (6.9: which layout a
-    // geometry read would answer from; GitHub #59); 275 since usedBox (6.9: a
-    // box's used margins, paddings and insets, what getComputedStyle()
-    // answers; GitHub #710); 276 since clipAround (6.9: the box around a node
-    // that shows only a part of what is in it; GitHub #640); 277 since
-    // endProcess (6.1: a program ends at once; GitHub #1106); 278 since textPlace
-    // (6.9: where a caret stands in a text, and its line; GitHub #1067); 279 since
-    // textRects (6.9: where some letters of a text are; GitHub #1145); 284 since a
-    // file is written a piece at a time (6.5: createFile, appendToFile, closeFile,
-    // renameFile, makePrivateDirectory; GitHub #707); 285 since measureText (6.9:
-    // how far the letters of a style go; GitHub #1167); 286 since textMetrics (6.9:
-    // the metrics of the font that a text is measured with; GitHub #1207); 287
-    // since webSocketHandshakeText (6.7: the two heads of a WebSocket's
-    // handshake as they were on the wire; GitHub #1300); 288 since mapRect (6.9:
-    // a part of the viewport in a box that is transformed, and back; GitHub #513);
-    // 289 since textBoxes (6.9: the pieces of a text on its lines; GitHub #1191);
-    // 290 since textInk (6.9: how far a text goes and what its letters cover;
-    // GitHub #1442); 291 since releaseLayouts (6.9: the boxes that nobody asks
-    // about go back; GitHub #1529); 292 since gridTracks (6.9: how large the
-    // tracks of a grid container are; GitHub #512); 293 since devtoolsWriteOrWake
-    // (6.12: a write to a pipe that a stop can end; GitHub #1872); 294 since
-    // compactStore (6.6: a store gives back the room of its log; GitHub #1902);
-    // 295 since readTrustAnchorsAhead (6.7: macOS's roots before a handshake
-    // needs them; GitHub #1985); 296 since displayList (6.9: what there is to be
-    // seen of a page; GitHub #717); 297 since textGlyphs (6.9: the letters of a
-    // canvas's text; GitHub #717); 298 since printList (6.9: a page on sheets of
-    // paper; GitHub #717); 300 since openTypeFont and fallbackFont (the letters of
-    // a page's font and of the machine's; GitHub #717); 309 since a page's process
-    // is started, spoken to and ended (startPageProcess and the eight around it;
-    // GitHub #691); 310 since webSocketWaits (6.7: what a thread that sleeps on more
-    // than one connection waits for; GitHub #691); 313 since a page's process
-    // may be a copy of another (6.13: copyPageProcess, waitForPageCopy,
-    // copyThisProcess); 314 since what the system allows says how many of them
-    // there may be (6.13: pageProcessRoom; GitHub #691); 316 since a browser
-    // holds its own program's file for them (6.13: holdOwnProgram,
-    // letOwnProgramGo; GitHub #691); 317 since stickyBoxes (6.9: the boxes that
-    // stick, for where they are at any scroll position; GitHub #2228); 318 since
-    // localFontFile (6.10: the font that a rule names with local(); GitHub
-    // #1725); 319 since lastScrollPosition (6.9: where a page was, with nothing
-    // laid out for the question; GitHub #2249); 320 since lineEnds (6.9: whether a line
-    // is cut off, or ends within a word; GitHub #2370); 321 since currentProcessNumber
-    // (what a client's trace of the pages calls each of them; GitHub #415); 322 since
-    // withLetterWriter (6.9: the letters of a drawing that no page shows; GitHub #1798);
-    // 323 since layoutStands (6.9: whether a layout is the one of that number still, at a
-    // look; GitHub #2292).
-    try testing.expectEqual(@as(usize, 323), count);
+}
+
+/// The type of the protocol's declaration of this name, or null where it is no operation of the contract (section 6).
+fn operationOf(comptime decl_name: []const u8) ?std.builtin.Type.Fn {
+    const info = @typeInfo(@TypeOf(@field(platform, decl_name)));
+    if (info != .@"fn" or info.@"fn".attrs.@"callconv" != .@"inline") return null;
+    return info.@"fn";
+}
+
+/// Every operation of the contract by its name, a line each and in order. Two changes that each add one are joined by
+/// git without a conflict, where the number that stood here had each of them write the same line (GitHub #2474).
+const listed = @embedFile("protocol_functions.txt");
+
+test "the protocol has the operations that protocol_functions.txt names, and no other" {
+    @setEvalBranchQuota(100_000);
+    var names: std.StringHashMapUnmanaged(void) = .empty;
+    defer names.deinit(testing.allocator);
+    var lines = std.mem.tokenizeScalar(u8, listed, '\n');
+    while (lines.next()) |line| if (line[0] != '#') try names.put(testing.allocator, line, {});
+    var wrong: usize = 0;
+    inline for (@typeInfo(platform).@"struct".decl_names) |decl_name| {
+        if (comptime operationOf(decl_name) == null) continue;
+        if (!names.remove(decl_name)) {
+            std.debug.print("tests/platform/protocol_functions.txt lacks the protocol's {s}: one that is new has a line there, in its place\n", .{decl_name});
+            wrong += 1;
+        }
+    }
+    var left = names.keyIterator();
+    while (left.next()) |name| {
+        std.debug.print("the protocol has no {s}, which tests/platform/protocol_functions.txt names: take the line out if that is meant\n", .{name.*});
+        wrong += 1;
+    }
+    try testing.expectEqual(0, wrong);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {
