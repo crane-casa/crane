@@ -229,6 +229,9 @@ pub const ElementTransitions = struct {
     /// removing steps): the next sweep cancels them.
     removed: bool = false,
 
+    /// When each part was looked at for that: no more than that is asked at each frame of such an animation.
+    above_at: std.ArrayListUnmanaged(struct { part: u8, animations: u64 }) = .empty,
+
     /// `part`: of the element, or of which pseudo-element (`partOf`).
     const Above = struct { part: u8, longhand: Longhand };
 
@@ -237,6 +240,7 @@ pub const ElementTransitions = struct {
         for (self.completed.items) |c| c.deinit(allocator);
         self.completed.deinit(allocator);
         self.above.deinit(allocator);
+        self.above_at.deinit(allocator);
     }
 
     fn wasAbove(self: *const ElementTransitions, pseudo: ?[]const u8, longhand: Longhand) bool {
@@ -624,11 +628,18 @@ fn withoutAbove(element: *runtime.Instance, pseudo: ?[]const u8, style: *const C
 }
 
 /// A style of (element, pseudo) was made, `style`: which inherited values of it an effect above has made is known at its next one (`Run.isOfAbove`). Only of
-/// one that may begin a transition.
-pub fn noteAbove(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle) void {
+/// one that may begin a transition. `is_event`: something else may be another one than a value that an animation moves. Where nothing is, and the animations
+/// are the ones that they were, these are the same too.
+pub fn noteAbove(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, is_event: bool) void {
     const registry = registry_mod.of(element.ctx) orelse return;
     const part = partOf(pseudo);
+    const now = registry.next_listed *% 0x9e3779b97f4a7c15 +% registry.animations.items.len;
     if (setOf(element)) |set| {
+        for (set.above_at.items, 0..) |one, i| if (one.part == part) {
+            if (!is_event and one.animations == now) return;
+            _ = set.above_at.swapRemove(i);
+            break;
+        };
         var i = set.above.items.len;
         while (i > 0) {
             i -= 1;
@@ -636,10 +647,12 @@ pub fn noteAbove(element: *runtime.Instance, pseudo: ?[]const u8, style: *const 
         }
     }
     if (registry.animations.items.len == 0 or !mayBegin(style)) return;
+    var has_any = false;
     var at = if (pseudo != null) element else flatTreeParentElement(element);
     while (at) |one| : (at = flatTreeParentElement(one)) {
         const cached = if (element_style.existingOf(one)) |state| (if (state.cached) |*c| c else continue) else continue;
         const base = cached.base orelse continue;
+        has_any = true;
         inline for (0..css.computed_style.groups.count) |g| {
             const a, const b = .{ base.slots[g], cached.style.slots[g] };
             if (a != b) for (comptime css.computed_style.groups.members(g), 0..) |l, i| {
@@ -650,6 +663,9 @@ pub fn noteAbove(element: *runtime.Instance, pseudo: ?[]const u8, style: *const 
             };
         }
     }
+    if (!has_any) return;
+    const set = ensureSet(element) catch return;
+    set.above_at.append(element.ctx.allocator, .{ .part = part, .animations = now }) catch {};
 }
 
 fn partOf(pseudo: ?[]const u8) u8 {

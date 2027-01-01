@@ -8537,7 +8537,7 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
         }) or transitions_changed;
     }
     // (Most pages have no animation, and ask nothing.)
-    if (rendered != .no and (state.animations != null or res.registry == null or res.registry.?.animations.items.len != 0)) animations.css_transitions.noteAbove(element, pseudo, base);
+    if (rendered != .no and (state.animations != null or res.registry == null or res.registry.?.animations.items.len != 0)) animations.css_transitions.noteAbove(element, pseudo, base, change.event != null);
     // Which custom properties an effect's keyframes read, its cascade does not say
     // (GitHub #1043).
     const effects = animationComponent(res, element, pseudo) != 0;
