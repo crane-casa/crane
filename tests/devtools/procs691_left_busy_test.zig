@@ -15,6 +15,7 @@ const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 const Tab = @import("cmds1_tabs.zig").Tab;
 const page_ways = @import("page_ways.zig");
+const Gate = @import("page_gate.zig").Gate;
 
 const messages = devtools.renderer_messages;
 const has_processes = platform.capabilities.page_processes != .unsupported;
@@ -281,172 +282,33 @@ test "a tab has one page at most that was left and goes on, however many were" {
     try testing.expectEqual(all + 1, processes(&fx));
 }
 
-/// Stands before the first page's process, and has the browser hear late that the page's thread has come to a reload: with the page's request for it, which is on its
-/// way by then, and behind that nothing for a while. The page hears nothing either between the reload and its request. But its questions go through, and the answers that it waits for.
-const Gate = struct {
-    /// The system's number of that process.
-    process: i64 = 0,
-    page: platform.PageChannel = undefined,
-    browser: platform.PageChannel = undefined,
-    /// It is what the next reload meets.
-    holds: std.atomic.Value(bool) = .init(false),
-    /// The page has asked for the page that is loaded again. The browser may hear of it. And of all that comes behind it.
-    requested: std.Io.Event = .unset,
-    opens: std.Io.Event = .unset,
-    ends: std.Io.Event = .unset,
-    threads: [2]?std.Thread = .{ null, null },
-    /// For whom writes to the page, and for what waits until it has asked.
-    lock: std.Io.Mutex = .init,
-    waits: bool = false,
-    for_page: std.ArrayList([]const u8) = .empty,
+/// The browser hears late that the page's thread has come to a reload: with the page's request for it, which is on its way by then, and behind that nothing for a while.
+/// The page hears nothing either between the reload and its request.
+const late: Gate.Rule = .{ .keeps_from = isPassed, .closes_at = isRequest, .page_waits_behind = isReload };
 
-    /// (src/ipc/channel.zig `Header`.)
-    const Header = extern struct { length: u32, service: u16, kind: u8, reserved: u8, call: u64 };
+/// Whether it says that the page's thread has come to a navigation.
+fn isPassed(arena: std.mem.Allocator, all: []const u8) bool {
+    if (!Gate.isFor(all, .devtools)) return false;
+    const said = ipc.wire.decode(Gate.messageOf(all), arena, messages.ToBrowser) catch return false;
+    return said == .passed;
+}
 
-    fn stand(context: *anyopaque, process: platform.PageProcess) platform.PageProcess {
-        const self: *Gate = @ptrCast(@alignCast(context));
-        const pair = platform.newPageChannelPair() catch return process;
-        self.process = process.id;
-        self.page = process.channel;
-        self.browser = pair[1];
-        self.threads = .{ std.Thread.spawn(.{}, hear, .{self}) catch @panic("no thread"), std.Thread.spawn(.{}, speak, .{self}) catch @panic("no thread") };
-        var its = process;
-        its.channel = pair[0];
-        return its;
-    }
+/// Whether it asks for the page that is loaded again. (Its icon is asked for with its address too.)
+fn isRequest(arena: std.mem.Allocator, all: []const u8) bool {
+    if (!Gate.isFor(all, .network)) return false;
+    const said = ipc.wire.decode(Gate.messageOf(all), arena, fetch.network.messages.FromPage) catch return false;
+    return said == .start and std.mem.endsWith(u8, said.start.request.url, "/posted");
+}
 
-    /// The tab whose page is in that process: the one that the server has begun with.
-    fn tab(self: *const Gate, fx: *events.Fixture) !Tab {
-        const listed = try Tab.browser(fx).ok("Target.getTargets", .{});
-        for (cdp.at(listed, "targetInfos").?.array.items) |info| {
-            if (!std.mem.eql(u8, cdp.stringAt(info, "type").?, "page")) continue;
-            const its: Tab = .{ .fx = fx, .target = cdp.stringAt(info, "targetId").? };
-            if (try fx.processOf(its.target) == self.process) return its.another();
-        }
-        return error.NoSuchTab;
-    }
-
-    fn openAll(self: *Gate) void {
-        self.holds.store(false, .release);
-        self.tellPage();
-        for ([_]*std.Io.Event{ &self.requested, &self.opens, &self.ends }) |event| event.set(testing.io);
-    }
-
-    /// Once both processes have let go of their ends.
-    fn join(self: *Gate) void {
-        for (self.threads) |thread| (thread orelse return).join();
-        platform.pageChannelClose(self.page);
-        platform.pageChannelClose(self.browser);
-    }
-
-    /// One message, whole.
-    fn next(from: platform.PageChannel, arena: std.mem.Allocator) ?[]u8 {
-        var header: Header = undefined;
-        if (!readAll(from, std.mem.asBytes(&header))) return null;
-        const all = arena.alloc(u8, @sizeOf(Header) + header.length) catch return null;
-        @memcpy(all[0..@sizeOf(Header)], std.mem.asBytes(&header));
-        return if (readAll(from, all[@sizeOf(Header)..])) all else null;
-    }
-
-    fn headerOf(all: []const u8) Header {
-        return std.mem.bytesToValue(Header, all[0..@sizeOf(Header)]);
-    }
-
-    fn has(all: []const u8, service: ipc.Service, text: []const u8) bool {
-        return headerOf(all).service == @backingInt(service) and std.mem.indexOf(u8, all, text) != null;
-    }
-
-    fn hear(self: *Gate) void {
-        defer platform.pageChannelShutdown(self.page);
-        var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
-        defer arena.deinit();
-        while (next(self.browser, arena.allocator())) |all| : (_ = arena.reset(.retain_capacity)) {
-            std.Io.Threaded.mutexLockUncancelable(&self.lock);
-            defer std.Io.Threaded.mutexUnlock(&self.lock);
-            if (self.waits and headerOf(all).call == 0) {
-                self.for_page.append(std.heap.c_allocator, std.heap.c_allocator.dupe(u8, all) catch return) catch return;
-                continue;
-            }
-            if (!write(self.page, all)) return;
-            if (self.holds.load(.acquire) and has(all, .devtools, "Page.reload")) self.waits = true;
-        }
-    }
-
-    /// The page hears what it was to hear behind the reload.
-    fn tellPage(self: *Gate) void {
-        std.Io.Threaded.mutexLockUncancelable(&self.lock);
-        defer std.Io.Threaded.mutexUnlock(&self.lock);
-        self.waits = false;
-        for (self.for_page.items) |all| {
-            _ = write(self.page, all);
-            std.heap.c_allocator.free(all);
-        }
-        self.for_page.clearAndFree(std.heap.c_allocator);
-    }
-
-    fn speak(self: *Gate) void {
-        defer platform.pageChannelShutdown(self.browser);
-        var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
-        defer arena.deinit();
-        var kept: std.ArrayList([]const u8) = .empty;
-        while (next(self.page, arena.allocator())) |all| {
-            if (kept.items.len == 0 and !(self.holds.load(.acquire) and isPassed(arena.allocator(), all))) {
-                if (!write(self.browser, all)) return;
-                _ = arena.reset(.retain_capacity);
-                continue;
-            }
-            // (Its thread waits for the answer to a question, and would never come to the request.)
-            if (headerOf(all).call != 0) {
-                if (!write(self.browser, all)) return;
-                continue;
-            }
-            kept.append(arena.allocator(), all) catch return;
-            if (!isRequest(arena.allocator(), all)) continue;
-            self.holds.store(false, .release);
-            self.tellPage();
-            self.requested.set(testing.io);
-            self.opens.waitUncancelable(testing.io);
-            for (kept.items) |one| if (!write(self.browser, one)) return;
-            kept = .empty;
-            _ = arena.reset(.retain_capacity);
-            self.ends.waitUncancelable(testing.io);
-        }
-    }
-
-    /// Whether it says that the page's thread has come to a navigation.
-    fn isPassed(arena: std.mem.Allocator, all: []const u8) bool {
-        if (!has(all, .devtools, "")) return false;
-        const said = ipc.wire.decode(all[@sizeOf(Header)..], arena, messages.ToBrowser) catch return false;
-        return said == .passed;
-    }
-
-    /// Whether it asks for the page that is loaded again. (Its icon is asked for with its address too.)
-    fn isRequest(arena: std.mem.Allocator, all: []const u8) bool {
-        if (!has(all, .network, "/posted")) return false;
-        const said = ipc.wire.decode(all[@sizeOf(Header)..], arena, fetch.network.messages.FromPage) catch return false;
-        return said == .start and std.mem.endsWith(u8, said.start.request.url, "/posted");
-    }
-
-    fn readAll(from: platform.PageChannel, into: []u8) bool {
-        var at: usize = 0;
-        while (at < into.len) {
-            const got = platform.pageChannelRead(from, into[at..]) catch return false;
-            if (got == 0) return false;
-            at += got;
-        }
-        return true;
-    }
-
-    fn write(to: platform.PageChannel, bytes: []const u8) bool {
-        return (platform.pageChannelWrite(to, .from(bytes), .empty, true) catch return false) == bytes.len;
-    }
-};
+fn isReload(all: []const u8) bool {
+    return Gate.isFor(all, .devtools) and std.mem.indexOf(u8, all, "Page.reload") != null;
+}
 
 test "a server is asked once by a navigation, whichever comes first: the page to it, or the end of the page's time" {
     if (comptime !has_processes) return error.SkipZigTest;
     for ([_]bool{ true, false }) |page_comes_first| {
         errdefer std.debug.print("the page comes first: {}\n", .{page_comes_first});
-        var gate: Gate = .{};
+        var gate: Gate = .{ .rule = late };
         var fx: events.Fixture = .{ .own_processes = true, .close_wait_ms = patience, .between = .{ .context = &gate, .stand = Gate.stand } };
         try fx.start(.{}, &pages);
         defer gate.join();
@@ -473,7 +335,7 @@ test "a server is asked once by a navigation, whichever comes first: the page to
         try tab.expect("posted", "document.title");
         try testing.expectEqual(page_comes_first, try fx.processOf(tab.target) == gate.process);
         // The old page has asked by now, and hears only then that it was left.
-        if (!page_comes_first) gate.requested.waitUncancelable(testing.io);
+        if (!page_comes_first) gate.closed.waitUncancelable(testing.io);
         // The browser hears of its request now, and of nothing behind it until the site has been asked for something else.
         gate.opens.set(testing.io);
         try tab.goOn("/next");

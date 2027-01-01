@@ -64,6 +64,8 @@ pub const Relays = struct {
     broadcast_channels: *@import("dom").broadcast_away.BroadcastRelay,
     web_locks: *@import("html").web_locks.LockRelay,
     blob_urls: *@import("dom").blob_urls_away.BlobURLRelay,
+    // (Before who has what comes over it.)
+    network: *@import("fetch").network.NetworkRelay,
     downloads: *@import("html").downloads.DownloadRelay,
     ports: *@import("dom").port_links.PortLink,
     shared_workers: *@import("html").shared_workers_away.SharedWorkerRelay,
@@ -71,7 +73,6 @@ pub const Relays = struct {
     cache_storage: *@import("service_worker").cache.CacheRelay,
     indexed_db: *@import("storage").indexeddb.DatabaseRelay,
     files: *@import("storage").files.FileRelay,
-    network: *@import("fetch").network.NetworkRelay,
 
     /// Before `channel` runs. What they answer from is `profile`'s, which outlives them, and
     /// each says what that is with the parameters of its `create`: a store of the Profile's, or
