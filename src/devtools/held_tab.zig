@@ -374,6 +374,18 @@ pub fn listed(allocator: Allocator, saved: *const joint_history.Saved) !Listed {
     return .{ .entries = entries, .current = current };
 }
 
+/// Whether the entry `id` of `saved`, as `listed` names it, is of another document than the one that is shown (Browser.isOfAnotherDocument). Not: there is no such entry, or
+/// the page stays and goes to another place of itself.
+pub fn isOfAnotherDocument(allocator: Allocator, saved: *const joint_history.Saved, id: u64) !bool {
+    var joint: JointHistory = .init(allocator);
+    defer joint.deinit();
+    try joint.addInitialEntry(saved.top, "about:blank", null, "null");
+    try joint.restore(saved.top, saved, .kept);
+    const its = joint.entryAt(saved.top, joint.stepOfRecord(id) orelse return false) orelse return false;
+    const shown = joint.activeEntry(saved.top) orelse return false;
+    return its.document_state != shown.document_state;
+}
+
 fn copy(allocator: Allocator, entry: joint_history.NavigationEntry) Allocator.Error!joint_history.NavigationEntry {
     const url = try allocator.dupe(u8, entry.url);
     errdefer allocator.free(url);

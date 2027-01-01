@@ -244,6 +244,8 @@ pub const ToPage = union(enum) {
     renew_abort: TabId,
     /// The tab closes, and its page's time for that is over once it has had `page_has_ms`. It was told to at `since_ns` (BrowserHost.abortTabEnd).
     abort_end: struct { tab: TabId, page_has_ms: i64, since_ns: u64 },
+    /// The tab is another process's from now on, and its page goes on where nobody sees it: with the script that runs, and then to its end (Server.leaveUnseen).
+    unseen: TabId,
     /// The tab's open dialog is answered.
     answer_dialog: struct { tab: TabId, accept: bool, text: []const u8 },
 

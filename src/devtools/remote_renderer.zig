@@ -553,10 +553,33 @@ pub const RemoteRenderer = struct {
     /// The channel's thread, its last word heard: what the browser holds of the page, OWNED, for
     /// the tabs' next one. Null: there is no memory for it.
     fn makeKeep(self: *RemoteRenderer) ?*CrashKeep {
-        const keep = self.allocator.create(CrashKeep) catch return null;
-        keep.* = .{ .allocator = self.allocator, .end = if (self.crashed_by_client.load(.acquire)) .{} else endOf(self.how) };
         lock(&self.lines_lock);
         defer unlock(&self.lines_lock);
+        return self.keepOf(if (self.crashed_by_client.load(.acquire)) .{} else endOf(self.how));
+    }
+
+    /// Its one tab goes on in another process, and this one's page goes to its end where nobody sees it (Server.leaveUnseen): what the browser holds of the
+    /// page, OWNED, for the tab's next one. Null: it stays, or there is no memory for that.
+    ///
+    /// It stays if the page's thread has come to `marker`, which goes ahead of the navigation that the tab is left for. That is the one word which says who asks
+    /// the server for the next page, this process or the other: whichever comes first, this or the marker (main, January 1, 2027; GitHub #2559). The thread that
+    /// hears the channel says the marker under the same lock, and hears a request that the page's thread makes behind it behind it: of one that it has not heard it
+    /// has heard no request either, and from here on it lets none through. So a server is asked once. The devtools thread.
+    pub fn beLeft(self: *RemoteRenderer, marker: *const messages.Passed) ?*CrashKeep {
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        // (Or it has gone by itself, which is heard of. And it may just have opened a window, which the devtools thread has not heard of: that one needs its thread.)
+        if (!self.answers or self.ends.load(.acquire) or marker.heard() != null or self.held.count() > 1) return null;
+        const keep = self.keepOf(.{}) orelse return null;
+        self.relays.network.is_left.store(true, .release);
+        self.relays.service_workers.is_left.store(true, .release);
+        return keep;
+    }
+
+    /// (Under `lines_lock`.)
+    fn keepOf(self: *RemoteRenderer, how: CrashKeep.End) ?*CrashKeep {
+        const keep = self.allocator.create(CrashKeep) catch return null;
+        keep.* = .{ .allocator = self.allocator, .end = how };
         for (self.held.keys(), self.held.values()) |tab, *held| {
             // (One that cannot be read is no history: the tab is loaded by its address.)
             var saved = held.history(self.allocator) orelse continue;
@@ -564,7 +587,7 @@ pub const RemoteRenderer = struct {
                 saved.deinit(self.allocator);
                 continue;
             };
-            const one: CrashKeep.Tab = .{ .tab = tab, .entries = listed.entries, .current = listed.current, .window = held.window, .history = saved, .session_storage = if (self.left.fetchSwapRemove(tab)) |its| its.value else null };
+            const one: CrashKeep.Tab = .{ .tab = tab, .entries = listed.entries, .current = listed.current, .window = held.window, .history = saved, .session_storage = if (self.answers) self.relays.session_storage.share(tab) else if (self.left.fetchSwapRemove(tab)) |its| its.value else null };
             keep.tabs.append(self.allocator, one) catch CrashKeep.freeTab(self.allocator, one);
         }
         var each = self.lines.iterator();
@@ -720,7 +743,7 @@ pub const RemoteRenderer = struct {
         self.lines.deinit(self.allocator);
         self.forgetTold();
         for (self.held.values()) |*held| held.deinit(self.allocator);
-        for (self.left.values()) |areas| areas.destroy();
+        for (self.left.values()) |areas| areas.release();
         self.left.deinit(self.allocator);
         self.held.deinit(self.allocator);
         self.markers.deinit(self.allocator);
@@ -912,11 +935,27 @@ pub const RemoteRenderer = struct {
 
     /// `DetachTask`: the session's half there ends; the browser's half goes here and now.
     pub fn detach(self: *RemoteRenderer, session: *PageSession) void {
-        if (session.line != 0) {
-            self.dropLine(session.line);
-            self.tell(.{ .detach = session.line }) catch {};
-        }
+        self.part(session);
         session.discard();
+    }
+
+    /// The session's half there ends, and the browser's goes on with the tab's next page (Server.leaveUnseen). What the client has asked of this one and no
+    /// script has come to does not run any more, and nothing that is said there is heard from now on.
+    pub fn part(self: *RemoteRenderer, session: *PageSession) void {
+        if (session.line == 0) return;
+        self.tell(.{ .closing = session.line }) catch {};
+        self.dropLine(session.line);
+        self.tell(.{ .detach = session.line }) catch {};
+    }
+
+    /// The sessions of the browser's own target hold none of its requests any more.
+    pub fn holdForNobody(self: *RemoteRenderer) void {
+        while (self.holders.count() != 0) {
+            const line = self.holders.values()[0];
+            const waiting = self.sessionOf(line);
+            defer if (waiting) |its| its.link.release();
+            self.holdFor(self.holders.keys()[0], if (waiting) |its| its.link else return, .{});
+        }
     }
 
     pub fn message(self: *RemoteRenderer, session: *PageSession, order: messages.ToPage.Order, raw: []const u8) error{BrowserGone}!void {
@@ -1296,6 +1335,17 @@ pub const RemoteRenderer = struct {
         var saved = held.history(arena) orelse return null;
         saved.current_step = held.listed_step;
         return held_tab.listed(arena, &saved) catch null;
+    }
+
+    /// Whether the entry `id` of the history of `tab` is of another document than the one that it shows, by what its page has said. The devtools thread.
+    pub fn isOfAnotherDocument(self: *RemoteRenderer, tab: TabId, id: u64) bool {
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        const held = self.held.getPtr(tab) orelse return true;
+        const saved = held.history(arena.allocator()) orelse return true;
+        return held_tab.isOfAnotherDocument(arena.allocator(), &saved, id) catch true;
     }
 
     // Workers. The devtools thread has a record of each (WorkerRelay.createRemote), and

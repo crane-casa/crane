@@ -425,6 +425,11 @@ const RendererProcess = struct {
             .abort_script => |its| browser_side.Departure.abortScript(side, its.tab, its.document),
             .renew_abort => |tab| _ = host_bridge.renewTabAbort(host, tab),
             .abort_end => |its| host_bridge.abortTabEnd(host, its.tab, its.page_has_ms, its.since_ns),
+            // (Here, and not in the page's turn: a script runs, and may ask for something before it ends.)
+            .unseen => |tab| {
+                host_bridge.goUnseen(host);
+                browser_target.CloseTabTask.postAt(side, tab, .task_boundary, true);
+            },
             .answer_dialog => |d| _ = host_bridge.answerUserPrompt(host, d.tab, d.accept, d.text),
 
             .window => |w| try self.window(side, w.answer, w.tab, w.window_id, w.what),
