@@ -5282,7 +5282,9 @@ const Fuzz = struct {
                 if (r.boolean()) {
                     for (f.tree.at(element).children.items) |child| {
                         if (f.tree.at(child).kind != .element) continue;
-                        if (r.boolean()) f.tree.at(child).style.font_size = f.tree.at(element).style.font_size;
+                        if (!r.boolean()) continue;
+                        f.tree.at(child).style.font_size = f.tree.at(element).style.font_size;
+                        if (!self.connected(element)) f.tree.at(child).inherited_outside = true;
                     }
                     f.note("inherited {d}; ", .{element});
                     _ = f.layout.invalidate(TestTree.document, .{ .id = element }, .inherited, .none);
@@ -5372,11 +5374,25 @@ const Fuzz = struct {
     }
 
     /// Version 4: an element inserted under a connected parent, reported
-    /// `.style` as well, as Crane's style invalidation does (markInserted).
+    /// `.style` as well, as Crane's style invalidation does (markInserted). And each
+    /// element in it that inherits other values than when it was in a document
+    /// last: the styles in it are made anew, which says so of each that is
+    /// another one (GitHub #2452).
     fn insertedStyle(self: *Fuzz, parent: u64, node: u64) void {
         if (self.version < 4 and !self.inserted_style) return;
         if (self.f.tree.at(node).kind != .element or !self.connected(parent)) return;
         self.f.restyled(node);
+        self.inheritedOutside(node);
+    }
+
+    fn inheritedOutside(self: *Fuzz, node: u64) void {
+        for (self.f.tree.at(node).children.items) |child| {
+            const at = self.f.tree.at(child);
+            if (at.kind != .element) continue;
+            if (at.inherited_outside) self.f.restyled(child);
+            at.inherited_outside = false;
+            self.inheritedOutside(child);
+        }
     }
 
     /// One of those that are out, under `parent` before `before`.
