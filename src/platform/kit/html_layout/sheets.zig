@@ -331,7 +331,7 @@ pub const Copies = struct {
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             if (tree.get(at).out_of_flow == .fixed) out = .{ .box = at, .count = sheets.count };
             if (out != null) continue;
-            if (has_tall) if (sheets.tall.get(at)) |tall| {
+            if (has_tall) if (sheets.tall.get(at)) |tall| if (tree.isHeldIn(index, at)) {
                 out = .{ .box = at, .count = tall.more + 1, .tall = tall };
             };
             if (has_headers) if (sheets.headers.get(at)) |all| if (all.items.len != 0 and tree.isHeldIn(index, at)) {

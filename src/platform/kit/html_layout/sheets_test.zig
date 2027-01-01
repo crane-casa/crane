@@ -190,6 +190,17 @@ test "a fixed box is on every sheet, and what is higher than one goes on from on
     try expect("<div t=a style=\"height:10px\"></div><div t=b style=\"display:inline-block;width:10px;height:250px;vertical-align:top\"></div><div t=c style=\"height:10px\"></div>", "a=0:0,0,200,10 c=3:0,50,200,10 b=1:0,0,10,100 b=2:0,0,10,100 b=3:0,0,10,50 4");
 }
 
+test "a positioned box goes on from sheet to sheet with what it is in, where that is parted by none (GitHub #2520)" {
+    const high = "style=\"display:inline-block;position:relative;width:50px;height:250px;vertical-align:top\"";
+    // Chrome 160, Firefox 162 and Safari 27.3 have the first one and the last two so, on sheets of 384 by 192 px.
+    try expect("<div t=a " ++ high ++ "><div t=b style=\"position:absolute;top:0;left:0;width:10px;height:100%\"></div></div>", "a=0:0,0,50,100 b=0:0,0,10,100 a=1:0,0,50,100 b=1:0,0,10,100 a=2:0,0,50,50 b=2:0,0,10,50 3");
+    try expect("<div t=a " ++ high ++ "><div t=b style=\"position:absolute;top:120px;left:0;width:10px;height:20px\"></div></div>", "a=0:0,0,50,100 a=1:0,0,50,100 b=1:0,20,10,20 a=2:0,0,50,50 3");
+    try expect("<div t=a " ++ high ++ "><div t=b style=\"position:relative;height:200px\"><div t=c style=\"position:absolute;top:0;left:0;width:10px;height:100%\"></div></div></div>", "a=0:0,0,50,100 b=0:0,0,50,100 c=0:0,0,10,100 a=1:0,0,50,100 b=1:0,0,50,100 c=1:0,0,10,100 a=2:0,0,50,50 3");
+    try expect("<div t=a " ++ high ++ "><div t=c style=\"height:110px\"></div><div t=b style=\"position:absolute;width:10px;height:120px\"></div></div>", "a=0:0,0,50,100 c=0:0,0,50,100 a=1:0,0,50,100 c=1:0,0,50,10 b=1:0,10,10,90 a=2:0,0,50,50 b=2:0,0,10,30 3");
+    // One that the page holds is parted by itself, and once on each.
+    try expect("<div t=a style=\"display:inline-block;width:50px;height:250px;vertical-align:top\"><div t=b style=\"position:absolute;width:10px;height:150px\"></div></div>", "a=0:0,0,50,100 a=1:0,0,50,100 a=2:0,0,50,50 b=0:0,0,10,100 b=1:0,0,10,50 3");
+}
+
 test "the header of a table is on each sheet that the table goes on on" {
     const style = "style=\"padding:0;height:30px\"";
     const table = "<table t=t style=\"border-spacing:0;width:100px\"><thead t=h><tr><td style=\"padding:0;height:20px\"></td></tr></thead><tbody>" ++
