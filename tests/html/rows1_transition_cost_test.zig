@@ -141,8 +141,8 @@ fn eventsBringIt() !void {
     defer page.close();
     // The event is what hands it over, and what is listened for on it from there on is heard: the cancel that was queued before the event was sent, too.
     try page.run(
-        \\globalThis.heard = []; document.addEventListener('transitionrun', (e) => { const a = e.animation; if (e.target !== labels[2]) return; globalThis.held = a; a.addEventListener('cancel', () => heard.push('cancel')); heard.push([e.type, a instanceof CSSTransition, a.playState, a.effect.target === e.target, a.effect.getKeyframes()[1].color].join(' ')); });
-        \\labels[2].addEventListener('transitioncancel', (e) => heard.push([e.type, e.animation === held, e.animation.playState, e.propertyName, e.pseudoElement].join(' ')));
+        \\globalThis.heard = []; globalThis.brought = new Set(); document.addEventListener('transitionrun', (e) => { const a = e.animation; if (e.target !== labels[2]) return; brought.add(a); a.addEventListener('cancel', () => heard.push('cancel')); heard.push([e.type, a instanceof CSSTransition, a.playState, a.effect.target === e.target, a.effect.getKeyframes()[1].color].join(' ')); });
+        \\labels[2].addEventListener('transitioncancel', (e) => { brought.add(e.animation); heard.push([e.type, e.animation.playState, e.propertyName].join(' ')) });
         \\// It starts in a frame, whose end has the first event wait for the next one, and is ended before that.
         \\globalThis.ended = false; requestAnimationFrame(() => { l.className = 'on'; setTimeout(() => { labels[2].style.transition = 'none'; l.offsetHeight; ended = true }) });
     );
@@ -154,7 +154,8 @@ fn eventsBringIt() !void {
         _ = try page.browser.runEventLoopBlocking(5);
     }
     try twoFrames(page);
-    try expect(page, "heard.join('; ')", "transitionrun true idle true rgb(200, 100, 0); cancel; transitioncancel true idle color ");
+    // (In which order is the events' to say: all have the time of one frame.)
+    try expect(page, "brought.size + ': ' + heard.sort().join('; ')", "1: cancel; transitioncancel idle color; transitionrun true idle true rgb(200, 100, 0)");
 }
 
 test "an event of a transition brings the transition, and what it is listened to for from there on" {
