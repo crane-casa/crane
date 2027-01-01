@@ -1824,6 +1824,8 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
         const j = try std.fs.path.join(arena, &.{ dir, "full", "journal.jsonl" });
         if (!exists(io, j)) return input(&w, "{s} missing: the generation's full run", .{j});
         generation = try std.fs.path.join(arena, &.{ dir, "full" });
+        // A generation is the production run's (older ones name no build).
+        for (try w.readRecords(generation.?)) |r| if ((r.build orelse .production) != .production) return input(&w, "{s}: {s} is of a {s} build, and a generation is the production run's", .{ j, r.path, r.build.?.toString() });
         w.say("check: base generation {s} (main {s}): its full run, read for the listed files", .{ dir, commit });
     } else if (opts.base_shared) |sha| {
         // The host's shared store for main `sha` ([ruling abfast1-1]): its
@@ -2093,7 +2095,8 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                 _ = try w.writeList("changed.txt", changed);
                 const findings = Findings.of(files, subs);
                 var report: Io.Writer.Allocating = .init(arena);
-                try report.writer.print("==== THE A/B {s}: base {s} against tip {s}\n", .{ w.when(false), if (base) |b| b.commit else generationCommit(opts.base_generation.?).?, tip.commit });
+                // By another name where a side is a quick build's: who reads THE A/B for a verdict (tools/merge_gate.zig, a landing) finds none.
+                try report.writer.print("==== {s} {s}: base {s} against tip {s}\n", .{ if (opts.quick) "A QUICK BUILD'S A/B" else "THE A/B", w.when(false), if (base) |b| b.commit else generationCommit(opts.base_generation.?).?, tip.commit });
                 try writeSides(&report.writer, base_side, tip_side);
                 try report.writer.print("  files whose record changed: {d} ({d} lost subtests, {d} newly blocking, {d} new crashes); tests and subtests that differ: {d}; changed files: {d}; subtests that lost their PASS: {d}\n", .{ files.len, findings.lost_files, findings.newly_blocking, findings.new_crashes, subs.len, changed.len, findings.lost_subtests });
                 for (files) |f| try report.writer.print("  {s}{s} {s}: {s} {d} -> {s} {d}\n", .{ if (f.lost()) "LOST " else if (f.tip_passed > f.base_passed) "GAINED " else "", if (f.newlyBlocking()) "NEWLY-BLOCKING" else "", f.path, f.base_status, f.base_passed, f.tip_status, f.tip_passed });
@@ -3358,6 +3361,9 @@ test "a comparison takes a quick build's runner only where it is asked for, and 
         o.steps = &.{.ab};
         o.quick = case.quick;
         try testing.expectEqual(case.exit, try run(a, testing.io, o));
+        if (case.exit != .clean) continue;
+        const report = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(a, &.{ o.out, "ab-compare.txt" }), a, .limited(1 << 20));
+        try testing.expect(std.mem.startsWith(u8, report, "==== A QUICK BUILD'S A/B "));
     }
     // And two frozen dirs: both quick, or one.
     var o = try sides.options(tip, "out-two");
@@ -3454,6 +3460,16 @@ test "against a generation, the tip has as many files at once that send by the t
         o.reruns = 0;
         try testing.expectEqual(Exit.clean, try run(a, testing.io, o));
         try testing.expectEqualStrings(case.given, try sides.given(tip));
+        // One of another build's run is no base.
+        for ([_][]const u8{ "quick", "bug-finding" }, 0..) |build, n| {
+            try tmp.dir.writeFile(testing.io, .{ .sub_path = "main-0aa42fcdc/full/journal.jsonl", .data = try std.fmt.allocPrint(a,
+                \\{{"index":0,"path":"dom/a.html","context":"","status":"OK","passed":1,"build":"{s}"}}
+                \\{{"index":1,"path":"{s}/b.html","context":"","status":"OK","passed":1,"build":"{s}"}}
+                \\
+            , .{ build, timers_dir, build }) });
+            o.out = try std.fs.path.join(a, &.{ sides.root, try std.fmt.allocPrint(a, "other{d}", .{n}) });
+            try testing.expectEqual(Exit.input, try run(a, testing.io, o));
+        }
     }
 }
 

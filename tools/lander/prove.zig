@@ -28,7 +28,8 @@
 //! land with the next round, and begin none.
 //!
 //! Where the change reaches web tests (tools/merge_gate_ab_dirs.txt), --web= says which of them ran beside
-//! main and what they said, or why none did: the whole comparison runs only when it has landed.
+//! main and what they said, or why none did: the whole comparison runs only when it has landed. Both sides of
+//! it are the programs that ship, never a quick build's (docs/building.md).
 //!
 //! It is a ticket and no proof: the round before a landing checks everything again.
 //!
@@ -492,6 +493,9 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         if (!isMessageOf(branch, text)) return refuse(r, "the message is another change's: this one's begins with \"Merge {s} \": {s}", .{ branch, file });
     }
 
+    // A quick build (docs/building.md) answers who made the change, between two edits. What is handed in was said by the programs that ship.
+    for ([_][]const u8{ "quick build", "quick-build", "quick-release", "quick runner" }) |word| if (std.ascii.findIgnoreCase(options.web, word) != null)
+        return refuse(r, "--web= says what a comparison with a quick build said (\"{s}\"): a comparison that is handed in has the program that ships on both sides", .{word});
     if (options.message != null and options.web.len == 0) if (try webReached(r, base, change.paths)) |reached| {
         return refuse(r, "which web tests ran beside main, and what did they say? {s}: --web='<the directories, and what they said>', or why none ran", .{reached});
     };
@@ -1303,6 +1307,12 @@ test "whoever changes what the web tests reach says which of them ran beside mai
             try testing.expectEqual(1, ended);
             try testing.expectEqual(before, fake.started.items.len);
             try lane.expectSaid(words);
+            // What a quick build said is no answer to that.
+            for ([_][]const u8{ "fetch/: nothing lost, quick build against main", "A QUICK BUILD'S A/B: nothing lost", "-Dquick-release on both sides, nothing" }) |quick| {
+                try testing.expectEqual(1, try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = quick }));
+                try testing.expectEqual(before, fake.started.items.len);
+                try lane.expectSaid("a comparison that is handed in has the program that ships on both sides");
+            }
             try testing.expectEqual(0, try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = "content-security-policy/: nothing lost" }));
         } else {
             try lane.expectSaid(" is handed in");

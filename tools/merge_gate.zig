@@ -10136,6 +10136,9 @@ test "wpt_ab's comparison: file lines, subtest lines, and losses the per-file co
     const nb = try parseCompare(ar, "==== THE A/B x: base a against tip b\n  files whose record changed: 1 (1 lost subtests, 1 newly blocking, 0 new crashes); tests and subtests that differ: 0; changed files: 1\n  LOST NEWLY-BLOCKING url/b.html: OK 3 -> OK 0\n", 1);
     try testing.expect(nb.files[0].newly_blocking);
     try testing.expectEqualStrings("url/b.html", nb.files[0].path);
+    // A quick build's comparison is none (tests/wpt_runner/ab.zig, -Dquick-release).
+    const quick = try parseCompare(ar, "==== A QUICK BUILD'S A/B x: base a against tip b\n  files whose record changed: 0 (0 lost subtests, 0 newly blocking, 0 new crashes); tests and subtests that differ: 0; changed files: 0\n", 1);
+    try testing.expectEqual(null, quick.header);
 }
 
 test "wpt_ab's comparison: a block from before the upstream/Crane split (files:, passed subtests:) reads the same" {
