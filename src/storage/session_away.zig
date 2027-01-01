@@ -24,6 +24,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const invariant = @import("invariant");
 const ipc = @import("ipc");
+const TombstoneGuard = @import("infra").tombstones.TombstoneGuard;
 const standard = @import("standard.zig");
 const StorageKey = standard.StorageKey;
 const StorageShed = standard.StorageShed;
@@ -45,9 +46,11 @@ pub const SessionAreas = struct {
     /// Thread-safe.
     allocator: Allocator,
     areas: std.HashMapUnmanaged(StorageKey, Area, StorageKey.HashContext, std.hash_map.default_max_load_percentage) = .empty,
+    areas_guard: TombstoneGuard = .{},
 
     const Area = struct {
         map: std.StringHashMapUnmanaged([]u8) = .empty,
+        map_guard: TombstoneGuard = .{},
         /// Of all names and values.
         bytes: u64 = 0,
 
@@ -81,12 +84,14 @@ pub const SessionAreas = struct {
             }
             const own = try allocator.dupe(u8, name);
             errdefer allocator.free(own);
+            self.map_guard.beforeInsert(&self.map);
             try self.map.putNoClobber(allocator, own, text);
             self.bytes += own.len + text.len;
         }
 
         fn remove(self: *Area, allocator: Allocator, name: []const u8) void {
             const gone = self.map.fetchRemove(name) orelse return;
+            self.map_guard.noteRemoval(&self.map);
             self.bytes -= gone.key.len + gone.value.len;
             allocator.free(gone.key);
             allocator.free(gone.value);
@@ -166,6 +171,7 @@ pub const SessionAreas = struct {
         if (self.areas.getPtr(key)) |area| return area;
         var own = try key.clone(self.allocator);
         errdefer own.deinit();
+        self.areas_guard.beforeInsert(&self.areas);
         try self.areas.putNoClobber(self.allocator, own, .{});
         return self.areas.getPtr(own).?;
     }
@@ -175,6 +181,7 @@ pub const SessionAreas = struct {
         const own = name orelse {
             // `clear()`: the area goes whole, and is made again by the next one that is written.
             const gone = self.areas.fetchRemove(key) orelse return;
+            self.areas_guard.noteRemoval(&self.areas);
             var of = gone.key;
             of.deinit();
             var area = gone.value;

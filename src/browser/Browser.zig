@@ -2503,7 +2503,7 @@ pub const Browser = struct {
         self.tabs.appendAssumeCapacity(ctx);
         if (options.window) |window| @import("viewport.zig").openWindow(bc, window);
         if (options.session_storage != .none) if (bc.tabScope()) |tab| if (@import("dom").browser_state.sessionStorageShedIn(tab, self.scope)) |shed| switch (options.session_storage) {
-            .none => unreachable,
+            .none => {},
             .away => shed.asks = true,
             // (No memory: what there is of it.)
             .areas => |areas| areas.fill(shed) catch {},
