@@ -30,6 +30,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const invariant = @import("invariant");
 const dropping = @import("dropping");
+const hot = invariant.hot;
 const ipc = @import("ipc");
 const TombstoneGuard = @import("infra").tombstones.TombstoneGuard;
 const standard = @import("standard.zig");
@@ -351,7 +352,7 @@ pub const ToldArea = struct {
     }
 
     /// Before `map`, the page's copy, is read: what it has is taken anew where another process has changed it. The thread waits then.
-    pub inline fn renew(self: *ToldArea, map: *std.StringHashMap([]u8), memory: Allocator) void {
+    pub fn renew(self: *ToldArea, map: *std.StringHashMap([]u8), memory: Allocator) callconv(hot) void {
         if (self.is_old.load(.monotonic)) self.takeAnew(map, memory);
     }
 

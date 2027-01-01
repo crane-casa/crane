@@ -29,6 +29,7 @@ const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const invariant = @import("invariant");
 const dropping = @import("dropping");
+const sorting = @import("sorting");
 const runtime = @import("runtime");
 const hr_time = @import("hr_time");
 const ids = @import("ids.zig");
@@ -4008,7 +4009,7 @@ pub const Server = struct {
             page.link.takeExpected(self.allocator, &left) catch {};
             for (left.items) |id| dispatch.sendError(s.link, id, @backingInt(json_rpc.Code.server_error), page_has_gone, null);
         }
-        std.mem.sort(Again, commands.items, {}, Again.isBefore);
+        sorting.stable(Again, commands.items, {}, Again.isBefore);
         var last: ?usize = null;
         for (commands.items, 0..) |c, i| if (c.navigates) {
             last = i;

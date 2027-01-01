@@ -39,6 +39,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const infra = @import("infra");
 const platform = @import("platform");
 const session_away = @import("session_away.zig");
@@ -475,7 +476,7 @@ pub const StorageProxyMap = struct {
     const Self = @This();
 
     /// What another process of the tab has written is here, where the map is a page's copy. Before each read; a write comes behind one.
-    inline fn renew(self: Self) void {
+    fn renew(self: Self) callconv(hot) void {
         if (self.told) |told| told.renew(self.backing_map, self.allocator);
     }
 
