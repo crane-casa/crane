@@ -2484,7 +2484,7 @@ pub const StyleEngine = struct {
     }
 
     /// Whether a rule of the document's sheets is for a ::first-letter or a ::first-line.
-    fn stylesFirstText(self: *const StyleEngine) bool {
+    pub fn stylesFirstText(self: *const StyleEngine) bool {
         const active = if (self.active) |*a| a else return false;
         for (active.sheets.items) |*s| if (s.facts.first_text) return true;
         for (active.scopes.values()) |*scope| for (scope.sheets.items) |*s| if (s.facts.first_text) return true;

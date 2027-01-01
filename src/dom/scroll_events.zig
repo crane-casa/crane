@@ -393,6 +393,9 @@ pub fn runScrollSteps(document: *Instance, frame: update_the_rendering.Frame) vo
     doc_hold.take(document);
     defer doc_hold.release();
 
+    // What was out of sight may be seen.
+    if (batch.items.len != 0) @import("paint_timing.zig").scrolled(document);
+
     // Step 2: For each (target, type) in order:
     for (batch.items) |item| {
         if (doc_hold.get() == null) break;

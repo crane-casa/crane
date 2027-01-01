@@ -196,8 +196,8 @@ pub const Encoded = struct {
     refs: std.atomic.Value(u32) = .init(1),
     bytes: []u8,
     mime: []u8,
-    /// When it came, by the process's clock in ms: an animated picture is played from then on.
-    came_at: u64,
+    /// When it came, by the process's clock: an animated picture is played from then on.
+    came_ns: u64,
     /// From another origin, which has not said that the page may read it: `image-orientation: none` is not for it, for a page may not learn how the file is turned (no text says so; Chrome 160, Firefox 162 and Safari 27.3 have it so).
     is_foreign: bool = false,
 
@@ -214,7 +214,7 @@ pub const Encoded = struct {
         const own_mime = try allocator.dupe(u8, mime);
         errdefer allocator.free(own_mime);
         const self = try allocator.create(Encoded);
-        self.* = .{ .allocator = allocator, .bytes = bytes, .mime = own_mime, .came_at = platform.monotonicNow().ns / std.time.ns_per_ms };
+        self.* = .{ .allocator = allocator, .bytes = bytes, .mime = own_mime, .came_ns = platform.monotonicNow().ns };
         return self;
     }
 
@@ -241,7 +241,7 @@ pub const Encoded = struct {
 
     /// The same as somebody sees it now, in the colours of the screen: an animated picture has its first frame alone for a canvas. `as_stored`: `image-orientation: none`.
     pub fn decodeNow(self: *const Encoded, allocator: Allocator, as_stored: bool) platform.ImageError!platform.DecodedImage {
-        return self.decodeBy(allocator, .srgb, platform.monotonicNow().ns / std.time.ns_per_ms -| self.came_at, as_stored);
+        return self.decodeBy(allocator, .srgb, (platform.monotonicNow().ns -| self.came_ns) / std.time.ns_per_ms, as_stored);
     }
 
     /// The same of an animated picture's first frame, whichever one is seen now.
