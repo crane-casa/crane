@@ -66,12 +66,10 @@ pub const Sheets = struct {
     /// The layout begins again.
     pub fn begin(self: *Sheets) void {
         self.container, self.page = .{ box_tree.none, box_tree.none };
-        self.count = 1;
         dropping.all(&self.all);
         dropping.all(&self.names);
         dropping.all(&self.begins);
-        dropping.all(&self.tall);
-        for (self.headers.values()) |*all| dropping.all(all);
+        self.fill();
     }
 
     pub fn width(self: *const Sheets) f64 {
@@ -171,6 +169,37 @@ pub const Sheets = struct {
     /// What is printed on of sheet `n`, as the lines of the page have it.
     pub fn areaOf(self: *const Sheets, n: u32) Rect {
         return .{ .y = @as(f64, @floatFromInt(n)) * self.step(), .width = self.width(), .height = self.heightOf(n) };
+    }
+
+    /// The outermost box that is on several sheets as it is, parted by none, and that box `index` is, or that holds it.
+    pub fn tallAround(self: *const Sheets, tree: *const Tree, index: Index) ?Tall {
+        if (self.tall.count() == 0) return null;
+        var out: ?Tall = null;
+        var at = index;
+        while (at != box_tree.none) : (at = tree.containingBlock(at)) if (self.tall.get(at)) |own| {
+            out = own;
+        };
+        return out;
+    }
+
+    /// `rect` of box `index`, where it is on the sheets, as far down the page as it is there: below all that the sheets before have room for.
+    pub fn downPage(self: *const Sheets, tree: *const Tree, index: Index, rect: Rect) Rect {
+        // (Nothing is between two sheets in what goes on from one to the next as it is.)
+        if (self.tallAround(tree, index)) |tall| return .{ .x = rect.x, .y = rect.y + self.heightBefore(tall.first) - self.areaOf(tall.first).y, .width = rect.width, .height = rect.height };
+        const from = self.downTo(rect.y);
+        return .{ .x = rect.x, .y = from, .width = rect.width, .height = self.downTo(rect.y + rect.height) - from };
+    }
+
+    fn downTo(self: *const Sheets, y: f64) f64 {
+        const n: u32 = @intFromFloat(std.math.clamp(@floor(y / self.step()), 0, @as(f64, @floatFromInt(self.count - 1))));
+        return self.heightBefore(n) + y - @as(f64, @floatFromInt(n)) * self.step();
+    }
+
+    /// They are filled, for the first time or once more (root.zig `placeByAnchors`).
+    pub fn fill(self: *Sheets) void {
+        self.count = 1;
+        dropping.all(&self.tall);
+        for (self.headers.values()) |*all| dropping.all(all);
     }
 
     /// `rect` of the page's lines as it lies in the list.
