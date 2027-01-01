@@ -220,6 +220,7 @@ pub fn querySelectorAllText(scope: *const NodeBase, selectors: *CallText, room: 
     const call: DomCall = .of(scope_node, instance);
     const entry = Selectors.kept(call.caches(), selectors) orelse return .ask;
     if (entry.plan.answer.stamp != 0) if (Remembered.of(&call, scope_node, entry, true)) |answer| {
+        if (!answer.asked) Remembered.askedAgain(&call, scope_node, entry);
         if (debug_checks) Remembered.checkEvery(&call, scope_node, entry, answer) catch return .ask;
         return @fromBackingInt(@intFromPtr(answer) + Every.again_bit);
     };
@@ -246,7 +247,7 @@ pub fn rememberEvery(scope: *const NodeBase, entry: *SelectorQueryCache.Entry, a
 /// same every address is the element that it was. Of a node in no document this is not so: it can end with nothing changed, and another
 /// one be made in its place.
 ///
-/// And it keeps no array: it goes with the last list that the page was given of it (selector.answer).
+/// And it keeps no array before it was asked for again: it goes with the last list that the page was given of it (selector.answer).
 ///
 /// Only a search that did some work is remembered, or one with more than a few finds. One that is not asked again pays for what it can
 /// not know: a look at one word before it, and a few stores after it.
@@ -283,7 +284,18 @@ const Remembered = struct {
         var answer = found;
         answer.stamp = stampOf(call, countsOf(scope) orelse return);
         answer.scope = @intFromPtr(scope);
-        entry.remember(answer);
+        (call.caches() orelse return).selectors.remember(entry, answer);
+    }
+
+    /// The answer of `entry` is given for the first time since it was found or since the last collection.
+    noinline fn askedAgain(call: *const DomCall, scope: *const NodeBase, entry: *SelectorQueryCache.Entry) void {
+        const answer = &entry.plan.answer;
+        answer.asked = true;
+        if (!answer.isShared() or answer.held_at != LastFound.not_held) return;
+        const caches = call.caches() orelse return;
+        const counts = countsOf(scope) orelse return;
+        // The event loop finds what is held by the document's index.
+        if (tree_ordered_map.hasIndexPlace(caches, call.document orelse return, counts.referencing_nodes)) caches.selectors.hold(entry, query_index.Index.most_held *| @as(usize, counts.referencing_nodes));
     }
 
     /// Debug: what is remembered is what a search finds now, which nobody counts.
@@ -303,6 +315,21 @@ const Remembered = struct {
         defer found.deinit(allocator);
         _ = try call.every(allocator, scope, &entry.list, &entry.plan, allocator, &found);
         if (!std.mem.eql(usize, @ptrCast(found.items), answer.addresses())) invariant.fail(@src(), "a remembered querySelectorAll() is not what a search finds");
+    }
+};
+
+/// What a document's answers are held against after a collection (selector.cache.SelectorQueryCache `collectionOver`).
+pub const AnswersNow = struct {
+    version: u64,
+
+    /// Null for no live document.
+    pub fn of(document: *NodeBase) ?AnswersNow {
+        return .{ .version = (refcount.countsOfDocumentNode(document) orelse return null).version.tree };
+    }
+
+    /// Whether `answer` is of the document as it is now. (Of another mode it is a few bits below that, and is never given: `Remembered.of`.)
+    pub fn stands(self: AnswersNow, answer: *const LastFound) bool {
+        return answer.stamp >> 3 == self.version;
     }
 };
 
