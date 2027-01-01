@@ -36,7 +36,7 @@ pub noinline fn matches(element: *Instance, which: Kind) bool {
     }
     if (element.stateAs(interfaces.HTMLElement.State) == null) return false;
     return switch (which) {
-        // Crane has no visited history; script cannot observe visited links.
+        // To script every link is unvisited. Only a picture shows some as visited (dom.visited_links).
         .visited => false,
         .enabled => if (disabledState(element)) |disabled| !disabled else false,
         .disabled => disabledState(element) orelse false,
