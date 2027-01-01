@@ -33,6 +33,11 @@ pub const LoadMoment = enum(u8) {
 };
 
 const InFrame = struct { frame: u64 };
+const OfTimer = struct { frame: u64, timer: u64 };
+const OfCallback = struct { frame: u64, id: u32 };
+const OfSource = struct { url: []const u8, line: i64, column: i64 };
+const OfHeap = struct { before: u64, after: u64 };
+const OfProfile = struct { id: u64, data: []const u8 };
 
 /// What is recorded. A frame is its navigable's id, a navigation its own, a request as the network observer counts it; 0 is
 /// none. Texts are BORROWED for the call that records, and of the piece's bytes when it is read.
@@ -45,10 +50,33 @@ pub const Event = union(enum) {
     function_call: struct { frame: u64, name: []const u8, url: []const u8, line: i64, column: i64 },
     update_style: InFrame,
     layout: InFrame,
+    /// Of the script that is evaluated next, inside the same task.
+    compile_script: OfSource,
+    compile_module: OfSource,
+    timer_fire: OfTimer,
+    fire_animation_frame: OfCallback,
+    fire_idle_callback: struct { frame: u64, id: u32, allotted_ms: f64, timed_out: bool },
+    /// Of an event that somebody has heard.
+    event_dispatch: struct { type: []const u8 },
+    /// `console.time` to `console.timeEnd`.
+    console_time: struct { name: []const u8 },
+    /// The engine's collections, young and full ones: the bytes in use before and after.
+    minor_gc: OfHeap,
+    major_gc: OfHeap,
     /// From the measure's start to its end, which the page has chosen both. `start_ms`: as it has them.
     user_measure: struct { name: []const u8, start_ms: f64 },
 
     // What came to pass.
+    timer_install: struct { frame: u64, timer: u64, timeout_ms: i64, single_shot: bool },
+    timer_remove: OfTimer,
+    request_animation_frame: OfCallback,
+    cancel_animation_frame: OfCallback,
+    request_idle_callback: struct { frame: u64, id: u32, timeout_ms: u32 },
+    cancel_idle_callback: OfCallback,
+    time_stamp: struct { frame: u64, message: []const u8 },
+    /// The samples of where the page's scripts are, as the engine says them (engine.TraceHooks.samples): `data` is a JSON object.
+    profile: OfProfile,
+    profile_chunk: OfProfile,
     user_mark: struct { name: []const u8, start_ms: f64 },
     navigation_start: struct { frame: u64, navigation: u64, url: []const u8, is_main: bool },
     load_moment: struct { frame: u64, what: LoadMoment },
@@ -119,11 +147,22 @@ pub const Recorder = struct {
     pub fn stop(self: *Recorder) void {
         std.Io.Threaded.mutexLockUncancelable(&self.lock);
         defer std.Io.Threaded.mutexUnlock(&self.lock);
+        if (self.sink != null) self.finish();
+    }
+
+    /// Under the lock.
+    fn finish(self: *Recorder) void {
         self.wanted.store(0, .release);
-        if (self.sink == null) return;
         self.send(true);
         self.sink = null;
         self.free();
+    }
+
+    /// `stop`, where `thread` is the recording's still.
+    pub fn stopFor(self: *Recorder, thread: u64) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        if (self.sink != null and self.whose.thread == thread) self.finish();
     }
 
     /// What there is goes to the sink now: something of the Browser's ends, and what else may end the process is no matter to it then.
@@ -270,6 +309,31 @@ noinline fn wantedOf(pointer: *anyopaque, kind: Kind) ?*Recorder {
     @branchHint(.cold);
     const recorder: *Recorder = @ptrCast(@alignCast(pointer));
     return if (recorder.wants(kind)) recorder else null;
+}
+
+/// `on`, for what script of `realm` asks for: of a window alone. (What a worker does is of its own thread, which no trace has yet.)
+// inline: as `on`: every timer that a page sets asks it.
+pub inline fn onIn(realm: runtime.Context, kind: Kind) ?*Recorder {
+    const scope = realm.browser_scope orelse return null;
+    if (scope.trace.load(.acquire) == null) return null;
+    return wantedIn(realm, scope, kind);
+}
+
+noinline fn wantedIn(realm: runtime.Context, scope: *const runtime.BrowserScope, kind: Kind) ?*Recorder {
+    @branchHint(.cold);
+    return if (realm.isWindow()) on(scope, kind) else null;
+}
+
+/// Now, on the Browser's clock.
+pub fn nowNs() i64 {
+    return @intCast(@import("platform").monotonicNow().ns);
+}
+
+/// The id of the navigable whose window's `realm` is; 0 for none.
+pub fn frameIn(realm: runtime.Context) u64 {
+    const record = realm.getRealm() orelse return 0;
+    const window: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return 0));
+    return (@import("browser_state.zig").browsingContextOf(window) orelse return 0).id;
 }
 
 /// The moment, on the Browser's clock, that is `ms` after the time origin of `realm`'s global, as its page reads it; null for a

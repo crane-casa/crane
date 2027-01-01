@@ -2049,7 +2049,29 @@ fn dispatchTrustedWithThrows(target: *runtime.Instance, event: *runtime.Instance
 /// step 2), true when the user agent fires the event.
 /// `event_kept`: whether the frame of a script that asked for it keeps the
 /// event's wrapper (ActiveDispatch.event_kept).
-fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance, trusted: bool, did_throw: ?*bool, special: ?*const dom_module.event_path.Special, only_world: u32, event_kept: ActiveDispatch.EventKept) anyerror!bool {
+// inline: one load and a branch around `dispatchEventPlainly`, for a client's trace.
+inline fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance, trusted: bool, did_throw: ?*bool, special: ?*const dom_module.event_path.Special, only_world: u32, event_kept: ActiveDispatch.EventKept) anyerror!bool {
+    if (dom_module.trace.onIn(instance.ctx, .event_dispatch) != null) return dispatchTraced(instance, event, trusted, did_throw, special, only_world, event_kept);
+    return dispatchEventPlainly(instance, event, trusted, did_throw, special, only_world, event_kept);
+}
+
+/// `dispatchEventPlainly`, for a client that records a trace: when it began and ended, if anybody has heard the event.
+noinline fn dispatchTraced(instance: *runtime.Instance, event: *runtime.Instance, trusted: bool, did_throw: ?*bool, special: ?*const dom_module.event_path.Special, only_world: u32, event_kept: ActiveDispatch.EventKept) anyerror!bool {
+    @branchHint(.cold);
+    // (The monitor is there for as long as the trace is, and the Browser's.)
+    const monitor = dom_module.performance_monitor.active(instance.ctx) orelse return dispatchEventPlainly(instance, event, trusted, did_throw, special, only_world, event_kept);
+    const heard = monitor.heard;
+    const from = dom_module.trace.nowNs();
+    const its_type = interfaces.Event.get_type(event) catch runtime.DOMString.initEmpty();
+    const allocator = monitor.allocator;
+    // Its listeners may let go of the event.
+    const name = try allocator.dupe(u8, its_type.asSlice());
+    defer allocator.free(name);
+    defer if (monitor.heard != heard) monitor.traceEnds(.{ .event_dispatch = .{ .type = name } }, from);
+    return dispatchEventPlainly(instance, event, trusted, did_throw, special, only_world, event_kept);
+}
+
+fn dispatchEventPlainly(instance: *runtime.Instance, event: *runtime.Instance, trusted: bool, did_throw: ?*bool, special: ?*const dom_module.event_path.Special, only_world: u32, event_kept: ActiveDispatch.EventKept) anyerror!bool {
     // DOM "fire an event" (a trusted dispatch: the user agent fires the
     // event) step 1: "Let recordingTimingAsTask be the result of calling
     // start recording task time if needed given target's relevant settings
@@ -2614,7 +2636,10 @@ fn innerInvoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.P
             },
             .handler => callHandler(active, item, listener, cursor, listeners, event, did_throw),
         }
-        if (monitor) |m| reportListenerViolations(m, event, current_target, listener.bits.id, listener.bits.passive, started, blocked_delay);
+        if (monitor) |m| {
+            m.heard += 1;
+            reportListenerViolations(m, event, current_target, listener.bits.id, listener.bits.passive, started, blocked_delay);
+        }
 
         // Step 2.14
         if (listener.bits.passive) state.in_passive_listener_flag = false;

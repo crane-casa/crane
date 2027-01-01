@@ -395,6 +395,8 @@ pub const BrowserSide = struct {
 
     /// Any thread: who writes down what its pages do, while a client records them (tracing.zig).
     tracer: dom.trace.Recorder,
+    /// Its last recording (tracing.Asked's `thread`). Of the thread that says `record` alone.
+    recording: u64 = 0,
 
     pub const StyleStart = struct {
         generation: u64,
@@ -503,7 +505,10 @@ pub const BrowserSide = struct {
     /// Browser thread: detach every session and stop listening.
     pub fn uninstall(self: *BrowserSide) void {
         self.uninstalled = true;
-        if (self.browser) |b| b.scope.trace.store(null, .release);
+        if (self.browser) |b| {
+            b.scope.trace.store(null, .release);
+            self.host.engine_trace.drop(b);
+        }
         self.tracer.stop();
         while (self.sessions.items.len > 0) {
             self.sessions.items[self.sessions.items.len - 1].detach();
@@ -538,11 +543,20 @@ pub const BrowserSide = struct {
     pub fn record(self: *BrowserSide, asked: ?@import("tracing.zig").Asked) void {
         const its = asked orelse {
             self.host.setTrace(null);
-            return self.tracer.stop();
+            // What the engine says it says on its page's thread, which may have to be asked to end.
+            if (!self.tracer.wants(.profile_chunk) and !self.tracer.wants(.minor_gc)) self.tracer.stop();
+            return trace_events.EngineTask.post(self, self.recording, false);
         };
+        self.recording = its.thread;
         self.tracer.start(.{ .process = platform.currentProcessNumber(), .thread = its.thread, .frames = self.token, .others = self.own_token }, its.kinds, .{ .context = self, .take = traced });
         self.host.setTrace(&self.tracer);
+        trace_events.EngineTask.post(self, its.thread, true);
         if (its.names_frames) trace_events.FramesTask.post(self);
+    }
+
+    /// Who writes down what its pages do, if a client wants `kind` of it now. Browser thread.
+    pub fn recorderOf(self: *const BrowserSide, kind: dom.trace.Kind) ?*dom.trace.Recorder {
+        return dom.trace.on((self.browser orelse return null).scope, kind);
     }
 
     fn traced(context: *anyopaque, thread: u64, bytes: []u8, is_last: bool) void {

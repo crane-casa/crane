@@ -146,6 +146,46 @@ pub const FramesTask = struct {
     }
 };
 
+/// What the engine says of its own work begins, or ends (BrowserHost.engine_trace), on the Browser's thread, and beside whatever script runs on
+/// there or stands in a dialog.
+pub const EngineTask = struct {
+    side: *BrowserSide,
+    /// Which recording it is for.
+    recording: u64,
+    begins: bool,
+    has_run: bool = false,
+
+    pub fn post(side: *BrowserSide, recording: u64, begins: bool) void {
+        const task = side.allocator.create(EngineTask) catch return if (!begins) side.tracer.stopFor(recording);
+        task.* = .{ .side = side.retain(), .recording = recording, .begins = begins };
+        _ = host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop, host_bridge.always);
+    }
+
+    fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {
+        const task: *EngineTask = @ptrCast(@alignCast(context.?));
+        defer drop(context);
+        const side = task.side;
+        if (side.uninstalled or side.browser == null) return;
+        task.has_run = true;
+        if (task.begins) return side.host.engine_trace.begin(browser, &side.tracer);
+        side.host.engine_trace.end(browser, .{ .context = side, .recording = task.recording, .run = isOver });
+    }
+
+    fn isOver(context: *anyopaque, recording: u64) void {
+        const side: *BrowserSide = @ptrCast(@alignCast(context));
+        side.tracer.stopFor(recording);
+    }
+
+    fn drop(context: ?*anyopaque) void {
+        const task: *EngineTask = @ptrCast(@alignCast(context.?));
+        const side = task.side;
+        // There is no Browser to ask: nothing more comes.
+        if (!task.begins and !task.has_run) side.tracer.stopFor(task.recording);
+        side.allocator.destroy(task);
+        side.release();
+    }
+};
+
 // ----------------------------------------------------------------------------
 // Requests
 // ----------------------------------------------------------------------------
