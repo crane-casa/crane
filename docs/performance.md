@@ -1350,22 +1350,24 @@ instructions alone and prints the rows that moved: those where no launch of one 
 instructions as any launch of the other. All rows are in `<out>/count.tsv`. It needs no quiet host.
 
 - **It is never a release, a cost pair, a smoke or a published number.** Its code is not the code that
-  ships: over the suite it retires 2.8 % more instructions than the release console of the same commit,
-  and single rows are 0.81 to 1.84 of it. So a quick build is compared only with a quick build,
-  and what a change costs the crane that ships is the cost pair's to say.
+  ships: the middle row of the suite takes a fifth more instructions than in the release console of the
+  same commit, one row in ten 4 % more or less than that, one in ten 37 % or more, and single rows up to
+  1.75 of it. So a quick build is compared only with a quick build, and what a change costs the crane that
+  ships is the cost pair's to say.
 - **It says what it is, and the tools refuse it by that name.** It is installed as
   `zig-out/quick/crane`, never where the release crane goes, and its `crane.modes` begins with
   `optimize=quick build, never a release:`. `perf_bench window`, `cost`, `report`, `relabel` and the
   daily check refuse it and every journal it made; a pin set holds quick builds or release builds,
   never both; merge_gate takes no smoke built with the option; the release tool packages only a crane
   whose modes file is the release build's. A freeze's BUILD_INFO carries `kind=quick build`.
-- **What its reading is worth**, measured on 23 December 2026 on five past changes, three of one lane each
-  and two of many lanes together, base and tip built both ways, three launches of each row (357 rows that
-  the release console says did not move, 136 that it says moved by more than 1 %; a row whose launches
-  spread by more than 0.5 % is in neither): 355 of the 357 read within 0.5 % of the release console's
-  ratio; of the 136, 135 moved the same way, and half of them by an amount within 5 % of the change's own
-  size, 114 within 10 %. The worst read a row at 0.765 where the release console read 0.680
-  (`dom.document-get-element-by-id`). So it says which rows a change moves, which way, and about how far.
+- **What its reading is worth**: it was right about each move of more than 3 %, and a smaller one it may miss
+  (11 rows, a small sample). Measured on 1 January 2027 on one pair, two commits of main 164 apart, both built both ways, three
+  launches of each row on a busy host, over the 275 of 408 rows whose launches spread by no more than 2 %.
+  Of 251 rows that the release console says moved by 1 % or less, it read 246 within one point of that, and
+  three as moved by 1.0 to 1.5 %. Of 11 rows that moved by more than 3 % it read each the same way, seven
+  within one point, the worst at 0.803 where the release console read 0.866. Of 13 rows that moved by 1 to
+  3 % it saw three, and one it read the other way (`style.rule-change`, 1.014 for 0.985). So "nothing moved"
+  from a quick build means: nothing by more than 3 %.
 - **What it does not show**: a change that only the optimization across modules sees - a function that
   link-time inlining takes in, or no longer does - reads differently in the two builds. Read the change
   in the release console's pair before you believe a row that matters.
