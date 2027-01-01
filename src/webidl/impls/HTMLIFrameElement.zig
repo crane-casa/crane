@@ -209,6 +209,7 @@ pub fn installHooks() void {
         .run_load_event_steps = &contentNavigableLoadEventSteps,
         .stop_loading = &stopLoadingDocument,
         .is_navigating = &documentIsNavigating,
+        .is_leaving = &documentIsLeaving,
         .load_delay_may_have_ended = &childLoadDelayMayHaveEnded,
         .load_stopped = &contentDocumentLoadStopped,
     });
@@ -8418,6 +8419,12 @@ fn stopNavigation(integration: *IFrameIntegration, by: dom_module.content_naviga
         .none => if (stopped.any) if (integration.browsing_context) |bc| reloadEnded(@ptrCast(bc), stopped.ended_navigation),
         .traversal => {},
     }
+}
+
+/// dom.content_navigables.isLeaving, but for a reload that waits.
+fn documentIsLeaving(document: *runtime.Instance) bool {
+    const integration = navigableOfDocument(document) orelse return false;
+    return integration.ongoing_navigation != .none;
 }
 
 /// Document.open step 8's condition, independent of Window.stop.
