@@ -39,12 +39,12 @@ test "a pointer on an element is over what the element has at that point" {
     try helpers.onFreshThread(inside);
 }
 
-/// Open, a customizable select has its picker's options where the layout has room for them, which is not where a browser shows them.
+/// The page has put the picker of the select over it (it stands beside that by itself: GitHub #643), so that an option is where the pointer goes.
 fn onSelect() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(
-        \\document.head.innerHTML = '<style>* { margin: 0 } select, ::picker(select) { appearance: base-select } select, option { box-sizing: border-box; width: 200px; height: 40px; border: 0; padding: 0 }</style>';
+        \\document.head.innerHTML = '<style>* { margin: 0 } select, ::picker(select) { appearance: base-select } ::picker(select) { position-area: none; position-anchor: auto; position-try-fallbacks: none; top: anchor(top); left: anchor(left) } select, option { box-sizing: border-box; width: 200px; height: 40px; border: 0; padding: 0 }</style>';
         \\document.body.innerHTML = '<select id=picks><option id=one>one</option><option id=two>two</option><option id=three>three</option></select>';
     );
     const document = (page.browser.current_context orelse return error.NoPage).document_instance orelse return error.NoDocument;

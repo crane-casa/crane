@@ -226,6 +226,16 @@ pub const Kept = struct {
     }
 };
 
+/// Positioned box `index` has other insets, and may stand where it did: whether it goes with the flow into the columns that it is in is another question then.
+pub noinline fn forgetAround(tree: *Tree, index: Index) void {
+    var at = tree.get(index).parent;
+    while (at != box_tree.none) : (at = tree.get(at).parent) if (tree.columns.getPtr(at)) |kept| {
+        invariant.assert(!kept.is_shared, @src());
+        kept.dropMoves();
+        kept.holds_placed = null;
+    };
+}
+
 /// What is nearer to a column than to any other of its container: with half of the gaps beside it,
 /// and with all that is beyond the first one and the last.
 pub const Reach = struct {
@@ -828,6 +838,8 @@ pub const Filling = struct {
     fn asPlaced(self: *Filling, index: Index, holder: Index, met: u32, ctx: ?*block.Context) Allocator.Error!?Placed {
         const around = try self.unitAround(holder) orelse return null;
         if (self.isInAcross(index, holder)) return null;
+        // APPROXIMATION: no column is higher for a box that is placed by an anchor, and none parts it: where that is nobody knows before all of the flow has its place (anchors.zig).
+        if (self.tree.anchors.anchored.contains(index)) return null;
         if (ctx) |one| try block.placePositioned(one, index);
         const corner = self.cornerOfPlaced(index, holder);
         return .{ .box = index, .holder = holder, .around = around, .flow = try self.list.putPositioned(index, corner), .met = met, .y = corner.y };

@@ -1232,7 +1232,7 @@ pub const ComputedStyle = struct {
                 try values.appendNumber(used, out, allocator);
                 return out.appendSlice(allocator, "px");
             }
-            if (try used_values.serializeTransform(self, l, b, out, allocator)) return;
+            if (try used_values.serializeTransform(self, l, b, out, allocator) or try used_values.serializeLimit(self, l, b, out, allocator)) return;
         }
         return self.serializeResolved(l, out, allocator);
     }

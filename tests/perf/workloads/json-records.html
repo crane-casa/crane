@@ -3,8 +3,8 @@
 <title>JSON of many kinds of records</title>
 <!-- 5,000 records like those of json.html, but of 250 kinds, twenty records of each: the ten names of a kind are drawn from 200
      that data on the web has often. V8 keeps the names that it wrote lately in a table of 64 places, by their address in memory,
-     and where two names of a record share a place it writes both anew in every record. Whether two of the ten names of json.html
-     do is an accident of what the browser put into its memory before them, and moves that row by 5 percent (GitHub #2058). Of
+     and where two names of a record share a place it writes both anew in every record. Whether two of ten names do is an accident
+     of what the browser put into its memory before them, and moved a row of one kind of records by 5 percent (GitHub #2058). Of
      250 kinds some have such a pair in every build, and about as many in one as in the next.
      V8 has two ways through JSON.stringify: a quick one, and a general one for all that is left from the first text on that is
      not of one piece. So there are two rows: texts that a script cut out of a longer one, which stay a part of that, and what

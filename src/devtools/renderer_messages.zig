@@ -252,6 +252,8 @@ pub const ToPage = union(enum) {
     /// The person asks that their data be not sold or shared, or no more: for the page that is next
     /// (Browser.setGlobalPrivacyControl). A process begins with nobody asking.
     privacy_control: bool,
+    /// The browser's screens beside the first (domains/screens.zig).
+    screens: []const @import("html").screen_info.Placed,
     /// What its pages do is written down for a client from here on, as this says (tracing.zig), or no more. Heard on the thread
     /// that reads: a page that is at work holds it up no more than its last word.
     trace: ?@import("tracing.zig").Asked,
