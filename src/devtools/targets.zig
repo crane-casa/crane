@@ -436,6 +436,9 @@ pub const Session = struct {
     /// ends with it, and whether it hears of downloads. Devtools thread; OWNED.
     download_contexts: std.ArrayListUnmanaged(ids.Token) = .empty,
     download_events: bool = false,
+    /// It has enabled Crane's own domain (domains/crane_webdriver.zig). Devtools thread; its page's half
+    /// knows it on its own (`States.Crane`).
+    hears_of_crane: bool = false,
     /// Of a session of the browser target, in a page's process (renderer_process.zig): where it holds
     /// requests there. BORROWED for the command.
     holds: ?*const @import("fetch_interception.zig").BrowserHolds = null,
