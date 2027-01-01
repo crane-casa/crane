@@ -4,6 +4,7 @@
 //   command   what runs. {tests}: the new and changed test files, with commas. {touched}: the tests in them that are new or
 //             changed themselves; without it all of them are repeated as often as these. Or
 //   program   one of the integrator's own programs, by its name in the settings
+//   also      what the command does besides when some test is new or changed
 //   retry     what runs again to find whose fault an error is that no test named (default: command)
 //   retry_program  the same, a program: {item} is what the program found, a web test's file or a row
 //   system    linux (x86-64), linuxarm or macos
@@ -34,12 +35,15 @@
 .{
     .{
         .name = "tests",
-        .command = "zig build test -Dtools-tests=false -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j10 --summary line",
+        .command = "zig build test -Dtools-tests=false -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j24 --maxrss 24000000000 --summary line",
+        // A program is an analysis of some 3 GB and sixteen parts of 0.2, and beside them a thousand small files of C: ten at a time kept 4 to 6
+        // of 32 processors busy, for 23 to 31 minutes. What each analysis says it holds (build.zig `claimMemory`) goes into 24 GB.
+        // The new and changed tests ten times, and by themselves. A job of its own built their programs once more: 8.8 hours in a day.
+        .also = "test-verify -Dverify-files={tests} -Dverify-touched={touched}",
         .retry = "zig build crane-check lints check-src-tests -j4 --summary line",
         .minutes = 90,
     },
     .{ .name = "browser", .command = "zig build test-browser -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .minutes = 60 },
-    .{ .name = "repeated", .command = "zig build test-verify -Dverify-files={tests} -Dverify-touched={touched} -j5 --summary line", .when = .tests, .minutes = 90 },
     .{
         .name = "links",
         .command = "zig build check-cross-links -Dtarget=x86_64-linux-gnu.2.31 -Dcpu=baseline -Dchannel=nightly -j2 --summary line && zig build check-cross-links -Dtarget=aarch64-linux-gnu.2.31 -Dcpu=baseline -Dchannel=nightly -fqemu -j2 --summary line",
@@ -49,11 +53,11 @@
     // What `test` leaves out above: a fifth of its work, and nearly nobody's.
     .{
         .name = "tools",
-        .command = "zig build test-tools -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line",
+        .command = "zig build test-tools -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j10 --summary line",
         .when = .{ .paths = .{ "tools/**", "tests/wpt_runner/**", "tests/wpt_*.txt", "build.zig", "build.zig.zon", "src/**_build*.zig", "src/runtime/engines/*/build/**" } },
         .minutes = 60,
     },
-    .{ .name = "tools-of-all", .command = "zig build test-tools -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .stands = .behind, .within = 3, .minutes = 60 },
+    .{ .name = "tools-of-all", .command = "zig build test-tools -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j10 --summary line", .stands = .behind, .within = 3, .minutes = 60 },
 
     // The lists of the web tests are made from the fork's commit. A new test that stands in none of them does not run anywhere.
     .{ .name = "worklist", .program = "worklist", .when = .{ .paths = .{ "tests/wpt", "tests/wpt_0_1_*.txt", "tools/wpt_subset.py" } }, .minutes = 10 },
