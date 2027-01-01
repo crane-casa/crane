@@ -41,7 +41,10 @@ const read = "<!doctype html><style>@page{margin:1in}body{margin:0}main{display:
 fn dot(comptime color: []const u8) events.Page {
     return .{ "/" ++ color ++ ".svg", "<svg xmlns='http://www.w3.org/2000/svg' width='30' height='30'><rect width='30' height='30' fill='" ++ color ++ "'/></svg>", "Content-Type: image/svg+xml\r\n" };
 }
-const pages = [_]events.Page{ dot("red"), dot("blue"), dot("lime"), .{ "/page", markup, "" }, .{ "/report", reported, "" }, .{ "/letter", letter, "" }, .{ "/cover", cover, "" }, .{ "/beside", beside, "" }, .{ "/named", named, "" }, .{ "/paper", paper_only, "" }, .{ "/read", read, "" } };
+/// A link to the page itself and one to a page that nobody has seen, by the colors of their letters.
+const visited = "<!doctype html><style>a{color:#00f}a:visited{color:#0f0}</style><a href='/visited'>here</a>";
+const unvisited = "<!doctype html><style>a{color:#00f}a:visited{color:#0f0}</style><a href='/never'>there</a>";
+const pages = [_]events.Page{ .{ "/visited", visited, "" }, .{ "/unvisited", unvisited, "" }, dot("red"), dot("blue"), dot("lime"), .{ "/page", markup, "" }, .{ "/report", reported, "" }, .{ "/letter", letter, "" }, .{ "/cover", cover, "" }, .{ "/beside", beside, "" }, .{ "/named", named, "" }, .{ "/paper", paper_only, "" }, .{ "/read", read, "" } };
 
 fn start(fx: *events.Fixture) !Tab {
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
@@ -525,4 +528,20 @@ test "a page whose list is written anew, for a highlight that asks how large a c
     const pdf = try file(page, .{});
     defer testing.allocator.free(pdf);
     try testing.expectEqual(1, count(pdf, "/Subtype/Image"));
+}
+
+test "a link to the page itself is seen as visited on paper (GitHub #2595)" {
+    var fx: events.Fixture = .{};
+    const page = try start(&fx);
+    defer fx.stop();
+    for ([_][]const u8{ "/visited", "/unvisited" }, [_][2][]const u8{ .{ "0 1 0 rg", "0 0 1 rg" }, .{ "0 0 1 rg", "0 1 0 rg" } }) |path, colors| {
+        try page.go(path);
+        const pdf = try file(page, .{});
+        defer testing.allocator.free(pdf);
+        var texts: Texts = try .of(pdf);
+        defer texts.deinit();
+        errdefer std.debug.print("{s}:\n{s}\n", .{ path, texts.streams[0] });
+        try testing.expect(std.mem.find(u8, texts.streams[0], colors[0]) != null);
+        try testing.expect(std.mem.find(u8, texts.streams[0], colors[1]) == null);
+    }
 }
