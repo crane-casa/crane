@@ -4843,6 +4843,9 @@ pub const PickedFile = extern struct {
     /// directory's own name first ("photos/2026/a.jpg") - File's
     /// webkitRelativePath. Empty for a file chosen on its own.
     relative_path: Str = .{},
+    /// Of a chosen directory (`userDirectory`): a directory in it that has
+    /// nothing in it, which no file would tell of. It has no token.
+    is_empty_directory: bool = false,
 };
 
 /// The files chosen; none: canceled. BORROWED for `deliver`.
@@ -4902,7 +4905,9 @@ pub inline fn userFile(browser: *BrowserPlatform, path: Str, reply: Reply(Picked
 /// The files of a directory the HOST chose by its path (a remote end's
 /// DOM.setFileInputFiles on an input with webkitdirectory: Blink's
 /// FileInputType::SetFilesFromDirectory): every regular file under it, at
-/// any depth, each with its own token and its `relative_path`. Dropped when
+/// any depth, each with its own token and its `relative_path`, and every
+/// directory that is empty (`PickedFile.is_empty_directory`; File and Directory
+/// Entries API: a page goes through a directory that is dropped). Dropped when
 /// `path` (BORROWED for the call) names no directory the platform can list.
 pub inline fn userDirectory(browser: *BrowserPlatform, path: Str, reply: Reply(PickedFiles)) void {
     comptime gate(.file_picker, "userDirectory");

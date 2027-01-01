@@ -34,6 +34,7 @@ const Got = struct {
         relative_len: usize = 0,
         size: u64,
         modified_ns: i64,
+        is_empty_directory: bool,
 
         fn name_(self: *const File) []const u8 {
             return self.name[0..self.name_len];
@@ -45,7 +46,7 @@ const Got = struct {
     };
 
     fn keep(self: *Got, picked: *const platform.PickedFile) void {
-        var kept: File = .{ .token = picked.token, .size = picked.size, .modified_ns = picked.last_modified.ns_since_epoch };
+        var kept: File = .{ .token = picked.token, .size = picked.size, .modified_ns = picked.last_modified.ns_since_epoch, .is_empty_directory = picked.is_empty_directory };
         const name = picked.name.slice();
         @memcpy(kept.name[0..name.len], name);
         kept.name_len = name.len;
@@ -207,4 +208,23 @@ test "userDirectory answers every regular file under it with its relative path, 
     var not_a_directory: Got = .{};
     platform.userDirectory(browser, platform.Str.from(file), not_a_directory.directory());
     try testing.expect(not_a_directory.dropped);
+}
+
+test "userDirectory tells of a directory that has nothing in it, and of no other" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "d/a/empty");
+    try tmp.dir.createDirPath(testing.io, "d/b");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "d/b-c", .data = "x" });
+    const d = try pathIn(&tmp, "d");
+    defer testing.allocator.free(d);
+    const browser = try platform.createBrowserPlatform(testing.allocator, &.{}, no_events);
+    defer platform.destroyBrowserPlatform(browser);
+    var got: Got = .{};
+    platform.userDirectory(browser, platform.Str.from(d), got.directory());
+    try testing.expectEqual(3, got.count);
+    for ([_][]const u8{ "d/a/empty", "d/b-c", "d/b" }, [_]bool{ true, false, true }, got.files[0..3]) |path, is_empty, file| {
+        try testing.expectEqualStrings(path, file.relative_());
+        try testing.expectEqual(is_empty, file.is_empty_directory);
+    }
 }
