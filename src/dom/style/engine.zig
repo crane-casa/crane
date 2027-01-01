@@ -9382,11 +9382,20 @@ fn movedAlone(element: *runtime.Instance, cached: *const element_style.Cached, k
     return .{ .style = style, .base = base, .rendered = cached.rendered, .transitions_changed = false };
 }
 
+/// A value's text for somebody who reads why the program ended.
+fn textFor(l: css.properties.Longhand, style: *const ComputedStyle) []const u8 {
+    var text: std.ArrayList(u8) = .empty;
+    css.properties.serializeValue(l, style.get(l), &text, style.allocator) catch return "?";
+    return text.items;
+}
+
 /// Debug builds: the style that `movedAlone` makes is the one that the cascade makes.
 fn checkMoved(made: *const ComputedStyle, full: *const ComputedStyle) void {
     for (std.enums.values(css.properties.Longhand)) |l| if (css.computed_style.groups.location[@backingInt(l)].stored and !made.get(l).eql(full.get(l)))
-        std.debug.panic("a style that is made again of kept keyframes differs from the cascade in {s}", .{@tagName(l)});
-    if (made.flags != full.flags or made.about.animated != full.about.animated) invariant.fail(@src(), "a style that is made again of kept keyframes differs from the cascade in its flags");
+        std.debug.panic("a style that is made of kept values differs from the cascade in {s}: it has \"{s}\", and the cascade \"{s}\" (where they read the same, in what a text does not say: -0, or a last digit)", .{ @tagName(l), textFor(l, made), textFor(l, full) });
+    inline for (@typeInfo(@TypeOf(made.flags)).@"struct".field_names) |name| if (@field(made.flags, name) != @field(full.flags, name))
+        std.debug.panic("a style that is made of kept values differs from the cascade in its flag {s}: it has {any}, and the cascade {any}", .{ name, @field(made.flags, name), @field(full.flags, name) });
+    if (made.about.animated != full.about.animated) std.debug.panic("a style that is made of kept values differs from the cascade in what moves in it: it has {any}, and the cascade {any}", .{ made.about.animated, full.about.animated });
 }
 
 /// The cascade over `matched`, recording whether it took a non-inherited

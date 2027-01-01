@@ -57,13 +57,23 @@ pub const Number = union(enum) {
             }
             return .{ .calculation = expression };
         }
-        var n = context.resolve(self.literal);
+        return .{ .literal = settled(context.resolve(self.literal)) };
+    }
+
+    /// `number`, which has a computed value's unit, as computing leaves it.
+    fn settled(number: math.Numeric) math.Numeric {
+        var n = number;
         if (std.math.isNan(n.value)) n.value = 0;
         n.value = std.math.clamp(n.value, -std.math.floatMax(f64), std.math.floatMax(f64));
         // Values 4 §5: an angle past the range clamps to a multiple of 360deg.
         n = math.clampAngle(n);
         if (n.value == 0) n.value = 0;
-        return .{ .literal = n };
+        return n;
+    }
+
+    /// Whether it is as computing leaves it, one in a computed value's unit that was counted with since: no zero below zero is among those, nor an angle past the range.
+    pub fn isSettled(self: Number) bool {
+        return self != .literal or self.eql(.{ .literal = settled(self.literal) });
     }
     pub fn serialize(self: Number, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
         switch (self) {
