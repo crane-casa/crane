@@ -3353,7 +3353,7 @@ noinline fn recordPseudoClassRead(reads: *StateReads, node: *NodeBase, kind: Pse
         // The level of a heading is what its name says, and the headingoffset
         // and headingreset attributes on it and above it, which its path has
         // (in a shadow tree, those above its host too: `matchesHeading`).
-        .Root, .Is, .Where, .Not, .Link, .AnyLink, .Lang, .Heading => return,
+        .Root, .Is, .Where, .Not, .Link, .AnyLink, .Lang, .Heading, .InternalInHtmlDocument => return,
         // Matches nothing, but where DevTools forces it on an element.
         .Visited => {
             reads.beyond_path = reads.beyond_path or inspector_probes.active();
@@ -5464,6 +5464,7 @@ const Matcher = struct {
             .InternalFirstInBodyOrCell => margin_quirks.isFirstInBodyOrCell(node),
             .InternalLastInCell => margin_quirks.isLastInCell(node),
             .InternalBlank => margin_quirks.isBlank(node),
+            .InternalInHtmlDocument => self.html_document,
         };
     }
 
