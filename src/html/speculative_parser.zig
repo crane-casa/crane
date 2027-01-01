@@ -62,6 +62,7 @@ const InputStreamManager = html_core.parser.document_write.InputStreamManager;
 const speculative_css = @import("speculative_css.zig");
 const image_source_selection = @import("image_source_selection.zig");
 const link_types = @import("link_types.zig");
+const link_preload = @import("link_preload.zig");
 const script_request = @import("script_request.zig");
 
 pub const CorsSetting = script_request.CorsSetting;
@@ -528,9 +529,10 @@ pub const Scanner = struct {
     /// A link's external resource, by the element's own rules (html.link_types,
     /// the link element's "fetch and process the linked resource").
     fn link(self: *Scanner, tag: *const TagToken, sink: Sink) !void {
-        const href = attr(tag, "href") orelse return;
-        if (href.len == 0) return;
         const rel = attr(tag, "rel");
+        const href = attr(tag, "href") orelse "";
+        // A preload may name its pictures in imagesrcset alone.
+        if (href.len == 0 and link_types.relLinkType(rel) != .preload) return;
         var f = self.found(.style_sheet, href);
         f.cors = script_request.corsSettingFromAttribute(attr(tag, "crossorigin"));
         f.referrer_policy = self.referrerPolicyOf(tag);
@@ -538,14 +540,14 @@ pub const Scanner = struct {
         f.nonce = nonceOf(tag, false);
         f.fetch_priority = priority(attr(tag, "fetchpriority"));
         f.initiator_type = .link;
-        if (link_types.hintOf(rel)) |hint| {
+        if (href.len != 0) if (link_types.hintOf(rel)) |hint| {
             var named = f;
             named.kind = switch (hint) {
                 .preconnect => .preconnect,
                 .dns_prefetch => .dns_prefetch,
             };
             report(sink, &named);
-        }
+        };
         switch (link_types.relLinkType(rel)) {
             .stylesheet => {
                 // An alternative style sheet is not applied, nor fetched ahead
@@ -560,10 +562,17 @@ pub const Scanner = struct {
                 f.charset = attr(tag, "charset");
             },
             .preload => {
-                const destination = link_types.preloadDestination(attr(tag, "as")) orelse return;
-                if (!link_types.typeMatches(attr(tag, "type"), destination)) return;
+                const wanted = link_preload.wanted(self.allocator, &.{
+                    .href = href,
+                    .as = attr(tag, "as"),
+                    .type = attr(tag, "type"),
+                    .media = attr(tag, "media"),
+                    .imagesrcset = attr(tag, "imagesrcset"),
+                    .imagesizes = attr(tag, "imagesizes"),
+                }, self.options.media) orelse return;
+                f.url = trimHtmlSpace(wanted.href);
                 f.kind = .preload;
-                f.destination = destination;
+                f.destination = wanted.destination;
                 // Blink: a preload never blocks rendering.
                 f.render_blocking = false;
             },
