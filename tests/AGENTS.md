@@ -33,6 +33,8 @@ took more than ten seconds (test-verify runs a changed test fifteen times:
 [lesson](../docs/lessons/testing-a-deep-test-needs-little-stack-for-a-level-not-many-levels.md)),
 and every test that took more than a third of its limit ("near its limit":
 make it do less, or declare it slow, before a busy machine fails it),
+says of a test at its limit whether it **burns**, **starves** or **waits**, with
+every thread's stack (tools/test_launcher/standing.zig),
 and re-runs every test that did not pass alone:
 **FAIL** (fails alone), **ORDER-DEPENDENT** (passes alone, fails again after
 the tests that ran before it in its process - a bug, named with its batch and

@@ -84,6 +84,7 @@ fn scrolled() !void {
     try expect(page, "document.elementFromPoint(78, 28).id", "x");
     // As it is computed, and as an anchor of another size makes it.
     try expect(page, "x.style.minWidth = 'anchor-size(width)'; getComputedStyle(x).minWidth + ' ' + getComputedStyle(x).left", "80px 80px");
+    try expect(page, "x.computedStyleMap().get('left') + ' ' + x.computedStyleMap().get('right')", "80px auto");
     try expect(page, "x.style.minWidth = 'anchor-size(--none width)'; getComputedStyle(x).minWidth", "0px");
 }
 

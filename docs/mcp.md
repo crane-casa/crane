@@ -179,7 +179,7 @@ A client that subscribes gets `notifications/resources/updated` when a read woul
 
 ## Why a page is slow
 
-`performance_start_trace` records what a page does while it loads, and says it in text: when its first byte came, when its document and all of it were there, and what its thread was busy with in between. `performance_analyze_insight` has more of each of these, by its name:
+`performance_start_trace` records what a page does while it loads, and says it in text: when its first byte came, when the first of its content was seen, when its document and all of it were there, and what its thread was busy with in between. `performance_analyze_insight` has more of each of these, by its name:
 
 | Insight | What it lists |
 |---|---|

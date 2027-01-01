@@ -54,10 +54,11 @@ fn hasActivationBehavior(target: *runtime.Instance) bool {
 /// Not modelled for a MathML a: HTML's editable-link check (Blink's
 /// IsLiveLink reads an HTML element's isContentEditable) and an ismap
 /// image's coordinates.
-fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) void {
-    const data = element_data.of(target) orelse return;
-    if (element_data.getAttributeByNamespaceAndLocalName(data, null, "href") == null) return;
+fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) bool {
+    const data = element_data.of(target) orelse return false;
+    if (element_data.getAttributeByNamespaceAndLocalName(data, null, "href") == null) return false;
     @import("html").hyperlink_activation.activate(target, event, element_data.getAttributeByNamespaceAndLocalName(data, null, "download") != null);
+    return true;
 }
 
 /// Getter for href (MathML Core 3.6): "1. Reinitialize url. 2. Let url be

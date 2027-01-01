@@ -410,7 +410,8 @@ pub const Fixture = struct {
     /// Whether the Browser shares its Profile with every renderer of its context; else it
     /// has its state alone, as an embedder's that gives none.
     shares: bool = true,
-    /// Each page has a process of its own (GitHub #691): the server's pages, and none of `host`. Null: as the run has them (`inProcesses`).
+    /// Each page has a process of its own (GitHub #691): the server's pages, and none of `host`. Null: as the run has them (`inProcesses`). On a
+    /// platform without such processes `start` skips the test that asks for them.
     own_processes: ?bool = null,
     /// The server's options of the same names.
     unread_limit: ?usize = null,
@@ -447,6 +448,8 @@ pub const Fixture = struct {
     names: std.StringArrayHashMapUnmanaged([]const u8) = .empty,
 
     pub fn start(self: *Fixture, config: browser_mod.BrowserConfig, pages: []const Page) !void {
+        // Asked here, for every test that wants them: one that did not ask itself ended its process in a build without them (GitHub #2484).
+        if (comptime platform.capabilities.page_processes == .unsupported) if (self.inProcesses()) return error.SkipZigTest;
         // (What the pages of several processes share is their Profile's.)
         if (self.inProcesses() and !self.shares) return error.SkipZigTest;
         const allocator = self.gpa.allocator();
@@ -682,7 +685,7 @@ pub const Fixture = struct {
             }
         }.at;
         if (std.mem.eql(u8, short, "lifecycleEvent")) {
-            if (Is.one(text(message, "name"), &.{ "networkAlmostIdle", "networkIdle" })) return null;
+            if (Is.one(text(message, "name"), &.{ "networkAlmostIdle", "networkIdle", "firstPaint", "firstContentfulPaint" })) return null;
             return try std.fmt.allocPrint(arena, "lifecycle {s} {s} {s}", .{ text(message, "name"), try self.name('L', text(message, "loaderId")), try self.name('F', text(message, "frameId")) });
         }
         if (std.mem.eql(u8, short, "frameNavigated"))

@@ -558,6 +558,14 @@ pub fn currentLayout(document: *runtime.Instance) u32 {
     }
 }
 
+fn noteFallbacks(document: *runtime.Instance) void {
+    if (platform.capabilities.layout == .unsupported) {
+        return;
+    } else {
+        platform.noteFallbacks(platform_state.of(document.ctx) orelse return, dom.layout_source.nodeId(document));
+    }
+}
+
 /// Whether a read of a box of `document` would lay nothing out.
 pub fn isCurrent(document: *runtime.Instance) bool {
     return currentLayout(document) != 0;
@@ -623,6 +631,8 @@ pub fn rememberSizes(document: *runtime.Instance) void {
     const now: @TypeOf(sizes.*).Moment = .{ .layout = currentLayout(document), .tree = dom.refcount.treeVersion(document) orelse 0, .is_shown = dom.style.documentIsShown(document) };
     if (now.layout != 0 and std.meta.eql(sizes.gone_over, now)) return;
     sizes.gone_over = now;
+    // (And which of its fallbacks a box is placed by: "the timing of this recording/removal is intentionally identical", CSS Anchor Positioning 1 6.5.1.1.)
+    noteFallbacks(document);
     var at: usize = 0;
     while (at < sizes.elements.count()) {
         const element = dom.layout_source.nodeOf(document, .{ .id = sizes.elements.keys()[at] });
@@ -740,6 +750,18 @@ pub fn setScrollPosition(element: *runtime.Instance, point: platform.Point) void
         if (point.x != 0 or point.y != 0) dom.layout_source.markScrolled(document, element);
         platform.setScrollPosition(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), point, .instant);
     }
+}
+
+/// Where `element` of `document`, or its page, is scrolled to. Null for a page that no window shows, and with no renderer.
+pub fn positionOf(document: *runtime.Instance, element: ?*runtime.Instance) ?platform.Point {
+    return if (element) |box| scrollPosition(box) else viewportScrollPosition(document);
+}
+
+/// Scrolls `element` of `document`, or its page, to `point` or as near as it can be, and tells nobody. Where it is then, or null as `positionOf`.
+pub fn putAt(document: *runtime.Instance, element: ?*runtime.Instance, point: platform.Point) ?platform.Point {
+    const box = element orelse return scrollViewportTo(document, point.x, point.y);
+    setScrollPosition(box, point);
+    return scrollPosition(box);
 }
 
 /// Where in the text that `node` shows the place `at` is, and which line it is on
@@ -958,6 +980,8 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
     if (platform.capabilities.layout == .unsupported) {
         return allocator.alloc(*runtime.Instance, 0);
     } else {
+        // CSS View Transitions 1 7.1.1: while the page stands still for one, "all pointer hit testing must target its document element, ignoring all other elements".
+        if (targets != .all and dom.view_transitions.isHeld(document)) if (interfaces.Document.get_documentElement(document) catch null) |root| return allocator.dupe(*runtime.Instance, &.{root});
         const browser = shownDocument(document, .place) orelse return allocator.alloc(*runtime.Instance, 0);
         const nodes = nodes: {
             const id = dom.layout_source.nodeId(document);

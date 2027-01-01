@@ -120,6 +120,7 @@ fn showFrame(instance: *runtime.Instance, frame: *Bitmap) void {
     if (before[0] != frame.width) reflection.set(u32, instance, .{ .name = "width", .default = 300 }, frame.width) catch {};
     if (before[1] != frame.height) reflection.set(u32, instance, .{ .name = "height", .default = 150 }, frame.height) catch {};
     looksOtherwise(instance);
+    if (documentOf(instance)) |document| dom.paint_timing.mayShow(document);
 }
 
 /// The width and height content attributes' numeric values: the rules for
@@ -310,6 +311,7 @@ pub fn call_getContext(instance: *runtime.Instance, contextId: runtime.DOMString
         internal.context_kept.made(context);
         internal.mode = asked;
         tellWhoSees(instance);
+        if (documentOf(instance)) |document| dom.paint_timing.mayShow(document);
         break :made context;
     };
     try internalOf(instance).?.context_kept.handOut(instance, context, context_slot);

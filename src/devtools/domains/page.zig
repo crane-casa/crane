@@ -42,6 +42,7 @@ const contexts = @import("../contexts.zig");
 const ids = @import("../ids.zig");
 const document_watch = @import("document_watch.zig");
 const DownloadStore = @import("html").downloads.Store;
+const printing = @import("printing.zig");
 const browser_page_picture = @import("browser").page_picture;
 const Cast = @import("../screencast.zig").Cast;
 const Asked = @import("../screencast.zig").Asked;
@@ -66,6 +67,8 @@ pub const State = struct {
     pending: std.ArrayListUnmanaged(Pending) = .empty,
     /// Page.captureScreenshot calls that wait for the page's next frame.
     pictures: std.ArrayListUnmanaged(*PictureWait) = .empty,
+    /// Page.printToPDF calls that wait for what the page loads for them.
+    prints: printing.Waiting = .empty,
     /// Page.startScreencast's, OWNED; and how many there have been.
     cast: ?*Cast = null,
     casts: i64 = 0,
@@ -335,6 +338,7 @@ pub fn sessionEnded(session: *PageSession) void {
         session.allocator.destroy(wait);
     }
     s.pictures.deinit(session.allocator);
+    printing.sessionEnded(session, &s.prints);
     endCast(session);
     for (s.deferred.items) |d| session.allocator.free(d.url);
     s.deferred.deinit(session.allocator);
@@ -1237,6 +1241,9 @@ fn base64Of(allocator: Allocator, file: []const u8) Allocator.Error![]const u8 {
     return encoder.encode(try allocator.alloc(u8, encoder.calcSize(file.len)), file);
 }
 
+/// The page on paper (printing.zig).
+pub const printToPDF = printing.printToPDF;
+
 /// 0 to 1.
 fn qualityOf(asked: ?i64) f64 {
     const quality = asked orelse -1;
@@ -1504,6 +1511,14 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
             const bc = frames.navigable(session, navigable) orelse return;
             if (s.enabled and navigable == session.tab) session.emit(P.loadEventFired, .{ .timestamp = frames.monotonicSeconds() });
             if (s.lifecycle_events) emitLifecycle(session, bc, "load");
+        },
+        // (PaintTiming::SetFirstPaintPresentation and its like for the content.)
+        .painted => |painted| if (s.lifecycle_events) {
+            const bc = frames.navigable(session, navigable) orelse return;
+            emitLifecycleAt(session, bc, switch (painted.what) {
+                .first => "firstPaint",
+                .contentful => "firstContentfulPaint",
+            }, painted.at_ns);
         },
         // The engine's detector (LocalFrame::NetworkBecameAlmostIdle /
         // NetworkBecameIdle -> InspectorPageAgent::LifecycleEvent), stamped

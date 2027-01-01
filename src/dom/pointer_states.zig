@@ -94,12 +94,12 @@ pub fn set(document: *runtime.Instance, state: State, element: ?*runtime.Instanc
     const impl = implementation.get() orelse return;
     if (element) |e| markDesignation(document, e);
     const moved = if (impl.moved != null and @import("style/designations.zig").isHeard(document)) impl.moved else null;
-    const was = if (moved != null) impl.get(document, state) else null;
+    const was = impl.get(document, state);
     impl.set(document, state, element);
     // The boxes that `:hover` and `:active` choose, and the styles, may be others now.
     if (moved) |tell| tell(document, state, was, element);
-    if (impl.moved != null) @import("style/designations.zig").counted(document);
-    @import("update_the_rendering.zig").changed(document);
+    if (impl.moved != null) @import("style/designations.zig").pointedOn(document, state, was != element);
+    @import("update_the_rendering.zig").stateChanged(document);
 }
 
 /// `element` is named by a designation of `document`, or by a pointer capture, or was scrolled: what dom.focused_area,

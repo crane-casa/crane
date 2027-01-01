@@ -44,5 +44,5 @@ pub fn set(document: *runtime.Instance, element: ?*runtime.Instance) void {
     impl.set(document, element);
     // The boxes that `:target` chooses, and the styles, may be others now.
     @import("style/designations.zig").targeted(document, was, element);
-    @import("update_the_rendering.zig").changed(document);
+    @import("update_the_rendering.zig").stateChanged(document);
 }

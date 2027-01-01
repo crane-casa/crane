@@ -50,15 +50,18 @@ pub const InstancePtr = *anyopaque;
 /// A top-level traversable's last user interaction (`BrowsingContext.
 /// input_modality`): the document it happened in - an identity, never read
 /// through, with its slab generation (a later page is a new document) - and
-/// whether it was a pointer press.
+/// whether it was a pointer press, and one that an element has the focus for.
 pub const InputModality = struct {
     document: InstancePtr,
     generation: u64,
     pointer: bool,
+    /// And it gave the focus to an element, or left it there.
+    focused: bool = false,
 };
 
 /// `BrowsingContext.focus_visible`: the element focus() was called on with
-/// focusVisible given - an identity with its slab generation - and the value.
+/// focusVisible given, or after a press that gave nothing the focus - an
+/// identity with its slab generation - and the value.
 pub const FocusVisible = struct {
     element: InstancePtr,
     generation: u64,
@@ -721,6 +724,9 @@ pub const BrowsingContext = struct {
     /// WebDriver BiDi emulation). A top-level traversable's; read through
     /// `getTop()`. Owned: freed by `deinit`.
     host_overrides: @import("host_overrides.zig").HostOverrides = .{},
+    /// A top-level traversable's while its page is printed (page_print.zig): how large what is printed on of the first sheet of paper is, which is the window that the page is laid out in then, and how large
+    /// it would be if the page said nothing of that; and the sheet itself.
+    printing: ?struct { window: @import("platform").Size, asked: @import("platform").Size, sheet: @import("platform").Size } = null,
 
     /// HTML's one permitted sandboxed navigator: the browsing context that
     /// opened this one from a document with the sandboxed navigation browsing
@@ -836,8 +842,9 @@ pub const BrowsingContext = struct {
     /// thread, so another tab's key press decided this tab's :focus-visible.
     input_modality: ?InputModality = null,
 
-    /// The element whose focus a focus() call with FocusOptions.focusVisible
-    /// last indicated or not (html.focus, for :focus-visible): an identity,
+    /// The element whose focus a focus() call last indicated or not, by its
+    /// FocusOptions.focusVisible or by what was shown before it (html.focus,
+    /// for :focus-visible): an identity,
     /// never read through, with its slab generation. It overrides the
     /// heuristic for that element until the next focus() or user input.
     focus_visible: ?FocusVisible = null,

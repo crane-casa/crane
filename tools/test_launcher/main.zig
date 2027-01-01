@@ -52,6 +52,7 @@ test {
     _ = server_mod;
     _ = @import("slots.zig");
     _ = @import("spawn.zig");
+    _ = @import("standing.zig");
     _ = verify_mod;
     _ = filter_mod;
     _ = written_mod;

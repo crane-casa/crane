@@ -80,6 +80,7 @@ pub const wire_blobs = @import("wire_blobs.zig");
 pub const transferables = @import("transferables.zig");
 pub const selection = @import("selection.zig");
 pub const range_boundaries = @import("range_boundaries.zig");
+pub const highlight_paint = @import("highlight_paint.zig");
 /// A list the mutation algorithms walk while its entries may leave it: a
 /// document's live ranges and NodeIterators.
 pub const live_range_list = @import("live_range_list.zig");
@@ -113,8 +114,10 @@ pub const update_the_rendering = @import("update_the_rendering.zig");
 /// CSSOM View §13.2: pending scroll events and update-the-rendering step 9.
 pub const scroll_events = @import("scroll_events.zig");
 pub const scroll_promises = @import("scroll_promises.zig");
+pub const smooth_scrolls = @import("smooth_scrolls.zig");
 /// HTML 8.1.7.3 steps 20–21: Long Animation Frames rendering time and Paint Timing.
 pub const frame_timing = @import("frame_timing.zig");
+pub const paint_timing = @import("paint_timing.zig");
 pub const frame_viewers = @import("frame_viewers.zig");
 pub const script_timing = @import("script_timing.zig");
 pub const long_tasks = @import("long_tasks.zig");
@@ -515,6 +518,7 @@ pub const NewRect = client_rects.NewRect;
 pub const modifier_state = @import("modifier_state.zig");
 pub const target_element = @import("target_element.zig");
 pub const fragment_scroll = @import("fragment_scroll.zig");
+pub const text_directives = @import("text_directives.zig");
 pub const ancestor_revealing = @import("ancestor_revealing.zig");
 pub const shadow_hosts = @import("shadow_hosts.zig");
 pub const declarative_shadow = @import("declarative_shadow.zig");
@@ -552,6 +556,7 @@ pub const image_sources = @import("image_sources.zig");
 /// cannot outlive their node.
 pub const layout_source = @import("layout_source.zig");
 pub const box_paint = @import("box_paint.zig");
+pub const print_marks = @import("print_marks.zig");
 /// The rows of the shape that text goes around (CSS Shapes 1).
 pub const float_shapes = @import("float_shapes.zig");
 /// A select's list of options, and the labels that it shows them by.

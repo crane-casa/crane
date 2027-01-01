@@ -220,7 +220,10 @@ pub const in_scope_categories: []const TestCategory = &.{
     .{ .name = "permissions", .description = "Permissions API" },
     .{ .name = "geolocation", .description = "W3C Geolocation API" },
     .{ .name = "gpc", .description = "Global Privacy Control" },
+    .{ .name = "gamepad", .description = "Gamepad" },
     .{ .name = "storage", .description = "the Storage standard" },
+    .{ .name = "fs", .description = "File System: the files of a site" },
+    .{ .name = "file-system-access", .description = "the files of a site, and no person's own" },
     // Lane clip1 (GitHub #125, [ruling clip1-1]): the Clipboard API and events.
     .{ .name = "clipboard-apis", .description = "Clipboard API and events" },
     // The user, 2026-10-29: Web Animations joins the 0.1 worklist.

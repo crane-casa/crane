@@ -85,6 +85,7 @@ pub const SVGFitToViewBox = @import("SVGFitToViewBox.zig");
 pub const SVGPathData = @import("SVGPathData.zig");
 pub const SVGTests = @import("SVGTests.zig");
 pub const SVGURIReference = @import("SVGURIReference.zig");
+pub const SVGZoomAndPan = @import("SVGZoomAndPan.zig");
 pub const ServiceEventHandlers = @import("ServiceEventHandlers.zig");
 pub const Slottable = @import("Slottable.zig");
 pub const TextDecoderCommon = @import("TextDecoderCommon.zig");

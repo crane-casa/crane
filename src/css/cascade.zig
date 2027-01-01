@@ -72,17 +72,19 @@ pub const Origin = enum(u4) {
     user = 2,
     presentational_hint = 3,
     author = 4,
+    /// CSS Anchor Positioning 1 6.4 "Position Fallback Origin": what an `@position-try` rule says, for a box that is placed by it. Nothing there is important.
+    position_try = 5,
     /// H-R3-CASCADE-ORIGIN. Cascade 5 6.2 "Animation Origin": the composited values of animations
     /// (Web Animations 1 5.4.5).
-    animation = 5,
+    animation = 6,
     /// Cascade 5 6.2 "Transition Origin": above every other declaration,
     /// important ones included (CSS Transitions 1), but for the user agent's
     /// (`priority`).
-    transition = 6,
+    transition = 7,
     /// Where Web Animations computes the value of a keyframe: above every
     /// other declaration, so no !important hides it (5.3.2). No style of an
     /// element has one of these.
-    keyframe = 7,
+    keyframe = 8,
 
     /// "For the purpose of the revert keyword (but not for the revert-layer
     /// keyword) [presentational hints are] considered part of the author
@@ -91,7 +93,7 @@ pub const Origin = enum(u4) {
     /// the transition origin, whose only revert is a keyframe's.
     fn revertClass(self: Origin) u4 {
         return switch (self) {
-            .presentational_hint, .author, .animation, .transition, .keyframe => 4,
+            .presentational_hint, .author, .position_try, .animation, .transition, .keyframe => 4,
             else => @backingInt(self),
         };
     }
@@ -442,7 +444,7 @@ pub fn numericOperand(allocator: Allocator, text: []const u8, context: @import("
 
 /// Cascade 5 6.1's priority of a declaration from `source`.
 fn priority(source: Source, important: bool) u128 {
-    // H-R3-CASCADE-ORIGIN. Origin and importance: normal UA < user < hints < author < animation
+    // H-R3-CASCADE-ORIGIN. Origin and importance: normal UA < user < hints < author < position fallbacks < animation
     // < important author < important hints < important user < transition
     // < important UA (Cascade 5 6.1, 6.3: "Important declarations from all
     // origins take precedence over animations").
@@ -453,7 +455,7 @@ fn priority(source: Source, important: bool) u128 {
     // keyframes of another property, and would undo what the browser relies on,
     // `display: none` of a hidden input (GitHub #1775; docs/deviations.md).
     const origin: u128 = switch (source.origin) {
-        .animation => 5,
+        .animation => 6,
         .transition => 15,
         .keyframe => 17,
         .user_agent => if (important) 16 else 1,
@@ -3137,8 +3139,10 @@ const Builder = struct {
         }
         if (v == .position_area) return .{ .position_area = v.position_area.computed() };
         if (v == .try_fallbacks) {
+            const names = v.try_fallbacks.list.namesRules();
+            if (names) self.record("tree_scope");
             v.retain();
-            return .{ .try_fallbacks = .{ .list = v.try_fallbacks.list, .computed = true } };
+            return .{ .try_fallbacks = .{ .list = v.try_fallbacks.list, .computed = true, .scope = if (names) source.tree_scope.serial else 0 } };
         }
         if (v == .calculation) {
             const expression = try v.calculation.compute(self.ctx.allocator, self.computationContext(l, v, source));

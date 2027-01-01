@@ -231,6 +231,9 @@ pub const platform_state = @import("platform_state.zig");
 /// IntersectionObserver and ResizeObserver ask (GitHub #281, #320).
 pub const layout_reads = @import("layout_reads.zig");
 pub const page_picture = @import("page_picture.zig");
+pub const page_contexts = @import("page_contexts.zig");
+pub const page_print = @import("page_print.zig");
+pub const print_margins = @import("print_margins.zig");
 pub const image_drawings = @import("image_drawings.zig");
 pub const relevant_contents = @import("relevant_contents.zig");
 pub const scroll_progress = @import("scroll_progress.zig");
@@ -324,6 +327,7 @@ pub const screen_info = @import("screen_info.zig");
 pub const screen_orientation = @import("screen_orientation.zig");
 /// W3C Geolocation API: getCurrentPosition, watchPosition, clearWatch,
 /// permissions/policy/visibility checks, and §12 emulation.
+pub const gamepads = @import("gamepads.zig");
 pub const geolocation = @import("geolocation.zig");
 
 /// The time zone and the locale that a client gives a tab (GitHub #718, #1306).
@@ -348,6 +352,7 @@ pub const word_navigation = @import("word_navigation.zig");
 /// window.find(): search the rendered text and select the match (no spec;
 /// Blink's LocalDOMWindow::find).
 pub const find_in_page = @import("find_in_page.zig");
+pub const text_fragments = @import("text_fragments.zig");
 pub const autofocus = @import("autofocus.zig");
 pub const tables = @import("tables.zig");
 pub const pseudo_classes = @import("pseudo_classes.zig");

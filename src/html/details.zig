@@ -45,29 +45,50 @@ fn reveal(target: *runtime.Instance) void {
     revealWithAllocator(target.ctx.allocator, target) catch {};
 }
 
-/// HTML ancestor revealing, details pairs only (steps 1–4).
-/// TODO(hidden-until-found): the until-found pairs of this same algorithm
-/// (steps 3.1 and 4.2, beforematch) are not implemented (Q3).
+/// HTML 6.1 "ancestor revealing algorithm", given `target`.
 pub fn revealWithAllocator(allocator: std.mem.Allocator, target: *runtime.Instance) !void {
-    var ancestors: std.ArrayList(*runtime.Instance) = .empty;
-    defer ancestors.deinit(allocator);
+    const Pair = struct { element: dom.same_object.Link, hidden_by: enum { until_found, details } };
+    // 1-3. What hides it is noted first, for a listener may change the tree. (The target alone is asked what it is: a node that has no attribute may be it.)
+    var pairs: std.ArrayList(Pair) = .empty;
+    defer pairs.deinit(allocator);
     var ancestor = target;
     while (flatParent(ancestor)) |parent| : (ancestor = parent) {
+        if (isHiddenUntilFound(ancestor)) try pairs.append(allocator, .{ .element = .to(ancestor), .hidden_by = .until_found });
         // The details UA shadow tree's second slot contains every child
         // except its first summary. Crane represents those slots implicitly.
         if (parent.stateAs(interfaces.HTMLDetailsElement.State) != null and
             !isSummaryForParentDetails(ancestor) and
             !form_associated.hasAttribute(parent, "open"))
         {
-            try ancestors.append(allocator, parent);
+            try pairs.append(allocator, .{ .element = .to(parent), .hidden_by = .details });
         }
     }
-    // No script runs while this borrowed list is live: the internal DOM
-    // attribute algorithm enqueues reactions, without an IDL reaction scope.
-    for (ancestors.items) |details| {
-        // 4.1 and 4.3: stop on disconnected/already-open ancestors.
-        if (!(try interfaces.Node.get_isConnected(details))) return;
-        if (form_associated.hasAttribute(details, "open")) return;
-        try dom.element_attributes.set(details, "open", "", .{});
+    // 4. Each, the innermost first: one that has left the page, or is hidden so no longer, ends it.
+    for (pairs.items) |pair| {
+        if (!isStillThere(pair.element)) return;
+        const element = pair.element.instance;
+        switch (pair.hidden_by) {
+            .until_found => {
+                if (!isHiddenUntilFound(element)) return;
+                _ = try dom.fire_event.fire(element, "beforematch", .{ .bubbles = true });
+                if (!isStillThere(pair.element) or !isHiddenUntilFound(element)) return;
+                dom.element_attributes.remove(element, null, "hidden");
+            },
+            .details => {
+                if (form_associated.hasAttribute(element, "open")) return;
+                try dom.element_attributes.set(element, "open", "", .{});
+            },
+        }
     }
+}
+
+fn isStillThere(link: dom.same_object.Link) bool {
+    return link.isLive() and (interfaces.Node.get_isConnected(link.instance) catch false);
+}
+
+/// The `hidden` attribute of `node`, an HTML element, "in the Hidden Until Found state".
+fn isHiddenUntilFound(node: *runtime.Instance) bool {
+    if (!form_associated.isElement(node) or node.stateAs(interfaces.HTMLElement.State) == null) return false;
+    const data = dom.element_data.of(node) orelse return false;
+    return std.ascii.eqlIgnoreCase(dom.element_data.getAttributeValue(data, "hidden", null), "until-found");
 }

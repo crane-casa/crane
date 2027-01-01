@@ -444,6 +444,8 @@ pub const FloatContext = struct {
     before_waiting: struct { left: Edge = .{}, right: Edge = .{}, count: usize = 0, last_top: f64 = 0 } = .{},
     /// Null while no float has a shape: few pages have one.
     shapes: ?*Shapes = null,
+    /// Null while there is no initial letter (`addInitial`): few pages have one.
+    initials: ?*Initials = null,
     /// Debug: how many stretches the answers so far looked at, for the tests.
     looked: Looked = if (counts_floats) 0 else {},
 
@@ -460,6 +462,7 @@ pub const FloatContext = struct {
         self.before_waiting.left.stretches = .empty;
         self.before_waiting.right.stretches = .empty;
         self.shapes = null;
+        self.initials = null;
         if (counts_floats) self.looked = 0;
     }
 
@@ -477,6 +480,14 @@ pub const FloatContext = struct {
             self.list.deinit(allocator);
             allocator.destroy(self);
         }
+    };
+
+    /// Where the initial letters end that are at the left side and at the right one, and the floats alone on either: no edge is a letter's alone.
+    const Initials = struct {
+        ends: [2]f64 = @splat(nowhere),
+        floats: [2]f64,
+        /// Those of the floats that there were before the first one waited.
+        before_waiting: [2]f64 = @splat(nowhere),
     };
 
     /// One whose margin box is at `x` and `y`. The rows are the pass's.
@@ -509,11 +520,14 @@ pub const FloatContext = struct {
         shape: ?[]const platform.ShapeRow,
     };
 
+    /// Above everything.
+    const nowhere = -std.math.inf(f64);
+
     /// One side's floats.
     const Edge = struct {
         stretches: std.ArrayList(Stretch) = .empty,
-        /// The lowest bottom margin edge of them.
-        bottom: ?f64 = null,
+        /// The lowest bottom margin edge of them; `nowhere` while there are none. (No optional: each block formatting context has four of these on the stack, depth_test.zig.)
+        bottom: f64 = nowhere,
 
         /// From `y0` down to `y1` the floats reach in to `inner`: their right
         /// margin edge on the left side, on the right side their left one
@@ -535,8 +549,7 @@ pub const FloatContext = struct {
 
         /// How far in a float reaches within [y0, y1); null when none is there.
         fn innermost(self: *const Edge, context: *const FloatContext, y0: f64, y1: f64) ?f64 {
-            const bottom_edge = self.bottom orelse return null;
-            if (bottom_edge <= y0 + rounding(y0)) return null;
+            if (self.bottom <= y0 + rounding(y0)) return null;
             var inner: ?f64 = null;
             for (self.stretches.items[self.at(y0)..]) |stretch| {
                 context.look(1);
@@ -591,6 +604,7 @@ pub const FloatContext = struct {
         self.before_waiting.left.stretches.deinit(allocator);
         self.before_waiting.right.stretches.deinit(allocator);
         if (self.shapes) |shapes| shapes.destroy(allocator);
+        if (self.initials) |initials| allocator.destroy(initials);
         self.waiting.deinit(allocator);
     }
 
@@ -601,6 +615,7 @@ pub const FloatContext = struct {
             try self.before_waiting.right.copyFrom(allocator, &self.right);
             self.before_waiting.count = self.count;
             self.before_waiting.last_top = self.last_top;
+            if (self.initials) |initials| initials.before_waiting = initials.floats;
             if (self.shapes) |shapes| {
                 try shapes.before_waiting.left.copyFrom(allocator, &shapes.left);
                 try shapes.before_waiting.right.copyFrom(allocator, &shapes.right);
@@ -613,7 +628,7 @@ pub const FloatContext = struct {
     }
 
     fn placeAtTop(self: *FloatContext, allocator: Allocator, float: Waiting) Allocator.Error!struct { f64, f64 } {
-        const y_min = @max(self.waiting_at, self.clearance(float.clear) orelse self.waiting_at);
+        const y_min = @max(self.waiting_at, self.clearanceOfFloats(float.clear) orelse self.waiting_at);
         return self.placeShaped(allocator, float.side, float.width, float.height, y_min, float.left_edge, float.right_edge, float.shape);
     }
 
@@ -625,6 +640,7 @@ pub const FloatContext = struct {
         try self.right.copyFrom(allocator, &self.before_waiting.right);
         self.count = self.before_waiting.count;
         self.last_top = self.before_waiting.last_top;
+        if (self.initials) |initials| initials.floats = initials.before_waiting;
         if (self.shapes) |shapes| {
             // (Where the first of them all waits, the others are as they are without it: nothing is kept for that.)
             const none = shapes.before_waiting.count == 0;
@@ -679,7 +695,13 @@ pub const FloatContext = struct {
     }
 
     fn placeShaped(self: *FloatContext, allocator: Allocator, side: Side, w: f64, h: f64, y_min: f64, left_edge: f64, right_edge: f64, shape: ?[]const platform.ShapeRow) Allocator.Error!struct { f64, f64 } {
+        const edge = switch (side) {
+            .left => &self.left,
+            .right => &self.right,
+        };
+        // (One behind an initial letter is below it where it is on its side, as in Chrome 160.)
         var y = @max(y_min, self.last_top);
+        if (self.initials) |initials| y = @max(y, initials.ends[@backingInt(side)]);
         var x: f64 = undefined;
         while (true) {
             const l, const r = self.band(y, y + @max(h, 0.01), left_edge, right_edge);
@@ -691,10 +713,6 @@ pub const FloatContext = struct {
             if (room >= w - 0.001 or (l <= left_edge and r >= right_edge)) break;
             y = goingDown(y, self.widerBelow(y) orelse break) orelse break;
         }
-        const edge = switch (side) {
-            .left => &self.left,
-            .right => &self.right,
-        };
         // One with no width takes no room from a line (Blink and Gecko leave
         // it out of theirs too); where the next may begin, it says.
         if (w > 0 and h > 0) {
@@ -711,16 +729,51 @@ pub const FloatContext = struct {
             } else if (self.shapes) |shapes| {
                 const other = if (side == .left) &shapes.left else &shapes.right;
                 try other.add(allocator, self, y, y + h, if (side == .left) x + w else -x);
-                other.bottom = @max(other.bottom orelse y + h, y + h);
+                other.bottom = @max(other.bottom, y + h);
             }
             try edge.add(allocator, self, y, y + h, if (side == .left) x + w else -x);
         }
         // (9.5.2: what clears it is below its "bottom outer edge", which is above its top one where a negative margin makes it less than nothing high. So
         // it is in Safari; in Chrome and Firefox such a one ends where it begins.)
-        edge.bottom = @max(edge.bottom orelse y + h, y + h);
+        edge.bottom = @max(edge.bottom, y + h);
+        if (self.initials) |initials| {
+            const end = &initials.floats[@backingInt(side)];
+            end.* = @max(end.*, y + h);
+        }
         self.last_top = y;
         self.count += 1;
         return .{ x, y };
+    }
+
+    /// An initial letter stands between `y0` and `y1` on the line that begins there, and takes what is on that side of `inner`: the lines go around it as around a float (CSS Inline 3 7.9.2). It is beside
+    /// each float that was there (`Breaker.breakTo`), so none reaches further in.
+    pub fn addInitial(self: *FloatContext, allocator: Allocator, side: Side, y0: f64, y1: f64, inner: f64) Allocator.Error!void {
+        const edge, const reach = switch (side) {
+            .left => .{ &self.left, inner },
+            .right => .{ &self.right, -inner },
+        };
+        const initials = self.initials orelse made: {
+            const own = try allocator.create(Initials);
+            own.* = .{ .floats = .{ self.left.bottom, self.right.bottom } };
+            self.initials = own;
+            break :made own;
+        };
+        const end = &initials.ends[@backingInt(side)];
+        end.* = @max(end.*, y1);
+        edge.bottom = @max(edge.bottom, y1);
+        self.count += 1;
+        if (self.shapes) |shapes| {
+            const other = if (side == .left) &shapes.left else &shapes.right;
+            try other.add(allocator, self, y0, y1, reach);
+            other.bottom = @max(other.bottom, y1);
+        }
+        try edge.add(allocator, self, y0, y1, reach);
+    }
+
+    /// Where the initial letters so far end, on both sides.
+    pub fn initialsEnd(self: *const FloatContext) ?f64 {
+        const initials = self.initials orelse return null;
+        return either(.both, initials.ends[0], initials.ends[1]);
     }
 
     /// The first position below `y`, which no float begins below, where there
@@ -755,13 +808,28 @@ pub const FloatContext = struct {
 
     /// The bottom a box with `clear` must clear (CSS 2 9.5.2); null when
     /// no float of those sides is placed.
+    ///
+    /// An initial letter is cleared by a block: "if the subsequent block starts with an initial letter, establishes an independent formatting context, or specifies clear in the initial letter's containing
+    /// block's start direction, then it must clear the previous block's initial letter" (CSS Inline 3 7.9.2).
     pub fn clearance(self: *const FloatContext, clear: LayoutStyle.Clear) ?f64 {
-        return switch (clear) {
-            .none => null,
-            .left => self.left.bottom,
-            .right => self.right.bottom,
-            .both => if (self.left.bottom) |l| @max(l, self.right.bottom orelse l) else self.right.bottom,
+        return either(clear, self.left.bottom, self.right.bottom);
+    }
+
+    /// The same for a float, and for a line behind `<br clear>`: "the clear property does not care about initial letters: it neither applies to initial letters nor clears them when applied to nearby floats"
+    /// (7.9.3).
+    pub fn clearanceOfFloats(self: *const FloatContext, clear: LayoutStyle.Clear) ?f64 {
+        const initials = self.initials orelse return self.clearance(clear);
+        return either(clear, initials.floats[0], initials.floats[1]);
+    }
+
+    fn either(clear: LayoutStyle.Clear, at_left: f64, at_right: f64) ?f64 {
+        const end = switch (clear) {
+            .none => nowhere,
+            .left => at_left,
+            .right => at_right,
+            .both => @max(at_left, at_right),
         };
+        return if (end == nowhere) null else end;
     }
 
     pub fn lowest(self: *const FloatContext) ?f64 {
@@ -2800,8 +2868,10 @@ noinline fn offerOf(ctx: *Context, child: Index, offering: *const Available, par
     offer.reach = std.math.nan(f64);
     ctx.beside.box = box_tree.none;
     if (available.floats) |floats| if (floats.count > 0) {
-        if (c.style.clear != .none) {
-            offer.clears = try clearanceOf(ctx, child, floats, offered.top, available);
+        // (On paper the one that a sheet begins with is below them all: sheets.zig `findBegins`.)
+        const clear = if (tree.sheets != null and tree.sheets.?.begins.contains(child)) .both else c.style.clear;
+        if (clear != .none) {
+            offer.clears = try clearanceOf(ctx, child, clear, floats, offered.top, available);
             // CSS 2 9.5.2: below the floats that it clears, where `settle` puts
             // it, so that what is in it is beside none of them (GitHub #1128).
             if (offer.clears) |bottom_edge| {
@@ -2851,13 +2921,15 @@ noinline fn besideFloats(ctx: *Context, child: Index, available: *const Availabl
         var own_l = @max(l, from + @max(0, at_left));
         const own_r = @min(r, to - @max(0, at_right));
         const is_alone = l <= from and r >= to;
-        const fits = is_alone or fits: {
+        const initials_end = floats.initialsEnd();
+        const clears_initial = if (initials_end) |end| end > y + rounding(y) else false;
+        const fits = !clears_initial and (is_alone or fits: {
             const needed = least orelse try leastWidth(ctx, child, available);
             least = needed;
             // (The margin at the line's end is out of the room if it has to be: the box is at the line's start then.)
             if (rtl) own_l = @min(own_l, own_r - needed);
             break :fits needed <= (if (rtl) own_r - l else r - own_l) + rounding(needed);
-        };
+        });
         if (fits) {
             room.width = if (is_alone) std.math.nan(f64) else @max(0, own_r - own_l) + at_left + at_right;
             offer.shift = if (is_alone) 0 else own_l - from - at_left;
@@ -2884,7 +2956,7 @@ noinline fn besideFloats(ctx: *Context, child: Index, available: *const Availabl
             offered.bfc_y = available.bfc_y;
             continue;
         }
-        offered.bfc_y = goingDown(y, floats.widerBelow(y) orelse break) orelse break;
+        offered.bfc_y = if (clears_initial) initials_end.? else goingDown(y, floats.widerBelow(y) orelse break) orelse break;
     }
     ctx.beside = .{ .box = if (std.math.isNan(room.width) and std.math.isNan(room.first_width)) box_tree.none else child, .room = room };
     if (!below) return;
@@ -2931,9 +3003,8 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
 /// no clearance (CSS 2 9.5.2: "its hypothetical position"). The floats that wait
 /// at that top are there then, and where the box that they are in has its top
 /// without those margins, if there is clearance: they join none above it.
-fn clearanceOf(ctx: *Context, child: Index, floats: *FloatContext, top_edge: Top, available: Available) Allocator.Error!?f64 {
+fn clearanceOf(ctx: *Context, child: Index, clear: LayoutStyle.Clear, floats: *FloatContext, top_edge: Top, available: Available) Allocator.Error!?f64 {
     const tree = ctx.tree;
-    const clear = tree.get(child).style.clear;
     const hypothetical = top_edge.with(marginsInside(tree, child, available.width)).at();
     try floats.moveTop(tree, ctx.allocator, hypothetical);
     const bottom_edge = floats.clearance(clear) orelse return null;
@@ -3095,7 +3166,7 @@ noinline fn floatPlaced(ctx: *Context, child: Index, available: *const Available
             // A float's own clear keeps it below the floats it clears (CSS 2
             // 9.5.1 rule 10).
             var y_min = available.bfc_y + static_y;
-            if (floats.clearance(f.style.clear)) |bottom_edge| y_min = @max(y_min, bottom_edge);
+            if (floats.clearanceOfFloats(f.style.clear)) |bottom_edge| y_min = @max(y_min, bottom_edge);
             break :placed try floats.placeShaped(ctx.allocator, side, w, h, y_min, available.bfc_x, available.bfc_x + available.width, shape);
         };
         f.x = x - available.bfc_x + f.margin[left];
@@ -3224,9 +3295,21 @@ pub fn evenly(width: f64) Intrinsic {
 fn widthsAs(ctx: *Context, known: Known) Allocator.Error!Intrinsic {
     const before = ctx.known;
     ctx.known = known;
-    const widths = if (grid.isByRoom(ctx.tree.get(known.box), 0)) try grid.intrinsic(ctx, known.box) else try intrinsicContent(ctx, known.box);
+    const widths = if (grid.isByRoom(ctx.tree.get(known.box), 0))
+        try grid.intrinsic(ctx, known.box)
+    else if (isOfItsRoom(ctx, known.box))
+        try turned.widths(ctx, known.box, null)
+    else
+        try intrinsicContent(ctx, known.box);
     ctx.known = before;
     return widths;
+}
+
+/// Whether box `index`, which is laid out now, has other widths for that than for who is around it: in its own layout a width in percent is one, and a table whose lines go down is no
+/// narrower than its rows, where it is as wide as its ratio makes it for a container that asks how wide its contents are. What is remembered is the answer for that one.
+fn isOfItsRoom(ctx: *const Context, index: Index) bool {
+    const style = ctx.tree.get(index).style;
+    return style.aspect_ratio > 0 and style.width.has_percent and ctx.known.around[0] != null and crossesLines(style) and holdsTable(ctx.tree, index) and !style_mod.holdsWidth(style);
 }
 
 /// The height of the content box of `index` where that is definite before

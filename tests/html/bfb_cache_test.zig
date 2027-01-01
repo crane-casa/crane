@@ -812,3 +812,27 @@ test "locks1: a lock granted to a cached page waits for its restore: its callbac
     try waitFor(fixture, realm_a, "log.includes('granted')");
     try expectIn(realm_a, "log.join()", "pageshow:false,pagehide:true,pageshow:true,granted");
 }
+
+test "a page that is shown again hears which gamepads went while it was kept (GitHub #276)" {
+    const fixture = try Fixture.start(.{});
+    defer fixture.stop();
+    const bc = try fixture.openPopup("/a.html");
+    const realm = activeRealm(bc).?;
+    try expectIn(realm, "for (const type of ['gamepadconnected', 'gamepaddisconnected']) addEventListener(type, e => log.push(`${type.slice(7)} ${e.gamepad.index}`)); log.splice(0); 0", "0");
+    var pad: @import("platform").GamepadState = .{ .device = 1, .button_count = 1 };
+    try fixture.browser.setGamepads(&.{pad});
+    try fixture.turn(20);
+    pad.buttons[0] = .{ .value = 1, .pressed = true, .touched = true };
+    try fixture.browser.setGamepads(&.{pad});
+    try loop_settle.settle(fixture.browser);
+    try expectIn(realm, "`${log.splice(0)} ${navigator.getGamepads().length}`", "connected 0 1");
+
+    try fixture.goTo(bc, "location.href = '/b.html'", "/b.html");
+    try testing.expectEqual(@as(usize, 1), fixture.cached());
+    try fixture.browser.setGamepads(&.{});
+    try loop_settle.settle(fixture.browser);
+    try fixture.goTo(bc, "history.back()", "/a.html");
+    try testing.expectEqual(realm, activeRealm(bc).?);
+    try loop_settle.settle(fixture.browser);
+    try expectIn(realm, "`${log.filter(line => line.includes('connected'))} ${navigator.getGamepads().length}`", "disconnected 0 0");
+}

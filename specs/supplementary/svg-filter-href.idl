@@ -1,0 +1,6 @@
+// Crane supplementary IDL - not in webref.
+// SVGFilterElement's `href`, which SVG 1.1 gave it (a filter took what it does not say
+// from another one) and Filter Effects 1 took away. All three browsers have the member
+// still (GitHub #1466): Chrome 160, Firefox 162 and Safari 27.3.
+
+SVGFilterElement includes SVGURIReference;

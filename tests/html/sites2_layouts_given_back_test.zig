@@ -17,8 +17,8 @@ const markup =
     \\document.body.innerHTML = `<style>* { margin: 0 } .cards { container-type: inline-size; width: 400px } @container (width > 300px) { .card { height: 30px } }</style>
     \\<div id=box style="width: 100px; height: 50px; overflow: auto"><div style="height: 500px">in it</div></div>
     \\<div class=cards><div class=card id=card style="width: 50%"></div></div>
-    \\<iframe id=frame style="display: block; width: 200px; height: 100px; border: 0" srcdoc="<!doctype html><style>* { margin: 0 }</style><div id=inner style='width: 50%; height: 900px'></div>"></iframe>
-    \\<div id=last style="height: 3000px; width: 70px"></div>`;
+    \\<iframe id=frame style="display: block; width: 200px; height: 100px; border: 0" srcdoc="<!doctype html><style>* { margin: 0 }</style><div id=inner style='width: 50%; height: 900px'>A text</div>"></iframe>
+    \\<div id=last style="height: 3000px; width: 70px">A text</div>`;
     \\globalThis.place = (e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].join(' '); };
     \\globalThis.inner = () => frame.contentDocument.getElementById('inner');
     \\globalThis.where = () => [box, card, frame, last, inner()].map(place).join(', ') + '; ' + [box.scrollTop, scrollY, frame.contentWindow.scrollY].join(' ');

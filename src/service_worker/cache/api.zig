@@ -602,13 +602,13 @@ fn ofSite(manager: *runtime.Instance, work: Call.Work, answer: Call.Answer) !run
 fn estimateObject(realm: runtime.Context, its: site_usage.Usage) !engine.Owned {
     var details: std.ArrayListUnmanaged(engine.DictionaryMember) = .empty;
     defer details.deinit(realm.allocator);
-    for ([_]struct { []const u8, u64 }{ .{ "caches", its.caches }, .{ "indexedDB", its.databases }, .{ "serviceWorkerRegistrations", its.workers } }) |kind| {
+    for ([_]struct { []const u8, u64 }{ .{ "caches", its.caches }, .{ "indexedDB", its.databases }, .{ "serviceWorkerRegistrations", its.workers }, .{ "fileSystem", its.files } }) |kind| {
         if (kind[1] != 0) try details.append(realm.allocator, .{ .name = kind[0], .value = .fromNumber(@floatFromInt(kind[1])) });
     }
     const by_kind = try engine.createDictionaryObject(realm, details.items);
     defer by_kind.release();
     return engine.createDictionaryObject(realm, &.{
-        .{ .name = "quota", .value = .fromNumber(@floatFromInt(site_usage.quota)) },
+        .{ .name = "quota", .value = .fromNumber(@floatFromInt(its.quota)) },
         .{ .name = "usage", .value = .fromNumber(@floatFromInt(its.total())) },
         .{ .name = "usageDetails", .value = by_kind.borrow() },
     });

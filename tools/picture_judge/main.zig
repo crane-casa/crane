@@ -9,6 +9,9 @@
 //!       with --out, <page>.png there for each that is off: ours, the nearest browser's, and what is off between them
 //!   picture_judge compare <ours.png> <theirs.png> [--out=<file.png>]
 //!   picture_judge draw <list.cdl> --out=<file.png> [--scale=1]
+//!   picture_judge pdf [<list.cdl>...] --out=<file.pdf> [--pictures=<folder>]
+//!       the lists as a document, a page for each, or the lists made by hand; with --pictures, each as the plain drawer has it, <name>.png there: for readers of other people's, which
+//!       have to show the same
 //!
 //! THE SCORE of a page is its distance (compare.zig) from the nearest browser. Where the browsers are not one of a mind the page says so, and by how much: a picture that is
 //! as near to one of them as they are to one another is as good as theirs.
@@ -21,6 +24,8 @@
 const std = @import("std");
 const dl = @import("display_list");
 const plain = @import("plain");
+const raster = @import("raster");
+const pdf = @import("pdf");
 const compare = @import("compare.zig");
 const pages = @import("pages.zig");
 const Picture = @import("picture.zig").Picture;
@@ -34,6 +39,7 @@ const usage =
     \\       picture_judge score --references=<folder> (--crane=<program> | --lists) [--only=<start>] [--jobs=8] [--out=<folder>]
     \\       picture_judge compare <ours.png> <theirs.png> [--out=<file.png>]
     \\       picture_judge draw <list.cdl> --out=<file.png> [--scale=1]
+    \\       picture_judge pdf [<list.cdl>...] --out=<file.pdf> [--pictures=<folder>]
     \\       (<program>: chrome:<path>, firefox:<path>, or a program that is called with <address> <file.png> <width> <height>)
     \\
 ;
@@ -169,6 +175,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, what, "score")) return score(init.gpa, arena, io, options, out);
     if (std.mem.eql(u8, what, "compare")) return compareTwo(arena, io, options, out);
     if (std.mem.eql(u8, what, "draw")) return drawList(arena, io, options);
+    if (std.mem.eql(u8, what, "pdf")) return writeDocument(arena, io, options);
     end("{s}", .{usage});
 }
 
@@ -440,6 +447,37 @@ fn drawList(arena: Allocator, io: Io, options: Options) !void {
     const scale = std.fmt.parseFloat(f64, options.value("scale") orelse "1") catch end("--scale is no number\n", .{});
     const drawn = (try ofList(arena, io, files[0], null, scale)) orelse end("{s} is no display list\n", .{files[0]});
     try writeFile(io, options.need("out"), try drawn.encode(arena));
+}
+
+/// `raster.draw`, as the document asks for a picture of what PDF cannot say.
+fn drawPart(allocator: Allocator, list: *const dl.List, of: pdf.Drawing) Allocator.Error![]u8 {
+    return raster.draw(allocator, list, .{ .x = of.x, .y = of.y, .width = of.width, .height = of.height, .scale = of.scale, .background = null });
+}
+
+fn writeDocument(arena: Allocator, io: Io, options: Options) !void {
+    const files = try options.plainOnes(arena);
+    var lists: std.ArrayList(dl.List) = .empty;
+    var names: std.ArrayList([]const u8) = .empty;
+    if (files.len == 0) for (dl.samples.all) |sample| {
+        try lists.append(arena, (try sample.make(arena)).list);
+        try names.append(arena, sample.name);
+    };
+    for (files) |file| {
+        const bytes = try Dir.cwd().readFileAllocOptions(io, file, arena, .limited(1 << 30), .@"8", null);
+        const owned = dl.file.read(arena, bytes) catch end("{s} is no display list\n", .{file});
+        try lists.append(arena, owned.list);
+        try names.append(arena, std.fs.path.stem(file));
+    }
+    var out: Io.Writer.Allocating = .init(arena);
+    try pdf.writeLists(arena, &out.writer, lists.items, .{ .draw = drawPart });
+    try writeFile(io, options.need("out"), out.written());
+    const folder = options.value("pictures") orelse return;
+    try Dir.cwd().createDirPath(io, folder);
+    for (lists.items, names.items) |*list, name| {
+        const size: Size = .{ .width = @intFromFloat(@ceil(list.size.x)), .height = @intFromFloat(@ceil(list.size.y)) };
+        const picture: Picture = .{ .width = size.width, .height = size.height, .pixels = try plain.draw(arena, list, size.width, size.height, .{}) };
+        try writeFile(io, try std.fmt.allocPrint(arena, "{s}/{s}.png", .{ folder, name }), try picture.encode(arena));
+    }
 }
 
 test {

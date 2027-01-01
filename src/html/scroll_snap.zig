@@ -91,7 +91,7 @@ pub fn letGo(box: *Instance) void {
         const at = @import("layout_reads.zig").viewportScrollPosition(document) orelse return;
         const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
         const to = restingPlace(box, at, at, .to);
-        if (!std.meta.eql(to, at)) dom.window_globals.performScroll(window, to.x, to.y, .user);
+        if (!std.meta.eql(to, at)) dom.window_globals.performScroll(window, to.x, to.y, .user, .instant);
     } else {
         const at = @import("layout_reads.zig").scrollPosition(box);
         _ = scrolling.scrollElement(box, at.x, at.y);

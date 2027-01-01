@@ -66,6 +66,56 @@ pub fn caretAt(document: *Instance, x: f64, y: f64) ?Position {
     return .{ .node = element, .offset = 0 };
 }
 
+/// What is seen at (`x`, `y`) of `document`'s viewport and can be in a range: one letter of a text, or a picture that is a child of `node`. Null where there is neither.
+pub const Seen = struct {
+    /// The topmost element there.
+    element: *Instance,
+    node: *Instance,
+    from: u32,
+    to: u32,
+};
+
+pub fn seenAt(document: *Instance, x: f64, y: f64) ?Seen {
+    const element = elementAt(document, x, y) orelse return null;
+    const base = dom.instance_bridge.getNodeBase(element) orelse return null;
+    if (dom.highlight_paint.isPicture(base)) {
+        const parent = (base.parent_node orelse return null).registeredInstance() orelse return null;
+        const index: u32 = @intCast(base.index());
+        return .{ .element = element, .node = parent, .from = index, .to = index + 1 };
+    }
+    const place = layout_reads.textPlace(element, .{ .kind = .point, .point = .{ .x = x, .y = y } }) orelse return null;
+    const text = dom.layout_source.nodeOf(document, place.node) orelse return null;
+    const data = dom.character_data.dataOf(text) orelse return null;
+    const at = @min(place.offset, data.len);
+    // The place is between two letters, and the point in the one or the other: whichever that is, in a line that goes to the right, to the left or down.
+    const before = letterBefore(data, at);
+    for ([_][2]usize{ .{ at, letterBehind(data, at) }, .{ before, at } }) |letter| {
+        if (letter[0] == letter[1]) continue;
+        const allocator = document.ctx.allocator;
+        const rects = layout_reads.textRects(text, letter[0], letter[1], allocator) catch return null;
+        defer allocator.free(rects);
+        for (rects) |rect| if (x >= rect.x and x < rect.x + rect.width and y >= rect.y and y < rect.y + rect.height)
+            return .{ .element = element, .node = text, .from = form_associated.utf16Length(data[0..letter[0]]), .to = form_associated.utf16Length(data[0..letter[1]]) };
+    }
+    return null;
+}
+
+/// Where the code point behind `at` of `data`, in UTF-8, ends.
+fn letterBehind(data: []const u8, at: usize) usize {
+    if (at >= data.len) return at;
+    var end = at + 1;
+    while (end < data.len and data[end] & 0xC0 == 0x80) end += 1;
+    return end;
+}
+
+/// And where the one before it begins.
+fn letterBefore(data: []const u8, at: usize) usize {
+    if (at == 0) return 0;
+    var begin = at - 1;
+    while (begin > 0 and data[begin] & 0xC0 == 0x80) begin -= 1;
+    return begin;
+}
+
 /// CSSOM View 5, caretPositionFromPoint() step 5.3: a place in a shadow tree that is not one of `known`, or around one,
 /// is that of its host.
 pub fn seenFrom(position: Position, known: []const *Instance) Position {

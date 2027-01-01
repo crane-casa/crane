@@ -135,9 +135,6 @@
 6 src/fetch/network/network_context.zig
 2 src/fetch/network/relay.zig
 7 src/fetch/network/scheduler.zig
-1 src/fs/entry.zig
-1 src/fs/file_handle.zig
-1 src/fs/writable_stream.zig
 2 src/html/animation_frame_callbacks.zig
 1 src/html/async_clipboard.zig
 1 src/html/caret_view.zig
@@ -206,7 +203,6 @@
 5 src/platform/kit/html_layout/page_text.zig
 3 src/platform/kit/html_layout/paint.zig
 1 src/platform/kit/html_layout/paint_test.zig
-2 src/platform/kit/html_layout/sheets.zig
 3 src/platform/kit/html_layout/table.zig
 6 src/platform/kit/html_layout/test_tree.zig
 2 src/platform/kit/html_layout/unspaced.zig
