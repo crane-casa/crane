@@ -12,8 +12,9 @@
 //!
 //! WHAT IS LOOKED FOR, when the styles and the boxes of such an update are settled (`look`; `mark` has the moment), in one of three ways (`How`):
 //! - `contents`, where nobody listens: in the order of the tree the first text, picture or drawing, and the styles of its line of parents alone: whether one of
-//!   them hides it. What is in a hidden element is passed over whole. Where the document has no style sheet, as the page of a tool often has none, the markup
-//!   says that (`markupOf`): the first style of a process costs more than such a page's whole load.
+//!   them hides it. What is in a hidden element is passed over whole. Where nobody has read a style of the document yet, its markup says that (`markupOf`), for
+//!   each element that no rule of its sheets may hide (style/hiding_names.zig): the first styles have the browser's own sheets read, which holds nearly a megabyte
+//!   and costs more than a small page's whole load (GitHub #2589). Styles are read where nothing is seen for certain, and something may be.
 //! - `styles`, once, where a picture that a style names has come: the style of each element too.
 //! - `boxes`, where somebody listens: a script that asked for the entries or observes them, or a client that records a trace. Then it is the specification's
 //!   question whole: every element, with its pseudo-elements, and where its boxes are.
@@ -59,6 +60,8 @@ const NodeBase = @import("node_base.zig").NodeBase;
 
 const Allocator = std.mem.Allocator;
 const ComputedStyle = css.computed_style.ComputedStyle;
+const hiding_names = @import("style/hiding_names.zig");
+const HidingNames = hiding_names.HidingNames;
 const Instance = runtime.Instance;
 const Largest = largest_paint.Largest;
 const Longhand = css.properties.Longhand;
@@ -81,8 +84,7 @@ pub const Paints = struct {
     was_asked: bool = false,
     /// A picture that one of its styles names came since it was looked at.
     pictured: bool = false,
-    /// Something may be seen that was not when it was looked at last, with no change of its tree: its tree had the version `tree` then.
-    is_due: bool = true,
+    /// The version that its tree had when it was looked at last (and `DocumentCounts.looks_otherwise`).
     tree: u41 = 0,
     /// What the update that goes on has found.
     found: Found = .{},
@@ -99,12 +101,22 @@ pub const Paints = struct {
     ended_ns: ?i64 = null,
     /// What the Browser's navigation observer was told.
     told: Which = .{},
+    /// Which elements the sheets may hide, while nobody has read a style of it (`unread`). OWNED.
+    hiding: ?*HidingNames = null,
 
     pub const Which = packed struct { first: bool = false, contentful: bool = false };
+
+    fn forgetHiding(self: *Paints) void {
+        const hiding = self.hiding orelse return;
+        self.hiding = null;
+        hiding.deinit();
+        self.allocator.destroy(hiding);
+    }
 
     pub fn destroy(self: *Paints) void {
         if (self.largest) |largest| largest.destroy();
         self.moments.deinit(self.allocator);
+        self.forgetHiding();
         self.allocator.destroy(self);
     }
 };
@@ -128,6 +140,7 @@ pub fn begins(document: *Instance) void {
     const paints = allocator.create(Paints) catch return;
     paints.* = .{ .allocator = allocator, .waits = true };
     internal.paints = paints;
+    looksOtherwise(document);
     refcount.watchRendering(document, true);
 }
 
@@ -147,7 +160,7 @@ pub fn isToMark(document: *Instance) bool {
 /// does with the time alone has its own frames, and an update looks whoever asked for it.)
 pub fn isDue(document: *Instance, tree: u41) bool {
     const paints = paintsOf(document) orelse return false;
-    return waits(document) and (paints.is_due or paints.tree != tree) and !isBlank(document);
+    return waits(document) and (paints.tree != tree or (refcount.documentCounts(document) orelse return false).looks_otherwise) and !isBlank(document);
 }
 
 /// Whether nothing can be seen of `document` yet, which waits for its first content: its parser has not come to its body, or nothing is in that, nor a color on
@@ -170,16 +183,15 @@ fn hasNoColor(data: element_data.View) bool {
 /// A state that selectors read has changed in `document`: the focus, or where the pointer is. What is there may look otherwise. (A page with nothing in it that a style could show is not looked
 /// at for it: an update of the rendering for each click would be one that no page sees in a browser, which Long Animation Frames tells of.)
 pub fn stateMoved(document: *Instance) void {
-    if (refcount.documentCounts(document) == null) return;
+    const counts = refcount.documentCounts(document) orelse return;
     const paints = paintsOf(document) orelse return;
-    if (!paints.is_bare) paints.is_due = true;
+    if (!paints.is_bare) counts.looks_otherwise = true;
 }
 
 /// Something of `document` may look otherwise with no change of its tree: a style sheet came, or a picture.
 pub fn looksOtherwise(document: *Instance) void {
     // (One that is not made whole, or goes, shows nothing.)
-    if (refcount.documentCounts(document) == null) return;
-    if (paintsOf(document)) |paints| paints.is_due = true;
+    if (refcount.documentCounts(document)) |counts| counts.looks_otherwise = true;
 }
 
 /// The page of `document` was scrolled, or a box in it: what was out of sight may be seen.
@@ -213,7 +225,7 @@ pub fn pictureCame(document: *Instance, picture: *const resource_loading.Fetched
     if (!isToMark(document)) return;
     if (paints.largest) |largest| largest.looks_whole = largest.looks_whole or largest.mayBe(picture.encoded, picture.size.seen());
     paints.pictured = true;
-    paints.is_due = true;
+    looksOtherwise(document);
     update_the_rendering.boxesMayMove(document);
 }
 
@@ -225,8 +237,10 @@ pub fn look(document: *Instance) void {
     if (!waits(document)) return;
     const has_moved = hasMoved(document, paints);
     if (paints.largest) |largest| largest.has_moved = largest.has_moved or has_moved;
-    paints.is_due = false;
-    if (refcount.documentCounts(document)) |counts| paints.tree = counts.version.tree;
+    if (refcount.documentCounts(document)) |counts| {
+        counts.looks_otherwise = false;
+        paints.tree = counts.version.tree;
+    }
     const work = if (isUnstyled(document)) null else script_timing.beginStyleOrLayoutWork(document, .style);
     defer script_timing.endStyleOrLayoutWork(work);
     paints.unseen = !(isSeen(document) catch return);
@@ -274,7 +288,7 @@ fn mayBeLarger(document: *Instance, largest: *Largest) style_engine.Error!bool {
     var styles: TreeStyleReader = .init(allocator);
     defer styles.deinit();
     var news: largest_paint.News = .{ .largest = largest };
-    var it: Search = .{ .allocator = allocator, .document = document, .styles = &styles, .how = .contents, .wants_paint = false, .news = &news, .is_unstyled = isUnstyled(document) };
+    var it: Search = .{ .allocator = allocator, .document = document, .styles = &styles, .how = .contents, .wants_paint = false, .news = &news, .unread = if (isUnstyled(document)) .{} else null };
     defer it.frames.deinit(allocator);
     try it.run(instance_bridge.getNodeBase(document) orelse return false);
     if (!it.found.content) largest.cameToEnd();
@@ -283,8 +297,8 @@ fn mayBeLarger(document: *Instance, largest: *Largest) style_engine.Error!bool {
 
 /// Whether something of `document` may look otherwise than when it was looked at last.
 fn hasMoved(document: *Instance, paints: *const Paints) bool {
-    const counts = refcount.documentCounts(document) orelse return paints.is_due;
-    return paints.is_due or paints.pictured or paints.tree != counts.version.tree;
+    const counts = refcount.documentCounts(document) orelse return false;
+    return counts.looks_otherwise or paints.pictured or paints.tree != counts.version.tree;
 }
 
 /// The rest between two looks is over (`Largest.rests`).
@@ -394,6 +408,7 @@ pub fn mark(document: *Instance, now_ns: i64) void {
     if (found.content) {
         paints.contentful_ns = now_ns;
         paints.waits = false;
+        paints.forgetHiding();
         // (The update began with a watch for this.)
         update_the_rendering.waitsNoMore(document);
         tell(document, paints, .contentful, now_ns);
@@ -492,9 +507,13 @@ fn isSeen(document: *Instance) style_engine.Error!bool {
         const window = (interfaces.Document.get_defaultView(at) catch null) orelse return false;
         const container = navigable_container.of(window) orelse return true;
         const around = (interfaces.Node.get_ownerDocument(container) catch null) orelse return false;
-        if (isUnstyled(around) and isShownByMarkup(container)) {
-            at = around;
-            continue;
+        if (try Unread.of(around)) |unread| {
+            // (The names are kept while it waits itself.)
+            defer if (paintsOf(around)) |paints| if (!paints.waits) paints.forgetHiding();
+            if (unread.shows(container)) {
+                at = around;
+                continue;
+            }
         }
         var element = container;
         var is_container = true;
@@ -512,25 +531,75 @@ fn isSeen(document: *Instance) style_engine.Error!bool {
     }
 }
 
-/// Whether its markup alone says that `container`, in a document without a style sheet, is shown. (Where it does not, the styles say it.)
-fn isShownByMarkup(container: *Instance) bool {
-    var node = instance_bridge.getNodeBase(container) orelse return false;
-    if (!node.is_connected) return false;
-    var is_container = true;
-    while (true) {
-        const data = element_data.ofNode(node) orelse return false;
-        switch (markupOf(node, data)) {
-            .shown => {},
-            .replaced => if (!is_container) return false,
-            .hidden, .asks => return false,
+/// Who says of a document whose styles nobody has read what is seen in it: its markup, and for the elements that its sheets may hide nobody does.
+const Unread = struct {
+    /// Null: it has no sheet but the browser's own.
+    hiding: ?*HidingNames = null,
+
+    /// Null: its styles have been read, and say it.
+    fn of(document: *Instance) Allocator.Error!?Unread {
+        const internal = document_internals.getInternal(document) orelse return null;
+        const engine = &internal.style_engine;
+        if (engine.isUnstyled(document)) return .{};
+        const paints = internal.paints orelse return null;
+        if (engine.hasActiveSheets()) {
+            paints.forgetHiding();
+            return null;
         }
-        const parent = node.parent_node orelse return false;
-        if (parent.node_type == NodeBase.DOCUMENT_NODE) return true;
-        if (parent.node_type != NodeBase.ELEMENT_NODE or parent.is_shadow_host or details_contents.isDetails(parent)) return false;
-        is_container = false;
-        node = parent;
+        const hiding = paints.hiding orelse made: {
+            const made = try paints.allocator.create(HidingNames);
+            made.* = .init(paints.allocator);
+            paints.hiding = made;
+            break :made made;
+        };
+        try hiding.read(engine, document);
+        return .{ .hiding = hiding };
     }
-}
+
+    fn says(self: Unread, node: *const NodeBase, data: element_data.View) Markup {
+        const own = markupOf(node, data);
+        const hiding = self.hiding orelse return own;
+        return switch (own) {
+            .asks => .asks,
+            // (A sheet may show what has the attribute. What no page shows, a title or a script, is taken for hidden whatever they say.)
+            .hidden => if (element_data.hasAttribute(data, "hidden")) .asks else .hidden,
+            .shown, .replaced => if (hiding.mayHide(data, node.is_shadow_host, if (node.parent_node) |parent| parent.is_shadow_host else false)) .asks else own,
+        };
+    }
+
+    /// Whether `container` is shown for certain. (Where it is not, the styles say it.)
+    fn shows(self: Unread, container: *Instance) bool {
+        var node = instance_bridge.getNodeBase(container) orelse return false;
+        if (!node.is_connected) return false;
+        var is_container = true;
+        while (true) {
+            const data = element_data.ofNode(node) orelse return false;
+            switch (self.says(node, data)) {
+                .shown => {},
+                .replaced => if (!is_container) return false,
+                .hidden, .asks => return false,
+            }
+            const parent = node.parent_node orelse return false;
+            if (parent.node_type == NodeBase.DOCUMENT_NODE) return true;
+            if (parent.node_type != NodeBase.ELEMENT_NODE or parent.is_shadow_host or details_contents.isDetails(parent)) return false;
+            is_container = false;
+            node = parent;
+        }
+    }
+
+    /// What is painted behind the whole page, whose own two elements `page` are.
+    fn background(self: Unread, document: *Instance, page: [2]?*Instance) Allocator.Error!HidingNames.Background {
+        var of_sheets: HidingNames.Background = .none;
+        if (self.hiding) |hiding| of_sheets = try hiding.background(&document_internals.getInternal(document).?.style_engine, document, .{ if (page[0]) |its| element_data.of(its) else null, if (page[1]) |its| element_data.of(its) else null });
+        for (page) |one| {
+            const own = one orelse continue;
+            const data = element_data.of(own) orelse continue;
+            if (!hasNoColor(data)) return .asks;
+            if (of_sheets == .painted and self.hiding.?.mayHide(data, false, false)) return .asks;
+        }
+        return of_sheets;
+    }
+};
 
 /// Neither it nor anything in it is seen.
 fn isHidden(style: *const ComputedStyle) bool {
@@ -549,11 +618,14 @@ const Markup = enum {
 
 /// As its style would say, in a document with no other sheet (StyleEngine.isUnstyled): tests/html/cmds1_first_paint_test.zig compares the two for each name.
 pub fn markupOf(node: *const NodeBase, data: element_data.View) Markup {
+    if (data.name.is(.svg, "svg")) return if (isDrawnPlainly(data)) .replaced else .asks;
     if (data.name.namespace != .html) return .asks;
     const name = data.name.local_name;
+    if (data.name.is(.html, "input") and std.ascii.eqlIgnoreCase(element_data.getAttributeValue(data, "type", null), "hidden")) return .hidden;
     const own: Markup = if (std.mem.indexOfScalar(u8, name, '-') != null) .shown else markup_names.get(name) orelse return if (data.name.is(.html, "noscript") and runsScripts(node)) .hidden else .asks;
     // What says something else than the name does; and the two rules of the sheet for an element in another (a form in a table, a button in a select).
-    for ([_][]const u8{ "style", "hidden", "popover", "face" }) |attribute| if (element_data.hasAttribute(data, attribute)) {
+    if (hiding_names.mayHideItself(element_data.getAttributeValue(data, "style", null))) return .asks;
+    for ([_][]const u8{ "hidden", "popover", "face" }) |attribute| if (element_data.hasAttribute(data, attribute)) {
         return if (own != .hidden and std.mem.eql(u8, attribute, "hidden") and !std.ascii.eqlIgnoreCase(element_data.getAttributeValue(data, "hidden", null), "until-found")) .hidden else .asks;
     };
     if (data.name.is(.html, "form") or data.name.is(.html, "button")) {
@@ -562,6 +634,12 @@ pub fn markupOf(node: *const NodeBase, data: element_data.View) Markup {
         if (around.name.namespace != .html or markup_parents.has(around.name.local_name)) return .asks;
     }
     return own;
+}
+
+/// Whether nothing that an element of a drawing says of itself may hide it.
+fn isDrawnPlainly(data: element_data.View) bool {
+    for ([_][]const u8{ "display", "visibility", "opacity" }) |attribute| if (element_data.hasAttribute(data, attribute)) return false;
+    return !hiding_names.mayHideItself(element_data.getAttributeValue(data, "style", null));
 }
 
 /// `@media (scripting)`, in which the sheet hides a noscript.
@@ -573,23 +651,24 @@ const markup_parents: std.StaticStringMap(void) = .initComptime(.{ .{"table"}, .
 
 /// The names that a page's first content is likely to stand in, and those that hide it always.
 pub const markup_names: std.StaticStringMap(Markup) = .initComptime(.{
-    .{ "html", .shown },     .{ "body", .shown },       .{ "div", .shown },       .{ "p", .shown },         .{ "span", .shown },
-    .{ "a", .shown },        .{ "b", .shown },          .{ "strong", .shown },    .{ "i", .shown },         .{ "em", .shown },
-    .{ "u", .shown },        .{ "s", .shown },          .{ "small", .shown },     .{ "big", .shown },       .{ "sub", .shown },
-    .{ "sup", .shown },      .{ "code", .shown },       .{ "kbd", .shown },       .{ "samp", .shown },      .{ "tt", .shown },
-    .{ "pre", .shown },      .{ "blockquote", .shown }, .{ "q", .shown },         .{ "cite", .shown },      .{ "mark", .shown },
-    .{ "abbr", .shown },     .{ "time", .shown },       .{ "center", .shown },    .{ "font", .shown },      .{ "label", .shown },
-    .{ "h1", .shown },       .{ "h2", .shown },         .{ "h3", .shown },        .{ "h4", .shown },        .{ "h5", .shown },
-    .{ "h6", .shown },       .{ "hgroup", .shown },     .{ "header", .shown },    .{ "footer", .shown },    .{ "main", .shown },
-    .{ "nav", .shown },      .{ "aside", .shown },      .{ "section", .shown },   .{ "article", .shown },   .{ "address", .shown },
-    .{ "figure", .shown },   .{ "figcaption", .shown }, .{ "ul", .shown },        .{ "ol", .shown },        .{ "li", .shown },
-    .{ "dl", .shown },       .{ "dt", .shown },         .{ "dd", .shown },        .{ "menu", .shown },      .{ "form", .shown },
-    .{ "fieldset", .shown }, .{ "legend", .shown },     .{ "button", .shown },    .{ "details", .shown },   .{ "summary", .shown },
-    .{ "table", .shown },    .{ "thead", .shown },      .{ "tbody", .shown },     .{ "tfoot", .shown },     .{ "tr", .shown },
-    .{ "td", .shown },       .{ "th", .shown },         .{ "caption", .shown },   .{ "img", .shown },       .{ "picture", .shown },
-    .{ "textarea", .shown }, .{ "select", .replaced },  .{ "iframe", .replaced }, .{ "canvas", .replaced }, .{ "head", .hidden },
-    .{ "title", .hidden },   .{ "script", .hidden },    .{ "style", .hidden },    .{ "template", .hidden }, .{ "link", .hidden },
-    .{ "meta", .hidden },    .{ "base", .hidden },      .{ "datalist", .hidden }, .{ "noembed", .hidden },  .{ "noframes", .hidden },
+    .{ "html", .shown },      .{ "body", .shown },       .{ "div", .shown },      .{ "p", .shown },         .{ "span", .shown },
+    .{ "a", .shown },         .{ "b", .shown },          .{ "strong", .shown },   .{ "i", .shown },         .{ "em", .shown },
+    .{ "u", .shown },         .{ "s", .shown },          .{ "small", .shown },    .{ "big", .shown },       .{ "sub", .shown },
+    .{ "sup", .shown },       .{ "code", .shown },       .{ "kbd", .shown },      .{ "samp", .shown },      .{ "tt", .shown },
+    .{ "pre", .shown },       .{ "blockquote", .shown }, .{ "q", .shown },        .{ "cite", .shown },      .{ "mark", .shown },
+    .{ "abbr", .shown },      .{ "time", .shown },       .{ "center", .shown },   .{ "font", .shown },      .{ "label", .shown },
+    .{ "h1", .shown },        .{ "h2", .shown },         .{ "h3", .shown },       .{ "h4", .shown },        .{ "h5", .shown },
+    .{ "h6", .shown },        .{ "hgroup", .shown },     .{ "header", .shown },   .{ "footer", .shown },    .{ "main", .shown },
+    .{ "nav", .shown },       .{ "aside", .shown },      .{ "section", .shown },  .{ "article", .shown },   .{ "address", .shown },
+    .{ "figure", .shown },    .{ "figcaption", .shown }, .{ "ul", .shown },       .{ "ol", .shown },        .{ "li", .shown },
+    .{ "dl", .shown },        .{ "dt", .shown },         .{ "dd", .shown },       .{ "menu", .shown },      .{ "form", .shown },
+    .{ "fieldset", .shown },  .{ "legend", .shown },     .{ "button", .shown },   .{ "details", .shown },   .{ "summary", .shown },
+    .{ "table", .shown },     .{ "thead", .shown },      .{ "tbody", .shown },    .{ "tfoot", .shown },     .{ "tr", .shown },
+    .{ "td", .shown },        .{ "th", .shown },         .{ "caption", .shown },  .{ "img", .shown },       .{ "picture", .shown },
+    .{ "textarea", .shown },  .{ "input", .replaced },   .{ "video", .replaced }, .{ "select", .replaced }, .{ "iframe", .replaced },
+    .{ "canvas", .replaced }, .{ "head", .hidden },      .{ "title", .hidden },   .{ "script", .hidden },   .{ "style", .hidden },
+    .{ "template", .hidden }, .{ "link", .hidden },      .{ "meta", .hidden },    .{ "base", .hidden },     .{ "datalist", .hidden },
+    .{ "noembed", .hidden },  .{ "noframes", .hidden },
 });
 
 fn isZero(value: Value) bool {
@@ -663,8 +742,13 @@ const Search = struct {
     gather: ?*largest_paint.Gather = null,
     /// It looks only whether something has come that may be larger (`mayBeLarger`), with `contents`.
     news: ?*largest_paint.News = null,
-    /// Nobody has styled the page: the markup is asked before a style is.
-    is_unstyled: bool = false,
+    /// Nobody has read a style of the page: its markup is asked before a style is.
+    unread: ?Unread = null,
+    /// No style is read at all. What only one would say is passed over, and `is_unsure` then.
+    is_sure: bool = false,
+    is_unsure: bool = false,
+    /// A font is on its way whose letters nobody sees until it is there.
+    waits_for_font: bool = false,
     /// A rule is for a ::first-letter or a ::first-line.
     has_first_letters: bool = false,
     /// The page's scrolling area (`boxes`): where the page is scrolled to, and how wide its view is where it goes on to the left.
@@ -713,8 +797,8 @@ const Search = struct {
         return true;
     }
 
-    fn opens(self: *const Search, frame: *Frame, of: *Instance, around: ?*Instance) style_engine.Error!bool {
-        if (self.is_unstyled and self.gather == null) switch (markupOf(frame.node, element_data.ofNode(frame.node) orelse return false)) {
+    fn opens(self: *Search, frame: *Frame, of: *Instance, around: ?*Instance) style_engine.Error!bool {
+        if (self.gather == null) if (self.unread) |unread| switch (unread.says(frame.node, element_data.ofNode(frame.node) orelse return false)) {
             .hidden, .replaced => return false,
             .shown => {
                 frame.is_open = true;
@@ -722,7 +806,7 @@ const Search = struct {
                 frame.by_markup = true;
                 return true;
             },
-            .asks => {},
+            .asks => if (self.isLeftOpen()) return false,
         };
         const held = (try self.styles.computedStyle(of)) orelse return false;
         defer held.release();
@@ -731,6 +815,12 @@ const Search = struct {
         frame.is_open = true;
         if (self.gather != null) frame.block = blockOf(of, element_data.ofNode(frame.node) orelse return false, held.style, around);
         return true;
+    }
+
+    /// Whether what only a style says is left open.
+    fn isLeftOpen(self: *Search) bool {
+        self.is_unsure = self.is_unsure or self.is_sure;
+        return self.is_sure;
     }
 
     /// The element whose box is the block that a text in `own` stands in; `around` is that of a text beside `own`.
@@ -754,7 +844,7 @@ const Search = struct {
         if (!frame.is_visible) return;
         if (self.gather) |its| if (frame.block) |block| if (its.largest.hasSeen(block, 0)) return;
         const parent = frame.element orelse if (style_engine.flatTreeParentElement(own)) |host| host else return;
-        if (!frame.by_markup and !try self.hasLetters(parent, data)) return;
+        if ((!frame.by_markup or self.waits_for_font) and (self.isLeftOpen() or !try self.hasLetters(parent, data))) return;
         if (self.news) |its| {
             const held = (try self.styles.computedStyle(parent)) orelse return;
             defer held.release();
@@ -833,7 +923,7 @@ const Search = struct {
         const own = node.registeredInstance() orelse return;
         const data = element_data.ofNode(node) orelse return;
         if (self.lookedFor()) |largest| try largest.comesBy(own);
-        const what: What = if (self.news) |its| (if (its.hasPicture(own, data)) .content else .nothing) else if (self.gather != null) .nothing else whatOf(own, node, data, self.styles);
+        const what: What = if (self.news) |its| (if (its.hasPicture(own, data)) .content else .nothing) else if (self.gather != null) .nothing else whatOf(self, own, node, data);
         const around = self.frames.items[self.frames.items.len - 1].control;
         var frame: Frame = .{
             .node = node,
@@ -896,11 +986,11 @@ const Search = struct {
     }
 
     /// Whether `own`, in what is shown, is shown itself.
-    fn isShown(self: *const Search, own: *Instance, node: *const NodeBase, data: element_data.View) style_engine.Error!bool {
-        if (self.is_unstyled) switch (markupOf(node, data)) {
+    fn isShown(self: *Search, own: *Instance, node: *const NodeBase, data: element_data.View) style_engine.Error!bool {
+        if (self.unread) |unread| switch (unread.says(node, data)) {
             .shown, .replaced => return true,
             .hidden => return false,
-            .asks => {},
+            .asks => if (self.isLeftOpen()) return false,
         };
         const held = (try self.styles.computedStyle(own)) orelse return false;
         defer held.release();
@@ -954,7 +1044,7 @@ const Search = struct {
     }
 
     /// Those that `own` shows itself, and behind its contents.
-    fn pictures(self: *const Search, its: *largest_paint.Gather, own: *Instance, node: *NodeBase, data: element_data.View, style: *const ComputedStyle) style_engine.Error!void {
+    fn pictures(self: *Search, its: *largest_paint.Gather, own: *Instance, node: *NodeBase, data: element_data.View, style: *const ComputedStyle) style_engine.Error!void {
         const name = data.name;
         if (name.is(.svg, "svg")) return self.picturesIn(its, node);
         if (name.is(.html, "img")) if (image_sources.imageFile(own)) |file| if (image_sources.imageSize(own)) |size| {
@@ -994,10 +1084,10 @@ const Search = struct {
     }
 
     /// The image elements of a drawing.
-    fn picturesIn(self: *const Search, its: *largest_paint.Gather, svg: *NodeBase) style_engine.Error!void {
+    fn picturesIn(self: *Search, its: *largest_paint.Gather, svg: *NodeBase) style_engine.Error!void {
         var at = svg.firstChild();
         while (at) |node| {
-            const drawn = try drawnIn(node, self.styles);
+            const drawn = try drawnIn(self, node);
             at = if (drawn != .hidden) refcount.nextInTree(svg, node) else behind(svg, node);
             if (drawn != .drawn) continue;
             const own = node.registeredInstance() orelse continue;
@@ -1142,10 +1232,25 @@ fn search(document: *Instance, how: How, wants_paint: bool, its: ?*largest_paint
     defer it.frames.deinit(allocator);
     const root = (interfaces.Document.get_documentElement(document) catch null) orelse return .{};
     if (it.how == .contents) {
+        const page = [2]?*Instance{ root, bodyOf(document) };
+        it.unread = try .of(document);
+        if (it.unread) |unread| {
+            it.is_sure = true;
+            it.waits_for_font = (if (unread.hiding) |hiding| hiding.fonts else false) or if (instance_bridge.getNodeBase(document)) |node| layout_fonts.isWaitedFor(node) else false;
+            try it.run(instance_bridge.getNodeBase(document) orelse return .{});
+            if (it.found.content) return it.found;
+            if (wants_paint and !it.found.paint) switch (try unread.background(document, page)) {
+                .none => {},
+                .painted => it.found.paint = true,
+                .asks => it.is_unsure = true,
+            };
+            if (!it.is_unsure) return it.found;
+            it.is_sure = false;
+            it.found = .{};
+        }
         // The background of the page, which needs the style of no more than the elements that are around all of its content.
-        it.is_unstyled = isUnstyled(document);
-        if (wants_paint) for ([_]?*Instance{ root, bodyOf(document) }) |one| {
-            if (it.is_unstyled) if (element_data.of(one orelse continue)) |data| if (hasNoColor(data)) continue;
+        if (wants_paint) for (page) |one| {
+            if (it.unread) |unread| if (unread.hiding == null) if (element_data.of(one orelse continue)) |data| if (hasNoColor(data)) continue;
             const held = (try styles.computedStyle(one orelse continue)) orelse break;
             defer held.release();
             if (isHidden(held.style)) break;
@@ -1220,9 +1325,9 @@ const What = enum {
 };
 
 /// 2: the kinds of contentful elements, apart from a text and from what a style brings.
-fn whatOf(own: *Instance, node: *NodeBase, data: element_data.View, styles: *TreeStyleReader) What {
+fn whatOf(by: *Search, own: *Instance, node: *NodeBase, data: element_data.View) What {
     const name = data.name;
-    if (name.namespace == .svg) return if (name.is(.svg, "svg") and hasDrawing(node, styles)) .content else .nothing;
+    if (name.namespace == .svg) return if (name.is(.svg, "svg") and hasDrawing(by, node)) .content else .nothing;
     if (name.namespace != .html) return .nothing;
     const is_content = if (name.is(.html, "img"))
         image_sources.imageSize(own) != null
@@ -1282,10 +1387,10 @@ fn hasPlaceholder(data: element_data.View) bool {
 }
 
 /// "An svg element with rendered descendants."
-fn hasDrawing(svg: *NodeBase, styles: *TreeStyleReader) bool {
+fn hasDrawing(by: *Search, svg: *NodeBase) bool {
     var at = svg.firstChild();
     while (at) |node| {
-        const goes_in = switch (drawnIn(node, styles) catch return false) {
+        const goes_in = switch (drawnIn(by, node) catch return false) {
             .drawn => return true,
             .hidden => false,
             .holds => true,
@@ -1302,7 +1407,7 @@ fn behind(root: *NodeBase, node: *NodeBase) ?*NodeBase {
     return null;
 }
 
-fn drawnIn(node: *NodeBase, styles: *TreeStyleReader) style_engine.Error!enum { drawn, hidden, holds } {
+fn drawnIn(by: *Search, node: *NodeBase) style_engine.Error!enum { drawn, hidden, holds } {
     if (node.node_type != NodeBase.ELEMENT_NODE) return .hidden;
     const data = element_data.ofNode(node) orelse return .hidden;
     if (data.name.namespace != .svg) return .hidden;
@@ -1315,16 +1420,21 @@ fn drawnIn(node: *NodeBase, styles: *TreeStyleReader) style_engine.Error!enum { 
     // (What is in a definition, a pattern or a mask is rendered where something names it.)
     const kind = kinds.get(data.name.local_name) orelse return .hidden;
     const own = node.registeredInstance() orelse return .hidden;
-    const held = (try styles.computedStyle(own)) orelse return .hidden;
-    defer held.release();
-    if (isHidden(held.style)) return .hidden;
     const is_drawn = switch (kind) {
-        .holds => return .holds,
-        .shape => true,
+        .holds, .shape => true,
         .picture => image_sources.svgPicture(own) != null,
         .text => hasTextWithin(node),
     };
-    return if (is_drawn and held.style.keyword(.visibility) == .visible) .drawn else .hidden;
+    if (!is_drawn) return .hidden;
+    const is_plain = if (by.gather == null and by.unread != null) isDrawnPlainly(data) and !(if (by.unread.?.hiding) |hiding| hiding.mayHide(data, false, false) else false) else false;
+    if (!is_plain) {
+        if (by.isLeftOpen()) return .hidden;
+        const held = (try by.styles.computedStyle(own)) orelse return .hidden;
+        defer held.release();
+        if (isHidden(held.style)) return .hidden;
+        if (kind != .holds and held.style.keyword(.visibility) != .visible) return .hidden;
+    }
+    return if (kind == .holds) .holds else .drawn;
 }
 
 fn hasTextWithin(root: *NodeBase) bool {

@@ -592,6 +592,8 @@ pub const DocumentCounts = struct {
     /// A declaration has reached the document by which a scroll container snaps: a layout may scroll one, before anybody hears where something is
     /// (html.scroll_snap `settle`).
     may_snap: bool = false,
+    /// What is in the document may look otherwise than when its first paint was looked for last, with no change of its tree: a style sheet came, or a picture (dom.paint_timing).
+    looks_otherwise: bool = true,
     /// The kinds of element, by the places of their names (dom.element_name ElementName.place), of whose attributes the layout read one:
     /// a box may be another one for an attribute of such an element, and for no other's (`attributeChanged`; dom.layout_source).
     boxed_kinds: u64 = 0,
@@ -626,6 +628,13 @@ pub const DocumentCounts = struct {
         /// Nobody watches: one question at every mutation, whoever may.
         inline fn unwatched(self: Version) bool {
             return !(self.rendering_watch or self.layout_watch or self.query_watch or self.forms_watch or self.lists_watch);
+        }
+
+        /// In a document that somebody watches: whether he waits for nothing but what may be seen (dom.update_the_rendering).
+        fn renderingAlone(self: Version) callconv(hot) bool {
+            var others = self;
+            others.rendering_watch = false;
+            return others.unwatched();
         }
 
         /// In a document that somebody watches: whether the layout is the only one.
@@ -813,6 +822,7 @@ inline fn bumpTreeVersionChild(counts: *DocumentCounts, parent: *NodeBase, child
         counts.version.move();
         return counts.layoutKnows(parent, layout);
     }
+    if (isSeenByNone(counts, parent)) return counts.version.move();
     watchedChildChanged(counts, parent, child, layout);
 }
 
@@ -1036,8 +1046,12 @@ pub inline fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase,
     const counts = countsOfDocumentNode(its) orelse return;
     // In a document that nobody watches the version moves, and that is all.
     if (counts.version.unwatched()) return counts.version.move();
-    // So it does where the layout alone watches, and has nothing to read of such an element's attributes (GitHub #1125).
-    if (counts.version.layoutAlone() and name != style_attribute and counts.boxed_kinds & DocumentCounts.kindBit(kind) == 0) {
+    // So it does for an element in no document, where he who watches waits for what may be seen (`isSeenByNone`).
+    if (counts.version.renderingAlone()) {
+        if (!@import("node_base.zig").ofState(element.state).is_connected) return counts.version.move();
+    }
+    // And where the layout alone watches, and has nothing to read of such an element's attributes (GitHub #1125).
+    else if (counts.version.layoutAlone() and name != style_attribute and counts.boxed_kinds & DocumentCounts.kindBit(kind) == 0) {
         counts.version.move();
         counts.outside +%= 1;
         return;
@@ -1046,6 +1060,12 @@ pub inline fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase,
 }
 
 const style_attribute = @import("attribute_names.zig").comptimeLocalId("style");
+
+/// Whether a change of `node` is nothing to anybody: it is in no document, and who watches this one waits for what may be seen of it. (A page that has shown nothing yet waits so, and may
+/// make all of its elements before it shows one.)
+fn isSeenByNone(counts: *const DocumentCounts, node: *const NodeBase) callconv(hot) bool {
+    return !node.is_connected and node.node_type != NodeBase.DOCUMENT_NODE and counts.version.renderingAlone();
+}
 
 noinline fn watchedAttributeChanged(element: *runtime.Instance, its: *NodeBase, counts: *DocumentCounts, kind: *const ElementName, name: NameId, record: *const QualifiedName, old: ?ValueId) void {
     const node = @import("node_base.zig").ofState(element.state);
