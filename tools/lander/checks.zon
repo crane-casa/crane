@@ -14,6 +14,12 @@
 //   when      always (the default), tests (some test is new or changed), or the paths that it is for
 //   daily     behind: once a day, on the commit that a nightly would be made from. Nothing waits for it:
 //             that commit is proven without it, and main does not go back for what it finds
+//   twice     behind: at noon, on main's newest commit, and on the night's; a nightly waits for it.
+//             What it finds is taken out, and main does not go back for it. Since January 1, 2027
+//             for eight that had 97 of the 254 hours which the checks behind main took in a day, and
+//             took nothing out from December 28 on. If one of them takes a landing out before
+//             January 15, 2027, it follows each landing again, as it did: `within` 5 (3 for
+//             release-mac and test262), no `twice`
 //   apart     a landing whose work is speed or memory is measured by itself
 //   minutes   its job's limit
 //
@@ -69,7 +75,8 @@
         .retry = "zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dcpu=apple_m1 -Dcrane-git-sha=again-$(date +%s) --summary line",
         .system = .macos,
         .stands = .behind,
-        .within = 3,
+        .within = 12,
+        .twice = true,
         .minutes = 120,
     },
     .{
@@ -81,12 +88,12 @@
         .when = .{ .paths = .{ "tools/llvm_parts/**", "src/runtime/engines/v8/engine_build.zig", "src/platform/kit/kit_build.zig" } },
         .minutes = 120,
     },
-    .{ .name = "test262", .command = "zig build test262 -Dtest262 -j2 --summary line", .stands = .behind, .within = 3, .when = .{ .paths = .{ "src/runtime/**", "src/html/microtask*", "src/html/module_script.zig", "build.zig.zon", "tools/test262/**" } }, .minutes = 120 },
+    .{ .name = "test262", .command = "zig build test262 -Dtest262 -j2 --summary line", .stands = .behind, .within = 12, .twice = true, .when = .{ .paths = .{ "src/runtime/**", "src/html/microtask*", "src/html/module_script.zig", "build.zig.zon", "tools/test262/**" } }, .minutes = 120 },
 
     .{ .name = "tests-mac", .command = "zig build test -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j7 --summary line", .retry = "zig build crane-check lints check-src-tests -j4 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 150 },
-    .{ .name = "browser-mac", .command = "zig build test-browser -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 90 },
-    .{ .name = "repeated-mac", .command = "zig build test-verify -Dverify-files={tests} -j5 --summary line", .when = .tests, .system = .macos, .stands = .behind, .within = 5, .minutes = 120 },
-    .{ .name = "runner-mac", .command = "zig build wpt-runner -j2 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 90 },
+    .{ .name = "browser-mac", .command = "zig build test-browser -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .system = .macos, .stands = .behind, .within = 12, .twice = true, .minutes = 90 },
+    .{ .name = "repeated-mac", .command = "zig build test-verify -Dverify-files={tests} -j5 --summary line", .when = .tests, .system = .macos, .stands = .behind, .within = 12, .twice = true, .minutes = 120 },
+    .{ .name = "runner-mac", .command = "zig build wpt-runner -j2 --summary line", .system = .macos, .stands = .behind, .within = 12, .twice = true, .minutes = 90 },
     // As somebody builds it from source. The releases above are made in parts, and in one piece the
     // compiler meets the types in another order: on December 29, 2026 only this one failed (GitHub #2185).
     .{ .name = "source-mac", .command = "zig build crane -Doptimize=ReleaseSafe -j2 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 90 },
@@ -95,13 +102,14 @@
         .command = "zig build check-cross-links -Dtarget=aarch64-macos.13.0 -Dcpu=apple_m1 -Dchannel=nightly -j2 --summary line && zig build check-cross-links -Dtarget=x86_64-macos.13.0 -Dcpu=baseline -Dchannel=nightly -frosetta -j2 --summary line",
         .system = .macos,
         .stands = .behind,
-        .within = 5,
+        .within = 12,
+        .twice = true,
         .minutes = 60,
     },
     // Every program that a changed test is in, made anew with the checker: over eighteen landings of a day that took three hours.
     .{ .name = "threads", .command = "zig build test-verify -Dverify-files={tests} -Dsanitize-thread -j6 --summary line", .when = .tests, .stands = .behind, .within = 5, .minutes = 300 },
-    .{ .name = "threads-mac", .command = "zig build test-verify -Dverify-files={tests} -Dsanitize-thread -j6 --summary line", .when = .tests_of_macos, .system = .macos, .stands = .behind, .within = 5, .minutes = 180 },
-    .{ .name = "tests-arm", .command = "zig build test -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j8 --summary line", .retry = "zig build crane-check lints check-src-tests -j4 --summary line", .system = .linuxarm, .stands = .behind, .within = 5, .minutes = 120 },
+    .{ .name = "threads-mac", .command = "zig build test-verify -Dverify-files={tests} -Dsanitize-thread -j6 --summary line", .when = .tests_of_macos, .system = .macos, .stands = .behind, .within = 12, .twice = true, .minutes = 180 },
+    .{ .name = "tests-arm", .command = "zig build test -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j8 --summary line", .retry = "zig build crane-check lints check-src-tests -j4 --summary line", .system = .linuxarm, .stands = .behind, .within = 12, .twice = true, .minutes = 120 },
     // Crane with every page in its one process, as iOS and a program that it is built into have it (GitHub #2149).
     .{ .name = "one-process", .command = "zig build test -Dplatform-without=page_processes -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j8 --summary line", .retry = "zig build check-tests -Dplatform-without=page_processes -Dstrip-tests -j4 --summary line", .system = .linuxarm, .stands = .behind, .within = 5, .minutes = 120 },
     .{
