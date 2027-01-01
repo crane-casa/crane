@@ -468,6 +468,12 @@ pub const Maps = struct {
         self.degraded = true;
     }
 
+    /// `degrade`, of the maps of the tree whose root is `root`.
+    fn degradeOf(self: *Maps, root: *NodeBase) void {
+        self.degrade();
+        wrapHasMoreToDo(root);
+    }
+
     fn free(self: *Maps, entries: *Entries) void {
         for (std.enums.values(Kind)) |kind| entries.getPtr(kind).forgetOrder(self.allocator);
         self.allocator.destroy(entries);
@@ -663,15 +669,18 @@ pub const Maps = struct {
     fn register(self: *Maps, facts: Facts, node: *NodeBase, root: *NodeBase, values: *const attribute_values.Table) void {
         if (self.degraded) return;
         if (facts.named_type == .other) {
-            if (facts.id != .empty) _ = self.add(self.kindsOfId(), .of(values, facts.id), node) catch return self.degrade();
+            if (facts.id != .empty) _ = self.add(self.kindsOfId(), .of(values, facts.id), node) catch return self.degradeOf(root);
             return;
         }
         for (distinctKeys(facts)) |key| {
             if (key == .empty) continue;
             const kinds = self.kindsWithKey(facts, key);
             if (kinds.count() == 0) continue;
-            const became_named = self.add(kinds, .of(values, key), node) catch return self.degrade();
-            if (became_named) namedPropertyChanged(root, key);
+            const became_named = self.add(kinds, .of(values, key), node) catch return self.degradeOf(root);
+            if (became_named) {
+                wrapHasMoreToDo(root);
+                namedPropertyChanged(root, key);
+            }
         }
     }
 
@@ -679,6 +688,7 @@ pub const Maps = struct {
         if (self.degraded) return;
         if (facts.named_type == .other) {
             if (facts.id != .empty) _ = self.remove(self.kindsOfId(), .of(values, facts.id), node);
+            if (self.degraded) wrapHasMoreToDo(root);
             return;
         }
         for (distinctKeys(facts)) |key| {
@@ -686,7 +696,7 @@ pub const Maps = struct {
             const kinds = self.kindsWithKey(facts, key);
             if (kinds.count() == 0) continue;
             const stopped_named = self.remove(kinds, .of(values, key), node);
-            if (self.degraded) return;
+            if (self.degraded) return wrapHasMoreToDo(root);
             if (stopped_named) namedPropertyChanged(root, key);
         }
     }
@@ -1025,6 +1035,13 @@ fn namedPropertyChanged(root: *NodeBase, key: ValueId) void {
         // taken away on one of the document's wrappers.
         log.warn("the engine could not follow document named property \"{s}\": {s}", .{ name, @errorName(err) });
     };
+}
+
+/// The tree whose root is `root` has a named element, or its maps cannot say that it has none. When it is a document's, its next wrapper
+/// may need an own property for a name, and is no plain copy of its interface's prepared object (the engine asks `mayHaveNamedElements`).
+/// (Of a document that has one no more it is still said, which costs its wrap the long way.)
+fn wrapHasMoreToDo(root: *NodeBase) void {
+    if (root.node_type == NodeBase.DOCUMENT_NODE) @import("wrapper_tracing.zig").noteWrapWaits(root);
 }
 
 /// Whether `document`'s tree may have a named element (HTML 3.1.7): false
@@ -1705,24 +1722,20 @@ pub inline fn queryIndexIn(caches: *QueryCaches, document: *runtime.Instance, no
     return caches.index.make(maps.allocator, document, counts.referencing_nodes);
 }
 
-/// Whether the document of `caches` has a query index, made here if it had none: by it an idle loop finds what the document's searches keep
-/// (query_index.releaseAll, `forgetAnswers`). Nothing is watched for it.
-pub fn hasIndexPlace(caches: *QueryCaches, document: *runtime.Instance, nodes: usize) bool {
-    if (caches.index.index != null) return true;
-    const maps = documentMaps(document) orelse return false;
-    return caches.index.make(maps.allocator, document, nodes) != null;
+/// `lists`, `document`'s, are many: the document has a query index from now on, for by it the event loop finds them
+/// (`letGoOfEndedLists`). Nothing is watched for that.
+pub fn makeIndexFor(lists: *TreeLists, document: *NodeBase) void {
+    const caches: *QueryCaches = @alignCast(@fieldParentPtr("tree_lists", lists));
+    if (caches.index.index != null) return;
+    const instance = document.registeredInstance() orelse return;
+    const counts = @import("refcount.zig").countsOfDocumentNode(document) orelse return;
+    _ = caches.index.make((documentMaps(instance) orelse return).allocator, instance, counts.referencing_nodes);
 }
 
-/// The index of `slot`, a document's, goes, and with it what the document's searches found last (selector.answer).
-pub fn forgetAnswers(slot: *query_index.Slot) void {
+/// The document of `slot` lets go of the room for static lists that have ended: the page rests, or a collection is over.
+pub fn letGoOfEndedLists(slot: *query_index.Slot) void {
     const caches: *QueryCaches = @alignCast(@fieldParentPtr("index", slot));
-    caches.selectors.forgetAnswers();
-}
-
-/// The words that the remembered answers of `document`'s searches hold (tests).
-pub fn answerWords(document: *runtime.Instance) usize {
-    const maps = documentMaps(document) orelse return 0;
-    return (maps.query_caches orelse return 0).selectors.answer_words;
+    caches.tree_lists.takeOutEnded() catch {};
 }
 
 /// `document`'s query index if it is right as it is (query_index.Slot.standing).

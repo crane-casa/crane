@@ -274,6 +274,11 @@ pub const Body = struct {
         return bytes;
     }
 
+    /// How many bytes it has in memory now, for the engine to be told of with its object.
+    pub fn heldBytes(self: *const Self) usize {
+        return self.data.capacity + if (self.pipe) |pipe| pipe.buffered.capacity + pipe.lent_bytes else 0;
+    }
+
     /// Whether bytes are still to arrive.
     pub fn isArriving(self: *const Self) bool {
         const pipe = self.pipe orelse return false;

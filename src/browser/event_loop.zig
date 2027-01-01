@@ -1311,13 +1311,15 @@ pub const EventLoop = struct {
         return @intCast(@min(deadline - now, std.time.ns_per_ms));
     }
 
-    /// The first turn behind a collection: what the documents keep to save memory lets go of what that made useless
-    /// (dom.attribute_block_cache). A page that draws something at every frame has no rest in which all of it would go.
+    /// The first turn behind a collection: what the documents keep to save memory or work lets go of what that made useless
+    /// (dom.attribute_block_cache, dom.query_index). A page that draws something at every frame has no rest in which all of it would go.
     fn hearOfCollection(self: *Self) void {
         const queue = self.deferred_teardown orelse return;
         if (queue.dead_objects.over == self.heard_collection) return;
         self.heard_collection = queue.dead_objects.over;
-        if (self.scope) |scope| dom.attribute_block_cache.collectionOver(scope);
+        const scope = self.scope orelse return;
+        dom.attribute_block_cache.collectionOver(scope);
+        dom.query_index.collectionOver(scope);
     }
 
     /// Step 6 of a turn: return the allocator's free memory to the OS once
@@ -1361,6 +1363,8 @@ pub const EventLoop = struct {
         if (self.heap) |heap| dom.prepared_elements.letGoOfStorage(runtime.BrowserScope.ofHeap(heap.heap));
         // And of its other objects: the agent's, a worker's too.
         if (self.deferred_teardown) |queue| queue.dead_objects.letGo();
+        // And what the engine keeps of the buffers that pages dropped, for the next ones (GitHub #2429).
+        engine.releaseFreedBuffers();
         // The lists queries keep of their documents, first: what they held is
         // returned with the rest ([ruling sel667-49]).
         if (self.scope) |scope| {
@@ -1497,6 +1501,9 @@ pub const EventLoop = struct {
     /// the sink was posted to or notified since the turn read `wake_seen`.
     fn waitForWork(self: *Self, wake_seen: u32, wait_ns: u64) void {
         if (self.before_wait) |hook| hook.run(hook.context, wait_ns);
+        // (Who samples the page's scripts is told that there is nothing to do.)
+        engine.setIdle(self.agent, true);
+        defer engine.setIdle(self.agent, false);
         self.sink.waitForWorkSince(wake_seen, wait_ns);
     }
 

@@ -31,11 +31,20 @@ fn room(allocator: std.mem.Allocator, width: u32, height: u32, limits: platform.
 }
 
 pub fn jpeg(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.ImageLimits) platform.ImageError!platform.DecodedImage {
-    return jpegBy(allocator, bytes, limits, .scan_first);
+    return jpegBy(allocator, bytes, limits, .scan_first, null);
 }
 
-/// `jpeg`, or libjpeg-turbo alone, which jpeg_scan_test.zig holds it to.
-pub fn jpegBy(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.ImageLimits, by: enum { scan_first, library }) platform.ImageError!platform.DecodedImage {
+/// Who knows the colours of a picture in four inks (GitHub #2437). It is asked once the file's header says that this is one.
+pub const Inks = struct {
+    context: *anyopaque,
+    /// Whether it does for this one. If not, the picture's are by the plain formula.
+    knows: *const fn (context: *anyopaque) error{OutOfMemory}!bool,
+    /// Rows of ink, each from none, 0, to all, 255: colours in their place, opaque.
+    color: *const fn (context: *anyopaque, pixels: [][4]u8) void,
+};
+
+/// `jpeg`, where somebody may know the colours of four inks, or libjpeg-turbo alone, which jpeg_scan_test.zig holds it to.
+pub fn jpegBy(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.ImageLimits, by: enum { scan_first, library }, inks: ?Inks) platform.ImageError!platform.DecodedImage {
     var width: u32 = 0;
     var height: u32 = 0;
     var result: c_int = 0;
@@ -46,6 +55,8 @@ pub fn jpegBy(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.
     errdefer platform.DecodedImage.freePixels(allocator, output);
     // jpeg_finish_decompress releases saved APP markers: read metadata first.
     const orientation = jpegSaid(codec, width, height).orientation;
+    const known: ?Inks = if (inks) |own| (if (c.crane_jpeg_has_inks(codec) != 0 and try own.knows(own.context)) own else null) else null;
+    if (known != null) c.crane_jpeg_keep_inks(codec);
     var rows: u32 = 0;
     if (by == .scan_first and try isScanned(allocator, codec, output)) {
         rows = height;
@@ -53,6 +64,7 @@ pub fn jpegBy(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.
         result = c.crane_jpeg_decode(codec, output.ptr, &rows);
         if (result == c.CRANE_OOM) return error.OutOfMemory;
     }
+    if (known) |own| own.color(own.context, @ptrCast(output[0 .. @as(usize, rows) * width * 4]));
     // What the data does not reach is transparent black.
     @memset(output[@as(usize, rows) * width * 4 ..], 0);
     // EXIF/TIFF orientation, CSS Images 3 5.1's from-image default.

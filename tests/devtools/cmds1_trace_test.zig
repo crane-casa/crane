@@ -7,6 +7,7 @@
 const std = @import("std");
 const testing = std.testing;
 const give_up = @import("give_up");
+const platform = @import("platform");
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 const Tab = @import("cmds1_tabs.zig").Tab;
@@ -22,11 +23,13 @@ const pages = [_]events.Page{
 };
 
 /// What Puppeteer asks for unless it is told otherwise.
-const usual = [_][]const u8{ "devtools.timeline", "v8.execute", "disabled-by-default-devtools.timeline", "disabled-by-default-devtools.timeline.frame", "toplevel", "blink.console", "blink.user_timing", "latencyInfo", "disabled-by-default-devtools.timeline.stack", "disabled-by-default-v8.cpu_profiler" };
+pub const usual = [_][]const u8{ "devtools.timeline", "v8.execute", "disabled-by-default-devtools.timeline", "disabled-by-default-devtools.timeline.frame", "toplevel", "blink.console", "blink.user_timing", "latencyInfo", "disabled-by-default-devtools.timeline.stack", "disabled-by-default-v8.cpu_profiler" };
 
-const Start = struct {
+pub const Start = struct {
     transferMode: []const u8 = "ReturnAsStream",
     bufferUsageReportingInterval: ?u32 = null,
+    screenshotMaxSize: ?u32 = null,
+    screenshotMaxCount: ?u32 = null,
     traceConfig: struct {
         recordMode: ?[]const u8 = null,
         traceBufferSizeInKb: ?u32 = null,
@@ -36,12 +39,12 @@ const Start = struct {
 };
 
 /// The trace that `client` ends, read from its stream, and what it is told of it.
-const Trace = struct {
+pub const Trace = struct {
     list: []const Value,
     metadata: Value,
     is_whole: bool,
 
-    fn endBy(client: Tab) !Trace {
+    pub fn endBy(client: Tab) !Trace {
         const from = client.fx.rec.log.items.len;
         _ = try client.ok("Tracing.end", .{});
         const told = client.fx.rec.at(try client.hears("Tracing.tracingComplete", from, &.{}));
@@ -60,14 +63,14 @@ const Trace = struct {
         return .{ .list = cdp.at(whole, "traceEvents").?.array.items, .metadata = cdp.at(whole, "metadata").?, .is_whole = !cdp.at(told, "params.dataLossOccurred").?.bool };
     }
 
-    fn count(self: *const Trace, name: []const u8) usize {
+    pub fn count(self: *const Trace, name: []const u8) usize {
         var found: usize = 0;
         for (self.list) |event| found += @intFromBool(std.mem.eql(u8, cdp.stringAt(event, "name").?, name));
         return found;
     }
 
     /// The first record called `name` whose member at `path` is `value`.
-    fn where(self: *const Trace, name: []const u8, path: []const u8, value: []const u8) !Value {
+    pub fn where(self: *const Trace, name: []const u8, path: []const u8, value: []const u8) !Value {
         for (self.list) |event| {
             if (!std.mem.eql(u8, cdp.stringAt(event, "name").?, name)) continue;
             if (std.mem.eql(u8, cdp.stringAt(event, path) orelse continue, value)) return event;
@@ -80,7 +83,7 @@ const Trace = struct {
     }
 };
 
-fn int(event: Value, name: []const u8) i64 {
+pub fn int(event: Value, name: []const u8) i64 {
     return cdp.at(event, name).?.integer;
 }
 
@@ -224,7 +227,7 @@ fn browserAnswers(browser: Tab, page: Tab, frame: []const u8) !void {
     try browser.refused("Tracing.start", .{ .categories = "a", .traceConfig = .{ .recordMode = "recordUntilFull" } }, -32602, "Either trace config (preferred), or categories+options should be specified, but not both.");
 }
 
-fn number(event: Value, path: []const u8) !f64 {
+pub fn number(event: Value, path: []const u8) !f64 {
     return switch (cdp.at(event, path) orelse return error.NoSuchMember) {
         .integer => |n| @floatFromInt(n),
         .float => |n| n,
@@ -233,7 +236,7 @@ fn number(event: Value, path: []const u8) !f64 {
 }
 
 /// Whether a task of the same thread was at work for as long as `event` went on.
-fn inATask(trace: *const Trace, event: Value) !bool {
+pub fn inATask(trace: *const Trace, event: Value) !bool {
     const from = int(event, "ts");
     const to = from + int(event, "dur");
     for (trace.list) |task| {
@@ -316,5 +319,69 @@ test "a trace goes on without the pages that go, and ends with its client" {
             if (cdp.at(answer, "error") == null) break;
         }
         // And the server ends in the middle of one.
+    }
+}
+
+/// The size of the picture that `event`, a "Screenshot", has, and its first pixel.
+fn seenIn(event: Value) !struct { [2]u32, [3]u8 } {
+    try testing.expectEqualStrings("disabled-by-default-devtools.screenshot", cdp.stringAt(event, "cat").?);
+    const text = cdp.stringAt(event, "args.snapshot").?;
+    const file = try testing.allocator.alloc(u8, try std.base64.standard.Decoder.calcSizeForSlice(text));
+    defer testing.allocator.free(file);
+    try std.base64.standard.Decoder.decode(file, text);
+    const image = try platform.decodeImage(testing.allocator, .from("image/jpeg"), .from(file), .{ .max_dimension = 1 << 13, .max_pixels = 1 << 24 });
+    defer testing.allocator.free(image.pixels.slice());
+    return .{ .{ image.width, image.height }, image.pixels.slice()[0..3].* };
+}
+
+test "a trace has a picture of its page each time that it looks otherwise, for a client that asks for them" {
+    if (comptime platform.capabilities.layout == .unsupported or platform.capabilities.image_encoding == .unsupported) return error.SkipZigTest;
+    for (events.forms) |in_processes| {
+        var fx: events.Fixture = .{ .own_processes = in_processes };
+        try fx.start(.{}, &pages);
+        defer fx.stop();
+        const page: Tab = .first(&fx);
+        const wide = "Emulation.setDeviceMetricsOverride";
+        _ = try page.ok(wide, .{ .width = 1000, .height = 600, .deviceScaleFactor = 1, .mobile = false });
+        const wanted = [_][]const u8{ "disabled-by-default-devtools.screenshot", "blink.user_timing" };
+        var start: Start = .{ .traceConfig = .{ .includedCategories = &wanted }, .screenshotMaxSize = 200, .screenshotMaxCount = 5 };
+        _ = try page.ok("Tracing.start", start);
+        try page.go("/other");
+        const painted = "new Promise(settle => requestAnimationFrame(() => requestAnimationFrame(() => settle(1))))";
+        _ = try page.says(painted);
+        const other = try page.opened("/other", null);
+        try other.run("document.documentElement.style.background = '#0f0'");
+        // Two updates of the rendering, each with another colour; and one that looks like the one before.
+        for ([_][]const u8{ "#f00", "#00f", "rgb(0, 0, 255)" }) |color| {
+            _ = try page.says(try page.format("(document.documentElement.style.background = '{s}', {s})", .{ color, painted }));
+        }
+        const trace = try Trace.endBy(page);
+        try testing.expect(trace.is_whole);
+        try testing.expectEqual(3, trace.count("Screenshot"));
+        var colors: [3][3]u8 = undefined;
+        var at: usize = 0;
+        for (trace.list) |event| if (std.mem.eql(u8, cdp.stringAt(event, "name").?, "Screenshot")) {
+            const size, colors[at] = try seenIn(event);
+            try testing.expectEqual([2]u32{ 200, 120 }, size);
+            at += 1;
+            try testing.expectEqual(@as(i64, @intCast(at)), int(event, "args.frame_sequence"));
+        };
+        for ([_][3]u8{ .{ 255, 255, 255 }, .{ 255, 0, 0 }, .{ 0, 0, 255 } }, colors) |expected, got| for (expected, got) |a, b| {
+            errdefer std.debug.print("{any}\n", .{colors});
+            try testing.expect(@max(a, b) - @min(a, b) < 8);
+        };
+        // No more than it has asked for, and none for a client that has not.
+        start.screenshotMaxCount = 1;
+        _ = try page.ok("Tracing.start", start);
+        for ([_][]const u8{ "#0ff", "#ff0" }) |color| {
+            _ = try page.says(try page.format("(document.documentElement.style.background = '{s}', {s})", .{ color, painted }));
+        }
+        try testing.expectEqual(1, (try Trace.endBy(page)).count("Screenshot"));
+        _ = try page.ok("Tracing.start", Start{});
+        try page.run("document.documentElement.style.background = '#fff'");
+        try testing.expectEqual(0, (try Trace.endBy(page)).count("Screenshot"));
+        try page.refused("Tracing.start", .{ .screenshotMaxSize = 0 }, -32602, "screenshotMaxSize must be in [1, 4096].");
+        try page.refused("Tracing.start", .{ .screenshotMaxCount = 100_001 }, -32602, "screenshotMaxCount must be in [1, 100000].");
+        try page.refused("Tracing.start", .{ .screenshotMaxSize = 1000 }, -32602, "screenshotMaxSize^2 * 4 * screenshotMaxCount (1800000000) exceeds the per-session screenshot memory budget (450000000).");
     }
 }

@@ -4225,6 +4225,13 @@ pub inline fn currentLayout(browser: *BrowserPlatform, document: LayoutNode) u32
     return impl.currentLayout(browser, document);
 }
 
+/// Whether `document` has the layout `number` still (`currentLayout`), where the caller knows that what nobody reports stands as it did then (LayoutSource.pulledInputs):
+/// what asks once more in a frame for each read of a style there. False where that takes more than a look; `currentLayout` says then.
+pub inline fn layoutStands(browser: *BrowserPlatform, document: LayoutNode, number: u32) bool {
+    comptime gate(.layout, "layoutStands");
+    return impl.layoutStands(browser, document, number);
+}
+
 /// The node's box's content box (GitHub #875), where a percentage of its
 /// padding is resolved against what only the renderer knows. An operation of
 /// its own: a loop of offsetWidth reads pays nothing for it. Blink's

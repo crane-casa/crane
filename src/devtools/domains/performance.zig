@@ -61,6 +61,7 @@ pub fn listener(side: *BrowserSide) dom.console_stamps.Listener {
 fn wants(context: *anyopaque, window: *runtime.Instance) bool {
     const side: *BrowserSide = @ptrCast(@alignCast(context));
     const tab = (dom.browser_state.browsingContextOf(window) orelse return false).getTop().id;
+    if (side.recorderOf(.time_stamp) != null) return true;
     return for (side.sessions.items) |session| {
         if (session.tab == tab and session.states.Performance.enabled) break true;
     } else false;
@@ -68,7 +69,9 @@ fn wants(context: *anyopaque, window: *runtime.Instance) bool {
 
 fn stamped(context: *anyopaque, window: *runtime.Instance, label: []const u8) void {
     const side: *BrowserSide = @ptrCast(@alignCast(context));
-    const tab = (dom.browser_state.browsingContextOf(window) orelse return).getTop().id;
+    const frame = dom.browser_state.browsingContextOf(window) orelse return;
+    const tab = frame.getTop().id;
+    if (side.recorderOf(.time_stamp)) |recorder| recorder.mark(.{ .time_stamp = .{ .frame = frame.id, .message = label } }, dom.trace.nowNs());
     var arena_state: std.heap.ArenaAllocator = .init(side.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

@@ -203,6 +203,23 @@ pub const BlobData = struct {
         },
     };
 
+    /// What it holds beside itself: the engine is told of it with the Blob (engines/v8 interface_bindings.zig `outsideCounter`; GitHub #1942). Once: bytes that
+    /// are another one's count with that one, and a structured clone, which has this very data, says nothing of it.
+    pub fn outsideBytes(self: *const BlobData) usize {
+        if (self.ref_count.load(.monotonic) > 1) return 0;
+        switch (self.storage) {
+            .memory => |memory| return if (memory.whose == .own) memory.bytes.len else 0,
+            .parts => |parts| {
+                var bytes = std.mem.sliceAsBytes(parts.items).len;
+                for (parts.items) |part| switch (part) {
+                    .bytes => |its| bytes += its.len,
+                    else => {},
+                };
+                return bytes;
+            },
+        }
+    }
+
     /// Whose memory the bytes of an in-memory Blob are in.
     pub const Whose = union(enum) {
         /// This one's: freed with it.

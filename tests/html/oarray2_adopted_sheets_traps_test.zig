@@ -113,3 +113,47 @@ test "adoptedStyleSheets setter: the whole sequence converts to CSSStyleSheet be
         }
     }.body);
 }
+
+test "adoptedStyleSheets: a page that defines the thirteen proxy traps on Object.prototype is asked for none, in two realms, for arrays made before and after" {
+    try onFreshThread(struct {
+        fn body() !void {
+            const browser = try openPage();
+            defer browser.deinit();
+            // The handler has WebIDL's eight traps and no other (3.10, "create an observable array exotic object", steps 2 to 21). The
+            // five more that a Proxy asks for are absent, whatever a page puts where an ordinary object would look for them.
+            try expectEval(browser,
+                \\{
+                \\  const frame = document.body.appendChild(document.createElement('iframe'));
+                \\  const windows = [window, frame.contentWindow], asked = [], all = [];
+                \\  const shadow = (w) => w.document.body.appendChild(w.document.createElement('div')).attachShadow({ mode: 'open' });
+                \\  const plainly = (fields) => Object.assign(Object.create(null), fields);
+                \\  const round = (traps, use) => {
+                \\    // (The array of the first is made before, the second's after.)
+                \\    const early = windows.map(shadow), late = windows.map(shadow), answers = new Set();
+                \\    for (const root of early) root.adoptedStyleSheets;
+                \\    for (const w of windows) for (const name of traps) {
+                \\      const trap = function () { asked.push('called ' + name); throw new Error(name); };
+                \\      Object.defineProperty(w.Object.prototype, name, plainly({ get() { asked.push(name); return trap; }, configurable: true }));
+                \\    }
+                \\    for (const roots of [early, late]) roots.forEach((root, i) => {
+                \\      const w = windows[i];
+                \\      try { answers.add(use(w, root.adoptedStyleSheets, new w.CSSStyleSheet()).join()); } catch (e) { answers.add('threw ' + e.message); }
+                \\    });
+                \\    for (const w of windows) for (const name of traps) delete w.Object.prototype[name];
+                \\    all.push([...answers].join(' or '));
+                \\  };
+                \\  const thrown = (f) => { try { f(); return 'nothing'; } catch (e) { return e.name; } };
+                \\  round(['getPrototypeOf', 'setPrototypeOf', 'isExtensible', 'preventExtensions', 'getOwnPropertyDescriptor', 'defineProperty', 'has', 'deleteProperty', 'ownKeys', 'apply', 'construct'], (w, a, sheet) => [
+                \\    w.Reflect.getPrototypeOf(a) === w.Array.prototype, w.Reflect.setPrototypeOf(a, w.Array.prototype), w.Reflect.isExtensible(a), w.Reflect.preventExtensions(a),
+                \\    a.push(sheet), 0 in a, 1 in a, a[0] === sheet, w.Reflect.getOwnPropertyDescriptor(a, 0).value === sheet, w.Reflect.defineProperty(a, 1, { value: new w.CSSStyleSheet() }),
+                \\    w.Reflect.ownKeys(a).join('.'), w.Reflect.deleteProperty(a, 1), a.length, typeof a, w.Array.isArray(a), thrown(() => a()), thrown(() => new a())]);
+                \\  // 'get' and 'set' by themselves: they are names of a property descriptor's fields too, which the language reads from the prototype of an
+                \\  // ordinary object, a trap's answer among them, so nobody can ask for a descriptor meanwhile.
+                \\  round(['get', 'set'], (w, a, sheet) => [w.Reflect.getPrototypeOf(a) === w.Array.prototype, w.Reflect.isExtensible(a), w.Reflect.preventExtensions(a), w.Reflect.set(a, 0, sheet), 0 in a, a[0] === sheet, a.length, a.indexOf(sheet), w.Reflect.ownKeys(a).join('.'), w.Reflect.deleteProperty(a, 0), a.length]);
+                \\  frame.remove();
+                \\  [...all, asked.join()].join('|')
+                \\}
+            , "true,true,true,false,1,true,false,true,true,true,0.1.length,true,1,object,true,TypeError,TypeError|true,true,false,true,true,true,1,0,0.length,true,0|");
+        }
+    }.body);
+}

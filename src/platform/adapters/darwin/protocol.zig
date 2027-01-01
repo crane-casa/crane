@@ -394,6 +394,7 @@ pub const protocol = struct {
     pub const layoutBox = layout_ops.layoutBox;
     pub const boxSize = layout_ops.boxSize;
     pub const currentLayout = layout_ops.currentLayout;
+    pub const layoutStands = layout_ops.layoutStands;
     pub const contentBox = layout_ops.contentBox;
     pub const usedBox = layout_ops.usedBox;
     pub const gridTracks = layout_ops.gridTracks;

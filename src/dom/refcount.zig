@@ -2423,6 +2423,8 @@ pub fn rootChangedDocument(node: *NodeBase, old: ?*DocumentCounts, new: ?*Docume
         addTo(&counts.foreign_holds, held, "foreign_holds");
         foreignRootJoined(counts);
     }
+    // What somebody had of the document that it left may have been this tree alone.
+    if (was_foreign and held != 0 and old != null) if (old_document) |document| lowered(document);
 }
 
 /// `node` is freed, and `counts` are its node document's (null when that

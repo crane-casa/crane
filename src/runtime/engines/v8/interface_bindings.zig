@@ -1572,7 +1572,8 @@ fn tracedHoldCounter(comptime Target: type) ?*const fn (block: *const anyopaque)
 /// own, as a function of the block, or null when no field says. A field says
 /// by its type's `pub fn outsideBytes(*const Self) usize`
 /// (dom.node_holds.Holder's: the nodes a list, a result or a record keeps;
-/// infra.List's: the block its items moved to). Storage made after the wrap
+/// infra.List's: the block its items moved to). So may `Target` itself, of what
+/// a pointer of its has (a Response's body). Storage made after the wrap
 /// is counted when the instance says so (engine.instanceStorageChanged).
 /// Read from `Target`'s own field types: no impl is named, and a state that
 /// keeps such a field is counted with nothing added here. WebKit has each
@@ -1581,7 +1582,7 @@ fn tracedHoldCounter(comptime Target: type) ?*const fn (block: *const anyopaque)
 fn outsideCounter(comptime Target: type) ?*const fn (block: *const anyopaque) Outside {
     comptime {
         if (@typeInfo(Target) != .@"struct") return null;
-        var any = false;
+        var any = saysOutsideBytes(Target);
         for (@typeInfo(Target).@"struct".field_types) |FieldType| {
             if (saysOutsideBytes(FieldType)) any = true;
         }
@@ -1594,6 +1595,7 @@ fn outsideCounter(comptime Target: type) ?*const fn (block: *const anyopaque) Ou
                 inline for (fields.field_names, fields.field_types) |name, FieldType| {
                     if (comptime saysOutsideBytes(FieldType)) total += @field(target, name).outsideBytes();
                 }
+                if (comptime saysOutsideBytes(Target)) total += target.outsideBytes();
                 // hasdecl: an impl's internal state (NodeList's), which says it where some objects of the interface are their wrapper's alone and others are not
                 return .{ .bytes = @intCast(total), .lone = if (comptime @hasDecl(Target, "isLone")) target.isLone() else false };
             }

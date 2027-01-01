@@ -223,6 +223,9 @@ pub const PendingScript = struct {
     /// ends (`script_timing.finishThePendingScript`).
     forced_style_ns: i64 = 0,
     forced_layout_ns: i64 = 0,
+    /// When a classic script had been compiled and began to run, whoever may know it (a client's trace has it: `script_timing.traceScript`);
+    /// 0: it has not, or is none.
+    compiled_ns: i64 = 0,
 
     fn release(self: *PendingScript, allocator: Allocator) void {
         self.info.deinit(allocator);
