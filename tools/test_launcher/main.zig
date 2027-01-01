@@ -351,9 +351,10 @@ const Args = struct {
         return if (a.sanitize_thread) a.timeout_s *| tsan_timeout_factor else a.timeout_s;
     }
 
-    /// Whether its report goes to the error output. In server mode the other one is the protocol.
+    /// Whether its report goes to the error output, which the build shows as a step ends. In server mode the other one is the
+    /// protocol; of a step that repeats tests, which expects an exit code alone, the build does not read the other one at all.
     fn saysOnStderr(self: Args) bool {
-        return self.listen;
+        return self.listen or self.verify.len != 0;
     }
 
     /// The seed spec in force: `--launch-seed=` first; then, outside server

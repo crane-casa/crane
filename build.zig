@@ -306,6 +306,34 @@ fn lintsSideBySide(b: *std.Build, lints: *std.Build.Step, quietly: *std.Build.St
     }
 }
 
+/// `run` is done when its program ends with 0, and what it says is collected and shown then, whether it passes or fails, as
+/// a suite's is: it holds the build's output no longer than that takes (`nothingHoldsTheOutput`). Its error output, that
+/// is: what such a program writes to the other one nobody reads (tools/test_launcher/main.zig `saysOnStderr`).
+fn saysAsItEnds(run: *std.Build.Step.Run) void {
+    run.expectExitCode(0);
+}
+
+/// Fails each of `tops` that has a run under it which holds the build's own output for as long as it takes (GitHub #2035):
+/// every other step that has a word to say waits for that at its end, and gives back its share of the memory, and lets go
+/// what depends on it, only then. One that writes to the output itself is such a run, and one that says nothing of its
+/// output and is never a cache hit; a run that expects an exit code is not: what it says is collected, and shown as it ends.
+fn nothingHoldsTheOutput(b: *std.Build, tops: []const *std.Build.Step) void {
+    for (tops) |top| {
+        const under = stepsUnder(b.allocator, top);
+        var steps = under.keyIterator();
+        while (steps.next()) |step| {
+            const run = step.*.cast(std.Build.Step.Run) orelse continue;
+            if (run.captured_stdout != null or run.captured_stderr != null) continue;
+            const holds = switch (run.stdio) {
+                .inherit => true,
+                .infer_from_args => run.has_side_effects,
+                else => false,
+            };
+            if (holds) top.dependOn(&b.addFail(b.fmt("build.zig: the step `{s}` under `{s}` holds the build's output while it runs, and every other step waits: expect its exit code (`expectExitCode(0)`), and what it says is shown as it ends", .{ run.step.name, top.name })).step);
+        }
+    }
+}
+
 /// The module of a lint whose run costs more than its making: it looks at each word of every source, and in a Debug build
 /// that is 145 to 241 billion instructions. Optimized, with its checks, it is made with 90, once, and runs with a tenth
 /// (GitHub #2035). Its tests are a Debug build's.
@@ -2795,7 +2823,7 @@ fn testVerifySelection(b: *std.Build, build_probe: *std.Build.Step.Compile) *Tes
         run.setCwd(b.path("."));
         // A verification is a run, never a cache hit.
         run.has_side_effects = true;
-        run.stdio = .inherit;
+        saysAsItEnds(run);
         v.step.dependOn(&run.step);
     }
     v.files = files.items;
@@ -2852,7 +2880,7 @@ fn addTestVerifyIn(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     run.setCwd(b.path("."));
     // A verification is a run, never a cache hit.
     run.has_side_effects = true;
-    run.stdio = .inherit;
+    saysAsItEnds(run);
     v.step.dependOn(&run.step);
 }
 
@@ -2905,7 +2933,7 @@ fn addSrcTestVerify(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Bui
     run.setCwd(b.path("."));
     // A verification is a run, never a cache hit.
     run.has_side_effects = true;
-    run.stdio = .inherit;
+    saysAsItEnds(run);
     v.step.dependOn(&run.step);
 }
 
@@ -2986,7 +3014,7 @@ fn addVerifyRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.S
     run.setCwd(b.path("."));
     // A verification is a run, never a cache hit.
     run.has_side_effects = true;
-    run.stdio = .inherit;
+    saysAsItEnds(run);
     launch.verify.step.dependOn(&run.step);
 }
 
@@ -11200,6 +11228,8 @@ pub fn build(b: *std.Build) void {
     }
 
     lintsSideBySide(b, lints_step, quietly);
+
+    nothingHoldsTheOutput(b, &.{ test_step, launch.step, launch.verify.step, lints_step });
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
