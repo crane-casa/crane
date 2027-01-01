@@ -5716,6 +5716,7 @@ const Painting = struct {
             },
             .group_end => {},
             .has_outline => return @intFromBool(node.id % 5 == 0),
+            .reach => {},
             .link => try to.add(.link, .{ .rect = box, .target = try to.textOf("#x") }),
             else => try to.add(.fill_rect, .{ .rect = box, .paint = .of(.black) }),
         }

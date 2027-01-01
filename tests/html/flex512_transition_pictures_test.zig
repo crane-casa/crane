@@ -4,6 +4,7 @@ const std = @import("std");
 const testing = std.testing;
 const html = @import("html");
 const platform = @import("platform");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 const begin =
@@ -226,7 +227,8 @@ test "a group of a view transition that is in another one is cut off with it (Gi
 
 /// Until the callback of the transition runs, which ends when the test says so. (Once the loop has nothing left to do, the limit of 4 s for a callback is over too.)
 fn untilHeld(page: helpers.Page) !void {
-    for (0..10_000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the callback of the transition")) {
         const said = try page.evaluate("String(isHeld)");
         defer testing.allocator.free(said);
         if (std.mem.eql(u8, said, "true")) return page.run("isHeld = false;");

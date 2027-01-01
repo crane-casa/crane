@@ -176,6 +176,44 @@ pub const Asked = struct {
         return borders.outline(self);
     }
 
+    /// How far from its box something is seen that it throws (`BoxToPaint.Part.reach`), in its own px: its shadows and those of its texts, its outline, and what its filter makes of all that is in it.
+    /// Infinite where that is not said by lengths. `is_open`: what stands in it may be larger than it, where its style does not cut that off.
+    pub fn farthest(self: *const Asked, is_open: bool) Error!f64 {
+        const style = self.style;
+        // (What is replaced may be larger than its box where that does not cut it off, and the image of a border, a line under a text and a filter of the page's own may be anywhere.)
+        if (is_open and style.keyword(.overflow_x) == .visible or !style.get(.border_image_source).isKeyword(.none) or !style.get(.text_underline_offset).isKeyword(.auto)) return std.math.inf(f64);
+        var out: f64 = 0;
+        for ([_]css.properties.Longhand{ .box_shadow, .text_shadow }) |longhand| {
+            const value = style.get(longhand);
+            switch (value) {
+                inline .box_shadow, .text_shadow => |own| for (own.items) |*one| {
+                    out = @max(out, try self.shadowReach(one));
+                },
+                else => {},
+            }
+        }
+        if (style.keyword(.outline_style) != .none) out = @max(out, (try lengths.of(self.scratch, style.get(.outline_width), 0) orelse 0) + @max(0, try lengths.of(self.scratch, style.get(.outline_offset), 0) orelse 0));
+        out += @max(0, try lengths.of(self.scratch, style.get(._webkit_text_stroke_width), 0) orelse 0);
+        const filter = style.get(.filter);
+        // (One is made of what the one before it has made.)
+        if (filter == .filter) for (filter.filter.items) |*item| {
+            if (item.* == .reference) return std.math.inf(f64);
+            out += switch (item.function.argument) {
+                .shadow => |*one| try self.shadowReach(one),
+                .scalar => |length| if (item.function.kind == .blur) 3 * @max(0, try lengths.of(self.scratch, length, 0) orelse 0) else 0,
+                else => 0,
+            };
+        };
+        return out;
+    }
+
+    /// (Of a `drop-shadow()` the third length is the deviation itself, of the others twice as much: three of them are as far as it is seen.)
+    fn shadowReach(self: *const Asked, one: anytype) Error!f64 {
+        var numbers: [4]f64 = @splat(0);
+        for (one.lengths[0..one.count], numbers[0..one.count]) |length, *to| to.* = try lengths.of(self.scratch, length, 0) orelse 0;
+        return @max(@abs(numbers[0]), @abs(numbers[1])) + 3 * @max(0, numbers[2]) + @max(0, numbers[3]);
+    }
+
     /// What stands in a replaced element: `image` in its content box, as `object-fit` and `object-position` have it (Images 3 5.5, 5.6), and what is outside of that is cut off.
     ///
     /// `view`: the part of it that is seen as all of it (`object-view-box`, Images 5 3.1), of its natural size: that part has the place that all of it would have, and what is beside it in the

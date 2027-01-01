@@ -1381,7 +1381,7 @@ pub const Layout = struct {
         // (Painted by who is in it, it would be painted without an end.)
         if (doc.is_painted) return true;
         self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
-        try self.paintInto(document, doc, canvas, box_tree.none, to);
+        try self.paintInto(document, doc, canvas, canvas, box_tree.none, to);
         return true;
     }
 
@@ -1390,10 +1390,18 @@ pub const Layout = struct {
         const doc = self.ensure(document) orelse return false;
         const src = self.sourceNow() orelse return false;
         if (src.paint == null) return false;
+        // (One whose element is gone, or not displayed, shows nothing: its picture is an empty one.)
+        if (doc.tree.root == box_tree.none) return element.id == document.id;
         self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
-        const index = doc.tree.of(element) orelse return false;
-        if (!doc.tree.captured_boxes.contains(index)) return false;
-        try self.paintInto(document, doc, .{ .width = doc.frame.viewport.width, .height = doc.frame.viewport.height }, index, to);
+        const index = if (element.id == document.id) box_tree.none else doc.tree.of(element) orelse return false;
+        if (index != box_tree.none and !doc.tree.captured_boxes.contains(index)) return false;
+        // (The canvas of all that the window may be asked for: it is kept, and nobody knows yet for which part of it.)
+        const frame = self.frameOf(document, doc);
+        const across, const down = fragments.viewportScrollingArea(&doc.tree, frame);
+        const canvas: platform.Rect = .{ .x = -frame.scroll.x, .y = -frame.scroll.y, .width = @max(across, frame.viewport.width), .height = @max(down, frame.viewport.height) };
+        // (Of the page, and of its root, nothing is shown but what was in the window. Of any other element all of it: the picture moves, and may come from outside.)
+        const is_page = index == box_tree.none or index == doc.tree.root;
+        try self.paintInto(document, doc, canvas, if (is_page) .{ .width = frame.viewport.width, .height = frame.viewport.height } else null, index, to);
         return true;
     }
 
@@ -1417,7 +1425,7 @@ pub const Layout = struct {
     }
 
     /// `alone`: the box of a captured element, whose picture it is; `none` for the page's.
-    fn paintInto(self: *Layout, document: LayoutNode, doc: *DocumentLayout, canvas: platform.Rect, alone: box_tree.Index, to: *platform.display_list.Builder) platform.Error!void {
+    fn paintInto(self: *Layout, document: LayoutNode, doc: *DocumentLayout, canvas: platform.Rect, seen: ?platform.Rect, alone: box_tree.Index, to: *platform.display_list.Builder) platform.Error!void {
         const src = self.sourceNow().?;
         const was_painted = doc.is_painted;
         doc.is_painted = true;
@@ -1442,6 +1450,8 @@ pub const Layout = struct {
             .doc = doc,
             .doc_allocator = self.allocator,
             .canvas = canvas,
+            // (One that begins a line by a style of its own is not asked for that.)
+            .seen = if (doc.tree.has_first_lines) null else seen,
             .alone = alone,
             .corners = .{ .tree = &doc.tree, .allocator = kept },
         };
@@ -1499,7 +1509,7 @@ pub const Layout = struct {
         // (All that is painted is on one of the sheets: a clip ends where the last one does.)
         try its.tellAll(&doc.tree);
         self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
-        try self.paintInto(document, doc, its.canvas(&doc.tree), box_tree.none, to);
+        try self.paintInto(document, doc, its.canvas(&doc.tree), null, box_tree.none, to);
         out.count, out.is_vertical = .{ its.count, doc.tree.page.crosses };
         return out;
     }

@@ -633,7 +633,7 @@ pub const Asked = struct {
 ///
 /// A box that is zoomed is painted as if it were not, under a scale; what stays open is under the one that takes that back, for what comes in it is in px of the page.
 pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
-    if (asked.zoom == 1 or asked.what.part == .has_outline or asked.what.part == .look or asked.what.part == .link) return paintBox(asked, style);
+    if (asked.zoom == 1 or asked.what.part == .has_outline or asked.what.part == .look or asked.what.part == .link or asked.what.part == .reach) return paintBox(asked, style);
     const by = 1 / asked.zoom;
     var what = asked.what.*;
     for ([_]*platform.Rect{ &what.box, &what.whole, &what.viewport, &what.scrolled, &what.gap, &what.cells }) |rect| rect.* = .{ .x = rect.x * by, .y = rect.y * by, .width = rect.width * by, .height = rect.height * by };
@@ -688,6 +688,7 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
         },
         .outline => try it.outline(),
         .has_outline => return @intFromBool(style.keyword(.outline_style) != .none),
+        .reach => return @intFromFloat(@min(@ceil(try it.farthest(asked.pseudo != null or isOpen(asked.node)) * asked.zoom), platform.BoxToPaint.Part.anywhere)),
         .look => {
             const Part = platform.BoxToPaint.Part;
             const has_background = box_picture.color.used(style, .background_color).alpha > 0 or style.get(.background_image) != .keyword;
@@ -830,6 +831,12 @@ fn canvas(asked: *const Asked, style: *const ComputedStyle) Error!void {
         return it.canvas(all);
     }
     if (asked.prints(style)) try it.canvas(all);
+}
+
+/// Whether what stands in the box of `element` may be larger than that: an image, or what an svg element draws.
+fn isOpen(element: *Instance) bool {
+    const data = element_data.of(element) orelse return false;
+    return data.name.is(.svg, "svg") or data.name.is(.html, "img") or data.name.is(.html, "canvas") or data.name.is(.html, "video");
 }
 
 /// What is under a page whose root has `style`: "On the root element, the element color scheme additionally must affect the surface color of the canvas" (CSS Color Adjustment 1 2.4); null where it
@@ -1099,7 +1106,8 @@ fn page(asked: *const Asked, style: *const ComputedStyle, document: *Instance) E
     try inner.clip(asked.to);
     try asked.to.add(.transform, .translation(inner.rect.x, inner.rect.y));
     if (try canvasInFrame(style, document)) |color| try asked.to.add(.fill_rect, .{ .rect = .of(0, 0, inner.rect.width, inner.rect.height), .paint = .of(color) });
-    try listOf(browser, document, .{ .width = inner.rect.width, .height = inner.rect.height }, asked.to);
+    // (One that stands still for a view transition is seen as it was.)
+    if (view_transitions.heldPage(document)) |held| try held.draw(asked.picturing, asked.scratch, asked.to) else try listOf(browser, document, .{ .width = inner.rect.width, .height = inner.rect.height }, asked.to);
     try asked.to.pop();
     try asked.to.pop();
 }

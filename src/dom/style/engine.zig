@@ -7947,7 +7947,7 @@ fn isQueryContainer(style: *const ComputedStyle) bool {
 /// stale. A pseudo-element's style inherits from its originating element's
 /// (`state.cached`, already current). H-R3-ENGINE-KEY.
 fn pseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, p: []const u8, animation_reader: *animations.effect_stack.Reader, generation: *?u64) ResolveError!*const element_style.Cached {
-    if (view_transition_tree.around(p)) |outer| {
+    if (view_transition_tree.around(element, p)) |outer| {
         // CSS View Transitions 1 3.2: one that is in another "inherits from" that, as an element from the one around it.
         const name = try outer.allocName(res.allocator);
         defer res.allocator.free(name);
