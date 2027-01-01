@@ -14,6 +14,7 @@ const same_object = @import("same_object.zig");
 const text_directives = @import("text_directives.zig");
 const document_rare_data = @import("document_rare_data.zig");
 const window_globals = @import("window_globals.zig");
+const Behavior = @import("smooth_scrolls.zig").Behavior;
 
 /// "The indicated part of the document": an element, the top of the
 /// document, null, or the first text that the URL's directive names (URL Fragment Text Directives 3.4.1).
@@ -55,7 +56,7 @@ fn indicate(document: *runtime.Instance, does: enum { scroll, stay }) void {
             // Step 3.5: "Scroll target into view, with behavior set to "auto",
             // block set to "start", and inline set to "nearest"."
             const html = @import("html");
-            html.scrolling.intoView(target, .start, .nearest, false, .nobody);
+            html.scrolling.intoView(target, .start, .nearest, false, .nobody, wayOf(document));
             keepInView(document, .{ .element = live });
             // Step 3.6: "Run the focusing steps for target, with the Document's
             // viewport as the fallback target."
@@ -69,13 +70,13 @@ fn indicate(document: *runtime.Instance, does: enum { scroll, stay }) void {
         },
         .text => |mark| {
             const scrolls = text_directives.takeScroll(document) and does == .scroll;
-            goToText(document, mark, scrolls);
+            goToText(document, mark, scrolls, wayOf(document));
         },
     }
 }
 
 /// "Scroll to the fragment" step 3 for an indicated part that is a range, as URL Fragment Text Directives 3.4.1 has it.
-fn goToText(document: *runtime.Instance, mark: text_directives.Mark, scrolls: bool) void {
+fn goToText(document: *runtime.Instance, mark: text_directives.Mark, scrolls: bool, way: Behavior) void {
     // 4-5. "The first common ancestor of target's start node and end node", or the next one around it that is an element.
     const element = elementOf(&mark) orelse return target_element.set(document, null);
     const live = same_object.Link.to(element);
@@ -87,7 +88,7 @@ fn goToText(document: *runtime.Instance, mark: text_directives.Mark, scrolls: bo
     if (mark.end.text.instance != mark.start.text.instance and mark.end.text.isLive()) reveal(mark.end.text.instance);
     if (!scrolls or !mark.isThere() or !live.isLive()) return;
     // 9-11.
-    @import("html").scrolling.textIntoView(element, mark.start.text.instance, mark.start.offset, mark.end.text.instance, mark.end.offset);
+    @import("html").scrolling.textIntoView(element, mark.start.text.instance, mark.start.offset, mark.end.text.instance, mark.end.offset, way);
     keepInView(document, .{ .element = live, .text = mark });
     // 12: no focus. ("Blink doesn't currently set focus for text fragments": the text may be in a link, and Enter is not to follow it. Nor do Chrome 160, Firefox 162 and Safari 27.3:
     // sequential-focus.html.)
@@ -164,7 +165,7 @@ fn goBack(document: *runtime.Instance, page: Loading.Page) void {
 fn goTo(window: *runtime.Instance, position: [2]f64) [2]f64 {
     const now = window_globals.scrollPosition(window);
     if (now[0] == position[0] and now[1] == position[1]) return now;
-    window_globals.performScroll(window, position[0], position[1], .nobody);
+    window_globals.performScroll(window, position[0], position[1], .nobody, .instant);
     return window_globals.scrollPosition(window);
 }
 
@@ -281,7 +282,7 @@ pub fn loaded(document: *runtime.Instance) void {
         // ("The user agent has reason to believe the user is no longer interested in scrolling to the fragment.")
         const by_user = if (interfaces.Document.get_defaultView(document) catch null) |window| window_globals.scrolls(window).user != 0 else true;
         const may_scroll = text_directives.takeScroll(document);
-        goToText(document, mark, may_scroll and !goes_back and !by_user and !document_rare_data.loadsAtTop(document));
+        goToText(document, mark, may_scroll and !goes_back and !by_user and !document_rare_data.loadsAtTop(document), .instant);
     };
     const loading = runtime.BrowserScope.ofInstance(document).existing(Loading) orelse return;
     const page = loading.take(document) orelse return;
@@ -295,10 +296,10 @@ pub fn loaded(document: *runtime.Instance) void {
     if (!target.what.element.isLive() or now.x != target.x or now.y != target.y) return;
     const element = target.what.element.instance;
     if (target.what.text) |mark| {
-        if (mark.isThere()) html.scrolling.textIntoView(element, mark.start.text.instance, mark.start.offset, mark.end.text.instance, mark.end.offset);
+        if (mark.isThere()) html.scrolling.textIntoView(element, mark.start.text.instance, mark.start.offset, mark.end.text.instance, mark.end.offset, .instant);
         return;
     }
-    html.scrolling.intoView(element, .start, .nearest, false, .nobody);
+    html.scrolling.intoView(element, .start, .nearest, false, .nobody, .instant);
 }
 
 /// The load event of `document` has been fired.
@@ -320,7 +321,13 @@ pub fn settled(document: *runtime.Instance) void {
 /// browsing context (no Window) has no viewport.
 pub fn scrollToTheBeginningOfTheDocument(document: *runtime.Instance) void {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
-    window_globals.performScroll(window, 0, 0, .nobody);
+    window_globals.performScroll(window, 0, 0, .nobody, wayOf(document));
+}
+
+/// How `document` goes to its fragment: with the "auto" of the steps, so smoothly where the style of its root element says so, as in Chrome 160, Firefox 162 and Safari 27.3. But a
+/// page that still loads begins there (Firefox too; Chrome and Safari show its way from the top).
+fn wayOf(document: *runtime.Instance) Behavior {
+    return if (@import("document_lifecycle.zig").isCompletelyLoaded(document)) .auto else .instant;
 }
 
 /// "For an HTML document document, its indicated part is the result of

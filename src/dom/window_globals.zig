@@ -76,9 +76,9 @@ pub const Implementation = struct {
     /// CSSOM View "perform a scroll" of `window`'s viewport to the scroll
     /// position (`x`, `y`): what "scroll to the beginning of the document"
     /// (HTML's scroll to the fragment and process scroll behavior) does
-    /// with (0, 0). Instant: Crane lays nothing out, so no scrolling area
-    /// bounds the position beyond its origin (as Window's scroll()).
-    perform_scroll: ?*const fn (window: *runtime.Instance, x: f64, y: f64, by: Scroller) void = null,
+    /// with (0, 0). With no renderer no scrolling area bounds the position
+    /// beyond its origin (as Window's scroll()).
+    perform_scroll: ?*const fn (window: *runtime.Instance, x: f64, y: f64, by: Scroller, behavior: Behavior) void = null,
     /// How often its viewport was scrolled so far.
     scrolls: ?*const fn (window: *runtime.Instance) Scrolls = null,
     /// The scroll position of `window`'s viewport, what its scrollX and scrollY read: both in one step, for one who wants both.
@@ -92,6 +92,8 @@ pub const Implementation = struct {
     /// Whether `window` has initialized Window internal state.
     has_internal: ?*const fn (window: *runtime.Instance) bool = null,
 };
+
+const Behavior = @import("smooth_scrolls.zig").Behavior;
 
 /// Who wants a page scrolled to a place.
 pub const Scroller = enum {
@@ -203,10 +205,10 @@ pub fn location(window: *runtime.Instance) ?*runtime.Instance {
 
 /// See Implementation.perform_scroll. With no Window installed there is no
 /// viewport to scroll.
-pub fn performScroll(window: *runtime.Instance, x: f64, y: f64, by: Scroller) void {
+pub fn performScroll(window: *runtime.Instance, x: f64, y: f64, by: Scroller, behavior: Behavior) void {
     const impl = hooks.read().window orelse return;
     const perform = impl.perform_scroll orelse return;
-    perform(window, x, y, by);
+    perform(window, x, y, by, behavior);
 }
 
 /// See Implementation.scrolls.

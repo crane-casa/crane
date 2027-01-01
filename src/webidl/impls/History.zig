@@ -1057,7 +1057,7 @@ fn applySameDocumentEntry(window: *runtime.Instance, old_url: []const u8, entry:
     // another entry, in a popstate listener or when `finished` was settled
     // above, and is then where that one put it.
     if (!scroll_restoration_manual and isAtEntry(window, entry_id) and !@import("dom").navigation_api.suppressesNormalScrollRestoration(window)) {
-        if (scroll_position) |position| @import("dom").window_globals.performScroll(window, position[0], position[1], .nobody);
+        if (scroll_position) |position| @import("dom").window_globals.performScroll(window, position[0], position[1], .nobody, .instant);
     }
 
     // URL Fragment Text Directives 3.3.2: the document has the texts marked that this entry's directive names.
