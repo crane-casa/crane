@@ -1796,8 +1796,10 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
 
 /// How far a key takes the caret of an editing host.
 const CaretStep = union(enum) {
-    /// By a granularity of Selection.modify().
+    /// By a granularity of Selection.modify(), on in the text or back in it.
     by: []const u8,
+    /// By one, to the right or the left as it is seen (caret_sides.zig).
+    to_side: []const u8,
     /// By a page of so many pixels (GitHub #1137).
     page: f64,
 };
@@ -1836,7 +1838,8 @@ fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, step: CaretS
 /// How far down a page took the caret.
 fn modifySelection(selection: *Instance, extend: bool, right: bool, step: CaretStep) f64 {
     switch (step) {
-        .by => |granularity| dom.selection.modify(selection, extend, right, granularity) catch {},
+        .by => |granularity| dom.selection.modify(selection, extend, if (right) .forward else .backward, granularity) catch {},
+        .to_side => |granularity| dom.selection.modify(selection, extend, if (right) .right else .left, granularity) catch {},
         .page => |by| {
             var from = dom.selection.caretOf(selection) orelse return 0;
             // From the end of what is selected that the key goes to, as in a text area.
@@ -3364,7 +3367,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
                 if (!isWordModifier(platform.asSlice(), modifiers)) return;
                 granularity = "word";
             }
-            _ = moveSelectionByKey(target, right, modifiers.shift, .{ .by = granularity });
+            _ = moveSelectionByKey(target, right, modifiers.shift, .{ .to_side = granularity });
             return;
         }
     }
