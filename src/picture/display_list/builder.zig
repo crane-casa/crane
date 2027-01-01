@@ -2,6 +2,7 @@
 //! opened be closed. The numbers it holds itself (`held`): they come from a page's style, which may say any.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const root = @import("root.zig");
 const Allocator = std.mem.Allocator;
@@ -254,7 +255,14 @@ pub const Builder = struct {
     }
 
     /// The list of all that was added, for a picture of `size`. Nothing is in the builder after it.
-    pub fn finish(self: *Builder, size: root.Point) Error!Owned {
+    ///
+    /// error.BadList: something in it is not as its readers count on. That is a fault of who made it, and a test ends with it; but a page may have brought it about, and a browser without one picture is
+    /// better than none.
+    pub fn finish(self: *Builder, size: root.Point) (Error || error{BadList})!Owned {
+        return self.finishOr(size, if (builtin.is_test or builtin.mode == .debug) .fail else .refuse);
+    }
+
+    fn finishOr(self: *Builder, size: root.Point, when_bad: enum { fail, refuse }) (Error || error{BadList})!Owned {
         invariant.assert(self.depth == 0 and self.outer.items.len == 0, @src());
         const allocator = self.allocator;
         const main: root.Range = .{ .start = try count(self.done.items.len), .len = try count(self.commands.items.len) };
@@ -277,8 +285,12 @@ pub const Builder = struct {
         out.budget, out.taken = .{ self.budget, self.taken };
         self.taken = .{};
         if (std.debug.runtime_safety) if (@import("check.zig").faultOf(&out.list)) |fault| {
-            std.log.scoped(.display_list).err("{s}", .{fault});
-            invariant.fail(@src(), "the builder made no good list");
+            if (when_bad == .fail) {
+                std.log.scoped(.display_list).err("{s}", .{fault});
+                invariant.fail(@src(), "the builder made no good list");
+            }
+            std.log.scoped(.display_list).warn("no list: {s}", .{fault});
+            return error.BadList;
         };
         return out;
     }
@@ -719,4 +731,18 @@ test "lists that share a budget have its end together, with the pixels that they
     try std.testing.expectError(error.OutOfMemory, (try b.keeping()).alloc(u8, 2 << 20));
     try std.testing.expect(b.isFull());
     try std.testing.expectError(error.TooLarge, b.add(.fill_rect, .{ .rect = .of(0, 0, 1, 1), .paint = .of(.black) }));
+}
+
+test "a list with a picture that is not there is refused, and its memory is given back" {
+    const allocator = std.testing.allocator;
+    var budget: Budget = .{};
+    const whole = budget;
+    {
+        var b: Builder = .init(allocator);
+        defer b.deinit();
+        b.budget = &budget;
+        try b.add(.image, .{ .image = 3, .source = .of(0, 0, 1, 1), .target = .of(0, 0, 1, 1) });
+        try std.testing.expectError(error.BadList, b.finishOr(.{ .x = 1, .y = 1 }, .refuse));
+    }
+    try std.testing.expectEqual(whole, budget);
 }

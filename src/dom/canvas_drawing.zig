@@ -718,7 +718,8 @@ const Writing = struct {
         }
         const list = builder.finish(.{ .x = 1, .y = 1 }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.TooLarge => return error.OutOfMemory,
+            // (Nothing is drawn of texts that no list has.)
+            error.TooLarge, error.BadList => return error.OutOfMemory,
         };
         for (ranges) |*range| range.start += list.list.main.start;
         return .{ .list = list, .ranges = ranges, .masks = .init(allocator, most_of_masks) };

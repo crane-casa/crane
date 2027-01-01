@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const dom = @import("dom");
+const dropping = @import("dropping");
 const interfaces = @import("interfaces");
 const invariant = @import("invariant");
 const platform = @import("platform");
@@ -71,7 +72,7 @@ pub fn awaitsImage(document: *runtime.Instance) bool {
 
 /// What is seen of `document` in `area`, a part of its page in the coordinates of its viewport; null where no window shows it, or no renderer draws it. error.TooLarge where that is more than a list may
 /// have (`display_list.Budget`).
-pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator) (Allocator.Error || platform.Error || error{TooLarge})!?Picture {
+pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator) (Allocator.Error || platform.Error || error{ TooLarge, BadList })!?Picture {
     const made = try make(document, .{ .area = area }, allocator) orelse return null;
     return made[0];
 }
@@ -120,7 +121,7 @@ fn builderFor(document: *runtime.Instance, asked: Asked, allocator: Allocator) p
 }
 
 /// The list, and of paper how many sheets it has and what else is said of them, which the picture keeps.
-pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Allocator.Error || platform.Error || error{TooLarge})!?struct { Picture, platform.PrintedSheets, dom.print_marks.Marks } {
+pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Allocator.Error || platform.Error || error{ TooLarge, BadList })!?struct { Picture, platform.PrintedSheets, dom.print_marks.Marks } {
     if (platform.capabilities.layout == .unsupported) return null;
     const is_shown = asked != .paper or asked.paper.is_shown;
     if (is_shown and !isShown(document)) return null;
@@ -169,6 +170,9 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
         sizes_known = sizes_known or asks;
         to.deinit();
         to = builderFor(document, asked, allocator);
+        // (Its images had their numbers from the list that is gone.)
+        dropping.all(&picturing.images);
+        dropping.all(&picturing.stored);
         marks.headings = .empty;
     }
     if (asked == .paper) try marks.countNodes(document);
@@ -180,7 +184,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
             break :paper if (printed.is_vertical) .{ .width = all, .height = along } else .{ .width = along, .height = all };
         },
     };
-    const list = to.finish(.{ .x = @floatCast(size.width), .y = @floatCast(size.height) }) catch return error.OutOfMemory;
+    const list = try to.finish(.{ .x = @floatCast(size.width), .y = @floatCast(size.height) });
     return .{ .{ .list = list, .keep = keep, .canvas = if (asked == .paper) null else picturing.canvas }, printed, marks };
 }
 
