@@ -38,16 +38,18 @@
 //! | POST, GET | /privacy | Set and Get Global Privacy Control (GPC 8) |
 //! | ... | /webauthn/authenticator/... | the WebAuthn extension commands |
 //!
-//! A session is a DevTools server with the session's pages, and a client of it
-//! (session.zig). The commands that run in a page are the remote end's, a
-//! module of its own (remote.zig): a page session of that server runs them, and
-//! an in-process local end - the WPT runner - calls them directly. WebDriver
-//! BiDi's commands (bidi.zig) have no transport yet (GH #297).
+//! A session is a client of a browser's DevTools server (session.zig), wherever
+//! that browser is (browser.zig): nothing of one is in this module, which is all
+//! that crane-webdriver has (GitHub #2610). The commands that run in a page are the
+//! remote end's, a module of its own in the browser (remote.zig): a page session of that
+//! server runs them, and an in-process local end - the WPT runner - calls them
+//! directly. WebDriver BiDi's commands (bidi.zig) have no transport yet (GH #297).
 //!
 //! ## Usage
 //!
 //! ```zig
-//! var server = try WebDriverServer.init(allocator, 9515);
+//! const crane: child.Options = .{};
+//! var server: Server = .init(allocator, .{}, crane.starter());
 //! defer server.deinit();
 //! try server.run(); // Blocks until shutdown
 //! ```
@@ -61,24 +63,24 @@ pub const Server = @import("server.zig").Server;
 pub const Config = @import("server.zig").Config;
 pub const Session = @import("session.zig").Session;
 pub const SessionManager = @import("session.zig").SessionManager;
-pub const protocol = remote.protocol;
+/// What a session has of its browser, and who starts one.
+pub const Browser = @import("browser.zig").Browser;
+pub const Link = @import("browser.zig").Link;
+pub const Starter = @import("browser.zig").Starter;
+pub const Why = @import("browser.zig").Why;
+/// A browser for each session that is a program of its own. Not where no second process may be started.
+pub const child = if (@import("platform").capabilities.page_processes == .unsupported or @import("platform").capabilities.devtools_transport == .unsupported) struct {} else @import("child.zig");
+pub const Wanted = @import("capabilities.zig").Wanted;
+pub const protocol = @import("webdriver_wire").protocol;
 /// Crane's version, build.zig.zon's: New Session's browserVersion.
 pub const crane_version = @import("build_options").crane_version;
 pub const commands = @import("commands.zig");
-const remote = @import("webdriver_remote");
-/// The remote end steps on the Browser's thread, transport-free: what an
-/// HTTP session and an in-process local end (the WPT runner) both run.
-pub const remote_end = remote.remote_end;
-pub const RemoteEnd = remote_end.RemoteEnd;
-/// WebDriver's keyboard tables (15.6.2).
-pub const keys = remote.keys;
-/// WebDriver BiDi's commands (transport-free).
-pub const bidi = remote.bidi;
-pub const bidi_log = remote.bidi_log;
 
 test {
     _ = @import("server.zig");
     _ = @import("session.zig");
     _ = @import("commands.zig");
     _ = @import("capabilities.zig");
+    _ = @import("browser.zig");
+    _ = child;
 }

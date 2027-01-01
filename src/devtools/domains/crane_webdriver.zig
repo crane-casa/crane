@@ -18,25 +18,26 @@
 const std = @import("std");
 const json = std.json;
 const remote_end = @import("webdriver_remote").remote_end;
+const wire = @import("webdriver_remote").wire;
 const PageSession = @import("../page_session.zig").PageSession;
 const SessionLink = @import("../outbound.zig").SessionLink;
 const json_rpc = @import("../json_rpc.zig");
 const dispatch_mod = @import("../dispatch.zig");
 
-pub const method = "Crane.webDriverCommand";
-pub const enable = "Crane.enable";
-pub const disable = "Crane.disable";
+pub const method = wire.method;
+pub const enable = wire.enable;
+pub const disable = wire.disable;
 
 /// The tab goes to an address of which no page comes, by whatever way it went: said before the empty page that is shown in its place.
 pub const NavigationFailed = struct {
-    pub const method = "Crane.navigationFailed";
+    pub const method = wire.Event.navigation_failed;
     pub const Params = struct { errorText: []const u8 };
 };
 
 /// The page's thread stands in the dialog of another page, `targetId`, and the page answers nothing until that is closed, which is said without one
 /// (Server.tellHeld).
 pub const HeldByDialog = struct {
-    pub const method = "Crane.heldByDialog";
+    pub const method = wire.Event.held_by_dialog;
     pub const Params = struct { targetId: ?[]const u8 = null };
 };
 
@@ -169,27 +170,8 @@ fn write(out: *std.Io.Writer, result: remote_end.Answer) std.Io.Writer.Error!voi
     }
 }
 
-/// What the client reads out of an answer's `text`.
-pub const Read = union(enum) {
-    /// The data, as JSON text. BORROWED from the answer's.
-    value: []const u8,
-    failure: remote_end.Failure,
-    /// It is no answer of this command: the protocol's own error, say.
-    neither,
-
-    /// The strings of a failure stand in `arena`.
-    pub fn of(arena: std.mem.Allocator, text: []const u8) std.mem.Allocator.Error!Read {
-        const begin = "\"result\":{\"value\":";
-        const at = std.mem.indexOf(u8, text[0..@min(text.len, 64)], begin);
-        if (at) |found| {
-            const tail = std.mem.lastIndexOf(u8, text, "},\"sessionId\":\"") orelse text.len - 2;
-            return .{ .value = text[found + begin.len .. tail] };
-        }
-        const Failed = struct { result: struct { @"error": remote_end.ErrorCode, message: []const u8 } };
-        const failed = json.parseFromSliceLeaky(Failed, arena, text, .{ .ignore_unknown_fields = true }) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else .neither;
-        return .{ .failure = .{ .code = failed.result.@"error", .message = failed.result.message } };
-    }
-};
+/// What the client reads out of an answer.
+pub const Read = wire.Read;
 
 test "an answer is read as it was written" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);

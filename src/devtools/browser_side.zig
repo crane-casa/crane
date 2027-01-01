@@ -282,15 +282,7 @@ pub const CrashKeep = struct {
 
     /// The devtools thread: what the page's process said of the session whose half here `page` is.
     pub fn giveState(self: *CrashKeep, page: *PageSession) void {
-        for (self.sessions.items) |*of| {
-            if (of.line != page.line) continue;
-            for (std.enums.values(page_domains.Keeps)) |domain| {
-                const said = of.kept.messages.get(domain) orelse continue;
-                if (page.kept.messages.get(domain)) |before| page.allocator.free(before);
-                page.kept.messages.set(domain, said);
-                of.kept.messages.set(domain, null);
-            }
-        }
+        for (self.sessions.items) |*of| if (of.line == page.line) page.kept.take(page.allocator, &of.kept);
     }
 
     pub fn tabOf(self: *CrashKeep, tab: host_bridge.TabId) ?*Tab {

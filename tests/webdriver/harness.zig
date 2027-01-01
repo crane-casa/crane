@@ -7,7 +7,7 @@ const std = @import("std");
 const testing = std.testing;
 const browser_mod = @import("browser");
 const platform = @import("platform");
-pub const webdriver = @import("webdriver");
+pub const webdriver = @import("webdriver_remote");
 
 pub const RemoteEnd = webdriver.RemoteEnd;
 pub const Request = webdriver.remote_end.Request;

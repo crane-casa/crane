@@ -44,6 +44,9 @@
         .retry = "zig build crane-check lints check-src-tests -j4 --summary line",
         .minutes = 90,
     },
+    // One test by its name, as the lander asks whose a failure is, and one file, as somebody at work does. On January 1, 2027 a change of the build made
+    // each such run fail, and all else passed: neither the tests of a directory nor all of them ask for one by its name.
+    .{ .name = "by-name", .command = "zig build test-launch -Dspec=url -Dtest-filter='basic_parser_encoding_test.test.only the query*' -Dlaunch-seed=random -j4 --summary line && zig build test-launch -Dspec=url -Dtest-file=tests/url/basic_parser_encoding_test.zig -Dlaunch-seed=random -j4 --summary line", .minutes = 30 },
     .{ .name = "browser", .command = "zig build test-browser -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .minutes = 60 },
     .{
         .name = "links",
