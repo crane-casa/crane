@@ -12587,6 +12587,10 @@ encoding/unsupported-encodings.any.js
 encoding/unsupported-labels.window.js
 encoding/utf-32-from-win1252.html
 encoding/utf-32.html
+entries-api/filesystemdirectoryreader.html
+entries-api/filesystementry-getParent.html
+entries-api/idlharness.window.js
+entries-api/webkitGetAsEntry.html
 event-timing/event-click-counts.html
 event-timing/event-counts-maplike-iterators-always-updated.html
 event-timing/event-counts-maplike-validate-iterators.html
