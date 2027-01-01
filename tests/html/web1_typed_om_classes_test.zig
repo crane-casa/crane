@@ -36,6 +36,8 @@ fn sums() !void {
         .{ "z-index", "calc(2 + 3)", "sum(5 number)" },
         .{ "width", "calc(0% + 0%)", "sum(0 percent)" },
         .{ "transition-delay", "calc(0s + 0ms)", "sum(0 s)" },
+        .{ "width", "round(2px, 1px)", "sum(2 px)" },
+        .{ "width", "calc(sin(90deg) * 1px)", "sum(1 px)" },
         .{ "width", "5px", "5 px" },
         .{ "width", "calc(1px + 1em)", "sum(1 px, 1 em)" },
     }) |case| try ask(page, "declared", case);
