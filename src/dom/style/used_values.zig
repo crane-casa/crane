@@ -58,7 +58,7 @@ noinline fn boxWith(element: *runtime.Instance, pseudo: ?[]const u8, with_refere
     const which: layout_source.Pseudo = if (pseudo) |name| pseudoOf(name) orelse return null else .none;
     const reads = @import("html").layout_reads;
     const reference = if (with_reference and pseudo == null) reads.referenceBoxOf(element) else null;
-    var box = reads.usedBox(element, which) orelse return if (reference) |size| .drawn(size) else null;
+    var box = reads.usedBox(element, which) orelse return inDrawing(reference, if (pseudo == null) reads.sizeInDrawing(element) else null);
     // (Resolved values are in px of the element's own.)
     const zoom = @import("../zoom.zig").used(element);
     if (zoom != 1) {
@@ -68,6 +68,9 @@ noinline fn boxWith(element: *runtime.Instance, pseudo: ?[]const u8, with_refere
             side.* /= zoom;
         };
     }
+    var limits: [4]UsedBox.Limit = undefined;
+    // (One whose percentage is in a comparison is none that can be said in short: it is known to nobody but the layout.)
+    for (&limits, &box.limits) |*limit, *length| limit.* = .{ .is_there = length.kind == .length, .is_known = length.step_count == 0, .px = length.px / zoom, .percent = length.percent };
     return .{
         .width = box.content.width,
         .height = box.content.height,
@@ -77,7 +80,17 @@ noinline fn boxWith(element: *runtime.Instance, pseudo: ?[]const u8, with_refere
         .inset = box.inset,
         .inline_box = box.inline_box,
         .reference = reference,
+        .limits = limits,
     };
+}
+
+/// What there is of an element in a drawing: its reference box, and its size, if it has one.
+fn inDrawing(reference: ?[2]f64, size: ?[2]f64) ?UsedBox {
+    if (reference == null and size == null) return null;
+    var box: UsedBox = .drawn(reference orelse .{ 0, 0 });
+    box.reference = reference;
+    if (size) |sides| box.width, box.height = sides;
+    return box;
 }
 
 /// The pseudo-element whose box a layout names; no other one's has a name.

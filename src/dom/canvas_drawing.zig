@@ -24,6 +24,7 @@ const canvas_colors = @import("canvas_colors.zig");
 const canvas_path = @import("canvas_path.zig");
 const image_sources = @import("image_sources.zig");
 const layout_source = @import("layout_source.zig");
+const svg_filter = @import("svg_filter.zig");
 const Clip = canvas_2d.Clip;
 const Color = canvas_2d.Color;
 const Context2D = canvas_2d.Context2D;
@@ -214,6 +215,8 @@ pub const Drawing = struct {
     /// The steps of the `filter` elements that were named, each time that they were others, and which filters the last ones were.
     last_named: dl.Range = .{},
     lists: std.ArrayList(*dl.Owned) = .empty,
+    /// The pixels of patterns that those have.
+    lent: std.ArrayList([]u8) = .empty,
     /// None of those has a colour that nobody may know (canvas_filters.zig).
     is_clean: bool = true,
     /// The last looks of a fill and of a stroke, which the next one mostly has too.
@@ -230,7 +233,7 @@ pub const Drawing = struct {
 
     pub fn deinit(self: *Drawing) void {
         self.forget();
-        inline for (.{ "ops", "looks", "lines", "paths", "verbs", "numbers", "gradients", "stops", "patterns", "texts", "images", "letters", "filters", "filtered", "lists" }) |name| @field(self, name).deinit(self.allocator);
+        inline for (.{ "ops", "looks", "lines", "paths", "verbs", "numbers", "gradients", "stops", "patterns", "texts", "images", "letters", "filters", "filtered", "lists", "lent" }) |name| @field(self, name).deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -244,8 +247,9 @@ pub const Drawing = struct {
             list.deinit();
             self.allocator.destroy(list);
         }
+        for (self.lent.items) |lent| self.allocator.free(lent);
         self.is_clean = true;
-        inline for (.{ "ops", "looks", "lines", "paths", "verbs", "numbers", "gradients", "stops", "patterns", "texts", "images", "letters", "filters", "filtered", "lists" }) |name| dropping.all(&@field(self, name));
+        inline for (.{ "ops", "looks", "lines", "paths", "verbs", "numbers", "gradients", "stops", "patterns", "texts", "images", "letters", "filters", "filtered", "lists", "lent" }) |name| dropping.all(&@field(self, name));
         self.last = @splat(null);
         self.round +%= 1;
     }
@@ -407,13 +411,18 @@ pub const Drawing = struct {
         defer style.destroy();
         var builder: dl.Builder = .init(self.allocator);
         defer builder.deinit();
-        const found = find(owner.instance, style, .{ @floatFromInt(context.bitmap.width), @floatFromInt(context.bitmap.height) }, &builder, arena.allocator()) catch |err| switch (err) {
+        var paints: Paints = .{ .drawing = self, .context = context };
+        const found = find(owner.instance, style, &.{
+            .size = .{ @floatFromInt(context.bitmap.width), @floatFromInt(context.bitmap.height) },
+            .is_clean = context.bitmap.origin_clean,
+            .paints = .{ .context = &paints, .of = Paints.of },
+        }, &builder, arena.allocator()) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.TooLarge => return .{},
         };
         if (!found.is_clean) self.is_clean = false;
         if (found.filters.len == 0) return .{};
-        if (self.lists.getLastOrNull()) |last| if (isSame(&last.list.tables, &builder.tables)) return .{ .filters = self.last_named, .list = &last.list };
+        if (!paints.has_more) if (self.lists.getLastOrNull()) |last| if (isSame(&last.list.tables, &builder.tables)) return .{ .filters = self.last_named, .list = &last.list };
         const start: u32 = @intCast(self.filters.items.len);
         try self.filters.appendSlice(self.allocator, dl.some(builder.tables.filters.items, found.filters));
         try self.lists.ensureUnusedCapacity(self.allocator, 1);
@@ -423,6 +432,69 @@ pub const Drawing = struct {
         self.lists.appendAssumeCapacity(list);
         self.last_named = .{ .start = start, .len = found.filters.len };
         return .{ .filters = self.last_named, .list = &list.list };
+    }
+
+    /// What `context` fills and strokes with, for a filter that asks for it (svg_filter.zig `Paints`): "the coordinate space of the paint server is the coordinate space defined for the filtered
+    /// object", that of what is drawn.
+    const Paints = struct {
+        drawing: *Drawing,
+        context: *const Context2D,
+        /// A gradient or a pattern is in the list, which `isSame` does not look at.
+        has_more: bool = false,
+
+        fn of(asked: *const anyopaque, which: svg_filter.PaintOf, to: *dl.Builder) svg_filter.Error!?dl.Paint {
+            const self: *Paints = @ptrCast(@alignCast(@constCast(asked)));
+            const own = self.drawing;
+            const state = &self.context.drawing;
+            const matrix = listed(state.transform);
+            switch (if (which == .fill) state.fill_style else state.stroke_style) {
+                .color => |color| return .of(colorOf(color, 1, own.space)),
+                .gradient => |gradient| {
+                    const its = &own.gradients.items[try own.gradientOf(gradient) orelse return null];
+                    self.has_more = true;
+                    return try to.gradient(.{
+                        .kind = its.kind,
+                        .from = its.from,
+                        .to = its.to,
+                        .from_radius = its.from_radius,
+                        .to_radius = its.to_radius,
+                        .angle = its.angle,
+                        .premultiplied = .no,
+                        .matrix = matrix,
+                    }, dl.some(own.stops.items, its.stops), 1);
+                },
+                .pattern => |pattern| {
+                    const its = own.patterns.items[try own.patternOf(pattern) orelse return null];
+                    self.has_more = true;
+                    const size: [2]f32 = .{ @floatFromInt(its.image.width), @floatFromInt(its.image.height) };
+                    const all: dl.Rect = .of(0, 0, size[0], size[1]);
+                    const image = try to.picture(.{ .width = its.image.width, .height = its.image.height, .pixels = try own.lend(its.image) });
+                    try to.beginPattern();
+                    try to.add(.image, .{ .image = image, .source = all, .target = all, .sampling = if (state.image_smoothing_enabled) .smooth else .nearest });
+                    return try to.endPattern(.{
+                        .tile = all,
+                        .step = .{ .x = if (its.repeats[0]) size[0] else 0, .y = if (its.repeats[1]) size[1] else 0 },
+                        .matrix = matrix.multiply(its.matrix),
+                    }, 1);
+                },
+            }
+        }
+    };
+
+    /// The pixels of `image` as a list has them, in the canvas's colours and not multiplied with their alpha. As long as `lists`.
+    fn lend(self: *Drawing, image: *const PatternImage) Allocator.Error![]const u8 {
+        try self.lent.ensureUnusedCapacity(self.allocator, 1);
+        const out = try self.allocator.dupe(u8, image.pixels);
+        self.lent.appendAssumeCapacity(out);
+        const all = image_sources.asPixels(out);
+        if (canvas_colors.Converter.init(image.space, self.space)) |found| {
+            var converter = found;
+            converter.all(all, if (image.is_multiplied) .premultiplied else .straight);
+        }
+        if (image.is_multiplied) for (all) |*pixel| {
+            for (pixel[0..3]) |*part| part.* = image_sources.unpremultiply(part.*, pixel[3]);
+        };
+        return out;
     }
 
     fn isSame(a: *const dl.Tables, b: anytype) bool {
@@ -737,6 +809,10 @@ fn channelsOf(color: Color, space: canvas_colors.Space) [3]f32 {
     return canvas_colors.converted(.srgb, space, color.wide orelse .{ canvas_colors.numberOf(color.r), canvas_colors.numberOf(color.g), canvas_colors.numberOf(color.b) });
 }
 
+fn listed(t: Transform) dl.Matrix {
+    return .{ .a = number(t.a), .b = number(t.b), .c = number(t.c), .d = number(t.d), .e = number(t.e), .f = number(t.f) };
+}
+
 fn matrixOf(t: Transform) raster.Matrix {
     return .{ .m = .{ t.a, t.c, t.e, t.b, t.d, t.f, 0, 0, 1 } };
 }
@@ -1024,7 +1100,7 @@ pub const Painter = struct {
             .letters => |*letters| letters.placed.invert() orelse return null,
             else => .identity,
         };
-        const matrix: dl.Matrix = .{ .a = number(own_t.a), .b = number(own_t.b), .c = number(own_t.c), .d = number(own_t.d), .e = number(own_t.e), .f = number(own_t.f) };
+        const matrix = listed(own_t);
         switch (look.paint) {
             .color => |color| return .{ .color = colorOf(color, look.alpha, self.bitmap.space()) },
             .gradient => |index| {
@@ -1095,6 +1171,13 @@ pub const Painter = struct {
     fn put(self: *Painter, look: *const Look, shape: *const Shape, paint: ?raster.Paint, given: []const dl.Filter) Allocator.Error!void {
         const mode = modes[look.operator];
         const canvas = &self.canvas;
+        // (Most filters have no gradient and no picture. What is drawn for one is the canvas's own memory.)
+        const allocator = canvas.allocator;
+        var masks: glyphs.Masks = .init(allocator, most_of_masks);
+        defer masks.deinit();
+        var player: ?raster.Player = if (look.list) |list| (if (list.tables.patterns.len != 0) try .init(allocator, list, canvas, &masks) else null) else null;
+        defer if (player) |*own| own.deinit();
+        const drawer = if (player) |*own| own.drawer() else null;
         if (look.shadow.color.a != 0) {
             // The shape again, further on: in the shadow's colour, as much of it as the shape has of its own; and blurred.
             const shadow = &look.shadow;
@@ -1117,7 +1200,7 @@ pub const Painter = struct {
                 filters[count] = .{ .kind = .blur, .numbers = .{ sigma, sigma } ++ @as([18]f32, @splat(0)) };
                 count += 1;
             }
-            const how: raster.Layer = .{ .bounds = everywhere, .mode = mode, .filters = filters[0..count], .list = look.list };
+            const how: raster.Layer = .{ .bounds = everywhere, .mode = mode, .filters = filters[0..count], .list = look.list, .drawer = drawer };
             const is_direct = count == 0 and mode == .normal;
             canvas.setMatrix(&.identity);
             if (!is_direct) try canvas.beginLayer(&how);
@@ -1126,7 +1209,7 @@ pub const Painter = struct {
         }
         if (mode == .normal and given.len == 0) return self.draw(look, shape, paint, .identity);
         canvas.setMatrix(&.identity);
-        try canvas.beginLayer(&.{ .bounds = everywhere, .mode = mode, .filters = given, .list = look.list });
+        try canvas.beginLayer(&.{ .bounds = everywhere, .mode = mode, .filters = given, .list = look.list, .drawer = drawer });
         try self.draw(look, shape, paint, .identity);
         try canvas.restore();
         if (self.bitmap.is_opaque) self.bitmap.close();

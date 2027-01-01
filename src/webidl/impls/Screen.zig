@@ -45,6 +45,12 @@ fn screenOf(instance: *runtime.Instance) @import("html").screen_info.Screen {
     return html.screen_info.ofWindow(window);
 }
 
+/// The screen beside the first that it is, if it is one.
+fn otherOf(instance: *runtime.Instance) ?@import("html").screen_info.Placed {
+    const window = @import("html").user_activation.windowOfRealm(instance.ctx) orelse return null;
+    return @import("html").screen_info.otherOfWindow(window);
+}
+
 /// Getter for availWidth (CSSOM View: the available width of the output
 /// device's rendering surface).
 pub fn get_availWidth(instance: *runtime.Instance) anyerror!i32 {
@@ -57,19 +63,18 @@ pub fn get_availHeight(instance: *runtime.Instance) anyerror!i32 {
 }
 
 /// Getter for availLeft (specs/supplementary/screen-available-position.idl): where the
-/// available part of the screen begins. No host says that the menu bar or the dock is on
-/// that side: the platform's screen has the sizes alone (platform.ScreenInfo).
+/// available part of the screen begins: elsewhere than at 0 on a screen beside the first
+/// (html.screen_info.Placed). No host says that the menu bar or the dock is on that side:
+/// the platform's screen has the sizes alone (platform.ScreenInfo).
 /// spec: "the x-coordinate of the available screen position of this screen" (Window Management 3.4).
 pub fn get_availLeft(instance: *runtime.Instance) anyerror!i32 {
-    _ = instance;
-    return 0;
+    return if (otherOf(instance)) |screen| screen.avail_left else 0;
 }
 
 /// Getter for availTop: the same from the top.
 /// spec: "the y-coordinate of the available screen position of this screen" (Window Management 3.4).
 pub fn get_availTop(instance: *runtime.Instance) anyerror!i32 {
-    _ = instance;
-    return 0;
+    return if (otherOf(instance)) |screen| screen.avail_top else 0;
 }
 
 /// Getter for width (CSSOM View: the width of the output device)

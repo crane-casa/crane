@@ -8,6 +8,7 @@ const canvases = @import("canvas.zig");
 const pictures = @import("pictures.zig");
 const shapes = @import("shapes.zig");
 const pixels = @import("pixels.zig");
+const sheets = @import("sheets.zig");
 const changesBeside = @import("modes.zig").changesBeside;
 const Allocator = std.mem.Allocator;
 const Box = geometry.Box;
@@ -145,7 +146,7 @@ pub const Player = struct {
                         hidden = 1;
                         continue;
                     }
-                    try canvas.beginLayer(&.{ .bounds = layer.bounds, .opacity = layer.opacity, .mode = layer.mode, .filters = dl.some(t.filters, layer.filters), .backdrop = dl.some(t.filters, layer.backdrop_filters), .behind = layer.behind, .root = layer.root, .is_looked_at = held.is_looked_at, .list = self.list, .drawer = .{ .context = self, .allocator = self.allocator, .draw = drawPattern } });
+                    try canvas.beginLayer(&.{ .bounds = layer.bounds, .opacity = layer.opacity, .mode = layer.mode, .filters = dl.some(t.filters, layer.filters), .backdrop = dl.some(t.filters, layer.backdrop_filters), .behind = layer.behind, .root = layer.root, .is_looked_at = held.is_looked_at, .list = self.list, .drawer = self.drawer() });
                     if (canvas.isAllClipped()) hidden = 1;
                 },
                 .pop => try canvas.restore(),
@@ -267,6 +268,11 @@ pub const Player = struct {
     const most_tiles = 4096;
     /// So many tiles are drawn as one that begins again, where they together are as long as whole pixels.
     const most_together = 16;
+
+    /// Who draws the patterns of this list that a filter's step names.
+    pub fn drawer(self: *Player) sheets.Drawer {
+        return .{ .context = self, .allocator = self.allocator, .draw = drawPattern };
+    }
 
     /// sheets.zig `Drawer`: the pattern once, whatever its step is.
     fn drawPattern(context: *anyopaque, index: u32, matrix: *const Matrix, box: Box) Allocator.Error!pixels.Pixels {

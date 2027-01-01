@@ -74,6 +74,8 @@ fn forget(tree: *Tree, allocator: Allocator, scratch: Allocator, changed: *std.A
     while (i > 0) {
         i -= 1;
         const box = tree.node_styles.keys()[i];
+        // (One that is placed by an anchor has its own from there: anchors.zig.)
+        if (tree.anchors.anchored.contains(box)) continue;
         const around = tree.tableOf(box) orelse box;
         if (tree.collapsing.contains(around)) continue;
         tree.useNodeStyle(allocator, box);
