@@ -7894,11 +7894,12 @@ test "fuzz: numbers as large and as small as a page can make them: every increme
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x2316);
     var made: usize = 0;
     for ([_]u8{ 2, 5, 10, 14, 15, 16, 21, 25, 28, 30, 32, 34, 37, 44, 45, 46, 47, 50, 51, 52, 53, 54, 55 }) |version| {
-        for (0..4) |n| try fuzzRoundWith(prng.random().int(u64), version, .{ .extremes = &made, .paints = n % 2 == 1 });
+        // (Two of each: these take ten times as long as any other random test, and each run has others.)
+        for (0..2) |n| try fuzzRoundWith(prng.random().int(u64), version, .{ .extremes = &made, .paints = n % 2 == 1 });
     }
     // (Some dozens in each round.)
     errdefer std.debug.print("{d} numbers\n", .{made});
-    try testing.expect(made > 2_000);
+    try testing.expect(made > 1_000);
 }
 
 test "a fuzz round that once differed (version 52): a box across a container goes on behind the last column that there may be, with a piece without an end (GitHub #2339)" {
@@ -8169,6 +8170,10 @@ test "a fuzz round that once differed (version 23): what went into another box w
 
 test "a fuzz round that once differed (version 32): a subgrid left its grid and kept the tracks of that (GitHub #2518)" {
     try fuzzRoundWith(0xd2ca1622963c48d2, 32, .{ .subgrids = true, .marks = false, .changes = 1 });
+}
+
+test "a fuzz round that once differed (version 32): a subgrid said how wide it is as it had before, and the grid around had what it told it of another height (GitHub #2551)" {
+    try fuzzRoundWith(0xbb4c775579af17f6, 32, .{ .subgrids = true, .marks = true, .changes = 1 });
 }
 
 test "a layout that runs out of memory at any of its allocations gives back each style that it took, and is none where its columns were not filled (GitHub #2522)" {
