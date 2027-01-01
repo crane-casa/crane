@@ -10,6 +10,8 @@ const Allocator = std.mem.Allocator;
 pub const Check = struct {
     name: []const u8,
     command: []const u8 = "",
+    /// What `command` does besides where some test is new or changed: in one build, so that no program is made twice.
+    also: []const u8 = "",
     program: ?[]const u8 = null,
     retry: ?[]const u8 = null,
     retry_program: ?[]const u8 = null,
@@ -238,16 +240,28 @@ test "the browser is given extreme numbers once a day" {
     try testing.expectEqual(null, try commandOf(arena, c, &.{}, .{ .paths = &.{"tools/lander/land.zig"}, .tests = &.{}, .commit = "a", .base = "b" }));
 }
 
-test "what is repeated in front of a landing is told which tests the change adds or changes; behind main all of them count as such" {
+test "new and changed tests are repeated in front of a landing by the build that runs all of them, and it is told which these are; behind main all of them count as such" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const about: About = .{ .paths = &.{"tests/dom/a_test.zig"}, .tests = &.{"tests/dom/a_test.zig"}, .touched = "1a,2b", .commit = "1", .base = "0" };
-    for (table) |*c| if (c.when == .tests) {
-        const command = (try commandOf(arena, c, &.{}, about)).?;
-        try testing.expect(std.mem.find(u8, command, "-Dverify-files=tests/dom/a_test.zig ") != null);
-        try testing.expectEqual(c.stands == .front, std.mem.find(u8, command, " -Dverify-touched=1a,2b ") != null);
-    };
+    const about: About = .{ .paths = &.{"tests/dom/a_test.zig"}, .tests = &.{ "tests/dom/a_test.zig", "src/dom/x.zig" }, .touched = "1a,2b", .commit = "1", .base = "0" };
+    const none: About = .{ .paths = &.{"src/dom/y.zig"}, .tests = &.{}, .commit = "1", .base = "0" };
+    var in_front: usize = 0;
+    for (table) |*c| {
+        if (c.program != null) continue;
+        const command = (try commandOf(arena, c, &.{}, about)) orelse continue;
+        if (std.mem.find(u8, command, "test-verify ") == null) continue;
+        try testing.expect(std.mem.find(u8, command, "-Dverify-files=tests/dom/a_test.zig,src/dom/x.zig") != null);
+        try testing.expectEqual(c.stands == .front, std.mem.find(u8, command, " -Dverify-touched=1a,2b") != null);
+        if (c.stands != .front) continue;
+        in_front += 1;
+        // One build: what `test` and `test-verify` both need is one step of it.
+        try testing.expect(std.mem.startsWith(u8, command, "zig build test ") and std.mem.count(u8, command, "zig build") == 1);
+        // Without a new test it runs the others, and repeats nothing.
+        const others = (try commandOf(arena, c, &.{}, none)).?;
+        try testing.expect(std.mem.startsWith(u8, others, "zig build test ") and std.mem.find(u8, others, "verify") == null);
+    }
+    try testing.expectEqual(1, in_front);
 }
 
 test "a check is asked where it has something to do" {
