@@ -369,6 +369,12 @@ pub const Data = struct {
         };
     }
 
+    /// The processor brings the count of holders of `base`'s data, a leaf's, where that is in a block: what its end reads first (`letGo`).
+    pub inline fn askForBlock(base: *const node_base.NodeBase) void {
+        const data = ofLeaf(base);
+        if (data.storage() == .heap) @prefetch(holdersOf(data.word.ptr), .{ .rw = .write });
+    }
+
     /// The data of the leaf node `base`: every leaf is a CharacterData node
     /// (NodeBase.claimLeafWord is called by `claim` alone), whose State block
     /// starts with CharacterData's State at the same byte as every level's

@@ -467,6 +467,8 @@ pub const work_counts = @import("work_counts.zig");
 /// Refcount step 6, the zombie audit (CRANE_REFCOUNT_AUDIT; lane refcount7).
 pub const refcount_audit = @import("refcount_audit.zig");
 pub const refcount_teardown = @import("refcount_teardown.zig");
+/// What goes before a walk over a tree that is in no cache.
+pub const read_ahead = @import("read_ahead.zig");
 /// Which trees die with the node wrappers a full collection found dead
 /// (lane dm2, batch B: runtime.lifetime's `dyingWith`).
 pub const dying_trees = @import("dying_trees.zig");

@@ -42,6 +42,7 @@ const node_rare_data = @import("node_rare_data.zig");
 const character_data = @import("character_data.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const node_creation = @import("node_creation.zig");
+const read_ahead = @import("read_ahead.zig");
 const refcount = @import("refcount.zig");
 const tree_ordered_map = @import("tree_ordered_map.zig");
 const plain_teardown = @import("plain_teardown.zig");
@@ -150,6 +151,7 @@ fn freeLeavesFirst(root: *NodeBase, start: *NodeBase, budget: usize, free: *cons
     var slice = plain_teardown.Slice.begin(root);
     // The nodes that took their chain. The slice counts the others, and with a template its contents that nothing is in.
     var chained: usize = 0;
+    var scout: read_ahead.Scout = .{};
     while (slice.plain + chained < budget) {
         while (at.lastChild()) |child| at = child;
         if (at == root) {
@@ -166,6 +168,7 @@ fn freeLeavesFirst(root: *NodeBase, start: *NodeBase, budget: usize, free: *cons
             continue;
         };
         const instance = at.registeredInstance();
+        scout.passes(at);
         if (instance) |standing| if (slice.free(parent, at, standing)) |next| {
             at = next;
             continue;
