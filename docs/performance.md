@@ -1370,7 +1370,7 @@ instructions as any launch of the other. All rows are in `<out>/count.tsv`. It n
   from a quick build means: nothing by more than 3 %.
 - **In one part** (`-Dquick-parts=1`) it is nearer to the release, and each change costs all of LLVM's work
   again, with 9.5 GB in one process. On the same pair, 287 firm rows: the middle row takes 1.02 of the
-  release's instructions, single rows up to 1.77. Of 265 rows that stood still it read 261 within one point,
+  release's instructions, single rows up to 1.77. Of 265 rows that stood still it read 263 within one point of that,
   of 11 that moved by more than 3 % each the same way and nine within one point, and of 11 that moved by 1
   to 3 % it saw five. Take it where a move of a percent or two is the question.
 - **What it does not show**: a change that only the optimization across modules sees - a function that
