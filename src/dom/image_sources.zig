@@ -575,7 +575,8 @@ pub fn installImageElement(
 }
 
 /// A picture's file and its URL, whose fragment may say what of it is shown (svg_view.zig). BORROWED.
-pub const File = struct { encoded: *available_images.Encoded, url: []const u8, is_drawing: bool, size: [2]u32 };
+/// `request`: a number that the element's request for it has, and no other of the element's.
+pub const File = struct { encoded: *available_images.Encoded, url: []const u8, is_drawing: bool, size: [2]u32, request: u64 };
 
 /// The file of an img element's image; null for one that shows none, or that was made of pixels.
 pub fn imageFile(image: *runtime.Instance) ?File {

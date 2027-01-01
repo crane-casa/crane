@@ -118,6 +118,7 @@ pub const smooth_scrolls = @import("smooth_scrolls.zig");
 /// HTML 8.1.7.3 steps 20–21: Long Animation Frames rendering time and Paint Timing.
 pub const frame_timing = @import("frame_timing.zig");
 pub const paint_timing = @import("paint_timing.zig");
+pub const largest_paint = @import("largest_paint.zig");
 pub const frame_viewers = @import("frame_viewers.zig");
 pub const script_timing = @import("script_timing.zig");
 pub const long_tasks = @import("long_tasks.zig");

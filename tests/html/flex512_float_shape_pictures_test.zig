@@ -39,7 +39,7 @@ fn anAnimatedOne() !void {
     var pictures = resources.cache.entries.valueIterator();
     var count: usize = 0;
     while (pictures.next()) |entry| if (entry.*.encoded) |encoded| {
-        encoded.came_at -= 1000;
+        encoded.came_ns -= 1000 * std.time.ns_per_ms;
         count += 1;
     };
     try testing.expectEqual(1, count);
