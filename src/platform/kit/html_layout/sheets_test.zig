@@ -334,3 +334,121 @@ test "an inline box that is higher than its line stays on it, beside a block tha
     // The middle of its first piece is where the block is, which goes on on the next sheet, and that does not. (The letters are black, which is `a`'s colour here.)
     try expect("<div style=\"height:20px\"></div><span t=a style=\"padding-bottom:20px\">X<div t=b style=\"height:150px\"></div>X</span>", "b=0:0,30,200,70 b=1:0,0,200,80 a=0:0,20,10,30 a=0:0,20,10,10 a=1:0,80,10,30 a=1:0,80,10,10 2");
 }
+
+fn times(comptime html: []const u8, comptime n: usize) []const u8 {
+    comptime var out: []const u8 = "";
+    inline for (0..n) |_| out = out ++ html;
+    return out;
+}
+
+/// How often a line ends with "…" in what is drawn of a page, on paper or on a screen.
+fn endsOfLines(html: []const u8, on: ?platform.PrintSheet) !usize {
+    const Source = struct {
+        fn paint(_: ?*anyopaque, _: platform.LayoutNode, _: *const platform.BoxToPaint, _: *platform.display_list.Builder) callconv(.c) i32 {
+            return 0;
+        }
+
+        fn look(_: ?*anyopaque, _: platform.LayoutNode, out: *platform.TextLook) callconv(.c) bool {
+            out.cut_end = .from("\u{2026}");
+            return true;
+        }
+    };
+    var printed: Printed = try .init(html, "");
+    defer printed.deinit();
+    const page = &printed.page;
+    // (Ahem's squares are no letters of a list.)
+    for (page.names.items) |*one| page.tree.at(one.node).style.font_family_len = 0;
+    var source = page.tree.source();
+    source.paint = Source.paint;
+    source.textLook = Source.look;
+    page.layout.setSource(source);
+    var builder: platform.display_list.Builder = .init(testing.allocator);
+    defer builder.deinit();
+    if (on) |paper| _ = try page.layout.printList(TestTree.document, paper, &builder) else try testing.expect(try page.layout.displayList(TestTree.document, .{ .width = 800, .height = 600 }, &builder));
+    var list = try builder.finish(.{ .x = 800, .y = 600 });
+    defer list.deinit();
+    var out: usize = 0;
+    for (list.list.tables.glyphs) |*run| out += @intFromBool(std.mem.eql(u8, list.list.textOf(run.text), "\u{2026}"));
+    return out;
+}
+
+test "a line that is cut off ends with its sign wherever it is drawn: on each sheet, and in each column that a header is in" {
+    const cut = "<div t=a style=\"width:30px;overflow:hidden;white-space:nowrap\">abcdefghij</div>";
+    try testing.expectEqual(1, try endsOfLines(cut, sheet));
+    try testing.expectEqual(3, try endsOfLines("<div style=\"position:fixed;top:0\">" ++ cut ++ "</div><div style=\"height:250px\"></div>", sheet));
+    const row = "<tr><td style=\"padding:0;height:30px\"></td></tr>";
+    const table = "<table style=\"border-spacing:0\"><thead style=\"break-inside:avoid\"><tr><td style=\"padding:0;height:15px\">" ++ cut ++ "</td></tr></thead><tbody>" ++ comptime times(row, 6) ++ "</tbody></table>";
+    try testing.expectEqual(3, try endsOfLines(table, sheet));
+    try testing.expectEqual(3, try endsOfLines("<div style=\"columns:3;column-gap:0;width:300px;height:80px;column-fill:auto\">" ++ table ++ "</div>", null));
+}
+
+/// How much its memory is at the most.
+const Peak = struct {
+    live: usize = 0,
+    most: usize = 0,
+
+    const Alignment = std.mem.Alignment;
+    const under = testing.allocator;
+
+    fn allocator(self: *Peak) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+
+    fn changed(self: *Peak, before: usize, after: usize) void {
+        self.live = self.live + after -| before;
+        self.most = @max(self.most, self.live);
+    }
+
+    fn of(context: *anyopaque) *Peak {
+        return @ptrCast(@alignCast(context));
+    }
+
+    fn alloc(context: *anyopaque, len: usize, alignment: Alignment, from: usize) ?[*]u8 {
+        const out = under.rawAlloc(len, alignment, from) orelse return null;
+        of(context).changed(0, len);
+        return out;
+    }
+
+    fn resize(context: *anyopaque, memory: []u8, alignment: Alignment, len: usize, from: usize) bool {
+        if (!under.rawResize(memory, alignment, len, from)) return false;
+        of(context).changed(memory.len, len);
+        return true;
+    }
+
+    fn remap(context: *anyopaque, memory: []u8, alignment: Alignment, len: usize, from: usize) ?[*]u8 {
+        const out = under.rawRemap(memory, alignment, len, from) orelse return null;
+        of(context).changed(memory.len, len);
+        return out;
+    }
+
+    fn free(context: *anyopaque, memory: []u8, alignment: Alignment, from: usize) void {
+        under.rawFree(memory, alignment, from);
+        of(context).changed(memory.len, 0);
+    }
+};
+
+test "what is on each of many sheets takes no more memory while it is drawn than what is on one" {
+    // Thirty boxes, each with a text, on 2,000 sheets of 100 px, and one text on all of them.
+    const line = "<div style=\"height:3px\">abc</div>";
+    var most: [2]usize = undefined;
+    for (&most, [_][]const u8{ line, comptime times(line, 30) }) |*out, header| {
+        var buffer: [2000]u8 = undefined;
+        var printed: Printed = try .init(try std.fmt.bufPrint(&buffer, "<div style=\"position:fixed;top:0\">{s}</div><div style=\"height:200000px\"></div>", .{header}), "");
+        defer printed.deinit();
+        const page = &printed.page;
+        var source = page.tree.source();
+        source.paint = Printed.paint;
+        page.layout.setSource(source);
+        var peak: Peak = .{};
+        const before = page.layout.allocator;
+        page.layout.allocator = peak.allocator();
+        defer page.layout.allocator = before;
+        var builder: platform.display_list.Builder = .init(testing.allocator);
+        defer builder.deinit();
+        const made = try page.layout.printList(TestTree.document, sheet, &builder);
+        try testing.expectEqual(2000, made.count);
+        out.* = peak.most;
+    }
+    errdefer std.debug.print("{d} bytes with one box, {d} with thirty\n", .{ most[0], most[1] });
+    try testing.expect(most[1] < most[0] + (1 << 20));
+}
