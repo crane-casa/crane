@@ -332,9 +332,9 @@ fn panicOnNetworkThread() void {
 }
 
 /// The pool tools' panic: their `pub const panic` is
-/// FullPanic(BoundedStdHandler(n).panic).
+/// FullPanic(BoundedStdHandler(n).call).
 noinline fn triggerToolPanic() noreturn {
-    crash_handler.BoundedStdHandler(2).panic("intentional tool panic", null);
+    crash_handler.BoundedStdHandler(2).call("intentional tool panic", null);
 }
 
 noinline fn triggerNullRead() noreturn {
@@ -467,9 +467,9 @@ pub fn main(init: std.process.Init) !void {
         cliPanicAtShortDeadline();
     } else if (std.mem.eql(u8, args[1], "tool-panic-stalled-report")) {
         // The pool tools' panic (their `pub const panic` is
-        // FullPanic(BoundedStdHandler(n).panic)), called as FullPanic calls it.
+        // FullPanic(BoundedStdHandler(n).call)), called as FullPanic calls it.
         stall = .report;
-        crash_handler.BoundedStdHandler(2).panic("intentional tool panic", null);
+        crash_handler.BoundedStdHandler(2).call("intentional tool panic", null);
     }
 }
 

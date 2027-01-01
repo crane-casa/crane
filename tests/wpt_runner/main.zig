@@ -203,7 +203,7 @@ pub const debug = struct {
 /// and a SIGALRM deadline is armed for any other hang
 /// (tools/crash_handler.zig BoundedStdHandler). A gc_bench built for chat3's
 /// CPU spun 3 h 28 min in its fault handler on chat.local, holding the host.
-pub const panic = std.debug.FullPanic(crash_handler.BoundedStdHandler(fatal_deadline_s).panic);
+pub const panic = std.debug.FullPanic(crash_handler.BoundedStdHandler(fatal_deadline_s).call);
 const crash_handler = @import("crash_handler");
 /// Seconds a crash's banner and stack trace may take.
 const fatal_deadline_s = 15;

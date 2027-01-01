@@ -223,7 +223,7 @@ const cost_rows = @import("cost_rows");
 pub const debug = struct {
     pub const handleSegfault = crash_handler.BoundedStdHandler(fatal_deadline_s).handleSegfault;
 };
-pub const panic = std.debug.FullPanic(crash_handler.BoundedStdHandler(fatal_deadline_s).panic);
+pub const panic = std.debug.FullPanic(crash_handler.BoundedStdHandler(fatal_deadline_s).call);
 const crash_handler = @import("crash_handler");
 /// Seconds a crash's banner and stack trace may take.
 const fatal_deadline_s = 15;

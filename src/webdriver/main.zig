@@ -35,6 +35,16 @@ const builtin = @import("builtin");
 // build.zig's thread-local block check (tools/thread_local_size.zig) holds it.
 // And a trace without debug information too (-Dstrip-programs): tools/crane.zig.
 pub const std_options: std.Options = .{ .signal_stack_size = null, .allow_stack_tracing = true };
+
+/// Zig std's own panic, under the name of crane's (tools/crash_handler.zig `BoundedStdHandler`):
+/// the browser in this program is then the browser in that one, function by function, and a
+/// build makes it once (GitHub #2040).
+pub const panic = std.debug.FullPanic(struct {
+    fn call(message: []const u8, first_trace_address: ?usize) noreturn {
+        @branchHint(.cold);
+        std.debug.defaultPanic(message, first_trace_address);
+    }
+}.call);
 const engine = @import("engine");
 const host = @import("host");
 // The server through the `webdriver` module, not by relative path: server.zig

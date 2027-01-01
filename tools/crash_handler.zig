@@ -1975,7 +1975,10 @@ fn stderrTakesAWrite() bool {
 /// `armFatalDeadline(deadline_s)`, then the program and where it is loaded
 /// (`writeLoadedAt`), then std's handler. A tool declares
 ///     pub const debug = struct { pub const handleSegfault = crash_handler.BoundedStdHandler(15).handleSegfault; };
-///     pub const panic = std.debug.FullPanic(crash_handler.BoundedStdHandler(15).panic);
+///     pub const panic = std.debug.FullPanic(crash_handler.BoundedStdHandler(15).call);
+/// The function has the name of `PanicHandler`'s: what the compiler makes of a check's failure is
+/// named after it, in every function that has a check, and two programs around one browser then
+/// have the same functions, which a build makes once (GitHub #2040).
 pub fn BoundedStdHandler(comptime deadline_s: u32) type {
     return struct {
         pub fn handleSegfault(addr: ?usize, name: []const u8, opt_ctx: ?std.debug.CpuContextPtr) noreturn {
@@ -1993,7 +1996,7 @@ pub fn BoundedStdHandler(comptime deadline_s: u32) type {
             std.debug.defaultHandleSegfault(addr, name, opt_ctx);
         }
 
-        pub fn panic(msg: []const u8, first_trace_addr: ?usize) noreturn {
+        pub fn call(msg: []const u8, first_trace_addr: ?usize) noreturn {
             @branchHint(.cold);
             unblockFatalSignals();
             // std's own first line (std.debug.defaultPanic), kept for the
