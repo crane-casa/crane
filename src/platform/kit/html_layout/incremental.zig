@@ -1368,6 +1368,16 @@ const Pass = struct {
         return false;
     }
 
+    /// Debug builds: whether a report of this pass says that the children of box `index`'s element changed, for which its level is made again.
+    fn childrenTold(self: *const Pass, index: Index) bool {
+        const node = self.tree.get(index).node;
+        for (self.doc.reports.items) |report| switch (report.reason) {
+            .tree, .inserted, .removed => if (report.node.id == node.id) return true,
+            else => {},
+        };
+        return false;
+    }
+
     /// `takesStyle` of a box whose lines do not run as all others do, or that is in a space that is turned (turn.zig).
     noinline fn checkTurned(self: *Pass, index: Index, read: *const LayoutStyle) Error!bool {
         const tree = self.tree;
@@ -1476,6 +1486,8 @@ const Pass = struct {
                 if (self.skipsContents(index) or tree.get(index).isSizeContainer()) return;
                 const children = try self.reader.children(node);
                 for (self.pseudosAmong(children), 0..) |pseudo, slot| {
+                    // Which child of a details element is its summary is no matter of style: what it shows without one goes and comes with its children.
+                    if (pseudo_kinds[slot] == .legend and self.childrenTold(index)) continue;
                     if (pseudo.id == 0) {
                         if (self.ownPseudoBox(index, slot)) {
                             if (self.ranOutOfMemory()) return;
