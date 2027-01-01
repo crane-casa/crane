@@ -22,6 +22,7 @@ const Key = enum {
 /// An enum with the key of each row of `rows`, whose value is the place of the row.
 fn Keys(comptime rows: anytype, comptime key: Key) type {
     comptime {
+        if (rows.len == 0) return enum {};
         @setEvalBranchQuota(100_000);
         var names: [rows.len][]const u8 = undefined;
         var places: [rows.len]u16 = undefined;
