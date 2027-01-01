@@ -330,7 +330,17 @@ test "a line that the browser took before, and another now, is what the browser 
 
 test "whatever a page, its server and other pages set, a page's process reads what it would read beside the jar" {
     if (comptime !ipc.built_in) return error.SkipZigTest;
-    const seed = testing.random_seed;
+    try expectSameInEachOf(testing.random_seed);
+}
+
+// (GitHub #2467: 985 of the 7,500 texts of this row are the copy's. A row has 1,300, as a rule.)
+test "a row of steps in which the copy has seldom an answer is as good as any" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    try expectSameInEachOf(2128038993);
+}
+
+/// The steps are drawn with `seed`.
+fn expectSameInEachOf(seed: u32) !void {
     errdefer std.debug.print("the steps are drawn with seed {d}\n", .{seed});
     var prng: std.Random.DefaultPrng = .init(seed);
     const random = prng.random();
