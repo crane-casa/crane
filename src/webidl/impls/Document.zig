@@ -1181,10 +1181,10 @@ pub fn get_documentElement(instance: *runtime.Instance) anyerror!?*runtime.Insta
     return documentElementOf(instance);
 }
 
-/// Getter for fragmentDirective
+/// URL Fragment Text Directives 3.9: an object without members, by which a page sees that text directives are known. ([SameObject] as `get_implementation`'s.)
 pub fn get_fragmentDirective(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    return error.NotImplemented;
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    return interfaces.FragmentDirective.init(internal.allocator, instance.ctx) catch return error.OutOfMemory;
 }
 
 // spec: "return true if this has a prerendering browsing context" (Prerendering Revamped 2.2): no page is loaded before its user asks for it.

@@ -1304,7 +1304,8 @@ fn highlighted(asked: *const Asked) Error!void {
         if (layer.is_selection and !selects(asked.source, asked.node)) continue;
         const held = (try asked.source.readStyleOf(asked.node, layer.name)) orelse continue;
         defer held.release();
-        color = over(if (layer.is_selection and !held.style.flags.has_own_look) systemColor(held.style, .highlight) else box_picture.color.used(held.style, .background_color), color);
+        const plain = if (held.style.flags.has_own_look) null else layer.plain;
+        color = over(if (plain) |colors| systemColor(held.style, colors[0]) else box_picture.color.used(held.style, .background_color), color);
     }
     if (color.alpha == 0) return;
     const what = asked.what;
@@ -1332,7 +1333,7 @@ pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, ele
 
 /// The same of the text in the field `field`, of which the bytes `selected` are selected.
 pub fn fieldParts(source: *Source, picturing: *Picturing, scratch: Allocator, field: *Instance, selected: [2]u32, out: *platform.TextLook) Error!void {
-    return partsBy(source, picturing, scratch, field, &.{.{ .name = "selection", .is_selection = true }}, &.{.{ .layer = 0, .from = selected[0], .to = selected[1] }}, out);
+    return partsBy(source, picturing, scratch, field, &.{.{ .name = "selection", .is_selection = true, .plain = highlight_paint.selection_colors }}, &.{.{ .layer = 0, .from = selected[0], .to = selected[1] }}, out);
 }
 
 fn partsBy(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance, layers: []const highlight_paint.Highlights.Layer, marks: []const highlight_paint.Highlights.Part, out: *platform.TextLook) Error!void {
@@ -1363,15 +1364,15 @@ fn partsBy(source: *Source, picturing: *Picturing, scratch: Allocator, element: 
             any = true;
             var background = box_picture.color.used(style, .background_color);
             // What no rule says anything of has the system's colours (CSS Pseudo-Elements 4 3.3.1).
-            const is_plain = layer.is_selection and !style.flags.has_own_look;
-            if (is_plain) {
-                background = systemColor(style, .highlight);
-                part.look.color = systemColor(style, .highlighttext);
+            const plain = if (style.flags.has_own_look) null else layer.plain;
+            if (plain) |colors| {
+                background = systemColor(style, colors[0]);
+                part.look.color = systemColor(style, colors[1]);
             }
             part.background = over(background, part.background);
             // 3.2: "Vendor-prefixed properties such as -webkit-text-fill-color are not applicable to the highlight pseudo-elements." (The letters have no outline then either, whatever they have beside
             // it: Chrome 160, Firefox 162 and Safari 27.3.)
-            if (!is_plain and !style.flags.highlight_current_color) part.look.color = box_picture.color.used(style, .color);
+            if (plain == null and !style.flags.highlight_current_color) part.look.color = box_picture.color.used(style, .color);
             if (!layer.is_selection or style.flags.has_own_look) part.look.stroke = 0;
             try addLines(picturing, scratch, style, element);
             try shadowsOf(picturing, scratch, style);
