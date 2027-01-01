@@ -295,10 +295,10 @@ fn frameTimingAndPaintTimingSteps() !void {
     const document = page.browser.current_context.?.document_instance.?;
     const platform = @import("platform");
 
-    // Paint timing stays out of supportedEntryTypes while headless (needs-renderer).
+    // The first paints are found without a renderer (GitHub #2460).
     const has_paint = try page.evaluate("String(PerformanceObserver.supportedEntryTypes.includes('paint'))");
     defer testing.allocator.free(has_paint);
-    try testing.expectEqualStrings("false", has_paint);
+    try testing.expectEqualStrings("true", has_paint);
 
     // 1. Short frame (<50ms): step 20 drops current frame timing info, records
     //    nothing - unless the host held the thread for 50 ms, which makes it

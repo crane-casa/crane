@@ -930,6 +930,8 @@ fn setInitialVisibilityStateFromHook(document: *runtime.Instance, state: @import
         .hidden => ._hidden_,
     };
     internal.hidden = state == .hidden;
+    // A navigable shows it from now on, and nothing is in it yet: what is seen of it first is waited for.
+    @import("dom").paint_timing.begins(document);
 }
 
 /// DOM "clone a single node" step 3.1, for a Document: "set copy's encoding,
@@ -1190,10 +1192,10 @@ pub fn get_documentElement(instance: *runtime.Instance) anyerror!?*runtime.Insta
     return documentElementOf(instance);
 }
 
-/// Getter for fragmentDirective
+/// URL Fragment Text Directives 3.9: an object without members, by which a page sees that text directives are known. ([SameObject] as `get_implementation`'s.)
 pub fn get_fragmentDirective(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    return error.NotImplemented;
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    return interfaces.FragmentDirective.init(internal.allocator, instance.ctx) catch return error.OutOfMemory;
 }
 
 // spec: "return true if this has a prerendering browsing context" (Prerendering Revamped 2.2): no page is loaded before its user asks for it.
@@ -4591,6 +4593,7 @@ fn lifecycleAbort(document: *runtime.Instance) void {
 }
 
 fn lifecycleAbortForNavigation(document: *runtime.Instance) void {
+    @import("dom").document_rendering.leave(document);
     abortDocument(document, true);
 }
 
@@ -6218,6 +6221,8 @@ fn updateVisibilityState(document: *runtime.Instance, state: enums.DocumentVisib
     // Step 6, W3C Geolocation §6.5 step 5: resume position requests suspended while
     // document's visibility state was "hidden".
     @import("html").geolocation.visibilityChanged(document);
+    // Gamepad, "Handling visibility change".
+    if (state == ._hidden_) @import("html").gamepads.hidden(document);
     // Step 7: "Fire an event named visibilitychange at document, with its
     // bubbles attribute initialized to true."
     fireEvent(document, document, "visibilitychange", true);

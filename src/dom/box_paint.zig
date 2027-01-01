@@ -385,7 +385,9 @@ pub const Picturing = struct {
         const entry = try (if (self.as_stored) &self.stored else &self.images).getOrPut(self.keep, file);
         if (entry.found_existing) return entry.value_ptr.*;
         entry.value_ptr.* = null;
-        const its = file.decodeNow(self.keep, self.as_stored) catch |err| switch (err) {
+        // ("For animated raster image formats (...), the first frame of the animation sequence is used", CSS Shapes 1 4. Chrome 159 has that; Firefox 162 and Safari 27.3 the one that is seen as the lines
+        // are laid out.)
+        const its = (if (self.only_pixels) file.decodeFirst(self.keep, self.as_stored) else file.decodeNow(self.keep, self.as_stored)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return null,
         };
@@ -870,7 +872,14 @@ fn missing(asked: *const Asked, style: *const ComputedStyle, instead: image_sour
 pub fn shapeImage(asked: *const Asked, style: *const ComputedStyle) Error!void {
     const it = asked.styled(style);
     const image = try box_picture.Image.of(&it, style.get(.shape_outside)) orelse return;
-    return image.draw(&it, rectOf(asked.what.box));
+    const target = rectOf(asked.what.box);
+    // (The pixels that it has, and nothing between them: smoothed, a larger one would reach over its own edge. CSS Shapes 1 4 says nothing of it; so do Chrome 159 and Firefox 162, and Safari 27.3
+    // has the smooth one.)
+    if (image == .picture and image.picture.what == .pixels) {
+        const own = image.picture.what.pixels;
+        return it.to.add(.image, .{ .image = own.image, .source = .of(0, 0, @floatFromInt(own.width), @floatFromInt(own.height)), .target = target, .sampling = .nearest });
+    }
+    return image.draw(&it, target);
 }
 
 /// The gradient or the colour that is all of the `content` of a pseudo-element: it has no size, moves nothing (generated_pictures.zig `ofContent`), and fills the box as large as that is, in Chrome 160,
@@ -1330,7 +1339,8 @@ fn highlighted(asked: *const Asked) Error!void {
         if (layer.is_selection and !selects(asked.source, asked.node)) continue;
         const held = (try asked.source.readStyleOf(asked.node, layer.name)) orelse continue;
         defer held.release();
-        color = over(if (layer.is_selection and !held.style.flags.has_own_look) systemColor(held.style, .highlight) else box_picture.color.used(held.style, .background_color), color);
+        const plain = if (held.style.flags.has_own_look) null else layer.plain;
+        color = over(if (plain) |colors| systemColor(held.style, colors[0]) else box_picture.color.used(held.style, .background_color), color);
     }
     if (color.alpha == 0) return;
     const what = asked.what;
@@ -1358,7 +1368,7 @@ pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, ele
 
 /// The same of the text in the field `field`, of which the bytes `selected` are selected.
 pub fn fieldParts(source: *Source, picturing: *Picturing, scratch: Allocator, field: *Instance, selected: [2]u32, out: *platform.TextLook) Error!void {
-    return partsBy(source, picturing, scratch, field, &.{.{ .name = "selection", .is_selection = true }}, &.{.{ .layer = 0, .from = selected[0], .to = selected[1] }}, out);
+    return partsBy(source, picturing, scratch, field, &.{.{ .name = "selection", .is_selection = true, .plain = highlight_paint.selection_colors }}, &.{.{ .layer = 0, .from = selected[0], .to = selected[1] }}, out);
 }
 
 fn partsBy(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance, layers: []const highlight_paint.Highlights.Layer, marks: []const highlight_paint.Highlights.Part, out: *platform.TextLook) Error!void {
@@ -1389,15 +1399,15 @@ fn partsBy(source: *Source, picturing: *Picturing, scratch: Allocator, element: 
             any = true;
             var background = box_picture.color.used(style, .background_color);
             // What no rule says anything of has the system's colours (CSS Pseudo-Elements 4 3.3.1).
-            const is_plain = layer.is_selection and !style.flags.has_own_look;
-            if (is_plain) {
-                background = systemColor(style, .highlight);
-                part.look.color = systemColor(style, .highlighttext);
+            const plain = if (style.flags.has_own_look) null else layer.plain;
+            if (plain) |colors| {
+                background = systemColor(style, colors[0]);
+                part.look.color = systemColor(style, colors[1]);
             }
             part.background = over(background, part.background);
             // 3.2: "Vendor-prefixed properties such as -webkit-text-fill-color are not applicable to the highlight pseudo-elements." (The letters have no outline then either, whatever they have beside
             // it: Chrome 160, Firefox 162 and Safari 27.3.)
-            if (!is_plain and !style.flags.highlight_current_color) part.look.color = box_picture.color.used(style, .color);
+            if (plain == null and !style.flags.highlight_current_color) part.look.color = box_picture.color.used(style, .color);
             if (!layer.is_selection or style.flags.has_own_look) part.look.stroke = 0;
             try addLines(picturing, scratch, style, element);
             try shadowsOf(picturing, scratch, style);

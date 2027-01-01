@@ -979,6 +979,7 @@ pub const SVGTitleElement = @import("SVGTitleElement");
 pub const SVGTransform = @import("SVGTransform");
 pub const SVGTransformList = @import("SVGTransformList");
 pub const SVGURIReference = @import("SVGURIReference");
+pub const SVGZoomAndPan = @import("SVGZoomAndPan");
 pub const SVGUnitTypes = @import("SVGUnitTypes");
 pub const SVGUseElement = @import("SVGUseElement");
 pub const SVGViewElement = @import("SVGViewElement");

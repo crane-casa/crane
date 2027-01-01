@@ -9,6 +9,7 @@ const interfaces = @import("interfaces");
 const process_start = @import("process_start.zig");
 const fire_event = @import("fire_event.zig");
 const Hook = @import("hook.zig").Hook;
+const Boundaries = @import("range_boundaries.zig").Boundaries;
 const page_lines = @import("html").page_lines;
 
 pub const End = struct { node: *runtime.Instance, offset: u32 };
@@ -26,6 +27,7 @@ pub const Side = enum { start, end };
 /// shadow tree too. The page is shown the place of the host then (GitHub #1294), so whoever reads interfaces.Selection sees the page's.
 pub const Operations = struct {
     range_of: *const fn (selection: *runtime.Instance) ?*runtime.Instance,
+    bounds_of: *const fn (selection: *runtime.Instance) ?Boundaries,
     ends_of: *const fn (selection: *runtime.Instance) ?Ends,
     collapse: *const fn (selection: *runtime.Instance, node: *runtime.Instance, offset: u32) anyerror!void,
     extend: *const fn (selection: *runtime.Instance, node: *runtime.Instance, offset: u32) anyerror!void,
@@ -37,14 +39,23 @@ pub const Operations = struct {
 };
 
 /// What gave a selected range other ends: an operation of its own, or a change of the tree that it is in.
-pub const ChangedBy = enum { range, tree };
+pub const ChangedBy = enum {
+    /// Both ends, by an operation of the range.
+    range,
+    /// "Set the start" or "set the end", which sets both where the other one is in another tree or on the wrong side.
+    start,
+    end,
+    /// What the range held went, or got a node around it.
+    contents,
+    tree,
+};
 
 /// Each owner supplies its association or notification step; callers never
 /// reach into another interface's state.
 pub const Implementation = struct {
     bind_document: ?*const fn (*runtime.Instance, *runtime.Instance) void = null,
     associate_range: ?*const fn (*runtime.Instance, *runtime.Instance, bool) void = null,
-    range_mutated: ?*const fn (*runtime.Instance, *runtime.Instance, containers_changed: bool, by: ChangedBy) void = null,
+    range_mutated: ?*const fn (*runtime.Instance, *runtime.Instance, before: *const Boundaries, by: ChangedBy) void = null,
     schedule_change: ?*const fn (*runtime.Instance) anyerror!void = null,
     enter_control: ?*const fn (selection: *runtime.Instance, control: *runtime.Instance) anyerror!void = null,
     caret_of: ?*const fn (selection: *runtime.Instance) ?page_lines.Caret = null,
@@ -73,9 +84,14 @@ fn operations() ?Operations {
     return (implementation.get() orelse return null).operations;
 }
 
-/// The range of `selection`; null for an empty one.
+/// The range of `selection`; null for an empty one, and for one that begins in one tree and ends in another: no range does (`endsOf`).
 pub fn rangeOf(selection: *runtime.Instance) ?*runtime.Instance {
     return (operations() orelse return null).range_of(selection);
+}
+
+/// What is selected, from its start to its end, each of them in whichever tree it is in; null for an empty one.
+pub fn boundsOf(selection: *runtime.Instance) ?Boundaries {
+    return (operations() orelse return null).bounds_of(selection);
 }
 
 /// Where `selection` begins and ends; null for an empty one.
@@ -134,9 +150,9 @@ pub fn associateRange(range: *runtime.Instance, selection: *runtime.Instance, as
 /// A live selected Range changed: keep it associated while it stays in the
 /// document, otherwise dissociate; queue the event without ever running script
 /// inside the DOM mutation algorithm.
-pub fn rangeMutated(selection: *runtime.Instance, range: *runtime.Instance, containers_changed: bool, by: ChangedBy) void {
+pub fn rangeMutated(selection: *runtime.Instance, range: *runtime.Instance, before: *const Boundaries, by: ChangedBy) void {
     const step = (implementation.get() orelse return).range_mutated orelse return;
-    step(selection, range, containers_changed, by);
+    step(selection, range, before, by);
 }
 
 /// The user agent takes the selection of `control`'s document into `control`, a text control that

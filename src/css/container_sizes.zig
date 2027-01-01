@@ -228,10 +228,17 @@ pub const Question = struct {
     fn ratioOf(container: anytype, text: []const u8) !?f64 {
         const plain = try container.substitute(text) orelse return null;
         const slash = slashOf(plain);
-        const over = try container.number(plain[0 .. slash orelse plain.len]) orelse return null;
-        const under = if (slash) |at| try container.number(plain[at + 1 ..]) orelse return null else 1;
-        if (over < 0 or under < 0) return null;
+        const over = try sideOf(container, plain[0 .. slash orelse plain.len]) orelse return null;
+        const under = if (slash) |at| try sideOf(container, plain[at + 1 ..]) orelse return null else 1;
         return quotient(over, under);
+    }
+
+    /// One of them: what is calculated is 0 where it comes to less (CSS Values 4 10.12), and a number that is written so is none.
+    fn sideOf(container: anytype, text: []const u8) !?f64 {
+        const value = try container.number(text) orelse return null;
+        if (value >= 0) return value;
+        var tokens = tokenizer.Tokenizer.init(trimmed(text));
+        return if (tokens.next().token_type == .number) null else 0;
     }
 };
 
@@ -388,6 +395,7 @@ const TestContainer = struct {
         return if (std.mem.eql(u8, text, "calc(2em + 1px)")) 41 else null;
     }
     fn number(_: *const TestContainer, text: []const u8) !?f64 {
+        if (std.mem.eql(u8, trimmed(text), "calc(-1)")) return -1;
         return if (std.mem.eql(u8, trimmed(text), "calc(4 / 2)")) 2 else plainNumber(text);
     }
     fn substitute(_: *const TestContainer, text: []const u8) !?[]const u8 {
@@ -410,12 +418,12 @@ test "a size feature compares the content box, in the container's own units" {
     var ranges: [2]Range = @splat(.{});
     const box: TestContainer = .{ .box = .{ .width = 100, .height = 200 }, .ranges = &ranges };
     for ([_][]const u8{
-        "width",              "width: 100px",                "width = 100px",                  "width >= 100px", "width <= 100px",        "min-width: 100px", "max-width: 100px",   "width > 99px",
-        "99px < width < 5in", "100px <= width",              "width = 5em",                    "width >= 0",     "0px < width",           "height > 40px",    "inline-size: 100px", "block-size > 199px",
-        "aspect-ratio",       "aspect-ratio: 1/2",           "aspect-ratio = 0.5",             "orientation",    "orientation: portrait", "width > -1px",     "min-height: 0",      "width > calc(2em + 1px)",
-        "aspect-ratio < 1",   "0.4 < aspect-ratio <= 1 / 2", "aspect-ratio < calc(4 / 2) / 1",
+        "width",              "width: 100px",                "width = 100px",                  "width >= 100px",          "width <= 100px",                 "min-width: 100px", "max-width: 100px",   "width > 99px",
+        "99px < width < 5in", "100px <= width",              "width = 5em",                    "width >= 0",              "0px < width",                    "height > 40px",    "inline-size: 100px", "block-size > 199px",
+        "aspect-ratio",       "aspect-ratio: 1/2",           "aspect-ratio = 0.5",             "orientation",             "orientation: portrait",          "width > -1px",     "min-height: 0",      "width > calc(2em + 1px)",
+        "aspect-ratio < 1",   "0.4 < aspect-ratio <= 1 / 2", "aspect-ratio < calc(4 / 2) / 1", "aspect-ratio > calc(-1)", "min-aspect-ratio: calc(-1) / 2",
     }) |text| try expect(text, box, .true);
-    for ([_][]const u8{ "width < 100px", "width > 100px", "min-width: 101px", "max-width: 99px", "100px < width", "150px > width > 100px", "orientation: landscape", "aspect-ratio: 2/1", "aspect-ratio > 0.5" }) |text| try expect(text, box, .false);
+    for ([_][]const u8{ "width < 100px", "width > 100px", "min-width: 101px", "max-width: 99px", "100px < width", "150px > width > 100px", "orientation: landscape", "aspect-ratio: 2/1", "aspect-ratio > 0.5", "aspect-ratio < calc(-1)", "max-aspect-ratio: calc(-1)/2" }) |text| try expect(text, box, .false);
     for ([_][]const u8{ "width > 1deg", "width > min(1px, 1deg)", "width > 1", "aspect-ratio > -1" }) |text| try expect(text, box, .unknown);
     var down = box;
     down.lines_run_down = true;

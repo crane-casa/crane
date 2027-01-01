@@ -171,6 +171,8 @@ pub const TaskSource = enum(u8) {
     font_loading,
     /// Geolocation: the geolocation task source.
     geolocation,
+    /// Gamepad: the gamepad task source.
+    gamepad,
     /// Clipboard API and events 7.3: the clipboard task source, "triggered
     /// in response to reading or writing of system clipboard data".
     clipboard,

@@ -156,9 +156,9 @@ const Record = struct {
 
 /// What `fill` reads of a style: the layout hears of a change of each (layout_source.zig `layout_longhands`).
 pub const longhands = [_]css.properties.Longhand{
-    .font_family,            .font_size,             .font_style,     .font_weight,       .font_width,              .font_variation_settings, .font_optical_sizing,
-    .font_variant_ligatures, .font_feature_settings, .letter_spacing, .font_variant_caps, .font_variant_alternates, .font_variant_numeric,    .font_variant_east_asian,
-    .font_variant_position,  .font_kerning,
+    .font_family,            .font_size,             .font_style,             .font_weight,       .font_width,              .font_variation_settings, .font_optical_sizing,
+    .font_variant_ligatures, .font_feature_settings, .letter_spacing,         .font_variant_caps, .font_variant_alternates, .font_variant_numeric,    .font_variant_east_asian,
+    .font_variant_position,  .font_kerning,          .font_language_override,
 };
 
 /// The fonts of the document that `node` is in or is.
@@ -173,13 +173,15 @@ pub fn setOf(node: *NodeBase) ?*Set {
 }
 
 /// The fonts of `style`, which `node`, an element, a text or a document, has, for the layout into `out`, whose families are those that no rule of the page declares.
+/// `language` is asked for that of its text where some font has rules of their own for one.
 /// (Without memory for them the texts are as wide as in the next font of the list.)
-pub fn fill(node: *NodeBase, style: *const ComputedStyle, out: *LayoutStyle) void {
-    return fillFrom(setOf(node) orelse return, style, out);
+pub fn fill(node: *NodeBase, style: *const ComputedStyle, language: *const fn (node: *NodeBase) []const u8, out: *LayoutStyle) void {
+    const set = setOf(node) orelse return;
+    return fillFrom(set, style, if (set.knowsLanguages()) language(node) else "", out);
 }
 
 /// The fonts of `style` among those of `set`: a document's, or a worker's.
-pub fn fillFrom(set: *Set, style: *const ComputedStyle, out: *LayoutStyle) void {
+pub fn fillFrom(set: *Set, style: *const ComputedStyle, language: []const u8, out: *LayoutStyle) void {
     // (Most pages have no font of their own. A layout is told of the next one by what its texts have, and they have none now, whatever one like it had before.)
     if (set.members.items.len == 0) return set.layout_fonts.forget(set.allocator);
     const view = css.font_request.fromComputed(style) orelse return;
@@ -191,7 +193,7 @@ pub fn fillFrom(set: *Set, style: *const ComputedStyle, out: *LayoutStyle) void 
     defer set.allocator.free(axes.settings);
     const features = font_features.of(set.allocator, style) catch return;
     defer set.allocator.free(features);
-    take(entryOf(set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .combines = out.combines, .style = style }) catch return, out);
+    take(entryOf(set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .combines = out.combines, .style = style, .language = set.languageTag(style, language) }) catch return, out);
 }
 
 /// The characters whose letters in `style` nobody sees yet, since a face that has them is in its block period (CSS Fonts 4 3.2; `node`: as of `fill`). They have the
@@ -216,11 +218,14 @@ pub fn waitsOf(keep: Allocator, node: *NodeBase, style: *const ComputedStyle) Al
             if (hooks.knowsFamily(document, name)) break;
             continue;
         };
-        const first = before;
-        for (described.choose(at, requestOf(view))) |place| {
+        const places = described.choose(at, requestOf(view));
+        var left = places.len;
+        while (left > 0) {
+            left -= 1;
+            const place = places[left];
             const face = described.faceAt(place) orelse continue;
             if (face.font != null) before += 1;
-            if (face.isWaitedFor()) for (described.faces[place].ranges) |range| try waits.append(keep, .{ .first = range.first, .last = range.last, .before = first });
+            if (face.isWaitedFor()) for (described.faces[place].ranges) |range| try waits.append(keep, .{ .first = range.first, .last = range.last, .before = before });
         }
     }
     return waits.items;
@@ -248,6 +253,8 @@ const Asked = struct {
     /// A text in it may be one upright letter, for which fonts have narrow ones.
     combines: bool,
     style: *const ComputedStyle,
+    /// The tag of its text's language (font_languages.zig), one that a font of the set has rules of their own for; 0: for any.
+    language: u32 = 0,
 };
 
 /// Whether a text in `style` has the ligatures that its font makes without being asked (CSS Fonts 4 7.2, steps 10, 11 and 13): not with a letter-spacing, nor where
@@ -354,10 +361,17 @@ fn make(set: *Set, asked: Asked, entry: *Known.Entry) Allocator.Error!?*Record {
             behind += @intFromBool(append(entry, name));
             continue;
         };
-        for (described.choose(at, request)) |place| {
+        // "If the unicode ranges overlap for a set of composite faces, the later rules win" (CSS Fonts 4 5.2, step 5; its "last defined font face is checked first"): the
+        // layout takes a letter from the first of its faces that has it.
+        const places = described.choose(at, request);
+        var left = places.len;
+        while (left > 0) {
+            left -= 1;
+            const place = places[left];
             const face = described.faceAt(place) orelse continue;
             const font = face.font orelse continue;
-            const features = try font_features.withRules(arena, asked.features, face, asked.style, document, name);
+            var features = try font_features.withRules(arena, asked.features, face, asked.style, document, name);
+            if (asked.language != 0 and font.knows(asked.language)) features = try std.mem.concat(arena, platform.FontFeature, &.{ &.{.{ .tag = platform.FontFeature.of_language, .value = asked.language }}, features });
             const letters = (try font.lettersWith(features)) orelse continue;
             const matching = &described.faces[place].matching;
             var axes = try axesIn(arena, face, matching, asked.axes);
@@ -564,6 +578,7 @@ fn keyOf(asked: Asked) u64 {
         hasher.update(std.mem.asBytes(&feature.tag));
         hasher.update(std.mem.asBytes(&feature.value));
     }
+    if (asked.language != 0) hasher.update(std.mem.asBytes(&asked.language));
     const alternates = asked.style.get(.font_variant_alternates);
     if (alternates == .text) hasher.update(alternates.text.bytes);
     return hasher.final();

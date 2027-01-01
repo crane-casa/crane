@@ -162,6 +162,13 @@ pub const SerializedState = union(enum) {
     }
 };
 
+/// URL Fragment Text Directives 3.3.1 "directive state": "holds the value of the fragment directive at the time the session history entry was created".
+/// Entries that share one have its id; 0, without a value, is that of an entry which no directive came to.
+pub const DirectiveState = struct {
+    id: u64 = 0,
+    value: ?[]const u8 = null,
+};
+
 /// A session history entry.
 pub const Entry = struct {
     /// Unique among this history's entries, for the engine to hold across
@@ -172,6 +179,8 @@ pub const Entry = struct {
     step: u32,
     /// Its URL, serialized. Owned.
     url: []u8,
+    /// What was behind the `:~:` of its URL. Owned.
+    directive: DirectiveState = .{},
     /// Entries sharing a document state - a document and the pushState or
     /// fragment entries on it - share this.
     document_state: u64,
@@ -293,6 +302,7 @@ pub const Entry = struct {
         if (self.navigation_entry) |*record| record.deinit(allocator);
         if (self.persisted_user_state) |bytes| allocator.free(bytes);
         allocator.free(self.url);
+        if (self.directive.value) |value| allocator.free(value);
         self.state.deinit(allocator);
         self.api_state.deinit(allocator);
         allocator.free(self.origin);
@@ -363,6 +373,7 @@ pub const Entry = struct {
         };
         errdefer copy.deinit(allocator);
         copy.url = try allocator.dupe(u8, self.url);
+        if (self.directive.value) |value| copy.directive = .{ .id = self.directive.id, .value = try allocator.dupe(u8, value) };
         copy.origin = try allocator.dupe(u8, self.origin);
         copy.state = try savedState(self.state, allocator);
         copy.api_state = try savedState(self.api_state, allocator);
@@ -2158,6 +2169,8 @@ pub const JointHistory = struct {
         entry.origin = try allocator.dupe(u8, active.origin);
         entry.document_state = active.document_state;
         entry.document = active.document;
+        // And it goes on with the directive state, until another is given to it (`setDirective`).
+        if (active.directive.value) |value| entry.directive = .{ .id = active.directive.id, .value = try allocator.dupe(u8, value) };
         // The document state is shared, so its resource and about base URL are too.
         if (active.resource) |r| entry.resource = try allocator.dupe(u8, r);
         entry.markup_left_out = active.markup_left_out;
@@ -2620,6 +2633,17 @@ pub const JointHistory = struct {
             entry.initiator_origin = if (initiator_origin) |o| self.allocator.dupe(u8, o) catch null else null;
             entry.request_referrer = if (request_referrer) |r| self.allocator.dupe(u8, r) catch null else null;
         }
+    }
+
+    /// The entry `entry_id` has a directive state of its own, with `value`; the entries that had its state keep it. What it has now: borrowed.
+    pub fn setDirective(self: *JointHistory, entry_id: u64, value: ?[]const u8) !DirectiveState {
+        const entry = self.entryById(entry_id) orelse return error.NoCurrentEntry;
+        const copy = if (value) |its| try self.allocator.dupe(u8, its) else null;
+        self.entries.changed(entry);
+        if (entry.directive.value) |old| self.allocator.free(old);
+        entry.directive = .{ .id = if (copy == null) 0 else self.next_id, .value = copy };
+        if (copy != null) self.next_id += 1;
+        return entry.directive;
     }
 
     /// Record `resource` - a srcdoc document's markup - as the document

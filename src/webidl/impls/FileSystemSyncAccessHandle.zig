@@ -1,82 +1,57 @@
-//! Implementation for FileSystemSyncAccessHandle interface
+//! Implementation for FileSystemSyncAccessHandle interface (File System 2.6; src/fs/sync_access.zig).
+//!
+//! Spec: https://fs.spec.whatwg.org/#api-filesystemsyncaccesshandle
 
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
 const webidl = @import("webidl");
-const FileSystemSyncAccessHandle = interfaces.FileSystemSyncAccessHandle;
+const sync_access = @import("fs").sync_access;
 
-pub const State = FileSystemSyncAccessHandle.State;
+pub const State = interfaces.FileSystemSyncAccessHandle.State;
+pub const InternalState = sync_access.Access;
 
-pub const ImplError = error{
-    NotImplemented,
-};
-
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
 pub fn init(
     allocator: std.mem.Allocator,
     comptime StateType: type,
     vtable: *const runtime.VTable,
     ctx: runtime.Context,
 ) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
+    return runtime.Instance.init(allocator, StateType, vtable, ctx);
 }
 
-/// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
+    sync_access.deinit(instance);
 }
 
-/// Operation: read
+/// Operation: read (2.6.1)
 pub fn call_read(instance: *runtime.Instance, buffer: typedefs.AllowSharedBufferSource, options: webidl.Opt(dictionaries.FileSystemReadWriteOptions)) anyerror!u64 {
-    _ = instance;
-    _ = buffer;
-    _ = options;
-    return error.NotImplemented;
+    return sync_access.read(instance, buffer, if (options.was_passed) options.value.at else null);
 }
 
-/// Operation: truncate
-pub fn call_truncate(instance: *runtime.Instance, newSize: u64) anyerror!void {
-    _ = instance;
-    _ = newSize;
-    return error.NotImplemented;
-}
-
-/// Operation: write
+/// Operation: write (2.6.2)
 pub fn call_write(instance: *runtime.Instance, buffer: typedefs.AllowSharedBufferSource, options: webidl.Opt(dictionaries.FileSystemReadWriteOptions)) anyerror!u64 {
-    _ = instance;
-    _ = buffer;
-    _ = options;
-    return error.NotImplemented;
+    return sync_access.write(instance, buffer, if (options.was_passed) options.value.at else null);
 }
 
-/// Operation: getSize
+/// Operation: truncate (2.6.3)
+pub fn call_truncate(instance: *runtime.Instance, newSize: u64) anyerror!void {
+    return sync_access.truncate(instance, newSize);
+}
+
+/// Operation: getSize (2.6.4)
 pub fn call_getSize(instance: *runtime.Instance) anyerror!u64 {
-    _ = instance;
-    return error.NotImplemented;
+    return sync_access.getSize(instance);
 }
 
-/// Operation: close
-pub fn call_close(instance: *runtime.Instance) anyerror!void {
-    _ = instance;
-    return error.NotImplemented;
-}
-
-/// Operation: flush
+/// Operation: flush (2.6.5)
 pub fn call_flush(instance: *runtime.Instance) anyerror!void {
-    _ = instance;
-    return error.NotImplemented;
+    return sync_access.flush(instance);
+}
+
+/// Operation: close (2.6.6)
+pub fn call_close(instance: *runtime.Instance) anyerror!void {
+    return sync_access.close(instance);
 }

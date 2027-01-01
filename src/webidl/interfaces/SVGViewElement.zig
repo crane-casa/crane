@@ -12,6 +12,7 @@ const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const SVGElement = @import("interfaces").SVGElement;
 const SVGFitToViewBox = @import("mixins").SVGFitToViewBox;
+const SVGZoomAndPan = @import("mixins").SVGZoomAndPan;
 const DOMStringMap = @import("interfaces").DOMStringMap;
 const CSSOMString = @import("typedefs").CSSOMString;
 const HTMLCollection = @import("interfaces").HTMLCollection;
@@ -90,6 +91,7 @@ pub const SVGViewElement = struct {
         pub const ParentInterface = SVGElement;
         pub const MixinTypes = &.{
             SVGFitToViewBox,
+            SVGZoomAndPan,
         };
         pub const extended_attributes = .{
             .{ .name = "Exposed", .value = .{ .identifier = "Window" } },
@@ -103,6 +105,7 @@ pub const SVGViewElement = struct {
         pub const properties = webidl.exposure.attributes("SVGViewElement", implemented, .{
             .{ "viewBox", "get_viewBox", null },
             .{ "preserveAspectRatio", "get_preserveAspectRatio", null },
+            .{ "zoomAndPan", "get_zoomAndPan", "set_zoomAndPan" },
         });
 
         /// [SameObject] attributes whose child the owner keeps (in its State, its rare
@@ -115,6 +118,13 @@ pub const SVGViewElement = struct {
         /// Method binding hints for V8Interface (JS name, Zig function name, arity) - ONLY own instance methods,
         /// and only those implemented (GH #216: webidl.exposure)
         pub const methods = webidl.exposure.operations(implemented, .{});
+
+        /// Constants binding hints for V8Interface (JS name, getter fn name)
+        pub const constants = .{
+            .{ "SVG_ZOOMANDPAN_UNKNOWN", "get_SVG_ZOOMANDPAN_UNKNOWN" },
+            .{ "SVG_ZOOMANDPAN_DISABLE", "get_SVG_ZOOMANDPAN_DISABLE" },
+            .{ "SVG_ZOOMANDPAN_MAGNIFY", "get_SVG_ZOOMANDPAN_MAGNIFY" },
+        };
 
         /// Methods defined/overridden by this interface
         pub const own_methods = .{};
@@ -241,6 +251,7 @@ pub const SVGViewElement = struct {
         pub const eager_properties = webidl.exposure.attributes("SVGViewElement", implemented, .{
             .{ "viewBox", "get_viewBox", null },
             .{ "preserveAspectRatio", "get_preserveAspectRatio", null },
+            .{ "zoomAndPan", "get_zoomAndPan", "set_zoomAndPan" },
         });
 
         /// Properties to define lazily (rarely accessed) - ONLY own properties
@@ -261,9 +272,34 @@ pub const SVGViewElement = struct {
         },
     );
 
+    // ========================================
+    // Constants (static getters)
+    // ========================================
+
+    /// WebIDL constant: const unsigned short SVG_ZOOMANDPAN_UNKNOWN = 0;
+    pub fn get_SVG_ZOOMANDPAN_UNKNOWN() u16 {
+        return 0;
+    }
+
+    /// WebIDL constant: const unsigned short SVG_ZOOMANDPAN_DISABLE = 1;
+    pub fn get_SVG_ZOOMANDPAN_DISABLE() u16 {
+        return 1;
+    }
+
+    /// WebIDL constant: const unsigned short SVG_ZOOMANDPAN_MAGNIFY = 2;
+    pub fn get_SVG_ZOOMANDPAN_MAGNIFY() u16 {
+        return 2;
+    }
+
     const delegates = .{
+        .get_SVG_ZOOMANDPAN_DISABLE = &get_SVG_ZOOMANDPAN_DISABLE,
+        .get_SVG_ZOOMANDPAN_MAGNIFY = &get_SVG_ZOOMANDPAN_MAGNIFY,
+        .get_SVG_ZOOMANDPAN_UNKNOWN = &get_SVG_ZOOMANDPAN_UNKNOWN,
         .get_preserveAspectRatio = if (implemented.get_preserveAspectRatio) &get_preserveAspectRatio else null,
         .get_viewBox = if (implemented.get_viewBox) &get_viewBox else null,
+        .get_zoomAndPan = if (implemented.get_zoomAndPan) &get_zoomAndPan else null,
+
+        .set_zoomAndPan = if (implemented.set_zoomAndPan) &set_zoomAndPan else null,
 
         .deinit = &deinit,
     };
@@ -390,6 +426,9 @@ pub const SVGViewElement = struct {
         return value;
     }
 
+    pub const get_zoomAndPan = mixins.SVGZoomAndPan.get_zoomAndPan;
+    pub const set_zoomAndPan = mixins.SVGZoomAndPan.set_zoomAndPan;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
@@ -397,5 +436,7 @@ pub const SVGViewElement = struct {
     pub const implemented = .{
         .get_viewBox = mixins.SVGFitToViewBox.implemented.get_viewBox,
         .get_preserveAspectRatio = mixins.SVGFitToViewBox.implemented.get_preserveAspectRatio,
+        .get_zoomAndPan = mixins.SVGZoomAndPan.implemented.get_zoomAndPan,
+        .set_zoomAndPan = mixins.SVGZoomAndPan.implemented.set_zoomAndPan,
     };
 };

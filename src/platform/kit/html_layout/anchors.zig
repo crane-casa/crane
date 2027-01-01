@@ -388,9 +388,10 @@ fn placeOf(tree: *const Tree, anchor: Index) Rect {
 }
 
 /// Whether box `index` is in the columns of a container, or across them: it stands elsewhere once those are filled. A positioned box that the container itself
-/// holds is in none of them.
+/// holds is in none of them. Nor is one on paper that the initial containing block holds: its place says how far down all sheets together it is (columns.zig `placeOf`).
 fn isParted(tree: *const Tree, index: Index) bool {
     if (tree.columns.count() == 0) return false;
+    if (tree.sheets) |sheets| if (tree.get(index).out_of_flow.isPositioned() and tree.containingBlock(index) == sheets.page) return false;
     var inside = index;
     while (inside != none) {
         const around = holderOf(tree, inside);
@@ -411,7 +412,8 @@ pub fn findParted(tree: *Tree, allocator: Allocator) Allocator.Error!bool {
         var targets: Targets = .{ .tree = tree, .index = index };
         while (targets.next()) |target| {
             if (!isParted(tree, target)) continue;
-            const at = placeOf(tree, target);
+            const own = placeOf(tree, target);
+            const at = if (tree.sheets) |sheets| sheets.downPage(tree, target, own) else own;
             const kept = try known.parted.getOrPut(allocator, tree.get(target).node.id);
             if (kept.found_existing and std.meta.eql(kept.value_ptr.*, at)) continue;
             kept.value_ptr.* = at;
