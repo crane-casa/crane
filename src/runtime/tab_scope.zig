@@ -96,6 +96,8 @@ pub const TabScope = struct {
         /// the tab (engine.setSystemTimeZone, engine.setDefaultLocale; GitHub #718,
         /// #1306).
         region,
+        /// dom.frame_viewers: who sees the tab's frames, a client that has its screencast.
+        frame_viewers,
     };
     const slot_count = @typeInfo(Slot).@"enum".field_names.len;
 

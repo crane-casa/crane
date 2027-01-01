@@ -7301,6 +7301,9 @@ struct IsolateData {
     /// every array of it shares (V8's template instantiation cache), where each
     /// array made eight of its own.
     Global<FunctionTemplate> observable_array_handler;
+    /// Where a realm keeps the handler that it prepared (observableArrayHandler): a slot
+    /// like those of `prepared_slots`, 0 before the first.
+    uint16_t observable_array_slot = 0;
 
     /// GitHub #652: the template of every promise reaction's holder
     /// (v8_Promise_React), made at the isolate's first reaction and released
@@ -27373,6 +27376,25 @@ MaybeLocal<Value> ObservableArrayOrdinaryGet(Isolate* isolate, Local<Context> co
 
 extern "C" {
 
+/// The handler of a new array of the realm `ctx`, which is entered: a copy of the one that
+/// the realm prepared, for preparedObject's reasons and by its rules. Empty when V8 could
+/// not make it.
+///
+/// The prepared one is an instance of the template whose prototype is set to null once, as
+/// Blink's GetProxyHandlerObject does for each: V8 finds the map for that through the
+/// transition and each of the eight traps again, 3,300 of the 15,600 instructions of a new
+/// shadow root whose array is read (GitHub #2421). A copy has the map as it is.
+static Local<Object> observableArrayHandler(Isolate* isolate, IsolateData* record, Local<Context> ctx) {
+    Local<Object> prepared = preparedIn(ctx, record->observable_array_slot);
+    if (prepared.IsEmpty()) {
+        if (record->observable_array_slot == 0) record->observable_array_slot = newPreparedSlot(record);
+        if (!record->observable_array_handler.Get(isolate)->InstanceTemplate()->NewInstance(ctx).ToLocal(&prepared)) return Local<Object>();
+        if (!prepared->SetPrototype(ctx, Null(isolate)).FromMaybe(false)) return Local<Object>();
+        prepareIn(isolate, record, ctx, record->observable_array_slot, prepared);
+    }
+    return prepared->Clone(isolate);
+}
+
 /// WebIDL 3.10 "create an observable array exotic object" in `context`'s
 /// realm, its traps the eight native `traps` (in this order: defineProperty,
 /// deleteProperty, get, getOwnPropertyDescriptor, has, ownKeys,
@@ -27428,9 +27450,9 @@ Global<Object>* v8_ObservableArray_New(Global<Context>* context, int32_t number,
     // 2-5. Let handler be OrdinaryObjectCreate(null, << [[Type]],
     // [[SetAlgorithm]], [[DeleteAlgorithm]], [[BackingList]] >>), its prototype
     // null: a trap the handler does not have reads undefined, never a property
-    // a page put on Object.prototype. An instance of the template, its
-    // prototype then set to null, as Blink's GetProxyHandlerObject does: its
-    // traps are added through V8's ordinary property addition, which sets the
+    // a page put on Object.prototype. A copy of the realm's prepared handler
+    // (observableArrayHandler), an instance of the template: its
+    // traps were added through V8's ordinary property addition, which sets the
     // map's may-have-interesting-properties flag that the builtin
     // ProxyGetProperty's GetInterestingMethod reads ("get" is an interesting
     // name: 15.7.112.43 src/objects/name-inl.h:256; Object::New's dictionary
@@ -27439,10 +27461,9 @@ Global<Object>* v8_ObservableArray_New(Global<Context>* context, int32_t number,
     // (ObservableArrayField): they were private properties, 1,000 instructions
     // to look one up through the API (GitHub #678). So is the Proxy, once there
     // is one.
-    Local<Object> handler;
-    if (!record->observable_array_handler.Get(isolate)->InstanceTemplate()->NewInstance(ctx).ToLocal(&handler)) return nullptr;
+    Local<Object> handler = observableArrayHandler(isolate, record, ctx);
+    if (handler.IsEmpty()) return nullptr;
     handler->SetInternalField(kObservableArrayNumber, Integer::New(isolate, number));
-    if (!handler->SetPrototype(ctx, Null(isolate)).FromMaybe(false)) return nullptr;
     // 22. Return ! ProxyCreate(innerArray, handler).
     Local<Proxy> proxy;
     if (!Proxy::New(ctx, inner_array, handler).ToLocal(&proxy)) return nullptr;

@@ -102,7 +102,11 @@ pub fn of(realm: runtime.Context) ?*platform.BrowserPlatform {
 
 /// How the platform's layout reads the documents of `realm`'s Browser. Null as `of`, and with no renderer.
 pub fn layoutSourceOf(realm: runtime.Context) ?*dom.layout_source.Source {
-    const scope = realm.browserScope() orelse return null;
+    return layoutSourceIn(realm.browserScope() orelse return null);
+}
+
+/// The same, of the Browser of `scope`.
+pub fn layoutSourceIn(scope: *runtime.BrowserScope) ?*dom.layout_source.Source {
     const state = scope.existing(PlatformState) orelse return null;
     return if (state.layout_source) |*source| source else null;
 }

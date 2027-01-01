@@ -347,12 +347,12 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: what each command answers and in which order it checks, and the texts of the errors.
 - License: BSD-2-Clause, text AV below. Copyright line (both files): Copyright (C) 2010, Google Inc. All rights reserved.
 
-### `src/devtools/domains/page.zig`
+### `src/devtools/domains/page.zig`, `src/devtools/screencast.zig`
 
 - Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
-- Revision: commit `0df9dbc6bf4b265f6df3f0070d8696d409825c6f`, the last to change both files before they were read on November 22, 2026
+- Revision: commit `0df9dbc6bf4b265f6df3f0070d8696d409825c6f`, the last to change both files before they were read on November 22, 2026; the functions of the screencast at `8b6a04becbc8`, read on December 31, 2026
 - Upstream files:
-  - `content/browser/devtools/protocol/page_handler.cc`: `PageHandler`: `Navigate`, `GetNavigationHistory`, and the tables `TransitionTypeName`, `NotRestoredReasonToProtocol`, `BlocklistedFeatureToProtocol`, `MapNotRestoredReasonToType`
+  - `content/browser/devtools/protocol/page_handler.cc`: `PageHandler`: `Navigate`, `GetNavigationHistory`, `StartScreencast`, `StopScreencast`, `ScreencastFrameAck`, `OnFrameFromVideoConsumer`, `DetermineSnapshotSize`, `BuildScreencastFrameMetadata`, and the tables `TransitionTypeName`, `NotRestoredReasonToProtocol`, `BlocklistedFeatureToProtocol`, `MapNotRestoredReasonToType`
   - `third_party/blink/renderer/core/inspector/inspector_page_agent.cc`: `InspectorPageAgent`: `setLifecycleEventsEnabled`, `getLayoutMetrics`, `FileChooserOpened`, `WindowOpen`, and the table `ClientNavigationReasonToProtocol`
 - What was derived: what the commands answer, the names in the tables and the texts of the errors.
 - License: BSD-3-Clause. `page_handler.cc`: Chromium's `LICENSE`, text C below (Copyright 2014 The Chromium Authors). `inspector_page_agent.cc`: text B below, with its own copyright line, Copyright (C) 2011 Google Inc. All rights reserved.
