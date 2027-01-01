@@ -179,14 +179,14 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
         ctx.measuring = false;
         if (has_sides) tree.get(own).flags.needs_layout = true;
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = said, .baseline = question.asked, .trims = ownTrims(style) }, .normal);
-        question.width = if (question.definite and asked == null) neededBy(tree, own) else if (question.available_width != 0) question.available_width else tree.get(own).height;
+        question.width = if (tree.get(index).html_role == .list_box) list_box.heightOf(tree, index) else if (question.definite and asked == null) neededBy(tree, own) else if (question.available_width != 0) question.available_width else tree.get(own).height;
         question.baseline = tree.get(own).baseline;
         tree.itemOf(own).?.across = question;
         // (The box around it may answer as before and not be laid out: what is in this one can reach elsewhere all the same.)
         tree.invalidateOverflow(index);
     }
-    // (Of a list box as many rows as it shows: the boxes are as that layout left them, or as the last one did that asked the same.)
-    const contents = if (tree.get(index).html_role == .list_box) list_box.heightOf(tree, index) else tree.itemOf(own).?.across.width;
+    // (Of a list box as many rows as it shows, as that layout has them: a later one may be in other lines, of which something in a row is a part.)
+    const contents = tree.itemOf(own).?.across.width;
     var width = contents;
     // (Of a height that is known it is made elsewhere.)
     if (style.aspect_ratio > 0 and known_line == null) {

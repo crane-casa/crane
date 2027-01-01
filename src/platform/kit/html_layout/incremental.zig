@@ -132,7 +132,12 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: *const
     // (Nobody has said where the lines are of what was laid out while there were no columns:
     // columns.zig.)
     if (pass.tree.has_columns and !had_columns or pass.tree.has_run_ins or pass.tree.arranged != arranged) return error.Whole;
-    for (try table_borders.resolveAll(pass.tree, allocator, scratch)) |index| try pass.markLayout(index);
+    for (try table_borders.resolveAll(pass.tree, allocator, scratch)) |index| {
+        try pass.markLayout(index);
+        // (Its container adds its borders to what is in it, as it does those that its own style says: `restyle`.)
+        const up = pass.tree.get(index).parent;
+        if (up != none and pass.tree.get(up).isItemContainer()) try pass.markLayout(up);
+    }
     // The fragments of the boxes that went, before the new ones' are added.
     try pass.tree.compactFragments(allocator);
     var fresh: block.Fresh = try .init(scratch, pass.tree);
