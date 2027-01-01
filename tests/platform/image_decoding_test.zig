@@ -365,6 +365,22 @@ fn replaceChunk(bytes: []const u8, comptime name: []const u8, data: []const u8) 
     return out.toOwnedSlice(testing.allocator);
 }
 
+test "image decoding: of a tRNS sample the bits beyond the image's depth do not count (PNG 11.3.1.1)" {
+    if (platform.capabilities.image_decoding == .unsupported) return;
+    // A grey of 4 bits, and a colour of 8 in each channel.
+    inline for (.{ .{ "tbbn0g04.png", "\xff\xff" }, .{ "tbrn2c08.png", "\xff\xff\xa5\xff\x01\xff" } }) |case| {
+        const bytes = try readSuite(case[0]);
+        defer testing.allocator.free(bytes);
+        const clean = try decode("image/png", bytes);
+        defer free(clean);
+        const set = try replaceChunk(bytes, "tRNS", case[1]);
+        defer testing.allocator.free(set);
+        const image = try decode("image/png", set);
+        defer free(image);
+        try testing.expectEqualSlices(u8, clean.pixels.slice(), image.pixels.slice());
+    }
+}
+
 test "image decoding: an out-of-range palette index is opaque black (PNG 13.1)" {
     if (platform.capabilities.image_decoding == .unsupported) return;
     const bytes = try readSuite("basn3p02.png");
