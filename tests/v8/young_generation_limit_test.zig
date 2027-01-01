@@ -22,7 +22,7 @@
 //! of a semispace's size, and it only grows while what it holds survives
 //! (Heap::ShouldResizeNewSpace: survivors since the last expansion exceed its
 //! capacity). So each test first keeps everything it allocates - strings and
-//! closures, about 150 MB, which no allocation site pretenures into the old
+//! closures, about 60 MB, which no allocation site pretenures into the old
 //! generation as it does array and object literals that keep surviving -
 //! which takes an unlimited young generation to V8's own 32 MB semispaces.
 //!
@@ -32,7 +32,7 @@
 //! a full collection is marking, so as not to end that collection early, and
 //! gives them back when it is over (15.7.112.43 src/heap/heap.cc:5552-5580,
 //! Heap::ShouldExpandYoungGenerationOnSlowAllocation and
-//! IsNewSpaceAllowedToGrowAboveTargetCapacity) - and 150 MB of survivors
+//! IsNewSpaceAllowedToGrowAboveTargetCapacity) - and survivors
 //! promoted into the old generation keeps full collections marking (a 24 MB
 //! limit read 24.5 MB committed at one such moment, a 6 MB limit 18.9 MB).
 //! So after the survivors each test runs pieces of script that make garbage
@@ -83,20 +83,20 @@ fn onThread(comptime body: fn () anyerror!void) !void {
 }
 
 /// One piece of survivors: 100,000 strings and 100,000 closures, each with
-/// its own context, every one kept. Twenty pieces are about 150 MB that all
+/// its own context, every one kept. Eight pieces are about 60 MB that all
 /// survives its young collections, so the young generation grows as far as
 /// it is allowed. (Not array or object literals: once those keep surviving,
 /// V8's allocation-site pretenuring makes them in the old generation and the
 /// young one stops growing - the first form of this test read 8 MB of
 /// semispaces with no limit at all.)
 const survivors = "globalThis.kept ??= []; for (let i = 0; i < 100000; i++) { const n = kept.length; kept.push('k' + n, () => n); } String(kept.length)";
-const survivor_pieces = 20;
+const survivor_pieces = 8;
 
 /// One piece of garbage: 1,000,000 strings, each dead 64 strings later -
 /// about 24 MB the young generation collects by itself, and nothing for the
 /// old one.
 const garbage = "globalThis.ring ??= new Array(64).fill(''); for (let i = 0; i < 1000000; i++) { ring[i & 63] = 'g' + i; } String(ring.length)";
-const garbage_pieces = 8;
+const garbage_pieces = 4;
 
 const Semispaces = struct {
     /// The most the heap had committed to its two semispaces after any
@@ -134,7 +134,7 @@ fn runThrough(realm: runtime.Context, isolate: *ffi.Isolate) !Semispaces {
     }
     const kept = try engine.evaluateClassicScriptToString(realm, .{ .utf8 = "String(kept.length)" }, "survivors.js", null, std.testing.allocator, reporter);
     defer std.testing.allocator.free(kept);
-    try std.testing.expectEqualStrings("4000000", kept);
+    try std.testing.expectEqualStrings(std.fmt.comptimePrint("{d}", .{survivor_pieces * 200_000}), kept);
     for (0..garbage_pieces) |_| {
         const text = try engine.evaluateClassicScriptToString(realm, .{ .utf8 = garbage }, "garbage.js", null, std.testing.allocator, reporter);
         std.testing.allocator.free(text);

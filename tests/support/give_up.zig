@@ -58,9 +58,17 @@ pub const Deadline = struct {
     }
 
     /// Whether the limit has passed: the wait is a hang.
+    ///
+    /// A wait of more than a moment rests a tenth of a millisecond at each question: a loop that only asks for what another thread, another
+    /// process or a timer does took a processor meanwhile, and with it the time of the tests beside it.
     pub fn expired(self: *const Deadline) bool {
-        return millisSince(self.started) >= self.limit_ms;
+        const waited = millisSince(self.started);
+        if (waited >= self.limit_ms) return true;
+        if (waited >= moment_ms) std.Io.sleep(std.testing.io, .fromMicroseconds(100), .awake) catch {};
+        return false;
     }
+
+    const moment_ms = 5;
 
     /// Whether to go on waiting for `what`; false once the limit has passed,
     /// saying what never came. The condition of a loop that waits, whose end
