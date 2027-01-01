@@ -460,6 +460,25 @@ test "what is written is read back: fields across words, long numbers, copies th
     }
 }
 
+test "a number in pieces of one bit is refused, for there is no room beside the mark that another follows" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_]struct { u64, bool }{ .{ 1, false }, .{ 2, true }, .{ 32, true }, .{ 33, false } }) |case| {
+        const n, const is_taken = case;
+        // One operand: no literal, a number in pieces, of `n` bits.
+        var writer: Writer = .{ .gpa = arena };
+        try writer.vbr(1, 5);
+        try writer.bits(0, 1);
+        try writer.bits(2, 3);
+        try writer.vbr(n, 5);
+        try writer.alignWord();
+        var reader: Reader = .{ .bytes = try padded(arena, writer.bytes.items) };
+        var abbreviations: Abbreviations = .{ .arena = arena };
+        if (is_taken) try abbreviations.define(&reader) else try testing.expectError(error.Malformed, abbreviations.define(&reader));
+    }
+}
+
 test "a record is written in the abbreviation that it was read in" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
