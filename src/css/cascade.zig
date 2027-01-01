@@ -1101,7 +1101,7 @@ fn storeCheck(ctx: Context, matched: []const Matched, style: *const ComputedStyl
     if (style.firstDifference(fresh)) |l| std.debug.panic("custom-property store hit differs from the cascade in {s}", .{@tagName(l)});
     if (style.firstObservableDifference(fresh, ctx.allocator) catch return) |l| std.debug.panic("custom-property store hit differs from the cascade in {s} (serialized)", .{@tagName(l)});
     if (style.flags.used_color_scheme != fresh.flags.used_color_scheme or style.flags.box_context != fresh.flags.box_context or
-        style.flags.holds_items != fresh.flags.holds_items or style.flags.holds_inline != fresh.flags.holds_inline or style.flags.is_item != fresh.flags.is_item or style.flags.zoomed != fresh.flags.zoomed or style.flags.has_own_look != fresh.flags.has_own_look or
+        style.flags.holds != fresh.flags.holds or style.flags.is_item != fresh.flags.is_item or style.flags.zoomed != fresh.flags.zoomed or style.flags.has_own_look != fresh.flags.has_own_look or
         style.flags.subgrid_ineligible != fresh.flags.subgrid_ineligible or style.flags.in_base_appearance != fresh.flags.in_base_appearance or
         style.font_size_origin != fresh.font_size_origin or style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or
         style.flags.forced_color != fresh.flags.forced_color or style.registered != fresh.registered)
@@ -3677,8 +3677,9 @@ const Builder = struct {
         display.was_inline = out_of_flow and display.box == .normal and display.outer == .inline_;
         // "A parent with a grid or flex display value blockifies the box's
         // display type."
-        const parent_blockifies = if (self.ctx.parent) |p| blockifiesChildren(p) and self.ctx.slot != .block else false;
-        const in_ruby = if (self.ctx.parent) |p| p.flags.holds_inline and self.ctx.slot != .block and !self.ctx.is_root else false;
+        const in_what = if (self.ctx.parent) |p| (if (self.ctx.slot != .block) p.flags.holds else .other) else .other;
+        const parent_blockifies = in_what == .items;
+        const in_ruby = in_what == .inlines and !self.ctx.is_root;
         if (self.ctx.is_root or out_of_flow or floated or parent_blockifies) display = display.blockified() else if (in_ruby) display = display.inlinified();
         // (A legend's is what the page says: "This does not change the computed value",
         // HTML 15.3.12. dom.style.rendered_legend.)
@@ -3709,23 +3710,25 @@ const Builder = struct {
         // serialization. No layout state or allocation is needed here.
         const containment = s.get(.contain).containment.computed();
         try s.set(.contain, .{ .containment = containment });
-        s.flags.holds_items = switch (display.box) {
-            .normal => display.inner == .flex or display.inner == .grid,
-            // It makes no box, and its children stand in its place (2.5).
-            .contents => parent_blockifies,
-            else => false,
-        };
-        s.flags.holds_inline = switch (display.box) {
-            // "If an inline box (inline flow) is inlinified, it recursively inlinifies all of its in-flow children."
-            .normal => display.inner == .ruby or display.outer == .inline_ and display.inner == .flow and in_ruby and !out_of_flow and !floated,
-            .internal => switch (display.internal) {
-                .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => true,
-                else => false,
+        s.flags.holds = switch (display.box) {
+            .normal => switch (display.inner) {
+                // (Chrome 160, Firefox 162 and Safari 27.3 leave an inline box in a `-webkit-box` inline: docs/deviations.md.)
+                .flex => if (display.legacy_webkit_box) .items_and_lines else .items,
+                .grid => .items,
+                .ruby => .inlines,
+                // "If an inline box (inline flow) is inlinified, it recursively inlinifies all of its in-flow children."
+                .flow => if (display.outer == .inline_ and in_ruby and !out_of_flow and !floated) .inlines else .other,
+                else => .other,
             },
-            .contents => in_ruby,
-            .none => false,
+            .internal => switch (display.internal) {
+                .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => .inlines,
+                else => .other,
+            },
+            // It makes no box, and its children stand in its place (2.5).
+            .contents => if (in_what == .inlines and !in_ruby) .other else in_what,
+            .none => .other,
         };
-        s.flags.is_item = parent_blockifies and !out_of_flow and display.box != .none and display.box != .contents;
+        s.flags.is_item = (parent_blockifies or in_what == .items_and_lines and !(display.box == .normal and display.outer == .inline_)) and !out_of_flow and display.box != .none and display.box != .contents;
         const parent_box = if (self.ctx.parent) |p| (if (self.ctx.slot == .block and p.flags.box_context == .grid) .other else p.flags.box_context) else .other;
         s.flags.box_context = if (parent_box == .suppressed or display.box == .none)
             .suppressed
@@ -3821,15 +3824,6 @@ const Builder = struct {
         }
     }
 };
-
-/// "A parent with a grid or flex display value blockifies the box's display
-/// type" (Display 4 2.7), the parent's or, past every display: contents, that
-/// of the box that it is in (GitHub #1376): what adjust() reads of the
-/// parent, and what a matched-properties cache hit compares (Blink
-/// StyleAdjuster::IsCacheCompatible: the layout parent's blockifying).
-pub fn blockifiesChildren(parent: *const ComputedStyle) bool {
-    return parent.flags.holds_items;
-}
 
 fn fixOverflow(k: Keyword) Keyword {
     return switch (k) {

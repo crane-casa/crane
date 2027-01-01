@@ -2230,6 +2230,12 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.details_own = now.details_own;
         out.line_break_ideographic = now.line_break_ideographic;
         out.size_container = source.isContainer(resolved.node, held.style);
+        // A box to tick that has the browser's look has no border and no padding, whatever the page says of them (Chrome 160, Firefox 162 and Safari 27.3; GitHub #2571). By
+        // CSS UI 4 7.2 it "is laid out like a regular replaced element" (docs/deviations.md).
+        if (!out.appearance_none and isTicked(resolved.node)) {
+            out.padding = @splat(.fixed(0));
+            out.border = @splat(0);
+        }
         if (out.appearance_none and isTicked(resolved.node)) {
             // (A rule makes them for few of the boxes that a page draws in another way.)
             const pseudos = source.generatedPseudos(id, resolved.node) catch blk: {
