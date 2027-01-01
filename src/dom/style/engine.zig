@@ -7968,30 +7968,51 @@ fn pseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, st
         return resolvePseudoStyle(res, element, node, state, p, &around, null, animation_reader, generation);
     }
     const own: Around = .of(&state.cached.?);
-    if (currentPseudoStyle(res, element, state, p, &own, animation_reader)) |cached| return cached;
-    if (!isHighlightPseudo(p)) return resolvePseudoStyle(res, element, node, state, p, &own, null, animation_reader, generation);
+    const kept = currentPseudo(res, element, state, p, &own, animation_reader);
+    if (kept) |it| if (it.above == 0) return &it.cached;
+    if (kept == null and !isHighlightPseudo(p)) return resolvePseudoStyle(res, element, node, state, p, &own, null, animation_reader, generation);
+    return highlightStyle(res, .{ .element = element, .node = node, .state = state }, kept, p, animation_reader, generation);
+}
+
+/// `pseudoStyle` of the highlight pseudo-element `p` of `of`. `kept`: the one that is there, where `of` itself has nothing against it.
+///
+/// CSS Pseudo 4 §3.5: a highlight pseudo-element inherits from the same highlight of its originating element's parent element. So one is as it was where each
+/// of those above it is, which each says of the next (`PseudoCached.above`). The elements' own styles do not tell: they stay the same where a rule for the
+/// highlight alone comes or goes (GitHub #2629). One loop up to the root, for the outermost one that is another now, and one down from there, with no frame a
+/// level (GitHub #796).
+noinline fn highlightStyle(res: *Resolution, of: Originating, kept: ?*const element_style.PseudoCached, p: []const u8, animation_reader: *animations.effect_stack.Reader, generation: *?u64) ResolveError!*const element_style.Cached {
     (try res.engine.ensureRare()).highlights_read = true;
-    // CSS Pseudo 4 §3.5: a highlight pseudo-element inherits from the same
-    // highlight of its originating element's parent element: resolved first,
-    // from the root down, each cached as this one is. One loop up to the
-    // nearest ancestor whose highlight is current, and one down from it, with
-    // no frame a level (GitHub #796).
-    var stale: std.ArrayListUnmanaged(Originating) = .empty;
-    defer stale.deinit(res.allocator);
-    try stale.append(res.allocator, .{ .element = element, .node = node, .state = state });
-    var inherited: ?*const ComputedStyle = null;
-    while (highlightParent(stale.items[stale.items.len - 1].node)) |parent| {
-        if (currentPseudoStyle(res, parent.element, parent.state, p, &.of(&parent.state.cached.?), animation_reader)) |cached| {
-            inherited = cached.style;
-            break;
-        }
-        try stale.append(res.allocator, parent);
+    // How many of them have to be resolved, `of`'s among them.
+    var stale: usize = 0;
+    var at = of;
+    var its = kept;
+    var count: usize = 1;
+    while (true) : (count += 1) {
+        const parent = highlightParent(at.node);
+        const above = if (parent) |up| currentPseudo(res, up.element, up.state, p, &.of(&up.state.cached.?), animation_reader) else null;
+        const serial = if (parent == null) element_style.PseudoCached.nobody else if (above) |one| one.cached.serial else 0;
+        if (its == null or its.?.above != serial) stale = count;
+        at = parent orelse break;
+        its = above;
     }
+    if (stale == 0) return &kept.?.cached;
+    var there: std.ArrayListUnmanaged(Originating) = .empty;
+    defer there.deinit(res.allocator);
+    try there.ensureTotalCapacity(res.allocator, stale);
+    at = of;
+    there.appendAssumeCapacity(at);
+    while (there.items.len < stale) {
+        at = highlightParent(at.node).?;
+        there.appendAssumeCapacity(at);
+    }
+    var inherited: ?*const element_style.Cached = if (highlightParent(at.node)) |up| &up.state.pseudoCached(p).?.cached else null;
     while (true) {
-        const at = stale.pop().?;
-        const cached = try resolvePseudoStyle(res, at.element, at.node, at.state, p, &.of(&at.state.cached.?), inherited, animation_reader, generation);
-        if (stale.items.len == 0) return cached;
-        inherited = cached.style;
+        const one = there.pop().?;
+        const serial = if (inherited) |above| above.serial else element_style.PseudoCached.nobody;
+        const cached = try resolvePseudoStyle(res, one.element, one.node, one.state, p, &.of(&one.state.cached.?), if (inherited) |above| above.style else null, animation_reader, generation);
+        one.state.pseudoCached(p).?.above = serial;
+        if (there.items.len == 0) return cached;
+        inherited = cached;
     }
 }
 
@@ -8012,11 +8033,17 @@ const Around = struct {
     }
 };
 
-/// The cached style of `element`'s pseudo-element `p`, when it is current.
+/// The cached style of `element`'s pseudo-element `p`, no highlight, when it is current.
 fn currentPseudoStyle(res: *Resolution, element: *runtime.Instance, state: *ElementStyle, p: []const u8, own: *const Around, animation_reader: *animations.effect_stack.Reader) ?*const element_style.Cached {
-    const cached = &(state.pseudoCached(p) orelse return null).cached;
+    return if (currentPseudo(res, element, state, p, own, animation_reader)) |kept| &kept.cached else null;
+}
+
+/// What `element` keeps of its pseudo-element `p`, when it is current as far as `own` says. (A highlight's is of those above it as well: `highlightStyle`.)
+fn currentPseudo(res: *Resolution, element: *runtime.Instance, state: *ElementStyle, p: []const u8, own: *const Around, animation_reader: *animations.effect_stack.Reader) ?*const element_style.PseudoCached {
+    const kept = state.pseudoCached(p) orelse return null;
+    const cached = &kept.cached;
     if (cached.@"volatile" or own.@"volatile" or !cached.validFor(res.key, false)) return null;
-    return if (cached.animations == animation_reader.component(element, p) and cached.parent_serial == own.serial) cached else null;
+    return if (cached.animations == animation_reader.component(element, p) and cached.parent_serial == own.serial) kept else null;
 }
 
 /// `pseudoStyle`, resolved again. `own`: what it inherits from, but for a highlight. `highlight_parent`: what a highlight
