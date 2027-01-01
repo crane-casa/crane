@@ -739,6 +739,15 @@ const source_of_tests =
     \\const Way = enum { up, down };
     \\pub const Next = union(enum) { item: Item, few: [limits.room]u8, ended };
     \\const Alone = struct { a: u64, b: ?*Item };
+    \\const Kept = struct { a: u8 };
+    \\const Self = struct { a: u8, const Same = @This(); const In = union { same: Same, other: u32 }; };
+    \\const Given = struct { a: u8 };
+    \\fn give(a: *Alone) Given {
+    \\    return .{ .a = @intCast(a.a) };
+    \\}
+    \\kept: ?Kept,
+    \\given: @TypeOf(give(undefined)),
+    \\lone: struct { a: u8 },
     \\counts: std.EnumArray(Kind, u32),
     \\way: Way,
     \\text: Text(most(3)),
@@ -768,7 +777,7 @@ const source_of_tests =
 ;
 
 fn mayAfter(comptime from: []const u8, comptime to: []const u8) !bool {
-    comptime std.debug.assert(std.mem.count(u8, source_of_tests, from) == 1);
+    std.debug.assert(std.mem.count(u8, source_of_tests, from) == 1);
     const is = try std.mem.replaceOwned(u8, testing.allocator, source_of_tests, from, to);
     defer testing.allocator.free(is);
     const text = try testing.allocator.dupeSentinel(u8, is, 0);
@@ -796,6 +805,12 @@ test "what a layout is made of was changed" {
     try testing.expect(try mayAfter("wide: usize = 2", "wide: usize = 4"));
     // How many members an enumeration has that is given to a type.
     try testing.expect(try mayAfter("low, high", "low, high, higher"));
+    // A type with a member more that another one holds: by its name, by one that is `@This()`, by a function
+    // that gives one, and as a member's type without a name.
+    try testing.expect(try mayAfter("Kept = struct { a: u8 }", "Kept = struct { a: u8, b: u8 }"));
+    try testing.expect(try mayAfter("Self = struct { a: u8,", "Self = struct { a: u8, b: u8,"));
+    try testing.expect(try mayAfter("Given = struct { a: u8 }", "Given = struct { a: u8, b: u8 }"));
+    try testing.expect(try mayAfter("lone: struct { a: u8 }", "lone: struct { a: u8, b: u8 }"));
     // A constant of the block in which a type is, and one that is gone.
     try testing.expect(try mayAfter("    const room = 4;\n", ""));
 }
@@ -805,6 +820,9 @@ test "what no layout is made of was changed" {
     try testing.expect(!try mayAfter("words = 9", "words = 10"));
     try testing.expect(!try mayAfter("a: u64 = 1", "a: u64 = 2"));
     try testing.expect(!try mayAfter("high: usize = 3", "high: usize = 4"));
+    // A type with a member more that no other one holds.
+    try testing.expect(!try mayAfter("Alone = struct { a: u64,", "Alone = struct { a: u64, c: u8,"));
+    try testing.expect(!try mayAfter("Alone = struct { a: u64, b: ?*Item }", "Alone = struct { b: ?*Item }"));
     // What is behind a pointer.
     try testing.expect(!try mayAfter("?*Item", "?*Alone"));
     try testing.expect(!try mayAfter("b: u32 }", "c: u32 }"));
