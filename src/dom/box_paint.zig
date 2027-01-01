@@ -24,6 +24,7 @@ const canvas_colors = @import("canvas_colors.zig");
 const image_sources = @import("image_sources.zig");
 const interfaces = @import("interfaces");
 const node_holds = @import("node_holds.zig");
+const print_marks = @import("print_marks.zig");
 const layout_source = @import("layout_source.zig");
 const generated_pictures = @import("style/generated_pictures.zig");
 const generated_text = @import("style/generated_text.zig");
@@ -91,6 +92,8 @@ pub const Picturing = struct {
     highlighted: std.AutoHashMapUnmanaged(*Instance, highlight_paint.Highlights) = .empty,
     lines: std.ArrayList(platform.TextLine) = .empty,
     shadows: std.ArrayList(platform.TextShadow) = .empty,
+    /// Of a page that is printed: what else is said of it.
+    marks: ?*print_marks.Marks = null,
 
     /// Lets go of the documents that it read.
     pub fn deinit(self: *Picturing) void {
@@ -423,6 +426,12 @@ pub const Asked = struct {
     /// How many px of `what`, which are the page's, one of the style's own is (layout_source.zig `zoomOf`).
     zoom: f64 = 1,
 
+    /// Whether the background of a box of `style` is wanted: on paper not each is, "to limit ink usage" (CSS Color Adjustment 1 3).
+    fn prints(self: *const Asked, style: *const ComputedStyle) bool {
+        const marks = self.picturing.marks orelse return true;
+        return marks.has_backgrounds or style.keyword(.print_color_adjust) == .exact;
+    }
+
     fn styled(self: *const Asked, style: *const ComputedStyle) box_picture.Asked {
         const what = self.what;
         var box: box_picture.Box = .of(rectOf(what.box));
@@ -546,13 +555,13 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
     switch (asked.what.part) {
         .canvas => try canvas(asked, style),
         .box => {
-            try it.decorations(!(asked.pseudo == null and isOnCanvas(asked.source, asked.node, style)));
+            try it.decorations(asked.prints(style) and !(asked.pseudo == null and isOnCanvas(asked.source, asked.node, style)));
             // (A background of the page's own is seen, as the rule of the browser's sheet for a chosen option is under it in Chrome 160 and Firefox 162.)
             if (!style.flags.in_base_appearance and isChosenRow(asked) and box_picture.color.used(style, .background_color).alpha == 0) try asked.to.add(.fill_rect, .{ .rect = it.box.border, .paint = .of(.hex(if (style.flags.used_color_scheme == .dark) 0x545454 else 0xCECECE)) });
             // (One that is written, or a picture, the layout has in the box.)
             if (is_marker) try control_paint.marker(&it, true, style.keyword(.direction) == .rtl) else if (asked.pseudo != null) try filling(&it);
             // (Two sheets: the box's letters go on the second.)
-            if (try it.throughLetters()) return 2;
+            if (asked.prints(style) and try it.throughLetters()) return 2;
         },
         .shadow => try it.shadow(),
         .file_button => {
@@ -561,7 +570,7 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
             var button = asked.styled(held.style);
             button.is_native = held.style.keyword(.appearance) != .none and !held.style.flags.has_own_look;
             button.is_disabled = control_paint.isDisabled(asked.node);
-            try button.decorations(true);
+            try button.decorations(asked.prints(held.style));
         },
         .outline => try it.outline(),
         .has_outline => return @intFromBool(style.keyword(.outline_style) != .none),
@@ -592,8 +601,7 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
             if (asked.pseudo == null) try highlighted(asked);
         },
         .marker => try besideItem(asked, &it),
-        // (Of a page on paper.)
-        .link => {},
+        .link => if (asked.picturing.marks) |marks| if (asked.pseudo == null) try marks.of(asked.scratch, asked.node, asked.what, asked.to, asked.picturing.depth),
         .edge => try it.side(asked.what.side),
         .rules => if (asked.what.gaps) |gaps| try rules(asked, &it, gaps),
         .group => {
@@ -703,11 +711,11 @@ fn canvas(asked: *const Asked, style: *const ComputedStyle) Error!void {
     if (bodyForCanvas(asked.source, asked.node, style)) |body| {
         const held = (try asked.source.readStyleOf(body, null)) orelse return;
         defer held.release();
-        if (isContained(held.style)) return;
+        if (isContained(held.style) or !asked.prints(held.style)) return;
         it.style = held.style;
         return it.canvas(all);
     }
-    try it.canvas(all);
+    if (asked.prints(style)) try it.canvas(all);
 }
 
 /// What is under a page whose root has `style`: "On the root element, the element color scheme additionally must affect the surface color of the canvas" (CSS Color Adjustment 1 2.4); null where it
@@ -1231,6 +1239,17 @@ fn clampsAsOfOld(source: *Source, element: *Instance) Error!bool {
     return false;
 }
 
+/// Whether text in `element` is seen by what is behind it alone (`background-clip: text`).
+fn isCutOut(source: *Source, element: *Instance) Error!bool {
+    var at: ?*Instance = element;
+    while (at) |own| : (at = source.elementAround(own)) {
+        const held = (try source.readStyleOf(own, null)) orelse return false;
+        defer held.release();
+        if (box_picture.cutsBackground(held.style)) return true;
+    }
+    return false;
+}
+
 /// The colour of the letters of `style`.
 pub fn lettersColor(style: *const ComputedStyle) dl.Color {
     return box_picture.color.used(style, ._webkit_text_fill_color);
@@ -1276,6 +1295,13 @@ pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, elem
     }
     try shadowsOf(picturing, scratch, style);
     try linesOf(source, picturing, scratch, element, style, pseudo != null);
+    if (picturing.marks) |marks| if (!marks.has_backgrounds and style.keyword(.print_color_adjust) != .exact) {
+        const color = out.color;
+        out.color = if (color.alpha == 0 and out.stroke == 0 and try isCutOut(source, element)) .black else print_marks.readable(color);
+        for (picturing.lines.items) |*line| if (std.meta.eql(line.color, color)) {
+            line.color = out.color;
+        };
+    };
     if (picturing.shadows.items.len != 0) {
         out.shadows = picturing.shadows.items.ptr;
         out.shadow_count = @intCast(picturing.shadows.items.len);

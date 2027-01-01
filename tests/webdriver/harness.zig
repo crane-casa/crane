@@ -90,16 +90,21 @@ pub const Harness = struct {
 
     /// `start`, the page's URL `url` (https for a secure context).
     pub fn startAt(markup: []const u8, url: []const u8) !Harness {
-        return open(markup, url, .{});
+        return open(markup, url, .{}, null);
     }
 
     /// `start`, in a Browser whose clock moves only for who waits: a pause is as long as it says, and nothing else takes time.
     pub fn startOnVirtualClock(markup: []const u8) !Harness {
-        return open(markup, "http://wd.test/", .{ .virtual_clock = true });
+        return open(markup, "http://wd.test/", .{ .virtual_clock = true }, null);
     }
 
-    fn open(markup: []const u8, url: []const u8, on: platform.PlatformBrowserOptions) !Harness {
-        const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .enable_test_utils = true, .platform = on });
+    /// `start`, in a Browser whose pictures and prints may take `bytes` (BrowserConfig.picture_memory_limit).
+    pub fn startWithPictures(markup: []const u8, bytes: usize) !Harness {
+        return open(markup, "http://wd.test/", .{}, bytes);
+    }
+
+    fn open(markup: []const u8, url: []const u8, on: platform.PlatformBrowserOptions, picture_memory_limit: ?usize) !Harness {
+        const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .enable_test_utils = true, .platform = on, .picture_memory_limit = picture_memory_limit });
         errdefer browser.deinit();
         try browser.navigate("about:blank", .window);
         const page = browser.current_context orelse return error.NoPage;

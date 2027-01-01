@@ -11,9 +11,10 @@
 //!
 //! Blink's fragmentainers are the page areas of a PaginatedRootLayoutAlgorithm (pagination_utils.cc), Gecko's an nsPageSequenceFrame with an nsPageFrame for each; both repeat fixed boxes, and move a
 //! picture that is too high for a sheet to one of its own and go on below its last piece. WebKit cuts the page where it has laid it out as on a screen (RenderView::computePageRects
-//! is asked how high a sheet is while that is done). Read for this, and nothing taken.
+//! is asked how high a sheet is while that is done).
 
 const std = @import("std");
+const dropping = @import("dropping");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const fragments = @import("fragments.zig");
@@ -26,12 +27,11 @@ const Tree = box_tree.Tree;
 
 /// What a tree has that is laid out for paper.
 pub const Sheets = struct {
-    /// What is printed on of each, and how far below it that of the next one begins.
-    width: f64,
-    height: f64,
-    gap: f64,
-    /// How high that of the first one is, if that is another height (`@page :first` with other margins); else 0.
-    first: f64 = 0,
+    /// Who asks says how large they are, and which of its pages is on which.
+    asked: platform.PrintSheet,
+    /// How many px of the page one of those is.
+    times: f64 = 1,
+    source: *const platform.LayoutSource,
     /// Who has the memory of the lists.
     allocator: Allocator,
     /// The two boxes around the root element's.
@@ -39,16 +39,25 @@ pub const Sheets = struct {
     page: Index = box_tree.none,
     /// How many there are.
     count: u32 = 1,
-    /// The second one begins where a break is asked for.
-    is_first_apart: bool = false,
+    /// Those that are begun.
+    all: std.ArrayList(Sheet) = .empty,
+    /// What the boxes say of the pages that they are on, as far as somebody asked (`nameOf`).
+    names: std.AutoHashMapUnmanaged(Index, u32) = .empty,
+    /// The blocks that a sheet begins with because somebody asks for that: no float of the sheet before is beside them (`findBegins`).
+    begins: std.AutoHashMapUnmanaged(Index, void) = .empty,
     tall: std.AutoArrayHashMapUnmanaged(Index, Tall) = .empty,
     /// The headers and the footers of tables that are said again, and how much further down or up each time.
     headers: std.AutoArrayHashMapUnmanaged(Index, std.ArrayList(f64)) = .empty,
+
+    const Sheet = struct { page: platform.PrintPage, printed: platform.PrintedSheet, above: f64 };
 
     /// What is higher than a sheet has room for and is not parted: which one it begins on, and how many it goes on in.
     pub const Tall = struct { first: u32, more: u32 };
 
     pub fn deinit(self: *Sheets) void {
+        self.all.deinit(self.allocator);
+        self.names.deinit(self.allocator);
+        self.begins.deinit(self.allocator);
         self.tall.deinit(self.allocator);
         for (self.headers.values()) |*all| all.deinit(self.allocator);
         self.headers.deinit(self.allocator);
@@ -58,9 +67,19 @@ pub const Sheets = struct {
     pub fn begin(self: *Sheets) void {
         self.container, self.page = .{ box_tree.none, box_tree.none };
         self.count = 1;
-        self.is_first_apart = false;
-        self.tall.clearRetainingCapacity();
-        for (self.headers.values()) |*all| all.clearRetainingCapacity();
+        dropping.all(&self.all);
+        dropping.all(&self.names);
+        dropping.all(&self.begins);
+        dropping.all(&self.tall);
+        for (self.headers.values()) |*all| dropping.all(all);
+    }
+
+    pub fn width(self: *const Sheets) f64 {
+        return self.asked.width * self.times;
+    }
+
+    pub fn window(self: *const Sheets) platform.Size {
+        return .{ .width = self.asked.window.width * self.times, .height = self.asked.window.height * self.times };
     }
 
     pub fn repeat(self: *Sheets, header: Index, by: f64) Allocator.Error!void {
@@ -71,16 +90,66 @@ pub const Sheets = struct {
 
     /// (The tops are as far from one another whatever there is between them.)
     pub fn step(self: *const Sheets) f64 {
-        return @max(self.height, self.first) + self.gap;
+        return self.asked.step * self.times;
+    }
+
+    /// Sheet `n` begins with something of the page called `printed.name`. `is_sure`: whatever was said of it, and of those behind it, by what is beside that.
+    pub fn open(self: *Sheets, n: u32, printed: platform.PrintedSheet, is_sure: bool) Allocator.Error!void {
+        if (n < self.all.items.len) {
+            if (!is_sure) return;
+            dropping.from(&self.all, n);
+        }
+        while (self.all.items.len < n) try self.append(self.goesOn());
+        try self.append(printed);
+    }
+
+    fn append(self: *Sheets, printed: platform.PrintedSheet) Allocator.Error!void {
+        const n: u32 = @intCast(self.all.items.len);
+        try self.all.append(self.allocator, .{ .page = self.look(n, &printed), .printed = printed, .above = self.heightBefore(n) });
+    }
+
+    /// One that goes on from the last one that is begun.
+    fn goesOn(self: *const Sheets) platform.PrintedSheet {
+        const all = self.all.items;
+        return .{ .name = if (all.len == 0) 0 else all[all.len - 1].printed.name };
+    }
+
+    fn look(self: *const Sheets, n: u32, printed: *const platform.PrintedSheet) platform.PrintPage {
+        var out: platform.PrintPage = .{ .height = self.asked.height, .is_right = n % 2 == 0 };
+        if (self.asked.look) |ask| ask(self.asked.context, n, printed, &out);
+        out.height *= self.times;
+        for (&out.around) |*more| more.* *= self.times;
+        return out;
+    }
+
+    fn pageOf(self: *const Sheets, n: u32) platform.PrintPage {
+        return if (n < self.all.items.len) self.all.items[n].page else self.look(n, &self.goesOn());
     }
 
     pub fn heightOf(self: *const Sheets, n: u32) f64 {
-        return if (n == 0 and self.first > 0) self.first else self.height;
+        return self.pageOf(n).height;
     }
 
     /// Of all sheets before number `n` together.
     pub fn heightBefore(self: *const Sheets, n: u32) f64 {
-        return if (n == 0) 0 else self.heightOf(0) + @as(f64, @floatFromInt(n - 1)) * self.height;
+        const all = self.all.items;
+        if (n < all.len) return all[n].above;
+        if (all.len == 0) return 0;
+        var out = all[all.len - 1].above + all[all.len - 1].page.height;
+        for (all.len..n) |k| out += self.look(@intCast(k), &self.goesOn()).height;
+        return out;
+    }
+
+    /// Sheet `n`, the last one that is begun, is empty, for the next one is to be a left one or a right one ("a blank page", CSS Paged Media 3 4.2.3).
+    pub fn leaveBlank(self: *Sheets, n: u32) void {
+        const own = &self.all.items[n];
+        own.printed.is_blank = true;
+        own.printed.begins = 0;
+        own.page = self.look(n, &own.printed);
+    }
+
+    pub fn isRight(self: *const Sheets, n: u32) bool {
+        return self.pageOf(n).is_right;
     }
 
     /// Something stands on sheet `n`.
@@ -95,12 +164,126 @@ pub const Sheets = struct {
 
     /// How far to the right anything goes that is on a sheet: how wide a window would have to be that shows all of it.
     pub fn reach(self: *const Sheets, tree: *Tree) f64 {
-        return @max(self.width, fragments.scrollingArea(tree, self.container)[0]);
+        const own = fragments.scrollingArea(tree, self.container);
+        return @max(self.width(), if (tree.page.crosses) own[1] else own[0]);
     }
 
     /// What is printed on of sheet `n`, as the lines of the page have it.
     pub fn areaOf(self: *const Sheets, n: u32) Rect {
-        return .{ .y = @as(f64, @floatFromInt(n)) * self.step(), .width = self.width, .height = self.heightOf(n) };
+        return .{ .y = @as(f64, @floatFromInt(n)) * self.step(), .width = self.width(), .height = self.heightOf(n) };
+    }
+
+    /// `rect` of the page's lines as it lies in the list.
+    pub fn onPaper(self: *const Sheets, tree: *const Tree, rect: Rect) Rect {
+        var out = tree.page.rect(rect);
+        const corner = tree.page.corner(self.window());
+        out.x += corner.x;
+        out.y += corner.y;
+        return out;
+    }
+
+    /// Where the page's own background is on sheet `n`, in the list.
+    pub fn canvasOf(self: *const Sheets, tree: *const Tree, n: u32) Rect {
+        const around = self.pageOf(n).around;
+        const own = self.onPaper(tree, self.areaOf(n));
+        return .{ .x = own.x - around[3], .y = own.y - around[0], .width = own.width + around[1] + around[3], .height = own.height + around[0] + around[2] };
+    }
+
+    /// All that is seen of any.
+    pub fn canvas(self: *const Sheets, tree: *const Tree) Rect {
+        const first = self.canvasOf(tree, 0);
+        var from: [2]f64 = .{ first.x, first.y };
+        var to = from;
+        for (0..self.count) |n| {
+            const own = self.canvasOf(tree, @intCast(n));
+            from = .{ @min(from[0], own.x), @min(from[1], own.y) };
+            to = .{ @max(to[0], own.x + own.width), @max(to[1], own.y + own.height) };
+        }
+        return .{ .x = from[0], .y = from[1], .width = to[0] - from[0], .height = to[1] - from[1] };
+    }
+
+    /// All of them are full.
+    pub fn tellAll(self: *Sheets, tree: *const Tree) Allocator.Error!void {
+        while (self.all.items.len < self.count) try self.append(self.goesOn());
+        if (self.asked.tell) |tell| for (self.all.items[0..self.count], 0..) |*own, n| {
+            own.printed.area = self.onPaper(tree, self.areaOf(@intCast(n)));
+            tell(self.asked.context, @intCast(n), &own.printed);
+        };
+    }
+
+    /// The boxes behind a break that is asked for: the page is laid out in one column before it is parted, where a float of one sheet would be beside what the next one begins with.
+    fn findBegins(self: *Sheets, tree: *const Tree) Allocator.Error!void {
+        for (0..tree.boxes.items.len) |i| {
+            const around = tree.get(@intCast(i));
+            if (around.kind != .block and around.kind != .anonymous_block or around.isItemContainer()) continue;
+            var above: Index = box_tree.none;
+            var it = tree.children(@intCast(i));
+            while (it.next()) |child| {
+                const own = tree.get(child);
+                if (!own.inFlow()) continue;
+                if (own.kind != .block and own.kind != .anonymous_block) break;
+                defer above = child;
+                if (above == box_tree.none) continue;
+                if (asks(tree, above, .last) or asks(tree, child, .first) or try self.nameAt(tree, above, .last) != try self.nameAt(tree, child, .first)) try self.begins.put(self.allocator, child, {});
+            }
+        }
+    }
+
+    const End = enum { first, last };
+
+    /// The first block in box `index`, or the last one, if it has blocks in it.
+    fn inner(tree: *const Tree, index: Index, which: End) ?Index {
+        const box = tree.get(index);
+        if (box.kind != .block or box.isItemContainer() or box.part() != .none) return null;
+        var found: ?Index = null;
+        var it = tree.children(index);
+        while (it.next()) |child| {
+            const own = tree.get(child);
+            if (!own.inFlow()) continue;
+            if (own.kind != .block and own.kind != .anonymous_block) return null;
+            found = child;
+            if (which == .first) break;
+        }
+        return found;
+    }
+
+    fn asks(tree: *const Tree, index: Index, which: End) bool {
+        var at: ?Index = index;
+        while (at) |own| : (at = inner(tree, own, which)) {
+            const style = tree.get(own).style;
+            switch (if (which == .first) style.break_before else style.break_after) {
+                .always, .page, .left, .right => return true,
+                else => {},
+            }
+        }
+        return false;
+    }
+
+    fn nameAt(self: *Sheets, tree: *const Tree, index: Index, which: End) Allocator.Error!u32 {
+        if (self.source.pageName == null) return 0;
+        var at = index;
+        while (inner(tree, at, which)) |own| at = own;
+        return self.nameOf(tree, at);
+    }
+
+    /// Of which pages box `index` is (CSS Paged Media 3 8.1): "if the value is auto, the used value is the value specified on its nearest ancestor with a non-auto value", or none's. The property is of
+    /// "boxes that create class A break points": blocks in the flow of others.
+    pub fn nameOf(self: *Sheets, tree: *const Tree, index: Index) Allocator.Error!u32 {
+        const ask = self.source.pageName orelse return 0;
+        var at = index;
+        const name = while (at != self.page and at != box_tree.none) : (at = tree.get(at).parent) {
+            if (self.names.get(at)) |known| break known;
+            const box = tree.get(at);
+            if (box.kind != .block or box.node_kind != .element or !box.inFlow() or box.style.display.box == .internal) continue;
+            if (box.parent != box_tree.none and tree.get(box.parent).isItemContainer()) continue;
+            const said = ask(self.source.context, box.node);
+            if (said != 0) break said;
+        } else 0;
+        const ends = at;
+        at = index;
+        while (at != ends) : (at = tree.get(at).parent) try self.names.put(self.allocator, at, name);
+        if (ends != self.page and ends != box_tree.none) try self.names.put(self.allocator, ends, name);
+        return name;
     }
 };
 
@@ -169,11 +352,11 @@ pub const Copies = struct {
             var own = sheets.areaOf(tall.first + n);
             own.x -= platform.max_layout_length;
             own.width += 2 * platform.max_layout_length;
-            break :area self.tree.page.rect(own);
+            break :area sheets.onPaper(self.tree, own);
         } else if (many.down == null)
             // "Boxes with fixed position that are larger than the page area are clipped. Parts of the fixed position box that are not visible in the initial containing block will not print" (CSS 2
             // 9.6.1), as in Firefox 161. In Chrome 160 what is below the area is on the next sheet too, and what is above it on the one before; Safari was not asked.
-            self.tree.page.rect(sheets.areaOf(n))
+            sheets.onPaper(self.tree, sheets.areaOf(n))
         else
             null;
         return .{ .box = many.box, .n = n, .by = .{ .x = by.x, .y = by.y }, .area = area };
@@ -240,10 +423,10 @@ pub fn put(builder: *box_tree.Builder) Allocator.Error!void {
     var outer: LayoutStyle = box_tree.anonymousStyle(root.style);
     outer.display.inner = .flow_root;
     outer.writing_mode = root.style.writing_mode;
-    outer.width = .fixed(sheets.width);
-    outer.height = .fixed(sheets.height);
-    outer.column_width = sheets.width;
-    outer.column_height = sheets.height;
+    outer.width = .fixed(sheets.width());
+    outer.height = .fixed(tree.page.size(sheets.window()).height);
+    outer.column_width = sheets.width();
+    outer.column_height = tree.page.size(sheets.window()).height;
     outer.column_fill_auto = true;
     var inner = box_tree.anonymousStyle(root.style);
     inner.writing_mode = root.style.writing_mode;
@@ -254,4 +437,5 @@ pub fn put(builder: *box_tree.Builder) Allocator.Error!void {
     sheets.page = try builder.append(sheets.container, .{ .node = .none, .node_kind = .none, .kind = .anonymous_block, .style = inner_style });
     tree.link(sheets.page, tree.root);
     try tree.hearColumns(builder.allocator, sheets.container, outer_style);
+    try sheets.findBegins(tree);
 }
