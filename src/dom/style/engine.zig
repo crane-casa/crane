@@ -1225,10 +1225,8 @@ pub const StyleEngine = struct {
         /// How often a state came to designate another element of the document
         /// (`designationMoved`): the layout hears of those one by one.
         designation_moves: u64 = 0,
-        /// How often what is above an element that the pointer designates became something else, and the element
-        /// did not (`designationWaysMoved`). In the key of a style that asked for it, with the element's generation
-        /// (`pointerKey`).
-        pointer_ways: u64 = 0,
+        /// For each state of a key (`Key.singletons`), what is around the elements that it designates (`Ways`).
+        ways: [5]Ways = @splat(.{}),
         /// The element whose own style the layout heard of last, with nothing
         /// asked since (`layoutAsks`): its next write says nothing new. Compared,
         /// never read: it may be gone.
@@ -1300,34 +1298,65 @@ pub const StyleEngine = struct {
         return rare.animations.updated != null or rare.invalidation.asked != null;
     }
 
-    /// The pointer's `state` went from `was` to `is`, and no selector asks for it of
+    /// The pointer's `state` went from an element whose key was `was` to `is`, and no selector asks for it of
     /// an element that came to it or lost it: every style is what it was, and no
     /// update is due for that. (In a page that declares a transition each move of
     /// the mouse walked all of its elements.)
-    pub fn pointerUnread(self: *StyleEngine, state: pointer_states.State, was: ?*runtime.Instance, is: ?*runtime.Instance) void {
+    pub fn pointerUnread(self: *StyleEngine, place: usize, was: u64, is: ?*runtime.Instance) void {
         const rare = self.rare orelse return;
-        const place = singletonOf(state);
         for ([_]?*AnimationGate.Inputs{
             if (rare.animations.updated) |*inputs| inputs else null,
             if (rare.invalidation.asked) |*inputs| inputs else null,
         }) |maybe| if (maybe) |inputs| {
             const kept = &inputs.key.singletons[place];
-            if (kept.* == self.pointerKey(was)) kept.* = self.pointerKey(is);
+            if (kept.* == was) kept.* = self.keyOf(place, is);
         };
     }
 
-    /// The pointer designates the element that it did, and other elements are above it: a slot has it now, or has it no
-    /// more (designations.zig `slotMoved`; GitHub #1142). A style that asked for :hover or :active is stale.
-    pub fn designationWaysMoved(self: *StyleEngine) void {
-        if (self.rare) |rare| rare.invalidation.pointer_ways +%= 1;
+    /// What is around the elements that a state of a key designates, as far as the key has to say it. The element itself
+    /// does not: it may be designated, left, put into another place, and designated again, and a style that nobody read in
+    /// between is of the first place (GitHub #2457).
+    const Ways = struct {
+        /// How often that may have become something else. In the key, with the element's generation (`keyOf`).
+        count: u64 = 0,
+        /// How far the tree had come (`treeMoves`) when the state last went from one element to another, or to none.
+        at: u64 = 0,
+    };
+
+    /// The state at `place` of a key designates another element of `document`, or none, from now on. Where the tree has changed
+    /// since it last did, it has other keys for every element: whoever it designated until then may be anywhere. (Nobody
+    /// looks at what the change was: it costs a page that goes back to an element at once, with no style read since, one read
+    /// of the styles that asked for the state, and nothing else.)
+    pub fn designatesAnother(self: *StyleEngine, document: *runtime.Instance, place: usize) void {
+        if (self.active == null) return;
+        const rare = self.ensureRare() catch return self.moveGeneration(.slot_fallback);
+        const ways = &rare.invalidation.ways[place];
+        const moves = self.treeMoves(document);
+        if (ways.at == moves) return;
+        ways.* = .{ .count = ways.count +% 1, .at = moves };
     }
 
-    /// What a key has for `element`, which the pointer designates, or a key that is held down. (By the factor two
-    /// counts are farther apart than two generations of a Browser come to be.)
-    fn pointerKey(self: *const StyleEngine, element: ?*runtime.Instance) u64 {
-        const generation = designationKey(element orelse return 0);
-        const ways = if (self.rare) |rare| rare.invalidation.pointer_ways else 0;
-        return generation +% ways *% 0x9e3779b97f4a7c15;
+    /// How often the tree of `document` changed, or what its slots have. Each of these only grows.
+    fn treeMoves(self: *const StyleEngine, document: *runtime.Instance) u64 {
+        const handled = if (self.rare) |rare| rare.invalidation.state_changes else 0;
+        return (refcount.treeVersion(document) orelse 0) +% self.slotVersion() +% handled;
+    }
+
+    /// The state at `place` designates the element that it did, and other elements are above it: a slot has it now, or has it no
+    /// more (designations.zig `slotMoved`; GitHub #1142). A style that asked for the state is stale.
+    pub fn designationWaysMoved(self: *StyleEngine, place: usize) void {
+        if (self.rare) |rare| rare.invalidation.ways[place].count +%= 1;
+    }
+
+    /// What a key has for `element`, which the state at `place` designates. (By the factor two counts are farther apart than
+    /// two generations of a Browser come to be.)
+    pub fn keyOf(self: *const StyleEngine, place: usize, element: ?*runtime.Instance) u64 {
+        return designationKey(element orelse return 0) +% self.waysOf(place);
+    }
+
+    fn waysOf(self: *const StyleEngine, place: usize) u64 {
+        const rare = self.rare orelse return 0;
+        return rare.invalidation.ways[place].count *% 0x9e3779b97f4a7c15;
     }
 
     /// Some state designates another element of the document, or none, now: a read
@@ -3678,11 +3707,11 @@ fn singletonStateWith(engine: *const StyleEngine, document: *runtime.Instance, f
         // ElementState::FOCUSRING), and restyle what its pseudo-class reaches. (By the factor two
         // revisions are farther apart than two generations of a Browser come to be.)
         const revision = if (focus_visible_revision) |kept| kept.* else @import("../focus_matching.zig").focusVisibleRevision(document);
-        key[0] = d.generation +% revision *% 0x9e3779b97f4a7c15;
+        key[focus_place] = d.generation +% engine.waysOf(focus_place) +% revision *% 0xc2b2ae3d27d4eb4f;
         focused = d.element;
     };
-    for (std.enums.values(pointer_states.State)) |state| key[singletonOf(state)] = engine.pointerKey(pointer_states.get(document, state));
-    key[4] = designationKey(target_element.get(document));
+    for (std.enums.values(pointer_states.State)) |state| key[singletonOf(state)] = engine.keyOf(singletonOf(state), pointer_states.get(document, state));
+    key[target_place] = engine.keyOf(target_place, target_element.get(document));
     return .{ .key = key, .focused = focused };
 }
 
@@ -3723,8 +3752,12 @@ fn holdsInItsTrees(host: *const NodeBase, element: *runtime.Instance) bool {
     return false;
 }
 
+/// The places of the focused area and of the target among a document's singletons.
+pub const focus_place = 0;
+pub const target_place = 4;
+
 /// The place of `state` among a document's singletons.
-fn singletonOf(state: pointer_states.State) usize {
+pub fn singletonOf(state: pointer_states.State) usize {
     return switch (state) {
         .hovered => 1,
         .pointed => 2,
@@ -8004,6 +8037,58 @@ pub fn authorDeclares(element: *runtime.Instance, names: []const []const u8) Err
 /// The style of `element`, or of its pseudo-element `pseudo`, with `parent` for what it inherits from: of what is in a ::first-line, which "inherits from the first-line", and of a ::first-letter,
 /// "in the innermost" element around the letter (CSS Pseudo 4 2.1.2, 2.2.2). Resolved at every call, and nothing keeps it. Null: no style, or a pseudo-element that no rule is for.
 pub fn styleUnder(element: *runtime.Instance, pseudo: ?[]const u8, parent: *const ComputedStyle, in_layout: bool) Error!?HeldStyle {
+    return styleWith(element, pseudo, parent, in_layout, null);
+}
+
+/// An `@position-try` rule as `position-try-fallbacks` names it: `name` as it is written, in the tree of nodes whose scope is `scope`.
+pub const Fallback = struct { name: []const u8, scope: u64 };
+
+/// The style of `element`, or of its pseudo-element `pseudo`, with what the rule of `fallback` declares in the position fallback origin (CSS Anchor Positioning 1
+/// 6.4), for the layout, which alone knows whether the box has room so. Null where there is no such rule: "the option is skipped". Resolved at every call.
+pub fn fallbackStyle(element: *runtime.Instance, pseudo: ?[]const u8, fallback: Fallback, in_layout: bool) Error!?HeldStyle {
+    const node = instance_bridge.getNodeBase(element) orelse return null;
+    const engine = hooks.engineOf((if (node.documentIsLive()) node.documentInstance() else null) orelse return null) orelse return null;
+    const active = if (engine.active) |*active| active else return null;
+    if (positionTryOf(active, fallback) == null) return null;
+    const parent = if (pseudo != null) element_style.existingOf(element) else if (highlightParent(node)) |around| around.state else null;
+    const cached = if ((parent orelse return null).cached) |*cached| cached else return null;
+    const held = held_style.hold(element.ctx, cached.style);
+    defer held.release();
+    return styleWith(element, pseudo, held.style, in_layout, fallback);
+}
+
+/// The declarations of the rule: of that tree, or of the nearest one around it (CSS Scoping's tree-scoped references, as `counterStyleOf`).
+fn positionTryOf(active: *Active, fallback: Fallback) ?*const css.declarations.DeclarationBlock {
+    var tree: ?*NodeBase = null;
+    if (fallback.scope != 0) for (active.scopes.keys()) |root| if (scopeSerial(root) == fallback.scope) {
+        tree = root;
+        break;
+    };
+    while (tree) |root| {
+        if (active.scopeOf(root)) |sheets| if (positionTryIn(active, sheets.sheets.items, fallback.name)) |found| return found;
+        const host = interfaces.ShadowRoot.get_host(instanceOf(root) orelse break) catch break;
+        const outer = treeRoot(instance_bridge.getNodeBase(host) orelse break);
+        tree = if (isShadowRoot(outer)) outer else null;
+    }
+    return positionTryIn(active, active.sheets.items, fallback.name);
+}
+
+/// "If multiple @position-try rules are declared with the same name, they cascade ... the same as @keyframes rules do" (6.4).
+fn positionTryIn(active: *const Active, sheets: []const ActiveSheet, name: []const u8) ?*const css.declarations.DeclarationBlock {
+    var best: ?*const css.declarations.DeclarationBlock = null;
+    var best_layer: u16 = 0;
+    for (sheets) |*s| for (s.contents.position_try_rules.items) |entry| {
+        if (!std.mem.eql(u8, entry.rule.prelude, name) or !s.contents.conditionHolds(entry.condition, &active.media)) continue;
+        const layer: u16 = if (entry.layer) |l| s.layer_order[l] else s.import_layer orelse css.cascade.unlayered;
+        if (best == null or layer >= best_layer) {
+            best = &entry.rule.data.position_try;
+            best_layer = layer;
+        }
+    };
+    return best;
+}
+
+fn styleWith(element: *runtime.Instance, pseudo: ?[]const u8, parent: *const ComputedStyle, in_layout: bool, fallback: ?Fallback) Error!?HeldStyle {
     const node = instance_bridge.getNodeBase(element) orelse return null;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return null;
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
@@ -8037,9 +8122,10 @@ pub fn styleUnder(element: *runtime.Instance, pseudo: ?[]const u8, parent: *cons
     };
     try collectMatched(&res, element, node, state, pseudo, &reads);
     if (pseudo != null and res.matched.items.len == 0) return null;
+    if (fallback) |its| if (positionTryOf(res.active, its)) |block| try res.matched.append(res.allocator, .{ .block = block, .source = .{ .origin = .position_try, .tree_scope = .{ .serial = its.scope } } });
     var providers: Providers = .of(&res, element, node, pseudo);
     var ctx = contextOf(&res, &providers, element, pseudo, parent, false);
-    if (pseudo == null) if (highlightParent(node)) |around| {
+    if (pseudo == null and fallback == null) if (highlightParent(node)) |around| {
         ctx.beyond_first_line = around.state.cached.?.style;
     };
     const made = try css.cascade.cascade(ctx, res.matched.items);
@@ -8510,6 +8596,8 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
             .generation = change.generation,
         }) or transitions_changed;
     }
+    // (Most pages have no animation, and ask nothing.)
+    if (rendered != .no and (state.animations != null or res.registry == null or res.registry.?.animations.items.len != 0)) animations.css_transitions.noteAbove(element, pseudo, base, change.event != null);
     // Which custom properties an effect's keyframes read, its cascade does not say
     // (GitHub #1043).
     const effects = animationComponent(res, element, pseudo) != 0;

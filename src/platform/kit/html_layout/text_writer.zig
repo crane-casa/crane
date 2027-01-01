@@ -666,6 +666,10 @@ pub const Writer = struct {
             pen += @floatFromInt(item.advance);
         };
         const right = (if (row[0].goes_left) begins else begins + behind_alef + pen * em) - behind_alef;
+        // A number of these scripts runs to the right, in whatever it stands (UAX 9, "Arabic Number"; GitHub #2497).
+        const is_number = !row[0].goes_left and for (run.characters[first_own..run.count]) |character| {
+            if (std.mem.indexOfScalar(u8, "LRDTC", joining.typeOf(character)) != null) break false;
+        } else true;
         pen = 0;
         var before: ?usize = null;
         // The last one of `all` that a letter of the text is told with.
@@ -676,7 +680,7 @@ pub const Writer = struct {
             const letter = &row[place];
             const is_first = before != place;
             before = place;
-            var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = item.glyph, .size = size, .x = right + (@as(f64, @floatFromInt(item.x)) - pen) * em, .y = letter.y - @as(f64, @floatFromInt(item.y)) * em, .character = if (is_first) letter.character else 0, .shown = if (is_first) letter.shown else letter.shown[0..0], .line = line, .along = letter.x, .level = letter.y };
+            var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = item.glyph, .size = size, .x = if (is_number) begins + (@as(f64, @floatFromInt(item.x - item.advance)) + pen) * em else right + (@as(f64, @floatFromInt(item.x)) - pen) * em, .y = letter.y - @as(f64, @floatFromInt(item.y)) * em, .character = if (is_first) letter.character else 0, .shown = if (is_first) letter.shown else letter.shown[0..0], .line = line, .along = letter.x, .level = letter.y };
             if (is_first) placed.spaces = letter.spaces +| if (place == 0) blanks else 0;
             if (its.font.file.has_colours) placed.setPalette(look, owner.page);
             if (middle) |turned| turned.turn(&placed);
