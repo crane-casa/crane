@@ -472,7 +472,7 @@ pub const ElementStyle = struct {
 
         /// One that few elements have: another style of it is one of the element.
         fn isOfOwn(name: []const u8) bool {
-            for ([_][]const u8{ "backdrop", "file-selector-button", "checkmark", "picker-icon" }) |its| if (std.mem.eql(u8, name, its)) return true;
+            for ([_][]const u8{ "backdrop", "file-selector-button", "checkmark", "picker-icon", "-internal-legend" }) |its| if (std.mem.eql(u8, name, its)) return true;
             return false;
         }
 

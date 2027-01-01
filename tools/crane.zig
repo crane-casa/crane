@@ -219,6 +219,9 @@ pub const usage =
     \\  --disable-features=ThirdPartyStoragePartitioning
     \\                                   Give a frame of another site the storage that
     \\                                   its site has in a tab of its own
+    \\  --third-party-cookies=allow|block
+    \\                                   Whether a frame of another site has its site's
+    \\                                   cookies without asking (default: allow)
     \\  --ip-address-space-overrides=<list>
     \\                                   Say whether addresses are loopback, local or
     \\                                   public: <ip>:<port>=<space>,<ip>/<bits>=<space>
@@ -875,7 +878,7 @@ fn pagesAreElsewhere(args: std.process.Args) bool {
     return false;
 }
 
-pub fn main(init: std.process.Init) !u8 {
+pub fn main(init: @import("error_order").Before(std.process.Init)) !u8 {
     _ = platform.attachSignalStack();
     crash_handler.installSignalHandlers(build_info);
     platform.initializeBeforeThreadCreation();

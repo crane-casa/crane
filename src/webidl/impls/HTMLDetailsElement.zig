@@ -58,6 +58,28 @@ pub fn installHooks() void {
     dom_module.attribute_change_steps.install("details", InternalState.node_steps.attribute_changed.?);
     // (A summary's interface is HTMLElement: HTML 4.11.2.)
     dom_module.activation.install(.{ .only_of = &interfaces.HTMLElement.vtable, .has = &hasSummaryActivation, .run = &runSummaryActivation });
+    dom_module.activation.install(.{ .only_of = &HTMLDetailsElement.vtable, .has = &@import("html").details.hasOwnLegend, .run = &runLegendActivation });
+}
+
+/// The same of the line that a details element without a summary shows in its place: its user's click there, or the keyboard's, opens and closes it. A
+/// script's click() is none there, nor is a click on what the element has in it.
+fn runLegendActivation(details: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) bool {
+    if (dispatched_at != details or !(interfaces.Event.get_isTrusted(event) catch false)) return false;
+    if (event.stateAs(interfaces.MouseEvent.State) == null) return false;
+    const is_keyboards = event.stateAs(interfaces.PointerEvent.State) != null and (interfaces.PointerEvent.get_pointerId(event) catch 0) == -1;
+    if (!is_keyboards) {
+        const x = interfaces.MouseEvent.get_clientX(event) catch return false;
+        const y = interfaces.MouseEvent.get_clientY(event) catch return false;
+        if (!@import("html").details.isOnLegend(details, x, y)) return false;
+    }
+    toggle(details);
+    return true;
+}
+
+/// Summary activation steps 2 and 3: "If parent has an open attribute, then remove it", and else set it.
+fn toggle(details: *runtime.Instance) void {
+    if (hasOpen(details)) return removeOpen(details);
+    dom_module.element_attributes.set(details, "open", "", .{}) catch {};
 }
 
 /// HTML 4.11.2: every HTML summary has activation behavior. The behavior
@@ -118,11 +140,7 @@ fn runSummaryActivation(summary: *runtime.Instance, event: *runtime.Instance, _:
 
     // Steps 2-3: set/remove the parent's open attribute through the DOM
     // algorithms, which run its existing details notification steps.
-    if (hasOpen(parent)) {
-        removeOpen(parent);
-    } else {
-        dom_module.element_attributes.set(parent, "open", "", .{}) catch {};
-    }
+    toggle(parent);
     return true;
 }
 

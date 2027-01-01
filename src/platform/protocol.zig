@@ -2212,11 +2212,13 @@ pub const LayoutNodeKind = enum(u8) {
     picker_icon = 12,
     /// The text that a select shows in its button where the page has none of its own there (HTML 15.5.16, "select fallback button text"): a text as any other, in the select's style.
     label = 13,
+    /// The line that a details element without a summary shows in the place of one, a list item with a text and a marker of its own (HTML 4.11.1: "the user agent should provide its own legend").
+    legend = 14,
 
     /// Whether what is in its box is written there by `content` (LayoutSource.text, LayoutStyle.pictures).
     pub fn isWritten(self: LayoutNodeKind) bool {
         return switch (self) {
-            .before, .after, .marker, .checkmark, .picker_icon => true,
+            .before, .after, .marker, .checkmark, .picker_icon, .legend => true,
             .none, .document, .element, .text, .backdrop, .first_letter, .details_content, .picker, .label => false,
         };
     }
@@ -2232,6 +2234,16 @@ pub const LayoutNamespace = enum(u8) { other = 0, html = 1, svg = 2, mathml = 3 
 /// nscoord does at 17,895,697); an f64 of that size is exact to a millionth of a
 /// pixel, and so are the sums and differences of positions.
 pub const max_layout_length: f64 = 1 << 25;
+
+/// `px` and `percent` of `basis`, in whole 64ths of a px, and of what is left nothing: so six boxes of 16.667% are no wider than what they are in, where together they would reach out of it by a 40th of a px.
+/// Blink and WebKit count every length in 64ths and cut it so; Gecko counts in 60ths and takes the nearest (asked: Chrome 160, Firefox 162, Safari 27.3, GitHub #2569). A length without a
+/// percentage is not cut here: it is what the page says, and `1ch` is as wide as a letter. (A product that lacks a whole one by no more than a number of 32 bits can say is that.)
+pub fn wholeLayoutSum(px: f64, percent: f64, basis: f64) f64 {
+    const length = @trunc(percent * basis * (of_64ths / 100.0) + px * of_64ths) * (1.0 / 64.0);
+    return @min(@max(length, -max_layout_length), max_layout_length);
+}
+
+const of_64ths = 64 * (1 + 0x1p-24);
 
 /// A computed size, margin, padding or inset (CSS Values 4 <length-percentage>,
 /// CSS Sizing 3's keywords): `.length` is `px + percent% of the basis` - a
@@ -2268,6 +2280,70 @@ pub const LayoutLength = extern struct {
     }
 };
 
+/// What an element of MathML says of its layout that no property of CSS has (LayoutSource.math; MathML Core 3).
+///
+/// Its lengths are px by now, as the element's own font has them, or a percentage. `auto`: it says none, or one that is not valid.
+pub const LayoutMath = extern struct {
+    kind: Kind = .row,
+    /// Of an `mo` (3.2.4).
+    form: Form = .unsaid,
+    stretchy: Said = .unsaid,
+    symmetric: Said = .unsaid,
+    largeop: Said = .unsaid,
+    movablelimits: Said = .unsaid,
+    /// Of the scripts under a base and over it: they are accents (3.4.2).
+    accent: bool = false,
+    accent_under: bool = false,
+    /// Of an `mo`, and `lspace` of an `mpadded`.
+    lspace: LayoutLength = .{},
+    rspace: LayoutLength = .{},
+    min_size: LayoutLength = .{},
+    max_size: LayoutLength = .{},
+    /// `linethickness` of an `mfrac` (3.3.2).
+    line_thickness: LayoutLength = .{},
+    /// How far an `mspace` and an `mpadded` go above the baseline, an `mpadded` below it, and how much higher what is in that stands (3.2.5, 3.3.6).
+    height: LayoutLength = .{},
+    depth: LayoutLength = .{},
+    voffset: LayoutLength = .{},
+
+    pub const Said = enum(u8) { unsaid = 0, no = 1, yes = 2 };
+    pub const Form = enum(u8) { unsaid = 0, infix = 1, prefix = 2, postfix = 3 };
+
+    /// Which element it is, by how that is laid out. `row`: an `mrow`, and every other one that stands as it does: an `mstyle`, a `semantics`, one that nobody knows.
+    pub const Kind = enum(u8) {
+        row = 0,
+        /// The `math` element itself.
+        math = 1,
+        padded = 2,
+        space = 3,
+        /// An `mtext`: a token that counts as space where an operator looks for its neighbours (3.2.5.1).
+        text = 4,
+        token = 5,
+        operator = 6,
+        fraction = 7,
+        square_root = 8,
+        root = 9,
+        sub = 10,
+        super = 11,
+        sub_super = 12,
+        under = 13,
+        over = 14,
+        under_over = 15,
+        multiscripts = 16,
+        prescripts = 17,
+        cell = 18,
+        /// An `mtable`, which is laid out as any other table, and stands by its middle (3.5.1).
+        table = 19,
+
+        pub fn isToken(self: Kind) bool {
+            return switch (self) {
+                .text, .token, .operator => true,
+                else => false,
+            };
+        }
+    };
+};
+
 /// A step of a calculation of a LayoutLength (src/base/calculation.zig).
 pub const LayoutStep = calculation.Step;
 
@@ -2287,7 +2363,36 @@ pub const LayoutDisplay = extern struct {
 
     pub const Box = enum(u8) { normal = 0, none = 1, contents = 2, internal = 3 };
     pub const Outer = enum(u8) { block = 0, inline_ = 1, run_in = 2 };
-    pub const Inner = enum(u8) { flow = 0, flow_root = 1, table = 2, flex = 3, grid = 4, ruby = 5, math = 6 };
+    /// `math`: what is in the box are the parts of a formula, which stand by the rules of MathML (LayoutSource.math), a cell of an `mtable` too. `math_text`: it is a
+    /// token of one, whose lines are as in a block, and which is as high as what is seen of its letters. (The first four that lay out what is in them each in a way of
+    /// its own stand beside one another: one comparison says that it is one of them.)
+    pub const Inner = enum(u8) {
+        flow = 0,
+        flow_root = 1,
+        table = 2,
+        flex = 3,
+        grid = 4,
+        /// An element of MathML that lays out its children as its name says (`LayoutSource.math`).
+        math = 5,
+        /// A token of MathML, whose contents are as those of `flow_root` and which is as high as its letters.
+        math_text = 6,
+        ruby = 7,
+
+        /// Whether each child is a box with a place of its own, and no block or line of one flow.
+        pub inline fn holdsItems(self: Inner) bool { // inline: one comparison
+            return @backingInt(self) -% @backingInt(Inner.flex) <= @backingInt(Inner.math) - @backingInt(Inner.flex);
+        }
+
+        /// ... or a token.
+        pub inline fn isNoFlow(self: Inner) bool { // inline: one comparison
+            return @backingInt(self) -% @backingInt(Inner.flex) <= @backingInt(Inner.math_text) - @backingInt(Inner.flex);
+        }
+
+        /// Whether it is either of a formula's two.
+        pub inline fn isInFormula(self: Inner) bool { // inline: one comparison
+            return @backingInt(self) -% @backingInt(Inner.math) <= @backingInt(Inner.math_text) - @backingInt(Inner.math);
+        }
+    };
     pub const Internal = enum(u8) {
         table_row_group = 0,
         table_header_group = 1,
@@ -2484,6 +2589,9 @@ pub const LayoutStyle = extern struct {
     capitals: Capitals = .as_written,
     /// `font-variant-emoji`: whether a character that is an emoji and a letter of a text is shown as the one or the other, where the text says nothing of it (UTS #51's variation selectors).
     emojis: Emojis = .normal,
+    /// `math-style: compact` and `math-shift: compact` (MathML Core 4.3, 4.4): a formula is to be no higher than it needs to, and its superscripts are raised less.
+    math_compact: bool = false,
+    math_cramped: bool = false,
     /// `font-kerning: none`: nothing stands between two letters of an installed font beside their advances. (Of a font of the page's own its `FontAdvances` say that already.)
     without_kerning: bool = false,
     white_space_collapse: WhiteSpaceCollapse = .collapse,
@@ -3682,6 +3790,9 @@ pub const LayoutSource = extern struct {
     fieldHint: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *LayoutStyle) callconv(.c) Str = null,
     /// The file of a page's font (`LayoutFace.font`), as an OpenType one. It stands as long as the font does. Optional, and null for one that has not been kept: its letters are not drawn.
     fontFile: ?*const fn (context: ?*anyopaque, font: *const anyopaque, out: *FontFile) callconv(.c) bool = null,
+    /// What element `node`, one of MathML's whose `display` has `math` or `math_text` in it, says of its layout. Asked when its box is made, and again when its style or one of its attributes
+    /// is reported as another one. False: nothing, and it is an `mrow`. Optional: no element says anything.
+    math: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *LayoutMath) callconv(.c) bool = null,
     /// What `node`, an element, says of the pages that it is on (CSS Paged Media 3 8.1, `page`): a number for each name, 0 for `auto`. Asked for a layout on paper alone (`printList`). Optional: 0.
     pageName: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) u32 = null,
 };
@@ -3798,6 +3909,11 @@ pub const BoxToPaint = extern struct {
         shadow = 13,
         /// The button of a file's control (`ControlLabel.button`): all of its box but the letters.
         file_button = 14,
+        /// How far from its box something is seen that the element throws, or that one of its texts does, or anything in it by a filter of its: shadows, an outline. Nothing is written, and the answer is in
+        /// px of the page, `anywhere` where that cannot be said. The renderer leaves out what is farther than that from all that is seen (`displayList`).
+        reach = 15,
+
+        pub const anywhere: i32 = std.math.maxInt(i32);
 
         pub const background: i32 = 1;
         pub const hides: i32 = 2;
@@ -4452,7 +4568,7 @@ pub inline fn lineEnds(browser: *BrowserPlatform, document: LayoutNode, node: La
 }
 
 /// What there is to be seen of `document` as it is now, laid out where that is to do, written into `to` (GitHub #717): in the viewport's coordinates, so that what is scrolled away is above and to the
-/// left of 0. The page's canvas is `canvas`, which is the viewport for the window alone and all of the page for a picture of that. True from a renderer that wrote it; false: it has no layout to say
+/// left of 0. The page's canvas is `canvas`, which is the viewport for the window alone and all of the page for a picture of that, and nothing beyond it is seen: what reaches nowhere into it need not be written. True from a renderer that wrote it; false: it has no layout to say
 /// anything of, or nothing is written. The caller says how large the list is, and what is under it.
 pub inline fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: Rect, to: *display_list.Builder) Error!bool {
     comptime gate(.layout, "displayList");
@@ -4460,8 +4576,8 @@ pub inline fn displayList(browser: *BrowserPlatform, document: LayoutNode, canva
 }
 
 /// The picture of an element of `document` that is captured (LayoutSource.captured), as `displayList` writes one: all that is in it but for what is captured itself, with what the element says of its own
-/// look - its opacity, its filter - and nothing that is around it, nor its own transform. Its border box begins at 0, 0; the document element's is the whole window, with the canvas of the page. False
-/// where the element has no box.
+/// look - its opacity, its filter - and nothing that is around it, nor its own transform. Its border box begins at 0, 0; the document element's is the whole window, with the canvas of the page.
+/// Where `element` is the document itself it is the page with all that is in it, in the viewport's coordinates, for who keeps that while the page goes on. False where the element has no box.
 pub inline fn elementList(browser: *BrowserPlatform, document: LayoutNode, element: LayoutNode, to: *display_list.Builder) Error!bool {
     comptime gate(.layout, "elementList");
     return impl.elementList(browser, document, element, to);
@@ -5485,6 +5601,10 @@ pub const FontMetrics = extern struct {
     alphabetic_baseline: FontUnits = .{},
     /// It has letters in colours of their own (`CBDT`, `sbix`, `COLR`): pictures, as those of emoji are.
     has_colours: bool = false,
+    /// How large the scripts of a formula in it are, and the scripts of those: its MATH table's percentages, and where it says none those that
+    /// MathML Core 5.1 has.
+    script_scale: f32 = 0.71,
+    script_script_scale: f32 = 0.5041,
 };
 
 /// One face: what it says it is and its metrics. The four names are the

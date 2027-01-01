@@ -76,6 +76,10 @@ const hot = [_]Hot{
     } },
 };
 
+/// These stand first in the rare chunks of their inheritance: a layout reads them (src/dom/layout_source.zig `layout_longhands`), and would by their order read a whole chunk for these two. Each
+/// that it reads is a word more in the key of every element's style.
+const read_by_layouts = [_]Longhand{ .math_shift, .math_style };
+
 /// Where a longhand's value lives: groups[group][index]. Logical longhands
 /// have none (`stored` false).
 pub const Location = struct { group: u8 = 0, index: u8 = 0, stored: bool = false };
@@ -110,8 +114,9 @@ const layout: Layout = blk: {
     // The rare chunks, inherited then non-inherited, in Longhand order.
     for ([_]bool{ true, false }) |inheriting| {
         var g: ?usize = null;
-        for (0..Longhand.count) |i| {
-            const l: Longhand = @fromBackingInt(@intCast(i));
+        for (0..read_by_layouts.len + Longhand.count) |n| {
+            const l: Longhand = if (n < read_by_layouts.len) read_by_layouts[n] else @fromBackingInt(@intCast(n - read_by_layouts.len));
+            const i = @backingInt(l);
             if (placed[i] or l.logical() != null or l.inherited() != inheriting) continue;
             if (g == null or out.lengths[g.?] == chunk) {
                 g = out.count;

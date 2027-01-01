@@ -48,7 +48,7 @@ const Config = webdriver.Config;
 /// std.process.Init carries the gpa (std.start's allocator of a safe build,
 /// which reports leaks when main returns, as the GPA's deinit did), the argument
 /// vector and the process Io.
-pub fn main(init: std.process.Init) !void {
+pub fn main(init: @import("error_order").Before(std.process.Init)) !void {
     // A session is a client of the DevTools server (session.zig).
     if (comptime !devtools.enabled) {
         std.debug.print("crane-webdriver: {s}\n", .{devtools.unavailable_message});

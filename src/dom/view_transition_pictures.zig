@@ -46,10 +46,10 @@ pub const Picture = struct {
     its: page_picture.Picture,
     held: *box_paint.Held,
 
-    /// The picture of `element` as it is now, or null where nothing paints the page. Called for one after the other, in the order of their groups, while the page stands still. TooLarge: past what the
+    /// The picture of `element`, or of the page of a document (page_picture.ofElement), as it is now, or null where nothing paints the page. Called for one after the other, in the order of their groups, while the page stands still. TooLarge: past what the
     /// painter takes (8 million commands or 1 GB), and the transition is skipped.
     pub fn take(allocator: std.mem.Allocator, element: *runtime.Instance) error{ OutOfMemory, TooLarge }!?Picture {
-        const document = (@import("interfaces").Node.get_ownerDocument(element) catch null) orelse return null;
+        const document = (@import("interfaces").Node.get_ownerDocument(element) catch null) orelse element;
         const held = try allocator.create(box_paint.Held);
         held.* = .init(allocator);
         errdefer {

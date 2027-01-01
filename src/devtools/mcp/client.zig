@@ -339,8 +339,7 @@ pub const Client = struct {
             std.json.Stringify.encodeJsonString(session_id, .{}, w) catch return error.OutOfMemory;
         }
         w.writeAll("}") catch return error.OutOfMemory;
-        // Crane's own domain is the page's, whatever it is asked.
-        const is_pages = session_id.len != 0 and std.mem.startsWith(u8, method, "Crane.");
+        const is_pages = session_id.len != 0 and held_commands.isThePagesAlone(method);
         (if (is_pages) self.link.sendToPage(session_id, id, out.written()) else self.link.send(out.written())) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.Closed,

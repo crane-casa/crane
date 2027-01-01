@@ -656,15 +656,10 @@ const html_tsan_skip = [_]DeclaredTest{
 
 const html_slow = [_][]const u8{
     // GitHub #2202, December 2026: fixed steps, each of which every collection, element or drawing has to answer
-    // for. Alone they take 34, 35 and 29 s of a processor; in a whole run beside many builds the
-    // first ran into 300 s, and the others took 209 and 184 s.
+    // for. Alone they take 34 and 35 s of a processor; in a whole run beside many builds the
+    // first ran into 300 s, and the other took 209 s.
     "bst598_root_variable_test.test.bst598 root variable: every element answers what a copy of it made after the write answers",
     "bind621_name_answers_test.test.every kind of collection answers for its elements' names after every change of the page, in any order",
-    "parse2_kept_drawing_test.test.what a drawing that is read again says is true after every kind of change (GitHub #1096)",
-    // 74.6, 78.9 and 50.4 s: 300,000 live ranges; two Browsers churning.
-    "rangeuaf_live_range_walk_test.test.removing a node after 300,000 ranges were made in it moves every live range it holds",
-    "rangeuaf_live_range_walk_test.test.splitting text after 300,000 ranges were made in it moves every live range it holds",
-    "rangeuaf_live_range_walk_test.test.two Browsers on two threads churn live ranges and walk their own lists at once",
     // 77.2 s: 1,000 dropped lists, two collections each.
     "nodeholds_cost_test.test.1,000 dropped querySelectorAll lists that rescued their trees retain nothing past two collections",
     // 77.0 s.
@@ -676,19 +671,6 @@ const html_slow = [_][]const u8{
     "nd2_name_lifetime_test.test.names made by script and collected leave the Browser's name table where it started",
     // 293 s / 25 s / 75 s.
     "mem1_kept_edge_teardown_test.test.a delete-join loop past the undo bound keeps no element.style object past its element",
-    // Lane flakes7, GitHub #93, 2026-12-02: 6,000 delete-joins (3,000 in one callback, 3,000 spread) are its
-    // claim. Alone on chat.local 52.6-53.1 s, all of it CPU on the test's thread (52.9 s user of 53.1 s);
-    // gates: chat2 207.8 s and 234.7 s and one 300 s timeout (load ~10 on 8 cores), chat.local 65-193 s,
-    // server1 70-102 s. `sample`: 92% under execCommand('delete'); ~25% Debug-only self-checks
-    // (Instance.stateByScan's oracle 18%, the style cache's selfCheck 5.5%); 48% the editing spec's move
-    // preserving ranges, a walk over every live Range per move, which grows with the dead Ranges awaiting a
-    // collection (100 joins: 461 ms beside ~700 live ranges, 1,409 ms beside 2,000-4,300). Blink walks
-    // every Range on each removal too, and keeps a dead one until a GC clears it (Document `ranges_`, a
-    // HeapHashSet<WeakMember<Range>>, document.h:2923-2924; Document::NodeChildrenWillBeRemoved
-    // document.cc:6534; Range::NodeWillBeRemoved range.cc:1448-1494; chromium 9f156fabb40). No wait: on
-    // server1, 49.4 s alone; on one CPU beside 3 busy loops 209.6 s, beside 7 busy loops 420.3 s (300 s:
-    // the timeout), its CPU 52 s each time - wall time is its CPU share.
-    "perf1_garbage_weight_test.test.3,000 delete-joins in one timer callback peak within 2.5x of the same joins spread over callbacks of 100",
 };
 
 // tests-dom's slow tests (lane flk4 item 8, 2026-11-23): chat2 gate (loaded) / alone on chat2 /
@@ -4069,6 +4051,11 @@ fn landerModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     return module;
 }
 
+/// What gives a program's errors their values, by a list (src/base/error_order.zig): the type of its `main`'s argument.
+fn errorOrder(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.builtin.OptimizeMode) std.Build.Module.Import {
+    return .{ .name = "error_order", .module = b.createModule(.{ .root_source_file = b.path("src/base/error_order.zig"), .target = target, .optimize = mode }) };
+}
+
 /// tools/browser_cli.zig - the crane CLI's command line, first window,
 /// Browser configuration and stdio MCP server - as a module of one graph.
 /// One per graph: a test executable that joins several directories' tests
@@ -5244,6 +5231,7 @@ pub fn build(b: *std.Build) void {
                     // Those of the fonts that Crane draws with, which are beside them.
                     options.addOptionPath("fonts_license", b.path("src/picture/glyphs/faces/OFL.txt"));
                     options.addOptionPath("symbol_fonts_license", b.path("src/picture/glyphs/faces/DEJAVU-LICENSE.txt"));
+                    options.addOptionPath("math_font_license", b.path("src/picture/glyphs/faces/STIX-OFL.txt"));
                     options.addOptionPath("host_runtime", hostRuntime(b, target));
                     options.addOptionPath("counted_profile_tool", counted_profile_tool.getEmittedBin());
                     options.addOptionPath("llvm_parts_tool", llvm_parts_exe.getEmittedBin());
@@ -6846,7 +6834,10 @@ pub fn build(b: *std.Build) void {
     });
 
     // Add all imports to crane-webdriver executable
+    // (crane_check compiles it and crane as one program, in which each file is of one module.)
+    const error_order = errorOrder(b, target, optimize);
     const crane_webdriver_imports = [_]std.Build.Module.Import{
+        error_order,
         .{ .name = "runtime", .module = runtime_mod },
         .{ .name = "interfaces", .module = interfaces_mod },
         .{ .name = "namespaces", .module = namespaces_mod },
@@ -7129,6 +7120,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     const crane_cli_imports = [_]std.Build.Module.Import{
+        error_order,
         .{ .name = "engine", .module = crane_graph.engine },
         .{ .name = "browser", .module = crane_graph.browser },
         .{ .name = "console", .module = crane_graph.console },
@@ -7225,6 +7217,7 @@ pub fn build(b: *std.Build) void {
             // Its modules follow their root in this.
             .strip = crane_release_modes.counting_console or strip_programs,
             .imports = &.{
+                errorOrder(b, target, crane_release_modes.crane_modules),
                 .{ .name = "engine", .module = production_graph.engine },
                 .{ .name = "browser", .module = production_graph.browser },
                 .{ .name = "console", .module = production_graph.console },
@@ -7258,6 +7251,7 @@ pub fn build(b: *std.Build) void {
             .sanitize_c = production_build.modes.sanitize_c,
             .strip = strip_programs,
             .imports = &.{
+                errorOrder(b, target, production_build.modes.crane_modules),
                 .{ .name = "runtime", .module = production_graph.runtime },
                 .{ .name = "interfaces", .module = production_graph.interfaces },
                 .{ .name = "namespaces", .module = production_graph.namespaces },
@@ -7352,6 +7346,24 @@ pub fn build(b: *std.Build) void {
 
     const crane_release_step = b.step("crane-release", "Build Crane release CLI (ReleaseSafe, debug symbols preserved, static libs, CDP+MCP enabled; zig-out/bin/crane and crane.modes)");
     crane_release_step.dependOn(&install_crane_release.step);
+    // Which values its errors have: the list that gives them, made again on the day of a counted profile.
+    const error_order_module = b.createModule(.{ .root_source_file = b.path("tools/error_order.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    const error_order_step = b.step("error-order", "Say which errors of the release crane have no place in src/base/error_names.zig, whose values come first; -- --update writes the list again, on the day when a counted profile is recorded");
+    const error_order_exe = b.addExecutable(.{ .name = "error_order", .root_module = error_order_module });
+    const lint_error_order = b.addRunArtifact(error_order_exe);
+    for ([_][]const u8{ "tools/crane.zig", "src/webdriver/main.zig", "tests/wpt_runner/main.zig" }) |root| lint_error_order.addPrefixedFileArg("--root=", b.path(root));
+    lint_error_order.expectExitCode(0);
+    lints_step.dependOn(&lint_error_order.step);
+    b.step("lint-error-order", "Fail when the root file of a program does not give Crane's errors their values first (src/base/error_order.zig)").dependOn(&lint_error_order.step);
+    if (crane_release.errors) |names| {
+        const list = b.addRunArtifact(error_order_exe);
+        list.addPrefixedFileArg("--program=", names);
+        list.addPrefixedFileArg("--list=", b.path("src/base/error_names.zig"));
+        list.addPassthruArgs();
+        list.has_side_effects = true;
+        error_order_step.dependOn(&list.step);
+    } else error_order_step.dependOn(&b.addFail("error-order: the release crane is analysed by the process that makes it on this target, which writes no list").step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = error_order_module }), "tools-error_order", null).step);
     // How much of the counted profile the program still has, or that it has
     // none: each release build says it and leaves it beside the program
     // (`<binary>.counted`), where the daily performance report and the
@@ -11564,6 +11576,7 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
         .{ .name = "interfaces", .module = graph.interfaces },
         .{ .name = "namespaces", .module = graph.namespaces },
         .{ .name = "fetch", .module = graph.fetch },
+        errorOrder(b, ctx.target, config.modes.crane_modules),
         // Platform abstraction for timer backend
         .{ .name = "platform", .module = graph.platform },
         // HTML event loop and timer manager (core module without interfaces)
@@ -11703,6 +11716,8 @@ const Program = struct {
     /// The program that a counted profile of it is recorded in, where it was
     /// asked for (`ProgramRequest.recording`).
     recording: ?Recording = null,
+    /// The names of its errors by their values (tools/error_order.zig), where its analysis is a process of its own.
+    errors: ?std.Build.LazyPath = null,
 
     const Recording = struct {
         exe: *std.Build.Step.Compile,
@@ -11776,7 +11791,7 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
     const code = releaseCode(b, request.apart, compiled);
 
     const exe, const optimized = linkWhole(b, engine, request, compiled, code, request.name, request.counts);
-    var made: Program = .{ .exe = exe, .program = program, .lto = lto, .counted = optimized.report };
+    var made: Program = .{ .exe = exe, .program = program, .lto = lto, .counted = optimized.report, .errors = code.errors };
     if (request.recording) {
         const recording, const of_it = linkWhole(b, engine, request, compiled, code, b.fmt("{s}-recording", .{request.name}), .record);
         recording.root_module.addObject(countedRuntime(b, program.resolved_target.?));

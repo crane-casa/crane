@@ -1565,7 +1565,7 @@ fn cookieTarget(document: *runtime.Instance) !?CookieTarget {
         .url = url,
         .parts = parts,
         .same_site = if (key) |its| siteForCookiesIsSameSite(its) else false,
-        .partition = if (key) |its| global_settings.cookiePartitionOfKey(its) else null,
+        .partition = if (key) |its| global_settings.cookiePartitionOfKey(window, its) else null,
         .allocator = allocator,
     };
 }
@@ -3844,10 +3844,9 @@ pub fn direct_getElementsByClassName(document: *const NodeBase, classNames: *@im
     return live_collections.collectionBy(document, .class_names, classNames) orelse error.AskGeneric;
 }
 
-/// Operation: hasStorageAccess
+/// Operation: hasStorageAccess() (Storage Access API 3.2).
 pub fn call_hasStorageAccess(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    return @import("dom").storage_access.has(instance);
 }
 
 /// createElement's and createElementNS's `optional (DOMString or
@@ -6821,12 +6820,11 @@ fn revealStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
     event.releaseIfUnwrapped(generation);
 }
 
-/// Operation: requestStorageAccess() (storage-access.idl). The
+/// Operation: requestStorageAccess() (Storage Access API 3.2). The
 /// requestStorageAccess(StorageAccessTypes) overload is gone from
 /// saa-non-cookie-storage.idl, so this is the only one.
 pub fn call_requestStorageAccess(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    return @import("dom").storage_access.request(instance);
 }
 
 /// `document.createElementNS(namespace, name)`, answered from the call's own words (engines/v8 direct_members.zig), as

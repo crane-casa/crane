@@ -5,6 +5,7 @@
 const std = @import("std");
 const testing = std.testing;
 const downloads = @import("html").downloads;
+const network = @import("fetch").network;
 const ipc = @import("ipc");
 const platform = @import("platform");
 const Keeper = downloads.Keeper;
@@ -19,6 +20,9 @@ const Two = struct {
     folder: [:0]u8,
     kept: Store,
     browser: *ipc.Channel,
+    /// It has nothing on its way: what comes over it is for tests/devtools/procs691_downloads_test.zig.
+    context: network.NetworkContext,
+    requests: *network.NetworkRelay,
     relay: *downloads.DownloadRelay,
     page: *ipc.Channel,
     channel: *downloads.DownloadChannel,
@@ -33,7 +37,9 @@ const Two = struct {
         self.kept = .init(testing.allocator);
         self.away = .init(testing.allocator);
         self.browser = try .create(testing.allocator, ends[0], .browser);
-        self.relay = try .create(testing.allocator, &self.kept, self.browser);
+        self.context = .init(testing.allocator);
+        self.requests = try .create(&self.context, null, self.browser);
+        self.relay = try .create(testing.allocator, &self.kept, self.requests, self.browser);
         self.page = try .create(testing.allocator, ends[1], .page);
         self.channel = try .create(testing.allocator, self.page);
         self.away.away = self.channel;
@@ -46,12 +52,14 @@ const Two = struct {
         self.page.close();
         for (self.threads) |thread| thread.join();
         self.relay.destroy();
+        self.requests.destroy();
         self.page_is_there = false;
     }
 
     fn stop(self: *Two) void {
         if (self.page_is_there) self.pageGoes();
         self.browser.release();
+        self.context.deinit();
         self.channel.destroy();
         self.page.release();
         self.away.deinit();
@@ -117,6 +125,10 @@ test "a page's process says the bytes, and the browser's writes the file and has
     const whole = try std.mem.concat(testing.allocator, u8, &.{ long, " and more" });
     defer testing.allocator.free(whole);
     try two.expectFile("report.txt", whole);
+    // The rest of a body that is no transfer's stays the page's.
+    var third = try two.open(1, "third.txt");
+    try testing.expectEqual(null, third.carry(1, 0));
+    third.discard();
     two.pageGoes();
 }
 

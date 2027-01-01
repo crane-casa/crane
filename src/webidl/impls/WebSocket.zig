@@ -592,6 +592,7 @@ fn pump(token: *PollToken, instance: *runtime.Instance) bool {
                 // or Default cookie (Fetch "determine the same-site mode"
                 // step 4).
                 .client_has_cross_site_ancestor = clientHasCrossSiteAncestor(instance),
+                .client_has_storage_access = if (relevantGlobal(instance)) |global| @import("dom").global_settings.hasStorageAccessOf(global) else false,
                 .client_top_level_site = if (clientPartition(instance)) |partition| partition.top_level_site else null,
                 // The client's Browser's network: its TLS options, and the
                 // CONNECTING gate its windows and workers share.

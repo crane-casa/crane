@@ -696,6 +696,8 @@ fn createNavigationDocument(
             integration.next_persisted_state = null;
             html_module.forms.form_state.setStateForNewControls(document_instance, bytes);
         }
+        // Storage Access API 3.3, "setting up a window environment settings object": before any script of it.
+        if (integration.next_has_storage_access) dom_module.storage_access.give(document_instance);
         if (integration.next_beginning) |beginning| {
             integration.next_beginning = null;
             dom_module.fragment_scroll.beginAt(document_instance, beginning);
@@ -1250,6 +1252,9 @@ const Navigation = struct {
     /// the history step" step 12.4). False for a top-level traversable, whose
     /// navigation keeps its own rules.
     client_has_cross_site_ancestor: bool = false,
+    /// The navigable's own document loads the next one from its own origin, and has storage access: the next one has it too, and its request is the first that goes by it (Storage Access API
+    /// 3.3; `keepsStorageAccess`).
+    client_has_storage_access: bool = false,
     /// Where the navigation request's CSP violations go: the source
     /// document's global, the request's client's (CSP 2.4.2) - guarded, as
     /// the source document can go while the fetch is in flight. Null with
@@ -2130,6 +2135,8 @@ pub const SourceSnapshot = struct {
     /// navigations currently" (Local Network Access 3), and WPT
     /// navigate.tentative.https.window.js expects no more.
     reach: fetch_mod.network.address_space.Reach = .all,
+    /// sourceDocument, where it has storage access (Storage Access API 3.3, "environment id" and "has storage access"). A weak link.
+    with_storage_access: ?struct { instance: *runtime.Instance, generation: u64 } = null,
     /// What the navigation's request carries for its cookies' same-site
     /// mode: `crossSiteForCookies` of the target and sourceDocument's origin.
     has_cross_site_ancestor: bool = false,
@@ -2191,6 +2198,14 @@ fn mixedContentJudge(source: *runtime.Instance, target: *const html_core.Browsin
     return (interfaces.Node.get_ownerDocument(container) catch null) orelse source;
 }
 
+/// Whether the document that `document` loads from `url` in its own place has its storage access: only one of its own origin.
+fn keepsStorageAccess(document: *runtime.Instance, url: []const u8, allocator: std.mem.Allocator) bool {
+    if (!dom_module.storage_access.hasStorageAccess(document)) return false;
+    const origin = documentOriginOf(document, allocator) orelse return false;
+    defer allocator.free(origin);
+    return fetch_mod.internal.origins.sameOrigin(allocator, origin, url) catch false;
+}
+
 /// Take `source`'s snapshot for navigating `target` to `url` (serialized).
 /// What could not be read is left out and the snapshot is not `complete`:
 /// the navigation then does not start, at the step that records the source
@@ -2225,6 +2240,7 @@ fn fillSourceSnapshot(snapshot: *SourceSnapshot, source: *runtime.Instance, targ
         if ((options.has_transient_activation orelse false or options.by_activation) and snapshot.acted_at == null) snapshot.acted_at = dom_module.user_activation_state.currentTime(source_window);
     }
     if (options.has_transient_activation) |activated| snapshot.has_transient_activation = activated;
+    if (dom_module.storage_access.hasStorageAccess(source)) snapshot.with_storage_access = .{ .instance = source, .generation = runtime.SlabAllocator.generationOf(source) };
     snapshot.allows_downloading = !dom_module.document_scripts.activeSandboxingFlags(source).downloads;
     if (windowOfRealm(mixedContentJudge(source, target).ctx)) |global| {
         if (dom_module.global_settings.of(global)) |settings| {
@@ -2663,6 +2679,9 @@ pub fn navigate(integration: *IFrameIntegration, given_url: []const u8, options:
         record.client_reach = snapshot.reach;
         // ... and its "has cross-site ancestor", the same way.
         record.client_has_cross_site_ancestor = snapshot.has_cross_site_ancestor;
+        if (snapshot.with_storage_access) |document| if (active == document.instance and runtime.SlabAllocator.generationOf(document.instance) == document.generation) {
+            record.client_has_storage_access = keepsStorageAccess(document.instance, url, allocator);
+        };
     }
     // Step 2 with a null sourceDocument - the browser's own navigation, its
     // address bar or CDP/MCP Page.navigate (step 5.1 asserts userInvolvement
@@ -2711,6 +2730,7 @@ pub fn navigate(integration: *IFrameIntegration, given_url: []const u8, options:
             const active_origin = documentOriginOf(doc, allocator);
             defer if (active_origin) |o| allocator.free(o);
             record.client_has_cross_site_ancestor = crossSiteForCookies(allocator, browsing_context, active_origin) catch true;
+            record.client_has_storage_access = keepsStorageAccess(doc, url, allocator);
             // TODO(secfetchuser1, reported to main 11-28): that snapshot's
             // has transient activation is the active document's Window's;
             // the record keeps false. They agree whenever the active
@@ -3765,6 +3785,7 @@ fn startFetch(record: *Navigation) void {
         request.prohibits_mixed_security_contexts = record.prohibits_mixed_security_contexts;
         request.client_reach = record.client_reach;
         request.client_has_cross_site_ancestor = record.client_has_cross_site_ancestor;
+        request.client_has_storage_access = record.client_has_storage_access;
         // UIR 4.1 step 2.1: GET and POST form navigations both qualify.
         request.form_submission = record.csp_navigation_type == .form_submission;
         // "Create navigation params by fetching" step 3: the request's origin
@@ -6833,6 +6854,8 @@ fn commitInRealm(integration: *IFrameIntegration, record: *Navigation, response:
     const brought = directiveOf(integration, record, final_url);
     integration.next_directive = &brought;
     defer integration.next_directive = null;
+    integration.next_has_storage_access = record.client_has_storage_access and !response.has_cross_origin_redirects;
+    defer integration.next_has_storage_access = false;
     // The navigation observer's `committed`, told by the document factory
     // when the new document is made (`reportCommitted`): this navigation's.
     integration.committing_navigation_id = record.id;

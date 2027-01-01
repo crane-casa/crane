@@ -1,7 +1,7 @@
 //! Zig's analysis of one program in a process of its own, and what LLVM gets of it in
 //! several files (GitHub #1817, #1818).
 //!
-//!   llvm_parts [--least=<bytes>] [--runs=<profile>] [--linked=<beginning of names>] [--names=<file>] [--stay=<directory>] --inputs=<file> (--part=<file> --sum=<file>)... [--shared=<file>
+//!   llvm_parts [--least=<bytes>] [--runs=<profile>] [--linked=<beginning of names>] [--names=<file>] [--errors=<file>] [--stay=<directory>] --inputs=<file> (--part=<file> --sum=<file>)... [--shared=<file>
 //!       [--shared-file=<file>]...] [--own=<file> [--own-file=<file>]...] -- <zig> <build-exe|test> <argument>...
 //!
 //! Zig compiles a program as one piece, and LLVM takes the whole of it at once: a
@@ -19,6 +19,8 @@
 //!
 //! `--names`: a sum of the name of each function that a release has, for the recording of a profile
 //! (what_runs.zig, `Seen.known`).
+//!
+//! `--errors`: the names of its errors in the order of their values (error_names.zig).
 //!
 //! `--as-it-is`: a release that is one part is the compiler's file, with the compiler's names. For
 //! the check that LLVM is told what the compiler tells it (build.zig, `check-llvm-parts`).
@@ -135,6 +137,7 @@ pub fn main(init: std.process.Init) !void {
     var runs_path: ?[]const u8 = null;
     var linked_names: ?[]const u8 = null;
     var names_path: ?[]const u8 = null;
+    var errors_path: ?[]const u8 = null;
     var made_of = false;
     var as_it_is = false;
     var code: std.ArrayList([]const u8) = .empty;
@@ -173,6 +176,8 @@ pub fn main(init: std.process.Init) !void {
             linked_names = a["--linked=".len..];
         } else if (std.mem.startsWith(u8, a, "--names=")) {
             names_path = a["--names=".len..];
+        } else if (std.mem.startsWith(u8, a, "--errors=")) {
+            errors_path = a["--errors=".len..];
         } else if (std.mem.eql(u8, a, "--as-it-is")) {
             as_it_is = true;
         } else if (std.mem.eql(u8, a, "made-of")) {
@@ -312,6 +317,11 @@ pub fn main(init: std.process.Init) !void {
         if (names_path) |path| {
             var there: Io.Writer.Allocating = .init(arena);
             try what_runs.writeSums(&there.writer, try what_runs.sumsOf(arena, try splitter.namesOfBodies(arena)));
+            try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = there.written() });
+        }
+        if (errors_path) |path| {
+            var there: Io.Writer.Allocating = .init(arena);
+            @import("error_names.zig").write(&splitter, &there.writer) catch |err| fail("the names of the program's errors cannot be read: {t}", .{err});
             try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = there.written() });
         }
         checker.visible = splitter.visible;
@@ -787,6 +797,7 @@ fn rule(arena: Allocator, inputs: []const []const u8) ![]const u8 {
 test {
     _ = @import("parts_test.zig");
     _ = @import("names_test.zig");
+    _ = @import("error_names.zig");
     _ = @import("lines_test.zig");
     _ = @import("cut_test.zig");
     _ = @import("runs_test.zig");

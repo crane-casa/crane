@@ -1,9 +1,12 @@
-//! Crane's private WebDriver method (GitHub #691): `Crane._webDriverCommand`, a command of W3C WebDriver's remote end on this session's page.
+//! Crane's own domain of the DevTools protocol (docs/devtools.md; GitHub #691, #2610): `Crane.webDriverCommand`, a command of W3C WebDriver's remote end on
+//! this session's page, and what such a session hears after `Crane.enable`.
 //!
-//! Crane's WebDriver server is a client of this one in the same process (src/webdriver/session.zig), as chromedriver, geckodriver and
-//! safaridriver are clients of a browser. What a command does in a document - find an element, run a script, press keys - is the remote end's
-//! (webdriver_remote), which needs the page: it runs here, on the page's thread, in whatever process that is. Local-only, as
-//! `Crane._craneDumpDocument` is (crane_content.zig): another client hears that there is no such method.
+//! Crane's WebDriver server is a client of this one (src/webdriver/session.zig), as chromedriver, geckodriver and safaridriver are clients of a browser.
+//! What a command does in a document - find an element, run a script, press keys - is the remote end's (webdriver_remote), which needs the page: it runs
+//! here, on the page's thread, in whatever process that is. geckodriver and safaridriver have it so too: Firefox and Safari do WebDriver's commands
+//! themselves and take them by a protocol of their own. chromedriver has Chrome's methods and scripts in the page, which the page can be in the way of.
+//!
+//! Every client has the domain, over a port as over a pipe (the ruling driver-1): a client runs scripts and presses keys as it is.
 //!
 //! Params: `command` (remote_end.Command, by name), `id` and `id2` (the variables of its URL), `parameters` (the body of its request), `script`
 //! and `implicit` (the timeouts of the session in ms; `script` null: none), and `top`: the current browsing context is the tab's top-level one
@@ -18,16 +21,28 @@ const remote_end = @import("webdriver_remote").remote_end;
 const PageSession = @import("../page_session.zig").PageSession;
 const SessionLink = @import("../outbound.zig").SessionLink;
 const json_rpc = @import("../json_rpc.zig");
+const dispatch_mod = @import("../dispatch.zig");
 
-pub const method = "Crane._webDriverCommand";
+pub const method = "Crane.webDriverCommand";
+pub const enable = "Crane.enable";
+pub const disable = "Crane.disable";
 
-/// The tab goes to an address of which no page comes: said by itself, to the WebDriver server alone, before the empty page that is shown in its place.
-pub const NoPage = struct {
-    pub const method = "Crane._craneNoPage";
+/// The tab goes to an address of which no page comes, by whatever way it went: said before the empty page that is shown in its place.
+pub const NavigationFailed = struct {
+    pub const method = "Crane.navigationFailed";
     pub const Params = struct { errorText: []const u8 };
 };
 
+/// The page's thread stands in the dialog of another page, `targetId`, and the page answers nothing until that is closed, which is said without one
+/// (Server.tellHeld).
+pub const HeldByDialog = struct {
+    pub const method = "Crane.heldByDialog";
+    pub const Params = struct { targetId: ?[]const u8 = null };
+};
+
 pub const State = struct {
+    /// The client hears the domain's events.
+    is_enabled: bool = false,
     remote: ?*remote_end.RemoteEnd = null,
 };
 
@@ -41,8 +56,7 @@ pub const Params = struct {
     top: bool = false,
     strict: bool = false,
 
-    /// `said` as this; null where it is not. (No client but Crane's own says it, and its timeouts are
-    /// of 53 bits, not of the protocol's 32: src/devtools/params.zig.)
+    /// `said` as this; null where it is not. (Its timeouts are of 53 bits, not of the protocol's 32: src/devtools/params.zig.)
     fn read(said: json.Value) ?Params {
         const its = if (said == .object) said.object else return null;
         const top = its.get("top") orelse json.Value{ .bool = false };
@@ -69,8 +83,29 @@ pub const Params = struct {
     }
 };
 
+/// Whether `said` is `Crane.enable` or `Crane.disable`, and which; null for another method.
+pub fn enables(said: []const u8) ?bool {
+    return if (std.mem.eql(u8, said, enable)) true else if (std.mem.eql(u8, said, disable)) false else null;
+}
+
+/// The methods that every client has. False: it is none of them.
+pub fn dispatch(session: *PageSession, said: *const json_rpc.Command) bool {
+    if (enables(said.method)) |is_on| {
+        session.states.Crane.webdriver.is_enabled = is_on;
+        session.link.send(json_rpc.encodeRawResult(session.link.allocator, said.id, "{}", session.link.sessionId()) catch return true);
+        return true;
+    }
+    if (!std.mem.eql(u8, said.method, method)) return false;
+    command(session, said.id, said.params) catch |err| {
+        const text = if (err == error.Protocol and session.failure.len != 0) session.failure.message() else @errorName(err);
+        dispatch_mod.sendError(session.link, said.id, if (err == error.Protocol) session.failure.code else @backingInt(json_rpc.Code.server_error), text, null);
+        session.failure.len = 0;
+    };
+    return true;
+}
+
 /// Run the command `id` with `params`: it is answered here or later, once.
-pub fn command(session: *PageSession, id: i64, said: json.Value) !void {
+fn command(session: *PageSession, id: i64, said: json.Value) !void {
     const its = Params.read(said) orelse return session.fail("Invalid parameters");
     const browser = session.browser orelse return session.fail("Not attached to an active page");
     const state = &session.states.Crane.webdriver;
