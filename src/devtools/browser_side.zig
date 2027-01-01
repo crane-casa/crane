@@ -270,7 +270,7 @@ pub const CrashKeep = struct {
         allocator.free(tab.entries);
         var history = tab.history;
         if (history) |*h| h.deinit(allocator);
-        if (tab.session_storage) |areas| areas.destroy();
+        if (tab.session_storage) |areas| areas.release();
     }
 
     /// Free a kept jar this keep owned (taken from it).

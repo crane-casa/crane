@@ -43,10 +43,29 @@ perf.add('style.adopted-read', {
   run(n) { const arr = document.adoptedStyleSheets; let k = 0; for (let i = 0; i < n; i++) { if (arr[i & 7] !== null) k += arr.length; } this.sink = k; },
   teardown() { document.adoptedStyleSheets = []; },
 });
+// The end of each array is in the row with its beginning: a run makes its shadow roots in tasks of a thousand, and each task
+// first drops those of the one before. Of 2,000 a run that all stayed until the row was over the ends were in no count, and
+// how many collections fell among its samples, each of which found all alive, was most of what one launch had over another.
 perf.add('style.adopted-array-construct', {
-  ops: 2000,
-  setup() { sheets(); this.host = document.getElementById('host'); },
-  run(n) { const host = this.host; let k = 0; for (let i = 0; i < n; i++) { const e = document.createElement('div'); k += e.attachShadow({ mode: 'open' }).adoptedStyleSheets.length; host.appendChild(e); } this.sink = k; },
+  ops: 50000,
+  setup() {
+    sheets();
+    this.host = document.getElementById('host');
+    const channel = new MessageChannel();
+    let resume = null;
+    channel.port1.onmessage = () => { const go = resume; resume = null; go(); };
+    this.task = () => new Promise((resolve) => { resume = resolve; channel.port2.postMessage(0); });
+  },
+  async run(n) {
+    const host = this.host;
+    let k = 0;
+    for (let made = 0; made < n; made += 1000) {
+      host.textContent = '';
+      for (let i = 0; i < 1000; i++) { const e = document.createElement('div'); k += e.attachShadow({ mode: 'open' }).adoptedStyleSheets.length; host.appendChild(e); }
+      await this.task();
+    }
+    this.sink = k;
+  },
   teardown() { this.host.textContent = ''; },
 });
 </script>

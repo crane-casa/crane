@@ -3,9 +3,11 @@
 //! (content/browser/devtools/devtools_io_context.cc, devtools_stream_file.cc; BSD-3,
 //! reproduced, not copied). A page's command makes one on its Browser's thread, and the
 //! devtools thread reads it, as Chrome's browser process does: a page that is at work
-//! holds no read up. The bytes are held in memory, where Chrome has a temporary file.
+//! holds no read up. The bytes are held in memory, and those of a document that may be large, a PDF, in a file that
+//! has no name (`File`), where Chrome has a temporary file for all of them.
 
 const std = @import("std");
+const platform = @import("platform");
 const Allocator = std.mem.Allocator;
 
 /// The streams of one Browser's tabs. Any thread.
@@ -20,14 +22,24 @@ pub const Streams = struct {
         /// The tab whose sessions may read it, or the one session that may (tracing.ownerOf).
         tab: u64,
         /// OWNED.
-        bytes: []u8,
+        bytes: []u8 = &.{},
+        /// In the place of `bytes`. OWNED.
+        file: ?File = null,
         at: usize = 0,
         /// Not text: it is read in base64.
         binary: bool,
+
+        fn end(self: *const Stream, allocator: Allocator) void {
+            if (self.file) |file| platform.closeFile(file.writer) catch {};
+            allocator.free(self.bytes);
+        }
     };
 
+    /// One of platform.createUnnamedFile's, with so many bytes.
+    pub const File = struct { writer: platform.OpenFile, len: u64 };
+
     pub fn deinit(self: *Streams, allocator: Allocator) void {
-        for (self.list.items) |stream| allocator.free(stream.bytes);
+        for (self.list.items) |*stream| stream.end(allocator);
         self.list.deinit(allocator);
     }
 
@@ -37,6 +49,17 @@ pub const Streams = struct {
         defer std.Io.Threaded.mutexUnlock(&self.lock);
         errdefer allocator.free(bytes);
         try self.list.append(allocator, .{ .handle = self.last + 1, .tab = tab, .bytes = bytes, .binary = !std.unicode.utf8ValidateSlice(bytes) });
+        self.last += 1;
+        return self.last;
+    }
+
+    /// The same of a file with no text, which is taken here.
+    pub fn addFile(self: *Streams, allocator: Allocator, tab: u64, file: File) Allocator.Error!u64 {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        const stream: Stream = .{ .handle = self.last + 1, .tab = tab, .file = file, .binary = true };
+        errdefer stream.end(allocator);
+        try self.list.append(allocator, stream);
         self.last += 1;
         return self.last;
     }
@@ -52,6 +75,16 @@ pub const Streams = struct {
         std.Io.Threaded.mutexLockUncancelable(&self.lock);
         defer std.Io.Threaded.mutexUnlock(&self.lock);
         const stream = &self.list.items[self.find(tab, handle) orelse return null];
+        if (stream.file) |file| {
+            const begins: u64 = @min(offset orelse stream.at, file.len);
+            if (begins == file.len) return .{ .data = "", .base64 = true, .eof = true };
+            const room = try arena.alloc(u8, @intCast(@min(size, file.len - begins)));
+            // (A disk that has lost it has no more of it: the stream ends there.)
+            const own = room[0 .. platform.readFileAt(file.writer, begins, room) catch 0];
+            stream.at = @intCast(begins + own.len);
+            const encoder = std.base64.standard.Encoder;
+            return .{ .data = encoder.encode(try arena.alloc(u8, encoder.calcSize(own.len)), own), .base64 = true, .eof = own.len == 0 };
+        }
         const from: usize = @intCast(@min(offset orelse stream.at, stream.bytes.len));
         if (from == stream.bytes.len) return .{ .data = "", .base64 = stream.binary, .eof = true };
         const rest = stream.bytes[from..];
@@ -77,7 +110,8 @@ pub const Streams = struct {
     pub fn close(self: *Streams, allocator: Allocator, tab: u64, handle: []const u8) bool {
         std.Io.Threaded.mutexLockUncancelable(&self.lock);
         defer std.Io.Threaded.mutexUnlock(&self.lock);
-        allocator.free(self.list.swapRemove(self.find(tab, handle) orelse return false).bytes);
+        const gone = self.list.swapRemove(self.find(tab, handle) orelse return false);
+        gone.end(allocator);
         return true;
     }
 
@@ -88,7 +122,9 @@ pub const Streams = struct {
         var i: usize = self.list.items.len;
         while (i != 0) {
             i -= 1;
-            if (self.list.items[i].tab == tab) allocator.free(self.list.swapRemove(i).bytes);
+            if (self.list.items[i].tab != tab) continue;
+            const gone = self.list.swapRemove(i);
+            gone.end(allocator);
         }
     }
 
@@ -156,4 +192,22 @@ test "a read of a text ends at a character, and what is no text is in base64" {
     try expectChunk(.{ .data = "", .base64 = true, .eof = true }, &streams, 1, "2", null, 100);
     streams.closeAllOf(testing.allocator, 1);
     try expectChunk(null, &streams, 1, "2", null, 100);
+}
+
+test "a stream of a file is read in pieces, from where the last one ended or from anywhere, and the file goes with it" {
+    var streams: Streams = .{};
+    defer streams.deinit(testing.allocator);
+    const file = try platform.createUnnamedFile();
+    try platform.appendToFile(file, .from("%PDF-1.7"));
+    try testing.expectEqual(1, try streams.addFile(testing.allocator, 7, .{ .writer = file, .len = 8 }));
+    try expectChunk(.{ .data = "JVBE", .base64 = true, .eof = false }, &streams, 7, "1", null, 3);
+    try expectChunk(.{ .data = "Ri0xLjc=", .base64 = true, .eof = false }, &streams, 7, "1", null, 100);
+    try expectChunk(.{ .data = "", .base64 = true, .eof = true }, &streams, 7, "1", null, 100);
+    try expectChunk(.{ .data = "JVA=", .base64 = true, .eof = false }, &streams, 7, "1", 0, 2);
+    try testing.expect(!streams.close(testing.allocator, 8, "1"));
+    try testing.expect(streams.close(testing.allocator, 7, "1"));
+    try expectChunk(null, &streams, 7, "1", null, 100);
+    // (Its number is free again: nothing is open under it.)
+    var byte: [1]u8 = undefined;
+    if (platform.readFileAt(file, 0, &byte)) |count| try testing.expect(count == 0 or byte[0] != '%') else |_| {}
 }

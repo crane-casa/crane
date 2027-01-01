@@ -196,6 +196,11 @@ pub fn fillFrom(set: *Set, style: *const ComputedStyle, language: []const u8, ou
     take(entryOf(set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .combines = out.combines, .style = style, .language = set.languageTag(style, language) }) catch return, out);
 }
 
+/// Whether some letters of the document that `node` is in may not be seen yet (`waitsOf`).
+pub fn isWaitedFor(node: *NodeBase) bool {
+    return (setOf(node) orelse return false).isWaitedFor();
+}
+
 /// The characters whose letters in `style` nobody sees yet, since a face that has them is in its block period (CSS Fonts 4 3.2; `node`: as of `fill`). They have the
 /// room that they have in the next font of the list, whose letters are not drawn: so in Chrome 160 and in Safari 27.3 with `block` (Firefox 162 draws no line at them
 /// either, and nothing of the letters of the text's other faces). `keep` has them.

@@ -259,10 +259,11 @@ test "a message names its site as std.fmt would write it, whatever its numbers a
     inline for (.{ 0, 1, 9, 10, 99, 100, 734, 1000, 65_535, 124_000, 4_294_967_295 }) |n| {
         const src: std.builtin.SourceLocation = .{ .module = "dom", .file = "style/engine.zig", .fn_name = "restyle", .line = n, .column = n / 3 };
         const said = comptime std.fmt.comptimePrint("dom:style/engine.zig:{d}:{d} in restyle", .{ src.line, src.column });
-        const message = invariant.siteMessage(invariant.assertion_kind, src);
+        const message = comptime invariant.siteMessage(invariant.assertion_kind, src);
         try testing.expectEqualStrings("assertion failed at " ++ said, message);
         try testing.expectEqualStrings("invariant failed at " ++ said ++ "\nit holds", invariant.failMessage(src, "it holds"));
         // The same constant too, which a program has once: an array with a zero behind it, as the formatter's is.
-        try testing.expectEqual(comptime @as([]const u8, std.fmt.comptimePrint("{s}", .{message})).ptr, message.ptr);
+        const by_the_formatter: []const u8 = comptime std.fmt.comptimePrint("{s}", .{message});
+        try testing.expectEqual(by_the_formatter.ptr, @as([*]const u8, message.ptr));
     }
 }

@@ -333,7 +333,7 @@ test "hung tab 1: Target.closeTarget on a tab running while(true) ends it, and a
     try waitForPage(&fx, b.session(), "/other/page.html");
 }
 
-test "hung tab 2: Page.navigate away from a tab running while(true) stops its script, commits and loads" {
+test "hung tab 2: Page.navigate away from a tab running while(true) leaves it, commits and loads" {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     var fx = try Fixture.open(gpa.allocator(), .{});
@@ -342,6 +342,7 @@ test "hung tab 2: Page.navigate away from a tab running while(true) stops its sc
     _ = fx.client.?.dropQueued("Page.loadEventFired");
 
     const loop = try startLoop(&fx, fx.page_session);
+    @import("page_ways.zig").setLimits(fx.server.?, .{ .busy_ms = 1 });
     var url_buffer: [96]u8 = undefined;
     var params_buffer: [160]u8 = undefined;
     const nav = try fx.sendOnly("Page.navigate", try targetParams(&params_buffer, "url", try fx.url(&url_buffer, "/other/page.html")), fx.page_session);
@@ -349,7 +350,8 @@ test "hung tab 2: Page.navigate away from a tab running while(true) stops its sc
     defer navigated.deinit();
     try testing.expect(cdp.at(navigated.value, "result.frameId") != null);
     // The looping evaluate fails with -32000. Chrome says "Inspected target
-    // navigated or closed"; Crane's comes from V8's inspector, whose
+    // navigated or closed", and so does Crane where the page has a process of its
+    // own and is left; where it has not, the error comes from V8's inspector, whose
     // terminated evaluate says "Execution was terminated".
     const looped = try expectAnswer(&fx, loop, "the looping evaluate");
     defer looped.deinit();

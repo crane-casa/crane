@@ -3,7 +3,7 @@
 //! (BrowserHost.reload) and its back button (BrowserHost.
 //! traverseHistoryAndWait), as WebDriver and the C API drive them - stop the
 //! tab's script once it has held the Browser's thread for
-//! BrowserHost.navigate_hang_ms, and the navigation goes on, as CDP's
+//! BrowserConfig.busy_ms, and the navigation goes on, as CDP's
 //! Page.navigate does since GH #130 (hung_tab_test.zig, hung tab 2). Firefox
 //! cancels the content script of a tab the user navigates away from
 //! (dom.ipc.cancel_content_js_when_navigating), and Chrome's cross-site
@@ -23,7 +23,7 @@
 //! (busynav1_stream.zig) - the stopped script's task is the old page's last
 //! before the commit: once the test has seen it start, no task of the old
 //! page starts before the new document commits, nor after. The hang watch's
-//! second is a product deadline on the commanding thread's real clock
+//! time (a second here, `BrowserConfig.busy_ms`) is a product deadline on the commanding thread's real clock
 //! (BrowserHost.watchHang's waitSignal, the devtools thread's
 //! Server.watchNavigate): no Browser clock a test can stand still reaches it - the
 //! testing platform's virtual clock drives the event loop's timers and idle
@@ -160,6 +160,7 @@ fn browserCommandEnds(kind: @FieldType(Command, "kind"), hang_path: []const u8, 
     var fx = try fixture.Fixture.open(allocator, .{ .give_up = stream_mod.host_give_up });
     defer fx.close();
     const host = (try fx.browserHost());
+    host.config.busy_ms = 1000;
     const tab = fx.tab;
     // Once the page's script loops, only an abort or the Browser's end stops
     // it: a wait that gives up ends the Browser's pages, so the fixture's

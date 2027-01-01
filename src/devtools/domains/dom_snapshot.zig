@@ -302,10 +302,7 @@ fn willRespondToMouseClickEvents(node: *runtime.Instance, depth: u8) bool {
     }
     // IsEditable: an editing host or an editable node.
     if (html.execcommand.common.editingHostOf(node) catch null) |_| return true;
-    for ([_][]const u8{ "click", "mousedown", "mouseup", "DOMActivate" }) |event_type| {
-        if (dom.event_listener_types.hasListenersOfType(node, event_type)) return true;
-    }
-    return false;
+    return dom.accessibility.hearsPresses(node);
 }
 
 /// SVGAElement::IsLink: an SVG a element with an href (or xlink:href).

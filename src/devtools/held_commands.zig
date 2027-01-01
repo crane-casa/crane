@@ -96,6 +96,18 @@ pub fn answeredInBrowser(method: []const u8) bool {
     return answered_in_browser.has(method);
 }
 
+/// Whether `method`, which a page has not answered as its tab goes on in another process, is asked of that one's page (Server.leaveUnseen). Chrome sends what its
+/// old agent has not answered to the new one, but for what may run script, which the client hears ended with the page (DevToolsSession::AttachToAgent: a fact
+/// of devtools_session.cc, BSD-3-Clause, read on January 1, 2027). What a user does to a page is that page's too: Chrome's browser
+/// process has done it by then, and here the page answers it.
+pub fn isForNextPage(method: []const u8) bool {
+    return !may_run_script.has(method) and !isInput(method);
+}
+
+pub fn isInput(method: []const u8) bool {
+    return std.mem.startsWith(u8, method, "Input.");
+}
+
 /// Whether `method` asks nothing of the page, runs no script of it and takes nothing away that a
 /// script which stands in a dialog uses: it goes beside the dialog (Server.goesBesideDialogs;
 /// GitHub #1952), and beside a script that runs on and on or waits in a synchronous request
