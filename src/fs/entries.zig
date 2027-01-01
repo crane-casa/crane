@@ -268,7 +268,8 @@ fn releaseTree(context: *anyopaque) void {
 /// webkitEntries (5): the entries of `files`, the selected files of an input. Of a directory that was chosen the files say where they are in it
 /// (webkitRelativePath), and it is the directory that was selected. OWNED, in `realm`'s memory, each unwrapped.
 ///
-/// Chrome, Firefox and Safari have them only of a drop, and none of a chooser; the text says "the current selected files", so here it is both.
+/// Chrome 160, Firefox 162 and Safari 27.3 have them only of a drop, and an empty array of a chooser (asked on January 1, 2027); the text says
+/// "the current selected files", so here it is both.
 pub fn ofFiles(realm: runtime.Context, files: *Instance) ![]*Instance {
     const allocator = realm.allocator;
     const tree = try Tree.create(allocator);
@@ -399,7 +400,7 @@ pub fn getFile(instance: *Instance, success: callbacks.FileCallback) !void {
 // FileSystemDirectoryReader (7.3)
 // ----------------------------------------------------------------------
 
-/// How many entries one answer has: Chrome's 100. A page that takes the first for all has met that there.
+/// How many entries one answer has: Chrome's 100 (MDN, readEntries()). A page that takes the first answer for all of them has met that there.
 const at_once = 100;
 
 pub fn readEntries(instance: *Instance, success: callbacks.FileSystemEntriesCallback, failure: ?callbacks.ErrorCallback) !void {
