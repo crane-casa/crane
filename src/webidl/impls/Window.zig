@@ -440,6 +440,7 @@ pub fn installHooks() void {
     // cache stores it (dom.deferred_fetches).
     @import("dom").unloading_cleanup.install(&@import("dom").deferred_fetches.terminate);
     @import("dom").bfcache.installStoreStep(&@import("dom").deferred_fetches.storeInCache);
+    @import("dom").bfcache.installStoreStep(&@import("dom").document_resources.storeInCache);
     // Other types reach a window's container through this hook.
     @import("dom").navigable_container.install(.{ .of = &containerOf });
     // A frame's host binds the Window to the global its realm made here.
@@ -5445,6 +5446,7 @@ pub fn held_call_getComputedStyle(instance: *runtime.Instance, elt: *runtime.Ins
 /// ident list is the universal selector atom is kPseudoIdInvalid).
 fn pseudoElementName(allocator: std.mem.Allocator, text: []const u8, buffer: []u8) ?[]const u8 {
     const selector = @import("selector");
+    if (endsWithSpace(text)) return null;
     var list = selector.parse(allocator, text) catch return null;
     defer list.deinit();
     if (list.selectors.len != 1) return null;
@@ -5473,6 +5475,27 @@ fn pseudoElementName(allocator: std.mem.Allocator, text: []const u8, buffer: []u
     @memcpy(buffer[found.len + 1 ..][0..argument.len], argument);
     buffer[total - 1] = ')';
     return buffer[0..total];
+}
+
+/// Whether `text` has a space behind its last token, which no <pseudo-element-selector> ends with (and a selector may): "::before " names nothing, in Chrome 160, Firefox 162 and Safari 27.3
+/// too (WPT css/cssom/getComputedStyle-pseudo.html). One that ends an escape is a part of it.
+fn endsWithSpace(text: []const u8) bool {
+    if (!std.ascii.isWhitespace(text[text.len - 1])) return false;
+    var tokens = @import("css").tokenizer.Tokenizer.init(text);
+    // (Within an argument that the end of the text closes a space is one of that: "::highlight( name ".)
+    var depth: usize = 0;
+    var is_space = false;
+    while (true) {
+        const token = tokens.next();
+        switch (token.token_type) {
+            .eof => return is_space and depth == 0,
+            // (A function's own parenthesis is a token behind its name.)
+            .left_paren => depth += 1,
+            .right_paren => depth -|= 1,
+            else => {},
+        }
+        is_space = token.token_type == .whitespace;
+    }
 }
 
 /// Fetch §5.6, fetchLater() method steps.

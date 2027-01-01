@@ -2684,10 +2684,18 @@ pub fn get_webkitdirectory(instance: *runtime.Instance) anyerror!bool {
     return reflection.get(bool, instance, .{ .name = "webkitdirectory" });
 }
 
-/// Getter for webkitEntries
+/// Getter for webkitEntries (File and Directory Entries API 5). Its text has null where the attribute does not apply; its type has no null, and
+/// Chrome, Firefox and Safari give an empty array.
 pub fn get_webkitEntries(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    const engine = @import("engine");
+    const realm = instance.ctx;
+    const files = (try get_files(instance)) orelse return (try engine.createFrozenArray(realm, &.{})).take();
+    const entries = try @import("fs").entries.ofFiles(realm, files);
+    defer realm.allocator.free(entries);
+    const values = try realm.allocator.alloc(runtime.JSValue, entries.len);
+    defer realm.allocator.free(values);
+    for (entries, values) |entry, *value| value.* = .fromInstance(entry);
+    return (try engine.createFrozenArray(realm, values)).take();
 }
 
 /// Setter for colorSpace

@@ -13379,6 +13379,8 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     fs_mod.addImport("interfaces", interfaces_mod);
     fs_mod.addImport("typedefs", typedefs_mod);
     fs_mod.addImport("enums", enums_mod);
+    fs_mod.addImport("callbacks", callbacks_mod);
+    fs_mod.addImport("webidl", webidl_mod);
     impls_mod.addImport("fs", fs_mod);
 
     // Permissions module (W3C Permissions API)

@@ -6801,9 +6801,11 @@ fn revealStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
     // 2. "Set document's has been revealed to true."
     internal.has_been_revealed = true;
     // 3. "Let transition be the result of resolving inbound cross-document
-    // view-transition for document": null - Crane has no cross-document
-    // view transitions (css-view-transitions-2 is not implemented), so
-    // step 5 never runs.
+    // view-transition for document."
+    const view_transitions = @import("dom").view_transitions;
+    const transition = view_transitions.resolveInbound(document) catch null;
+    // 5. "If transition is not null, then: Activate transition", once the event is over.
+    defer if (transition) |its| view_transitions.activateInbound(its);
     // 4. "Fire an event named pagereveal at document's relevant global
     // object, using PageRevealEvent with its viewTransition set to
     // transition." Chrome and Safari fire it (pagereveal/order-in-*: 1/1
@@ -6812,7 +6814,7 @@ fn revealStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
     const event = interfaces.PageRevealEvent.call_constructor(
         document.ctx,
         runtime.DOMString.initInterned("pagereveal"),
-        webidl.Opt(dictionaries.PageRevealEventInit).passed(.{ .base = .{}, .viewTransition = null }),
+        webidl.Opt(dictionaries.PageRevealEventInit).passed(.{ .base = .{}, .viewTransition = transition }),
     ) catch return;
     const generation = runtime.SlabAllocator.generationOf(event);
     _ = @import("dom").fire_event.dispatchTrusted(window, event) catch {};
