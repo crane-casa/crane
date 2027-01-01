@@ -1859,6 +1859,8 @@ EXCLUDE = [
     ('css/css-text/text-align/text-align-last-empty-inline.html', 'no browser passes it: 0 of 1'),
     ('css/css-text/text-fit/text-autospace.html', 'no browser passes it: 0 of 2'),
     ('css/css-values/viewport-units-scrollbars-root-properties-001.html', 'no browser passes it: 0 of 1'),
+    ('gamepad/gamepad-default-permissions-policy.https.sub.html', 'no browser passes it, each times out: 0 of 3, and so does Crane'),
+    ('gamepad/gamepad-supported-by-permissions-policy.html', 'no browser passes it: 0 of 1: document.permissionsPolicy'),
     ('css/cssom-view/cssom-geometryutils-connected-callback.html', 'no browser passes it: 0 of 2: GeometryUtils'),
     ('css/cssom-view/cssom-geometryutils-convertPointFromNode.html', 'no browser passes it: 0 of 20: GeometryUtils'),
     ('css/cssom-view/cssom-geometryutils-convertQuadFromNode.html', 'no browser passes it: 0 of 18: GeometryUtils'),
