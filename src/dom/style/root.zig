@@ -137,4 +137,5 @@ test {
     _ = painted;
     _ = css_attributes;
     _ = member_values;
+    _ = @import("font_languages.zig");
 }

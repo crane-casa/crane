@@ -5285,7 +5285,21 @@ pub const FontLimits = extern struct {
 };
 
 /// A feature of a font: its four letters, big-endian, and 0 for off, 1 for on, or which of several forms it is to have.
-pub const FontFeature = extern struct { tag: u32, value: u32 };
+///
+/// And one that is none, `of_language`: its value is the tag of the language whose rules the text has, where the font has some of its own for that (`FontLetters.languages`).
+pub const FontFeature = extern struct {
+    tag: u32,
+    value: u32,
+
+    /// (No feature has such a name: that is of letters.)
+    pub const of_language: u32 = 0;
+
+    /// The language that `features` say; 0: what the font does for any.
+    pub fn languageIn(features: []const FontFeature) u32 {
+        for (features) |feature| if (feature.tag == of_language) return feature.value;
+        return 0;
+    }
+};
 
 /// A face's slope, as the font reports it (OS/2 fsSelection ITALIC and
 /// OBLIQUE): CSS Fonts 4 2.4's font-style.
@@ -5412,6 +5426,8 @@ pub const FontLetters = struct {
     has_sizes: bool = false,
     /// It has letters of its own for each of the features of small capitals that were asked for (`smcp`, `c2sc`, `pcap`, `c2pc`, `unic`).
     has_small_capitals: bool = false,
+    /// The languages that it has rules of their own for, by their tags (OpenType 1.9.1, "Language system tags"), whatever script these are of.
+    languages: []const u32 = &.{},
 
     pub const Functions = struct {
         at: *const fn (context: *anyopaque, axes: FontAxes) error{OutOfMemory}!*const FontAdvances,
