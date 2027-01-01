@@ -81,8 +81,8 @@ pub const Activations = struct {
 /// The event "fire the pageswap event" step 5 fires.
 pub const PageSwapEvents = struct {
     /// A new PageSwapEvent of type "pageswap" in `realm`, whose activation is
-    /// `activation` (held by the event) and whose viewTransition is null.
-    create: *const fn (realm: runtime.Context, activation: ?*runtime.Instance) anyerror!*runtime.Instance,
+    /// `activation` and whose viewTransition is `view_transition` (both held by the event).
+    create: *const fn (realm: runtime.Context, activation: ?*runtime.Instance, view_transition: ?*runtime.Instance) anyerror!*runtime.Instance,
 };
 
 pub const Controllers = struct {
@@ -191,9 +191,9 @@ pub fn updateActivation(activation: *runtime.Instance, init: ActivationInit) voi
     impl.update(activation, init);
 }
 
-pub fn createPageSwapEvent(realm: runtime.Context, activation: ?*runtime.Instance) !*runtime.Instance {
+pub fn createPageSwapEvent(realm: runtime.Context, activation: ?*runtime.Instance, view_transition: ?*runtime.Instance) !*runtime.Instance {
     const impl = page_swap_events.get() orelse return error.NotSupported;
-    return impl.create(realm, activation);
+    return impl.create(realm, activation, view_transition);
 }
 
 pub fn createController(realm: runtime.Context, event: *runtime.Instance) !*runtime.Instance {
@@ -226,5 +226,5 @@ test "without an installed pageswap part no PageSwapEvent is made" {
     defer override.restore();
     try std.testing.expect(!pageSwapEventsInstalled());
     const realm: runtime.Context = @ptrFromInt(0x1000);
-    try std.testing.expectError(error.NotSupported, createPageSwapEvent(realm, null));
+    try std.testing.expectError(error.NotSupported, createPageSwapEvent(realm, null, null));
 }

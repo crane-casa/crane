@@ -785,6 +785,27 @@ pub const SheetRecord = struct {
         self.compiled = null;
     }
 
+    /// Whether a rule of it, or of one that it imports, may be an @view-transition rule. Asked of each page that is left, so nothing is parsed or compiled for it: "no" is certain, and of a text that
+    /// nobody has read it is enough that the name is not in it, nor an escape that could spell it.
+    pub fn mayAskForTransition(self: *const SheetRecord) bool {
+        for (self.import_slots.items) |slot| if (slot) |rule| if (rule.data.import.child) |child| if (child.mayAskForTransition()) return true;
+        const read = if (self.same) |same| same.read else self;
+        if (self.isIndexed()) return read.compiled.?.view_transition_rules.items.len != 0;
+        if (read.rules) |list| return for (list.items) |rule| {
+            if (holdsTransitionRule(rule)) break true;
+        } else false;
+        const text = read.text orelse return false;
+        return std.mem.indexOfScalar(u8, text, '\\') != null or std.ascii.findIgnoreCase(text, "@view-transition") != null;
+    }
+
+    fn holdsTransitionRule(rule: *Rule) bool {
+        if (rule.data == .view_transition) return true;
+        const children = rule.children() orelse return false;
+        return for (children.items) |child| {
+            if (holdsTransitionRule(child)) break true;
+        } else false;
+    }
+
     /// The sheet's rules, compiled for matching (and parsed first, if they
     /// are not yet), made again when the rules have changed.
     pub fn contentsOf(self: *SheetRecord, options: css.properties.ParseOptions) Allocator.Error!*Contents {
@@ -1088,6 +1109,8 @@ pub const Contents = struct {
     counter_style_rules: std.ArrayList(KeyframesRuleData) = .empty,
     /// Its @position-try rules (CSS Anchor Positioning 1 6.4), found by name as those are.
     position_try_rules: std.ArrayList(KeyframesRuleData) = .empty,
+    /// Its @view-transition rules (View Transitions 2 8.3).
+    view_transition_rules: std.ArrayList(KeyframesRuleData) = .empty,
     /// CSS Mixins 1 §2.1: the @function rules, in order of appearance, and
     /// their bodies' declaration runs.
     function_rules: std.ArrayList(FunctionRuleData) = .empty,
@@ -1409,6 +1432,7 @@ pub const Contents = struct {
         self.keyframes_rules.deinit(a);
         self.counter_style_rules.deinit(a);
         self.position_try_rules.deinit(a);
+        self.view_transition_rules.deinit(a);
         self.function_rules.deinit(a);
         self.function_bodies.deinit(a);
         self.rules.deinit(a);
@@ -2095,9 +2119,12 @@ const Compiler = struct {
                 self.contents.other_global_rules = true;
                 try self.contents.counter_style_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition, .layer = layer });
             },
-            // View Transitions 2 §8.3: read for cross-document transitions,
-            // which no navigation here starts; it styles nothing.
-            .view_transition => self.contents.other_global_rules = true,
+            // View Transitions 2 §8.3: asked as the document is left and as it is
+            // shown (dom.view_transitions); it styles nothing.
+            .view_transition => {
+                self.contents.other_global_rules = true;
+                try self.contents.view_transition_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition, .layer = layer });
+            },
             // Anchor Position 1 §6.5 applies these only while trying a
             // geometry-dependent fallback; they are not author rules
             // (engine.zig `fallbackStyle`).
