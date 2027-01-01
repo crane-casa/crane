@@ -144,8 +144,9 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
         try out.append(arena, .{
             .name = try std.fmt.allocPrint(arena, "tests-{s}", .{d}),
             .kind = .directory,
-            // Behind the first command, for its caches: half as long again, up to four and a half minutes.
-            .command = if (of_processes) try std.fmt.allocPrint(arena, "{s} && zig build check-tests -Dspec={s} -Dplatform-without=page_processes -j4 --summary line", .{ own, d }) else own,
+            // Behind the first command, for its caches. The analysis alone: for the code and the link of these programs
+            // a proof took five minutes more for each directory, and nobody ran them (GitHub #2603).
+            .command = if (of_processes) try std.fmt.allocPrint(arena, "{s} && zig build check-tests {s}-Dspec={s} -Dplatform-without=page_processes -j4 --summary line", .{ own, if (change.analyzed_tests) "-Danalyzed-tests " else "", d }) else own,
         });
     }
     const has_lists = for (change.paths) |p| {
@@ -515,6 +516,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         change.in_both_forms = true;
         break;
     };
+    change.analyzed_tests = std.mem.find(u8, (try reaches.textAt(arena, git, tip, "build.zig")) orelse "", "\"analyzed-tests\"") != null;
     const checks = try plan(arena, change);
     const asked = try arena.alloc(Asked, checks.len);
     const place = std.fs.path.basename(root);

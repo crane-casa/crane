@@ -360,6 +360,8 @@ const TestLaunch = struct {
     check_tests: *std.Build.Step,
     /// Whether every suite is asked for (`everySuite`).
     every_suite: bool,
+    /// -Danalyzed-tests: `check_tests` makes no code (`analyzeTests`).
+    analyzed: bool,
     launcher: *std.Build.Step.Compile,
     /// The launcher's own tests run by the build runner directly: they test
     /// the launcher, so they cannot run through it. The one exception
@@ -2359,6 +2361,33 @@ fn checkLaunched(b: *std.Build, launch: *const TestLaunch, select: TestSelection
         for (step.dependencies.items) |dep| stack.append(b.allocator, dep) catch @panic("OOM");
     }
     if (too_many > 0) launch.check_tests.dependOn(&b.addFail(b.fmt("`check-tests` compiles {d} test programs beside those that `test-launch` runs with the same options: {s}{s}", .{ too_many, beside.items, if (too_many > 12) ", ..." else "" })).step);
+}
+
+/// -Danalyzed-tests: nothing asks for the code of a program that `check-tests` names, so the compiler
+/// analyzes it and stops (-fno-emit-bin). A proof asks for the form that its change does not run so
+/// (GitHub #2603): for the code and the link of programs that nobody ran it took as long as for those
+/// that run. `running` are the steps that would run such a program, and say why they do not.
+fn analyzeTests(b: *std.Build, launch: *const TestLaunch, running: []const *std.Build.Step) void {
+    for (launch.check_tests.dependencies.items) |step| {
+        const program = step.cast(std.Build.Step.Compile) orelse continue;
+        if (!program.kind.isTest()) continue;
+        program.generated_bin = .none;
+        program.generated_pdb = .none;
+    }
+    for (running) |step| step.dependOn(&b.addFail(b.fmt("`{s}` runs tests, and -Danalyzed-tests makes no program that could: it is for `check-tests`", .{step.name})).step);
+
+    // Whatever else `check-tests` comes to makes no test program either.
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    stack.append(b.allocator, launch.check_tests) catch @panic("OOM");
+    var made: std.ArrayList(u8) = .empty;
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        const program = step.cast(std.Build.Step.Compile) orelse continue;
+        if (program.kind.isTest() and program.generated_bin != .none) made.print(b.allocator, " {s}", .{program.name}) catch @panic("OOM");
+    }
+    if (made.items.len > 0) launch.check_tests.dependOn(&b.addFail(b.fmt("-Danalyzed-tests is for the analysis alone, and `check-tests` makes the code of:{s}", .{made.items})).step);
 }
 
 /// Whether every suite is asked for: neither -Dspec nor -Dtest-file names one.
@@ -4656,6 +4685,7 @@ pub fn build(b: *std.Build) void {
     // checks `test` adds; -Dspec and -Dtest-file select them for both.
     const launch: *const TestLaunch = launch: {
         const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers: build its file alone with them, -Dtest-file=<file> -Dstrip-tests=false (not with -Dsanitize-thread; default: true for a Debug build of every target but x86-64 with ELF files, where the compiler has a back end of its own; else false)") orelse (debug_through_llvm and !sanitize_thread_option) and !programs_are_patched;
+        const analyzed = b.option(bool, "analyzed-tests", "`check-tests` has the compiler analyze each test program and make no code of it: it finds every error in the Zig code, and none that only a link finds. Nothing that runs a test can be asked for with it") orelse false;
         const many_browsers = b.option(bool, "many-browsers", "The many-Browsers variant: every test runs beside a second, busy Browser on another thread of its process (suites that link the engine)") orelse false;
         const held_loop = b.option(u32, "held-loop", "The held-loop variant: each call that turns a Browser's event loop loses its own time before its first turn, this many milliseconds at most, as on a machine that has none to spare (500 finds every test that reads an answer after a fixed time; suites with a Browser)");
         const page_processes = b.option(bool, "page-processes", "The page-processes variant: the remote end's tests have a process for each page, those that look into no Browser of their own") orelse false;
@@ -4884,7 +4914,8 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(test_selection.alone_check.?);
         const every_suite = everySuite(test_selection, spec_filter);
         if (every_suite) {
-            check_tests_step.dependOn(test_selection.alone_check.?);
+            // These are about the link.
+            if (!analyzed) check_tests_step.dependOn(test_selection.alone_check.?);
             check_tests_step.dependOn(&own_tests.step);
         }
         const l = b.allocator.create(TestLaunch) catch @panic("OOM");
@@ -4892,6 +4923,7 @@ pub fn build(b: *std.Build) void {
             .step = launch_step,
             .check_tests = check_tests_step,
             .every_suite = every_suite,
+            .analyzed = analyzed,
             .launcher = launcher,
             .own_tests = own_tests,
             .batch = b.option(u32, "launch-batch", "Tests per child process for every suite, overriding build.zig's suite_configs (1 = a process per test; 0 = the whole suite in one process)"),
@@ -11052,6 +11084,7 @@ pub fn build(b: *std.Build) void {
     // What -Dtest-file or -Dspec asks `test-launch` for, and no more: known
     // here, once every step exists.
     checkLaunched(b, launch, test_selection, spec_filter);
+    if (launch.analyzed) analyzeTests(b, launch, &.{ test_step, launch.step, launch.verify.step, test_browser_step, eventsource_test_step });
 
     // The kit's system library: whatever is built, its WebSocket check
     // runs with it, as the configure-time warning it replaces did - but for
