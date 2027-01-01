@@ -142,6 +142,55 @@ pub fn isSameEntry(handle: *runtime.Instance, other: *runtime.Instance) !runtime
     return (try engine.createResolvedPromise(handle.ctx, .fromBoolean(mine.equals(its)))).take();
 }
 
+/// move(): what the handle stands for is the entry `name` of the directory `parent` from here on - its own name or its own directory where one is
+/// not given - and so is the handle. In no standard yet (specs/supplementary/file-system-move.idl).
+pub fn move(handle: *runtime.Instance, parent: ?*runtime.Instance, name: ?[]const u8) !runtime.JSValue {
+    const realm = handle.ctx;
+    const locator = locatorOf(handle) orelse return error.InvalidStateError;
+    if (name) |its| if (!files.calls.isValidName(its)) return steps.rejected(realm, error.TypeError);
+    // The root has no name, and no directory.
+    if (locator.path.len == 0) return steps.rejected(realm, error.NotEmpty);
+    const into = if (parent) |directory| into: {
+        const its = locatorOf(directory) orelse return error.InvalidStateError;
+        // Another site's, as a page of the same origin below another one may have sent it.
+        if (!std.mem.eql(u8, its.site, locator.site)) return steps.rejected(realm, error.NotEmpty);
+        break :into its.path;
+    } else locator.path[0 .. locator.path.len - 1];
+    const source = try Source.of(realm);
+    const Moved = struct {
+        /// The handle, which a page may have let go meanwhile.
+        hold: runtime.ObjectHold,
+        /// Where it stands then. OWNED, until it is the handle's.
+        locator: ?Locator,
+
+        fn settle(self: *@This(), _: runtime.Context, _: *Outcome) anyerror!engine.Owned {
+            if (self.hold.alive()) if (locatorOf(self.hold.instance)) |its| {
+                its.deinit();
+                its.* = self.locator.?;
+                self.locator = null;
+            };
+            return .{ .value = .undefined };
+        }
+
+        pub fn deinit(self: *@This(), _: runtime.Context) void {
+            if (self.locator) |*its| its.deinit();
+            self.hold.give();
+        }
+    };
+    const new_name = name orelse locator.path[locator.path.len - 1];
+    const work = try (steps.Work{ .move = .{ .path = locator.path, .into = into, .name = new_name } }).clone(source.allocator());
+    const moved: Moved = made: {
+        errdefer {
+            var its = work;
+            its.deinit(source.allocator());
+        }
+        var its = try Locator.init(realm.allocator, locator.site, locator.kind, into, new_name);
+        errdefer its.deinit();
+        break :made .{ .hold = try .take(handle), .locator = its };
+    };
+    return steps.promise(realm, source, locator.site, work, moved, Moved.settle);
+}
+
 /// The serialization steps (2.2), of both heirs: the origin, and the locator, whose root is the site.
 pub fn serialize(handle: *runtime.Instance, serialized: *runtime.SerializationRecord) !void {
     const locator = locatorOf(handle) orelse return error.DataCloneError;

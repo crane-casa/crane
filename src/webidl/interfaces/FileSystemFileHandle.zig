@@ -13,6 +13,7 @@ const dictionaries = @import("dictionaries");
 const FileSystemHandle = @import("interfaces").FileSystemHandle;
 const PermissionState = @import("enums").PermissionState;
 const FileSystemCreateWritableOptions = @import("dictionaries").FileSystemCreateWritableOptions;
+const FileSystemDirectoryHandle = @import("interfaces").FileSystemDirectoryHandle;
 const FileSystemHandlePermissionDescriptor = @import("dictionaries").FileSystemHandlePermissionDescriptor;
 const File = @import("interfaces").File;
 const FileSystemHandleKind = @import("enums").FileSystemHandleKind;
@@ -65,6 +66,9 @@ pub const FileSystemFileHandle = struct {
             "isSameEntry",
             "queryPermission",
             "requestPermission",
+            "move",
+            "move",
+            "move",
         };
 
         /// Properties to define eagerly (frequently accessed) - ONLY own properties

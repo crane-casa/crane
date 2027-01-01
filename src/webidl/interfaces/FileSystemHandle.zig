@@ -11,6 +11,7 @@ const typedefs = @import("typedefs");
 const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const PermissionState = @import("enums").PermissionState;
+const FileSystemDirectoryHandle = @import("interfaces").FileSystemDirectoryHandle;
 const FileSystemHandleKind = @import("enums").FileSystemHandleKind;
 const USVString = @import("typedefs").USVString;
 const FileSystemHandlePermissionDescriptor = @import("dictionaries").FileSystemHandlePermissionDescriptor;
@@ -48,6 +49,7 @@ pub const FileSystemHandle = struct {
             .{ "isSameEntry", "call_isSameEntry", 1 },
             .{ "queryPermission", "call_queryPermission", 0 },
             .{ "requestPermission", "call_requestPermission", 0 },
+            .{ "move", "call_move", 1 },
         });
 
         /// Methods defined/overridden by this interface
@@ -55,6 +57,7 @@ pub const FileSystemHandle = struct {
             "isSameEntry",
             "queryPermission",
             "requestPermission",
+            "move",
         };
 
         /// Methods inherited from parent/mixins (rely on V8 prototype chain)
@@ -98,6 +101,7 @@ pub const FileSystemHandle = struct {
         .get_name = if (implemented.get_name) &get_name else null,
 
         .call_isSameEntry = if (implemented.call_isSameEntry) &call_isSameEntry else null,
+        .call_move = if (implemented.call_move) &call_move else null,
         .call_queryPermission = if (implemented.call_queryPermission) &call_queryPermission else null,
         .call_requestPermission = if (implemented.call_requestPermission) &call_requestPermission else null,
 
@@ -236,6 +240,12 @@ pub const FileSystemHandle = struct {
         return try FileSystemHandleImpl.get_name(instance);
     }
 
+    pub fn call_move(instance: *runtime.Instance, name: runtime.USVString) anyerror!runtime.JSValue {
+        if (comptime !implemented.call_move) @compileError("FileSystemHandleImpl declares no call_move: FileSystemHandle.move is not implemented");
+
+        return try FileSystemHandleImpl.call_move(instance, name);
+    }
+
     /// Extended attributes: [Exposed=(Window,Worker)], [SecureContext]
     pub fn call_queryPermission(instance: *runtime.Instance, descriptor: webidl.Opt(FileSystemHandlePermissionDescriptor)) anyerror!runtime.JSValue {
         if (comptime !implemented.call_queryPermission) @compileError("FileSystemHandleImpl declares no call_queryPermission: FileSystemHandle.queryPermission is not implemented");
@@ -256,17 +266,50 @@ pub const FileSystemHandle = struct {
         return try FileSystemHandleImpl.call_requestPermission(instance, descriptor);
     }
 
+    pub fn call_move__1(instance: *runtime.Instance, parent: *runtime.Instance) anyerror!runtime.JSValue {
+        if (comptime @hasDecl(FileSystemHandleImpl, "call_move__1")) {
+            return try FileSystemHandleImpl.call_move__1(instance, parent);
+        } else {
+            return error.NotImplemented;
+        }
+    }
+
+    pub fn call_move__2(instance: *runtime.Instance, parent: *runtime.Instance, name: runtime.USVString) anyerror!runtime.JSValue {
+        if (comptime @hasDecl(FileSystemHandleImpl, "call_move__2")) {
+            return try FileSystemHandleImpl.call_move__2(instance, parent, name);
+        } else {
+            return error.NotImplemented;
+        }
+    }
+
+    /// WebIDL overload sets: every overload of each overloaded operation,
+    /// in IDL order, for the overload resolution algorithm
+    /// (webidl.overload_resolution). The binding is installed for the first
+    /// overload and forwards to the one the arguments select.
+    pub const overloads = .{
+        .{ "move", &[_]webidl.overload_resolution.Overload{
+            .{ .function = "call_move", .args = &.{.{ .kinds = &.{.string} }} },
+            .{ .function = "call_move__1", .implemented = @hasDecl(FileSystemHandleImpl, "call_move__1"), .args = &.{.{ .kinds = &.{(if (@hasDecl(@import("interfaces"), "FileSystemDirectoryHandle")) webidl.overload_resolution.Kind{ .interface = runtime.typeId(@import("interfaces").FileSystemDirectoryHandle.State) } else .other)} }} },
+            .{ .function = "call_move__2", .implemented = @hasDecl(FileSystemHandleImpl, "call_move__2"), .args = &.{ .{ .kinds = &.{(if (@hasDecl(@import("interfaces"), "FileSystemDirectoryHandle")) webidl.overload_resolution.Kind{ .interface = runtime.typeId(@import("interfaces").FileSystemDirectoryHandle.State) } else .other)} }, .{ .kinds = &.{.string} } } },
+        } },
+    };
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,
     /// interface; a nullable, sequence or record value by its elements').
     pub const interface_arguments = .{
+        .{ "call_move__1", 0, "FileSystemDirectoryHandle" },
+        .{ "call_move__2", 0, "FileSystemDirectoryHandle" },
         .{ "call_isSameEntry", 0, "FileSystemHandle" },
     };
 
     /// WebIDL: operations whose return type is a promise - an exception in
     /// their steps becomes a rejected promise.
     pub const promise_returning = .{
+        "call_move",
+        "call_move__1",
+        "call_move__2",
         "call_queryPermission",
         "call_isSameEntry",
         "call_requestPermission",
@@ -279,6 +322,7 @@ pub const FileSystemHandle = struct {
     pub const implemented = .{
         .get_kind = @hasDecl(FileSystemHandleImpl, "get_kind"),
         .get_name = @hasDecl(FileSystemHandleImpl, "get_name"),
+        .call_move = webidl.exposure.overloadSet("FileSystemHandle", "move", .{ @hasDecl(FileSystemHandleImpl, "call_move"), @hasDecl(FileSystemHandleImpl, "call_move__1"), @hasDecl(FileSystemHandleImpl, "call_move__2") }),
         .call_queryPermission = false, // FileSystemHandleImpl.call_queryPermission is a NotImplemented stub
         .call_isSameEntry = @hasDecl(FileSystemHandleImpl, "call_isSameEntry"),
         .call_requestPermission = false, // FileSystemHandleImpl.call_requestPermission is a NotImplemented stub

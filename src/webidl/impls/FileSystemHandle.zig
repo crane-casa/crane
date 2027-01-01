@@ -54,6 +54,21 @@ pub fn call_isSameEntry(instance: *runtime.Instance, other: *runtime.Instance) a
     return handles.isSameEntry(instance, other);
 }
 
+/// Operation: move(name), in no standard yet (specs/supplementary/file-system-move.idl)
+pub fn call_move(instance: *runtime.Instance, name: runtime.USVString) anyerror!runtime.JSValue {
+    return handles.move(instance, null, name);
+}
+
+/// Operation: move(parent)
+pub fn call_move__1(instance: *runtime.Instance, parent: *runtime.Instance) anyerror!runtime.JSValue {
+    return handles.move(instance, parent, null);
+}
+
+/// Operation: move(parent, name)
+pub fn call_move__2(instance: *runtime.Instance, parent: *runtime.Instance, name: runtime.USVString) anyerror!runtime.JSValue {
+    return handles.move(instance, parent, name);
+}
+
 /// Operation: queryPermission (WICG File System Access: a person's own files; Chrome alone)
 pub fn call_queryPermission(instance: *runtime.Instance, descriptor: webidl.Opt(dictionaries.FileSystemHandlePermissionDescriptor)) anyerror!runtime.JSValue {
     _ = instance;

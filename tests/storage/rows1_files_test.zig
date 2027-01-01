@@ -71,7 +71,7 @@ const Desk = struct {
     /// The file `path`, made if need be, has `text` from now on.
     fn write(self: *Desk, path: []const []const u8, text: []const u8) !void {
         try self.make(path[0 .. path.len - 1], path[path.len - 1], .file);
-        const stream = try self.files.openStream(self.browser, site, path, false);
+        const stream = try self.files.openStream(self.browser, site, path, false, null);
         try self.files.write(stream.open, 0, text);
         try self.files.closeStream(self.browser, stream.open);
     }
@@ -160,7 +160,7 @@ test "a directory is gone through a few names at a time, and what comes and goes
             defer freeChildren(first);
             try testing.expectEqualStrings("a", first[0].name);
             try testing.expectEqualStrings("ab", first[1].name);
-            try desk.files.removeChild(desk.browser, site, &.{}, "ab", false);
+            try desk.files.removeChild(desk.browser, site, &.{}, "ab", false, null);
             try desk.make(&.{}, "aa", .file);
             try desk.make(&.{}, "b", .directory);
             const rest = try desk.files.children(desk.browser, testing.allocator, site, &.{}, "ab", 100);
@@ -177,25 +177,25 @@ test "what is removed goes with all that is in it, if that is asked for, and not
     try bothWays(struct {
         fn steps(desk: *Desk) !void {
             const files = &desk.files;
-            try testing.expectError(error.NotFound, files.removeChild(desk.browser, site, &.{}, "a", true));
+            try testing.expectError(error.NotFound, files.removeChild(desk.browser, site, &.{}, "a", true, null));
             try desk.write(&.{"a"}, "text");
             try desk.make(&.{}, "b", .directory);
             try desk.make(&.{"b"}, "c", .directory);
             try desk.write(&.{ "b", "c", "d" }, "deep");
             const of_three = try desk.usage();
-            try testing.expectError(error.NotEmpty, files.removeChild(desk.browser, site, &.{}, "b", false));
-            const stream = try files.openStream(desk.browser, site, &.{ "b", "c", "d" }, false);
-            for ([_]bool{ true, false }) |recursive| try testing.expectError(error.Locked, files.removeChild(desk.browser, site, &.{}, "b", recursive));
+            try testing.expectError(error.NotEmpty, files.removeChild(desk.browser, site, &.{}, "b", false, null));
+            const stream = try files.openStream(desk.browser, site, &.{ "b", "c", "d" }, false, null);
+            for ([_]bool{ true, false }) |recursive| try testing.expectError(error.Locked, files.removeChild(desk.browser, site, &.{}, "b", recursive, null));
             files.letGo(stream.open);
             try desk.expect(&.{ "b", "c", "d" }, "deep");
-            try files.removeChild(desk.browser, site, &.{}, "b", true);
+            try files.removeChild(desk.browser, site, &.{}, "b", true, null);
             try desk.expectNames(&.{}, &.{"a"});
             try testing.expect(try desk.usage() < of_three);
             // Made again, it is empty.
             try desk.make(&.{}, "b", .directory);
             try desk.expectNames(&.{"b"}, &.{});
-            try files.removeChild(desk.browser, site, &.{}, "b", false);
-            try files.removeChild(desk.browser, site, &.{}, "a", false);
+            try files.removeChild(desk.browser, site, &.{}, "b", false, null);
+            try files.removeChild(desk.browser, site, &.{}, "a", false, null);
             try testing.expectEqual(0, try desk.usage());
         }
     }.steps);
@@ -205,12 +205,12 @@ test "a stream's text is the file's when it is closed and not before, and nobody
     try bothWays(struct {
         fn steps(desk: *Desk) !void {
             const files = &desk.files;
-            try testing.expectError(error.NotFound, files.openStream(desk.browser, site, &.{"a"}, false));
+            try testing.expectError(error.NotFound, files.openStream(desk.browser, site, &.{"a"}, false, null));
             try desk.write(&.{"a"}, "old text");
             const before = try files.stateOf(desk.browser, site, &.{"a"});
-            const one = try files.openStream(desk.browser, site, &.{"a"}, true);
+            const one = try files.openStream(desk.browser, site, &.{"a"}, true, null);
             try testing.expectEqual(8, one.size);
-            const two = try files.openStream(desk.browser, site, &.{"a"}, false);
+            const two = try files.openStream(desk.browser, site, &.{"a"}, false, null);
             try testing.expectEqual(0, two.size);
             try files.write(one.open, 4, "TEXT and more");
             try files.write(two.open, 3, "x");
@@ -226,11 +226,11 @@ test "a stream's text is the file's when it is closed and not before, and nobody
             try testing.expectError(error.NotFound, files.closeStream(desk.browser, two.open));
             try testing.expectError(error.NotFound, files.write(two.open, 0, "late"));
             // One that is let go has changed nothing.
-            const three = try files.openStream(desk.browser, site, &.{"a"}, false);
+            const three = try files.openStream(desk.browser, site, &.{"a"}, false, null);
             try files.write(three.open, 0, "never");
             files.letGo(three.open);
             try desk.expect(&.{"a"}, "\x00\x00\x00x");
-            try files.removeChild(desk.browser, site, &.{}, "a", false);
+            try files.removeChild(desk.browser, site, &.{}, "a", false, null);
             try testing.expectError(error.NotFound, files.stateOf(desk.browser, site, &.{"a"}));
             try testing.expectError(error.NotFound, files.read(desk.browser, site, &.{"a"}, before.content, 0, 0, &buffer));
         }
@@ -242,7 +242,7 @@ test "what was cut off a stream's content is zeros when it grows again, over the
         fn steps(desk: *Desk) !void {
             const files = &desk.files;
             try desk.make(&.{}, "a", .file);
-            const stream = try files.openStream(desk.browser, site, &.{"a"}, false);
+            const stream = try files.openStream(desk.browser, site, &.{"a"}, false, null);
             const text = try testing.allocator.alloc(u8, 200_000);
             defer testing.allocator.free(text);
             @memset(text, 's');
@@ -277,7 +277,7 @@ test "a site has what its files and their names take, and no more than it may" {
             try testing.expectEqual(name + 10, try desk.usage());
             try files.setQuota(site, name + 50);
             try testing.expectEqual(name + 50, files.quotaOf(site));
-            const stream = try files.openStream(desk.browser, site, &.{"a"}, false);
+            const stream = try files.openStream(desk.browser, site, &.{"a"}, false, null);
             // The old text and the new one are both there until it is closed.
             try testing.expectError(error.QuotaExceeded, files.write(stream.open, 0, &@as([41]u8, @splat('x'))));
             try testing.expectError(error.QuotaExceeded, files.resize(stream.open, 1 << 40));
@@ -304,7 +304,7 @@ test "a site's files are cleared whole, and who has one open writes nowhere" {
             try desk.make(&.{}, "b", .directory);
             try desk.write(&.{ "b", "c" }, "text");
             try files.getChild(desk.browser, other, &.{}, "kept", .file, true);
-            const stream = try files.openStream(desk.browser, site, &.{"a"}, true);
+            const stream = try files.openStream(desk.browser, site, &.{"a"}, true, null);
             const state = try files.stateOf(desk.browser, site, &.{"a"});
             files.clear(desk.browser, site);
             if (desk.profile != null) desk.sequence.barrier();
@@ -316,8 +316,53 @@ test "a site's files are cleared whole, and who has one open writes nowhere" {
             try desk.write(&.{"a"}, "new");
             try testing.expectError(error.NotFound, files.closeStream(desk.browser, stream.open));
             try desk.expect(&.{"a"}, "new");
-            try files.removeChild(desk.browser, site, &.{}, "a", false);
+            try files.removeChild(desk.browser, site, &.{}, "a", false, null);
             try files.getChild(desk.browser, other, &.{}, "kept", .file, false);
+        }
+    }.steps);
+}
+
+test "what is moved is there and no more where it was, with all that is in it, and nothing that is open is moved or replaced" {
+    try bothWays(struct {
+        fn steps(desk: *Desk) !void {
+            const files = &desk.files;
+            try desk.write(&.{"a"}, "one");
+            try desk.write(&.{"b"}, "two");
+            for ([_][]const u8{ "d", "e" }) |name| try desk.make(&.{}, name, .directory);
+            try desk.make(&.{"d"}, "in", .directory);
+            try desk.write(&.{ "d", "in", "c" }, "deep");
+            const usage = try desk.usage();
+            try files.moveChild(desk.browser, site, &.{"a"}, &.{}, "a", null);
+            try files.moveChild(desk.browser, site, &.{"a"}, &.{"e"}, "longer", null);
+            try testing.expectEqual(usage + 5, try desk.usage());
+            try desk.expect(&.{ "e", "longer" }, "one");
+            try testing.expectError(error.NotFound, files.stateOf(desk.browser, site, &.{"a"}));
+            // Onto a file, which is gone then.
+            try files.moveChild(desk.browser, site, &.{ "e", "longer" }, &.{}, "b", null);
+            try desk.expect(&.{"b"}, "one");
+            try desk.expectNames(&.{"e"}, &.{});
+            try testing.expect(try desk.usage() < usage);
+            // A directory with what is in it, onto an empty one.
+            try files.moveChild(desk.browser, site, &.{"d"}, &.{}, "e", null);
+            try desk.expect(&.{ "e", "in", "c" }, "deep");
+            try desk.expectNames(&.{}, &.{ "b", "e" });
+            try testing.expectError(error.NotEmpty, files.moveChild(desk.browser, site, &.{"e"}, &.{ "e", "in" }, "x", null));
+            try testing.expectError(error.NotEmpty, files.moveChild(desk.browser, site, &.{"e"}, &.{"e"}, "x", null));
+            try testing.expectError(error.NotEmpty, files.moveChild(desk.browser, site, &.{}, &.{"e"}, "x", null));
+            try testing.expectError(error.TypeMismatch, files.moveChild(desk.browser, site, &.{"b"}, &.{}, "e", null));
+            try testing.expectError(error.NotFound, files.moveChild(desk.browser, site, &.{"b"}, &.{"none"}, "b", null));
+            try desk.make(&.{}, "f", .directory);
+            try testing.expectError(error.NotEmpty, files.moveChild(desk.browser, site, &.{"f"}, &.{}, "e", null));
+            const stream = try files.openStream(desk.browser, site, &.{ "e", "in", "c" }, false, null);
+            try testing.expectError(error.Locked, files.moveChild(desk.browser, site, &.{ "e", "in", "c" }, &.{}, "c", null));
+            try testing.expectError(error.Locked, files.moveChild(desk.browser, site, &.{"e"}, &.{}, "g", null));
+            try testing.expectError(error.Locked, files.moveChild(desk.browser, site, &.{"b"}, &.{ "e", "in" }, "c", null));
+            files.letGo(stream.open);
+            try files.moveChild(desk.browser, site, &.{"b"}, &.{ "e", "in" }, "c", null);
+            try desk.expect(&.{ "e", "in", "c" }, "one");
+            try files.removeChild(desk.browser, site, &.{}, "e", true, null);
+            try files.removeChild(desk.browser, site, &.{}, "f", true, null);
+            try testing.expectEqual(0, try desk.usage());
         }
     }.steps);
 }
@@ -326,17 +371,17 @@ test "a handle has its file alone, writes into it at once, and a File of before 
     try bothWays(struct {
         fn steps(desk: *Desk) !void {
             const files = &desk.files;
-            try testing.expectError(error.NotFound, files.openHandle(desk.browser, site, &.{"a"}));
+            try testing.expectError(error.NotFound, files.openHandle(desk.browser, site, &.{"a"}, null));
             try desk.write(&.{"a"}, "old text");
             const before = try files.stateOf(desk.browser, site, &.{"a"});
-            const stream = try files.openStream(desk.browser, site, &.{"a"}, false);
-            try testing.expectError(error.Locked, files.openHandle(desk.browser, site, &.{"a"}));
+            const stream = try files.openStream(desk.browser, site, &.{"a"}, false, null);
+            try testing.expectError(error.Locked, files.openHandle(desk.browser, site, &.{"a"}, null));
             files.letGo(stream.open);
-            const handle = try files.openHandle(desk.browser, site, &.{"a"});
+            const handle = try files.openHandle(desk.browser, site, &.{"a"}, null);
             try testing.expectEqual(8, handle.size);
-            try testing.expectError(error.Locked, files.openHandle(desk.browser, site, &.{"a"}));
-            try testing.expectError(error.Locked, files.openStream(desk.browser, site, &.{"a"}, false));
-            try testing.expectError(error.Locked, files.removeChild(desk.browser, site, &.{}, "a", false));
+            try testing.expectError(error.Locked, files.openHandle(desk.browser, site, &.{"a"}, null));
+            try testing.expectError(error.Locked, files.openStream(desk.browser, site, &.{"a"}, false, null));
+            try testing.expectError(error.Locked, files.removeChild(desk.browser, site, &.{}, "a", false, null));
             try desk.expect(&.{"a"}, "old text");
             const usage = try desk.usage();
             try files.write(handle.open, 4, "TEXT and more");
@@ -359,7 +404,7 @@ test "a handle has its file alone, writes into it at once, and a File of before 
             try testing.expectEqual(usage - 5, try desk.usage());
             // A file that was never written, and one that is cleared away under its handle.
             try desk.make(&.{}, "b", .file);
-            const other_handle = try files.openHandle(desk.browser, site, &.{"b"});
+            const other_handle = try files.openHandle(desk.browser, site, &.{"b"}, null);
             try files.write(other_handle.open, 0, "x");
             files.clear(desk.browser, site);
             if (desk.profile != null) desk.sequence.barrier();
@@ -386,10 +431,10 @@ test "the contents of a process have one bound in memory, and what is refused ta
         try testing.expectEqual(2 * 64 << 10, bound.used.load(.monotonic));
         try desks[1].write(&.{"b"}, "one block");
         // A hole takes none.
-        const stream = try desks[1].files.openStream(desks[1].browser, site, &.{"b"}, false);
+        const stream = try desks[1].files.openStream(desks[1].browser, site, &.{"b"}, false, null);
         try desks[1].files.resize(stream.open, 190_000);
         desks[1].files.letGo(stream.open);
-        try desks[0].files.removeChild(desks[0].browser, site, &.{}, "a", false);
+        try desks[0].files.removeChild(desks[0].browser, site, &.{}, "a", false, null);
     }
     try testing.expectEqual(0, bound.used.load(.monotonic));
 }
@@ -413,7 +458,7 @@ test "the next Browser on a profile has its files, and nothing of the streams th
     try desk.expect(&.{"empty"}, "");
     try testing.expectEqual(usage, try desk.usage());
     // A Browser that ends in the middle of a handle's work: what was written is there, and its size is right.
-    const handle = try desk.files.openHandle(desk.browser, site, &.{ "b", "a" });
+    const handle = try desk.files.openHandle(desk.browser, site, &.{ "b", "a" }, null);
     try desk.files.write(handle.open, 4, " of a handle");
     try desk.again();
     const state = try desk.files.stateOf(desk.browser, site, &.{ "b", "a" });

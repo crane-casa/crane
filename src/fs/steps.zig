@@ -19,6 +19,7 @@ pub const Outcome = files.calls.Outcome;
 const FileStore = files.FileStore;
 const FileChannel = files.FileChannel;
 const Job = storage.sequence.Job;
+const holder = @import("holder.zig");
 
 const log = std.log.scoped(.storage);
 
@@ -67,9 +68,11 @@ pub fn ask(realm: runtime.Context, source: Source, site: []const u8, work: Work,
     const waiting = try scope.of(Waiting);
     const key = try allocator.dupe(u8, site);
     errdefer allocator.free(key);
+    var asking: files.store.Asking = .{ .holder = if (work == .open_stream or work == .open_handle) try holder.of(realm, allocator) else null };
+    errdefer asking.deinit(allocator);
     const step = try allocator.create(Step);
     errdefer allocator.destroy(step);
-    step.* = .{ .allocator = allocator, .source = source, .site = key, .work = its, .waiting = waiting, .id = try waiting.add(realm, waiter) };
+    step.* = .{ .asking = asking, .allocator = allocator, .source = source, .site = key, .work = its, .waiting = waiting, .id = try waiting.add(realm, waiter) };
     // Nothing below fails.
     if (source.store.away != null or source.store.sequence != null) step.sink = if (realm.task_sink) |sink| sink.retain() else null;
     if (source.store.away) |away| {
@@ -105,6 +108,8 @@ const Step = struct {
     /// OWNED.
     site: []u8,
     work: Work,
+    /// Whose what is opened will be.
+    asking: files.store.Asking,
     outcome: Outcome = .{ .failure = error.StoreFailed },
     /// Of the browser's process, whose answer has the outcome's memory.
     received: ?FileChannel.Answered = null,
@@ -116,7 +121,7 @@ const Step = struct {
     entry: ?Waiting.Entry = null,
 
     fn perform(self: *Step) void {
-        self.outcome = files.calls.perform(self.source.store, self.source.browser, self.allocator, self.site, &self.work);
+        self.outcome = files.calls.perform(self.source.store, self.source.browser, self.allocator, self.site, &self.work, &self.asking).?;
     }
 
     /// The storage sequence.
@@ -136,6 +141,12 @@ const Step = struct {
     fn answered(asked: *FileChannel.Waiting, answer: ?FileChannel.Answered) void {
         const self: *Step = @fieldParentPtr("asked", asked);
         if (answer) |its| self.take(its);
+        const away = self.source.store.away.?;
+        if (self.outcome == .opened) if (self.asking.holder) |its| {
+            self.asking.holder = null;
+            away.hold(self.outcome.opened.open, its);
+        };
+        if (self.work == .close) away.forget(self.work.close);
         self.post();
     }
 
@@ -204,6 +215,7 @@ const Step = struct {
         if (self.outcome == .opened) self.source.letGo(self.outcome.opened.open);
         if (self.received) |*received| received.deinit() else self.outcome.deinit(allocator);
         self.work.deinit(allocator);
+        self.asking.deinit(allocator);
         allocator.free(self.site);
         if (self.sink) |sink| sink.release();
         allocator.destroy(self);

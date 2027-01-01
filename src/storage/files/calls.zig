@@ -14,6 +14,8 @@ pub const Work = union(enum) {
     /// The directory `path` has an entry `name` of this kind, or gets one.
     child: struct { path: Path, name: []const u8, kind: store.Kind, create: bool },
     remove: struct { path: Path, name: []const u8, recursive: bool },
+    /// What has the path `path` is the entry `name` of the directory `into`.
+    move: struct { path: Path, into: Path, name: []const u8 },
     /// The entries of the directory `path` after the name `after`, up to `most`.
     children: struct { path: Path, after: ?[]const u8, most: u32 },
     state: Path,
@@ -50,7 +52,7 @@ pub const Work = union(enum) {
             .resize => |r| r.open,
             .read_handle => |r| r.open,
             .close, .size_of_handle, .flush_handle => |open| open,
-            .child, .remove, .children, .state, .read, .open_stream, .open_handle => null,
+            .child, .remove, .move, .children, .state, .read, .open_stream, .open_handle => null,
         };
     }
 
@@ -59,6 +61,11 @@ pub const Work = union(enum) {
         const path: Path, const name: ?[]const u8 = switch (self.*) {
             .child => |c| .{ c.path, c.name },
             .remove => |r| .{ r.path, r.name },
+            .move => |m| {
+                for (m.into) |one| if (!isValidName(one)) return false;
+                for (m.path) |one| if (!isValidName(one)) return false;
+                return isValidName(m.name);
+            },
             .children => |c| .{ c.path, null },
             .state, .open_handle => |path| .{ path, null },
             .read => |r| .{ r.path, null },
@@ -93,15 +100,28 @@ pub fn isValidName(name: []const u8) bool {
     return name.len != 0 and !std.mem.eql(u8, name, ".") and !std.mem.eql(u8, name, "..") and std.mem.findAny(u8, name, "/\\") == null;
 }
 
-/// `work` on `files`, whose store is `browser`'s, for the storage key `site`. The outcome is OWNED by `allocator`.
-pub fn perform(files: *FileStore, browser: *platform.BrowserPlatform, allocator: Allocator, site: []const u8, work: *const Work) Outcome {
-    return performOrFail(files, browser, allocator, site, work) catch |err| .{ .failure = err };
+/// `work` on `files`, whose store is `browser`'s, for the storage key `site`. The outcome is OWNED by `allocator`. Null: `asking.waiter` hears
+/// whether it may be tried again, and may have by now: nothing of this step is the caller's any more.
+pub fn perform(files: *FileStore, browser: *platform.BrowserPlatform, allocator: Allocator, site: []const u8, work: *const Work, asking: *store.Asking) ?Outcome {
+    for (0..2) |_| {
+        asking.in_way.clearRetainingCapacity();
+        return performOrFail(files, browser, allocator, site, work, asking) catch |err| {
+            if (err == error.Locked) switch (files.makeWay(asking.in_way.items, asking.waiter)) {
+                .free => continue,
+                .closed => {},
+                .asked => return null,
+            };
+            return .{ .failure = err };
+        };
+    }
+    return .{ .failure = error.Locked };
 }
 
-fn performOrFail(files: *FileStore, browser: *platform.BrowserPlatform, allocator: Allocator, site: []const u8, work: *const Work) store.Error!Outcome {
+fn performOrFail(files: *FileStore, browser: *platform.BrowserPlatform, allocator: Allocator, site: []const u8, work: *const Work, asking: *store.Asking) store.Error!Outcome {
     switch (work.*) {
         .child => |c| try files.getChild(browser, site, c.path, c.name, c.kind, c.create),
-        .remove => |r| try files.removeChild(browser, site, r.path, r.name, r.recursive),
+        .remove => |r| try files.removeChild(browser, site, r.path, r.name, r.recursive, asking),
+        .move => |m| try files.moveChild(browser, site, m.path, m.into, m.name, asking),
         .children => |c| return .{ .children = try files.children(browser, allocator, site, c.path, c.after, c.most) },
         .state => |path| return .{ .state = try files.stateOf(browser, site, path) },
         .read => |r| {
@@ -110,8 +130,8 @@ fn performOrFail(files: *FileStore, browser: *platform.BrowserPlatform, allocato
             const got = try files.read(browser, site, r.path, r.content, r.change, r.offset, bytes);
             return .{ .bytes = if (got == bytes.len) bytes else try allocator.realloc(bytes, got) };
         },
-        .open_stream => |o| return .{ .opened = try files.openStream(browser, site, o.path, o.keep) },
-        .open_handle => |path| return .{ .opened = try files.openHandle(browser, site, path) },
+        .open_stream => |o| return .{ .opened = try files.openStream(browser, site, o.path, o.keep, asking) },
+        .open_handle => |path| return .{ .opened = try files.openHandle(browser, site, path, asking) },
         .read_handle => |r| {
             const bytes = try allocator.alloc(u8, r.length);
             errdefer allocator.free(bytes);

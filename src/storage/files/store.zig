@@ -92,6 +92,47 @@ const Entry = struct {
 /// Who has a file open: streams, or one handle alone.
 const Lock = union(enum) { shared: u32, exclusive };
 
+/// Whose page or worker has a file open, which another wants. (A page that the back/forward cache keeps is given up for him: Chrome.)
+pub const Holder = struct {
+    context: *anyopaque,
+    /// `FileStore.mutex` is held: it asks, posts and never calls back. Any thread.
+    contend: *const fn (context: *anyopaque, open: Id) Contention,
+    deinit: *const fn (context: *anyopaque) void,
+};
+
+pub const Contention = enum {
+    /// Its page is shown.
+    stays,
+    /// Its page will never be shown again: the file is not its any more.
+    breaks,
+    /// Another process says it (`FileStore.contentionAnswered`).
+    asked,
+};
+
+/// Who asks for a step that a file which somebody has open may be in the way of.
+pub const Asking = struct {
+    /// Of what is opened, which takes it. OWNED.
+    holder: ?Holder = null,
+    /// Who hears that the way is free, where another process says it. BORROWED.
+    waiter: ?*Waiter = null,
+    /// The files that are in the way, where the step fails with error.Locked. OWNED, by the files' allocator.
+    in_way: std.ArrayListUnmanaged(Id) = .empty,
+
+    pub fn deinit(self: *Asking, allocator: Allocator) void {
+        if (self.holder) |holder| holder.deinit(holder.context);
+        self.in_way.deinit(allocator);
+        self.* = .{};
+    }
+};
+
+pub const Waiter = struct {
+    /// Once, on any thread, and as early as in `makeWay`: whether every file that was in the way is free.
+    ready: *const fn (waiter: *Waiter, is_free: bool) void,
+    /// Under `FileStore.mutex`.
+    left: usize = 0,
+    is_free: bool = true,
+};
+
 /// A file that is open.
 const Open = struct {
     /// Under `FileStore.mutex`: `opens` has one, and each operation that is under way.
@@ -113,6 +154,8 @@ const Open = struct {
     is_gone: bool = false,
     /// A handle's: when it wrote last. Null: never.
     written_ms: ?i64 = null,
+    /// OWNED. Null: nobody gives it up.
+    holder: ?Holder = null,
 
     /// Whose the bytes are that it adds.
     fn share(self: *const Open) FileStore.Share {
@@ -160,6 +203,8 @@ pub const FileStore = struct {
     opens: std.AutoArrayHashMapUnmanaged(Id, *Open) = .empty,
     last_open: Id = 0,
     locks: std.AutoArrayHashMapUnmanaged(Id, Lock) = .empty,
+    /// Who waits for the word of another process on the file it has open.
+    asked: std.ArrayListUnmanaged(struct { open: Id, waiter: *Waiter }) = .empty,
     /// How often the handles of this Browser have written into a content, by its number (`State.change`).
     changes: std.AutoArrayHashMapUnmanaged(Id, u64) = .empty,
     /// By storage key, OWNED.
@@ -178,6 +223,8 @@ pub const FileStore = struct {
         for (self.contents.values()) |content| content.release();
         self.contents.deinit(self.allocator);
         self.locks.deinit(self.allocator);
+        invariant.assert(self.asked.items.len == 0, @src());
+        self.asked.deinit(self.allocator);
         self.changes.deinit(self.allocator);
         for (self.sites.keys()) |key| self.allocator.free(key);
         self.sites.deinit(self.allocator);
@@ -236,7 +283,7 @@ pub const FileStore = struct {
     }
 
     /// removeEntry() (2.4.4). Nothing of a directory goes where a file in it is open.
-    pub fn removeChild(self: *FileStore, browser: *platform.BrowserPlatform, site: []const u8, path: []const []const u8, name: []const u8, recursive: bool) Error!void {
+    pub fn removeChild(self: *FileStore, browser: *platform.BrowserPlatform, site: []const u8, path: []const []const u8, name: []const u8, recursive: bool, asking: ?*Asking) Error!void {
         lock(&self.queue);
         defer unlock(&self.queue);
         var txn = (try Txn.beginExisting(browser, .write, self.allocator)) orelse return error.NotFound;
@@ -245,11 +292,65 @@ pub const FileStore = struct {
         const child = (try txn.entry(site, directory, name)) orelse return error.NotFound;
         var gone: Gone = .{};
         defer gone.deinit(self.allocator);
-        try gone.add(self.allocator, try rowKey(self.allocator, site, directory, name), child);
-        // All that is below it, a directory after the one that it is in.
+        try self.gatherFree(&txn, site, directory, name, child, &gone, asking);
+        // (Behind the locks: a directory that could not go either way says so, as in Chrome, Firefox and Safari.)
+        if (!recursive and gone.entries.items.len != 1) return error.NotEmpty;
+        for (gone.entries.items) |one| try txn.delete(one.row);
+        try txn.commit();
+        self.letGoOf(site, &gone);
+    }
+
+    /// move(), which is in no standard yet, and in Chrome, Firefox and Safari: what has the path
+    /// `path` is the entry `name` of the directory `into` from here on. A file takes the place of a file, and a directory that of an empty one.
+    /// Nothing that is open moves, nor anything onto what is open.
+    pub fn moveChild(self: *FileStore, browser: *platform.BrowserPlatform, site: []const u8, path: []const []const u8, into: []const []const u8, name: []const u8, asking: ?*Asking) Error!void {
+        lock(&self.queue);
+        defer unlock(&self.queue);
+        // The root has no name, and is in nothing.
+        if (path.len == 0) return error.NotEmpty;
+        var txn = (try Txn.beginExisting(browser, .write, self.allocator)) orelse return error.NotFound;
+        defer txn.end();
+        const old_name = path[path.len - 1];
+        const from = try txn.directoryAt(site, path[0 .. path.len - 1]);
+        const entry = (try txn.entry(site, from, old_name)) orelse return error.NotFound;
+        // Into itself, or into what is in it.
+        if (entry.kind == .directory and into.len >= path.len) {
+            for (path, into[0..path.len]) |mine, its| {
+                if (!std.mem.eql(u8, mine, its)) break;
+            } else return error.NotEmpty;
+        }
+        const to = try txn.directoryAt(site, into);
+        var moved: Gone = .{};
+        defer moved.deinit(self.allocator);
+        try self.gatherFree(&txn, site, from, old_name, entry, &moved, asking);
+        if (to == from and std.mem.eql(u8, old_name, name)) return;
+        var gone: Gone = .{};
+        defer gone.deinit(self.allocator);
+        if (try txn.entry(site, to, name)) |there| {
+            if (there.kind != entry.kind) return error.TypeMismatch;
+            try self.gatherFree(&txn, site, to, name, there, &gone, asking);
+            if (gone.entries.items.len != 1) return error.NotEmpty;
+        }
+        try self.know(&txn, site);
+        const row = try rowKey(self.allocator, site, to, name);
+        defer self.allocator.free(row);
+        // What is in a directory names it by its number, and stays as it is.
+        try txn.delete(moved.entries.items[0].row);
+        try txn.put(row, &entry.bytes());
+        try txn.commit();
+        self.letGoOf(site, &gone);
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        if (self.sites.getPtr(site)) |its| its.kept = its.kept + name.len -| old_name.len;
+    }
+
+    /// Adds the entry `name` of `directory` to `all`, and everything that is below it, a directory after the one that it is in. error.Locked where
+    /// a file of it is open.
+    fn gatherFree(self: *FileStore, txn: *Txn, site: []const u8, directory: Id, name: []const u8, entry: Entry, all: *Gone, asking: ?*Asking) Error!void {
+        try all.add(self.allocator, try rowKey(self.allocator, site, directory, name), entry);
         var at: usize = 0;
-        while (at < gone.entries.items.len) : (at += 1) {
-            const one = gone.entries.items[at].entry;
+        while (at < all.entries.items.len) : (at += 1) {
+            const one = all.entries.items[at].entry;
             if (one.kind != .directory) continue;
             const prefix = try rowKey(self.allocator, site, one.id, "");
             defer self.allocator.free(prefix);
@@ -258,19 +359,17 @@ pub const FileStore = struct {
             while (try cursor.next(self.allocator)) |row| {
                 defer self.allocator.free(row.value);
                 // (`add` has the key, whatever comes of it.)
-                try gone.add(self.allocator, row.key, Entry.of(row.value) catch .{ .kind = .file, .id = 0 });
+                try all.add(self.allocator, row.key, Entry.of(row.value) catch .{ .kind = .file, .id = 0 });
             }
         }
-        {
-            lock(&self.mutex);
-            defer unlock(&self.mutex);
-            for (gone.entries.items) |one| if (self.locks.contains(one.entry.id)) return error.Locked;
-        }
-        // (Behind the locks: a directory that could not go either way says so, as in Chrome, Firefox and Safari.)
-        if (!recursive and gone.entries.items.len != 1) return error.NotEmpty;
-        for (gone.entries.items) |one| try txn.delete(one.row);
-        try txn.commit();
-        self.letGoOf(site, &gone);
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        var is_free = true;
+        for (all.entries.items) |one| if (self.locks.contains(one.entry.id)) {
+            is_free = false;
+            if (asking) |its| try its.in_way.append(self.allocator, one.entry.id);
+        };
+        if (!is_free) return error.Locked;
     }
 
     /// Up to `most` of the entries of the directory `path`, by name, those after the name `after`: what is made or removed between two of
@@ -368,7 +467,7 @@ pub const FileStore = struct {
 
     /// createWritable() (2.3.2): a shared lock on the file `path`, and a content for the stream, with what the file has where `keep`. The caller
     /// ends it, with `closeStream` or `letGo`.
-    pub fn openStream(self: *FileStore, browser: *platform.BrowserPlatform, site: []const u8, path: []const []const u8, keep: bool) Error!Opened {
+    pub fn openStream(self: *FileStore, browser: *platform.BrowserPlatform, site: []const u8, path: []const []const u8, keep: bool, asking: ?*Asking) Error!Opened {
         lock(&self.queue);
         defer unlock(&self.queue);
         try self.haveNumbers(browser);
@@ -389,7 +488,10 @@ pub const FileStore = struct {
         {
             lock(&self.mutex);
             defer unlock(&self.mutex);
-            if (self.locks.get(entry.its.id)) |held| if (held == .exclusive) return error.Locked;
+            if (self.locks.get(entry.its.id)) |held| if (held == .exclusive) {
+                if (asking) |its| try its.in_way.append(self.allocator, entry.its.id);
+                return error.Locked;
+            };
         }
         const size = if (keep) entry.its.size else 0;
         try self.grow(site, size, .open);
@@ -399,7 +501,7 @@ pub const FileStore = struct {
             defer old.release();
             try bytes.copyFrom(old);
         }
-        const open = try self.addOpen(.{ .use = .stream, .browser = browser, .site = &.{}, .directory = entry.directory, .name = &.{}, .file = entry.its.id, .content = content, .bytes = bytes }, site, path[path.len - 1]);
+        const open = try self.addOpen(.{ .use = .stream, .browser = browser, .site = &.{}, .directory = entry.directory, .name = &.{}, .file = entry.its.id, .content = content, .bytes = bytes }, site, path[path.len - 1], asking);
         return .{ .open = open, .size = size };
     }
 
@@ -440,6 +542,7 @@ pub const FileStore = struct {
 
     /// The stream's closeAlgorithm (2.5): the file has the stream's content from now on, and the lock is released - that too where it fails.
     pub fn closeStream(self: *FileStore, browser: *platform.BrowserPlatform, id: Id) Error!void {
+        defer self.settle(id, false);
         lock(&self.queue);
         defer unlock(&self.queue);
         const open = self.takeOpen(id) orelse return error.NotFound;
@@ -476,7 +579,7 @@ pub const FileStore = struct {
 
     /// createSyncAccessHandle() (2.3.3): an exclusive lock on the file `path`, whose own content the handle reads and writes. The caller ends it,
     /// with `letGo`.
-    pub fn openHandle(self: *FileStore, browser: *platform.BrowserPlatform, site: []const u8, path: []const []const u8) Error!Opened {
+    pub fn openHandle(self: *FileStore, browser: *platform.BrowserPlatform, site: []const u8, path: []const []const u8, asking: ?*Asking) Error!Opened {
         lock(&self.queue);
         defer unlock(&self.queue);
         if (path.len == 0) return error.NotFound;
@@ -490,7 +593,10 @@ pub const FileStore = struct {
         {
             lock(&self.mutex);
             defer unlock(&self.mutex);
-            if (self.locks.contains(entry.id)) return error.Locked;
+            if (self.locks.contains(entry.id)) {
+                if (asking) |its| try its.in_way.append(self.allocator, entry.id);
+                return error.Locked;
+            }
         }
         try self.know(&txn, site);
         const is_new = entry.content == 0;
@@ -505,7 +611,7 @@ pub const FileStore = struct {
             try txn.put(row, &entry.bytes());
             try txn.commit();
         }
-        const open = try self.addOpen(.{ .use = .handle, .browser = browser, .site = &.{}, .directory = directory, .name = &.{}, .file = entry.id, .content = entry.content, .bytes = bytes }, site, name);
+        const open = try self.addOpen(.{ .use = .handle, .browser = browser, .site = &.{}, .directory = directory, .name = &.{}, .file = entry.id, .content = entry.content, .bytes = bytes }, site, name, asking);
         return .{ .open = open, .size = bytes.length() };
     }
 
@@ -533,6 +639,11 @@ pub const FileStore = struct {
     /// Nobody has the open file `id` any more: a stream's abortAlgorithm, a handle's close(), or what had it is gone. A stream's text is nobody's,
     /// what a handle wrote is the file's. Its lock is free for every step that is asked for behind this. Any thread.
     pub fn letGo(self: *FileStore, id: Id) void {
+        self.endOpen(id);
+        self.settle(id, false);
+    }
+
+    fn endOpen(self: *FileStore, id: Id) void {
         const open = self.takeOpen(id) orelse return;
         if (open.written_ms != null) if (self.sequence) |sequence| if (!sequence.onSequence()) if (self.allocator.create(CloseJob)) |job| {
             job.* = .{ .files = self, .open = open };
@@ -582,6 +693,87 @@ pub const FileStore = struct {
         try txn.commit();
     }
 
+    // ------------------------------------------------------------------
+    // Files that are open, and wanted by another
+    // ------------------------------------------------------------------
+
+    pub const Way = enum {
+        /// Nobody has them any more.
+        free,
+        /// Somebody shows the page that has one.
+        closed,
+        /// The waiter hears it.
+        asked,
+    };
+
+    /// The files `in_way` are open, and wanted. A page that the back/forward cache keeps with one of them is given up, and what it has open ends:
+    /// it would stand in the way of a page that is shown, for as long as it is kept. Chrome does so for these files, and for Web Locks and
+    /// IndexedDB as here. In `.asked` `waiter` may have been ready before this returns.
+    pub fn makeWay(self: *FileStore, in_way: []const Id, waiter: ?*Waiter) Way {
+        var ends: std.ArrayListUnmanaged(Id) = .empty;
+        defer ends.deinit(self.allocator);
+        const way = self.contend(in_way, waiter, &ends) catch .closed;
+        for (ends.items) |id| self.letGo(id);
+        return way;
+    }
+
+    fn contend(self: *FileStore, in_way: []const Id, waiter: ?*Waiter, ends: *std.ArrayListUnmanaged(Id)) Allocator.Error!Way {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        for (self.opens.values()) |open| if (open.holder == null and std.mem.findScalar(Id, in_way, open.file) != null) return .closed;
+        try ends.ensureUnusedCapacity(self.allocator, self.opens.count());
+        try self.asked.ensureUnusedCapacity(self.allocator, self.opens.count());
+        var way: Way = .free;
+        const others = self.asked.items.len;
+        for (self.opens.keys(), self.opens.values()) |id, open| {
+            if (std.mem.findScalar(Id, in_way, open.file) == null) continue;
+            switch (open.holder.?.contend(open.holder.?.context, id)) {
+                .stays => way = .closed,
+                .breaks => ends.appendAssumeCapacity(id),
+                // (What it answers holds, whoever waits for it.)
+                .asked => if (waiter) |its| {
+                    self.asked.appendAssumeCapacity(.{ .open = id, .waiter = its });
+                } else {
+                    way = .closed;
+                },
+            }
+        }
+        const asked = self.asked.items.len - others;
+        if (way == .closed) self.asked.shrinkRetainingCapacity(others);
+        if (way == .closed or asked == 0) return way;
+        waiter.?.left = asked;
+        return .asked;
+    }
+
+    /// The process that has `id` open says whether it gives it up (`Contention.asked`), or has gone. Any thread.
+    pub fn contentionAnswered(self: *FileStore, id: Id, breaks: bool) void {
+        if (breaks) self.endOpen(id);
+        self.settle(id, breaks);
+    }
+
+    fn settle(self: *FileStore, id: Id, breaks: bool) void {
+        while (self.takeWaiter(id, breaks)) |waiter| waiter.ready(waiter, waiter.is_free);
+    }
+
+    /// Who has heard of all that he waited for.
+    fn takeWaiter(self: *FileStore, id: Id, breaks: bool) ?*Waiter {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        var at: usize = 0;
+        while (at < self.asked.items.len) {
+            const waiter = self.asked.items[at].waiter;
+            if (self.asked.items[at].open != id) {
+                at += 1;
+                continue;
+            }
+            _ = self.asked.orderedRemove(at);
+            waiter.left -= 1;
+            if (!breaks) waiter.is_free = false;
+            if (waiter.left == 0) return waiter;
+        }
+        return null;
+    }
+
     fn takeOpen(self: *FileStore, id: Id) ?*Open {
         lock(&self.mutex);
         defer unlock(&self.mutex);
@@ -590,7 +782,7 @@ pub const FileStore = struct {
 
     /// `of` is open from here on, with a copy of `site` and `name` and a reference to its content, and has its lock. Its number. `queue` is held, and
     /// nobody has a lock that is in the way.
-    fn addOpen(self: *FileStore, of: Open, site: []const u8, name: []const u8) Error!Id {
+    fn addOpen(self: *FileStore, of: Open, site: []const u8, name: []const u8, asking: ?*Asking) Error!Id {
         const allocator = self.allocator;
         const open = try allocator.create(Open);
         errdefer allocator.destroy(open);
@@ -613,6 +805,7 @@ pub const FileStore = struct {
             .handle => held.value_ptr.* = .exclusive,
         }
         _ = open.bytes.retain();
+        if (asking) |its| std.mem.swap(?Holder, &open.holder, &its.holder);
         self.last_open += 1;
         self.opens.putAssumeCapacity(self.last_open, open);
         return self.last_open;
@@ -644,6 +837,7 @@ pub const FileStore = struct {
                 site.open -|= size;
             };
         }
+        if (open.holder) |holder| holder.deinit(holder.context);
         open.bytes.release();
         allocator.free(open.site);
         allocator.free(open.name);
@@ -653,6 +847,7 @@ pub const FileStore = struct {
     /// At the end of everything.
     fn destroyOpen(self: *FileStore, open: *Open) void {
         if (self.folder != null and open.use == .stream and open.content != 0) self.removeContent(open.content);
+        if (open.holder) |holder| holder.deinit(holder.context);
         open.bytes.release();
         self.allocator.free(open.site);
         self.allocator.free(open.name);

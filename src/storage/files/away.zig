@@ -23,11 +23,18 @@ const Question = struct {
     work: calls.Work,
 };
 
-/// Nobody has the open file any more.
-const LetGo = struct { open: store.Id };
+const Note = union(enum) {
+    /// Nobody has the open file any more.
+    let_go: store.Id,
+    /// The answer to `Contended`.
+    contention: struct { open: store.Id, breaks: bool },
+};
 
-const Asker = ipc.asking.Asker(.files, Question, LetGo, calls.Outcome, void);
-const Answerer = ipc.asking.Answerer(.files, Question, LetGo, calls.Outcome, void);
+/// Another wants the file that the process has open (`FileStore.makeWay`).
+const Contended = struct { open: store.Id };
+
+const Asker = ipc.asking.Asker(.files, Question, Note, calls.Outcome, Contended);
+const Answerer = ipc.asking.Answerer(.files, Question, Note, calls.Outcome, Contended);
 
 /// How much of a file's bytes the browser's process reads for one answer.
 const most_read = 64 << 20;
@@ -35,6 +42,9 @@ const most_read = 64 << 20;
 /// The page's end. Any thread but the channel's own.
 pub const FileChannel = struct {
     asker: *Asker,
+    mutex: std.Io.Mutex = .init,
+    /// Under `mutex`: whose the files are that the process has open. OWNED.
+    holders: std.AutoArrayHashMapUnmanaged(store.Id, store.Holder) = .empty,
 
     pub const Waiting = Asker.Waiting;
     pub const Answered = Asker.Answered;
@@ -43,7 +53,7 @@ pub const FileChannel = struct {
     pub fn create(allocator: Allocator, channel: *ipc.Channel) Allocator.Error!*FileChannel {
         const self = try allocator.create(FileChannel);
         errdefer allocator.destroy(self);
-        self.* = .{ .asker = try .create(allocator, channel, null) };
+        self.* = .{ .asker = try .create(allocator, channel, .{ .context = self, .heard = contended }) };
         return self;
     }
 
@@ -51,6 +61,8 @@ pub const FileChannel = struct {
     pub fn destroy(self: *FileChannel) void {
         const allocator = self.asker.allocator;
         self.asker.destroy();
+        for (self.holders.values()) |holder| holder.deinit(holder.context);
+        self.holders.deinit(allocator);
         allocator.destroy(self);
     }
 
@@ -78,7 +90,36 @@ pub const FileChannel = struct {
     }
 
     pub fn letGo(self: *FileChannel, open: store.Id) void {
-        self.asker.note(.{ .open = open });
+        self.asker.note(.{ .let_go = open });
+        self.forget(open);
+    }
+
+    /// `holder`, taken, has `open`, which the browser's process has just given. The channel's thread, so before it is asked about it.
+    pub fn hold(self: *FileChannel, open: store.Id, holder: store.Holder) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        self.holders.put(self.asker.allocator, open, holder) catch holder.deinit(holder.context);
+    }
+
+    /// `open` is no more.
+    pub fn forget(self: *FileChannel, open: store.Id) void {
+        const holder = holder: {
+            std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+            defer std.Io.Threaded.mutexUnlock(&self.mutex);
+            break :holder (self.holders.fetchSwapRemove(open) orelse return).value;
+        };
+        holder.deinit(holder.context);
+    }
+
+    fn contended(context: *anyopaque, news: Contended) void {
+        const self: *FileChannel = @ptrCast(@alignCast(context));
+        const breaks = breaks: {
+            std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+            defer std.Io.Threaded.mutexUnlock(&self.mutex);
+            const holder = self.holders.get(news.open) orelse break :breaks false;
+            break :breaks holder.contend(holder.context, news.open) == .breaks;
+        };
+        self.asker.note(.{ .contention = .{ .open = news.open, .breaks = breaks } });
     }
 };
 
@@ -118,7 +159,7 @@ pub const FileRelay = struct {
             self.is_over = true;
             std.mem.swap(@TypeOf(left), &left, &self.opened);
         }
-        for (left.keys()) |open| self.files.letGo(open);
+        for (left.keys()) |open| self.files.contentionAnswered(open, true);
         self.release();
     }
 
@@ -144,12 +185,28 @@ pub const FileRelay = struct {
         relay: *FileRelay,
         id: ipc.asking.Id,
         question: Answerer.Asked,
+        asking: store.Asking = .{},
+        waiter: store.Waiter = .{ .ready = ready },
+
+        fn start(self: *Asked) void {
+            if (self.relay.files.sequence) |sequence| sequence.post(&self.job) else run(&self.job);
+        }
+
+        /// The processes of the pages that had what is in the way have said whether they give it up.
+        fn ready(waiter: *store.Waiter, is_free: bool) void {
+            const self: *Asked = @fieldParentPtr("waiter", waiter);
+            // Nobody is asked twice for one step.
+            self.asking.waiter = null;
+            if (is_free) return self.start();
+            self.relay.answerer.answer(self.id, .{ .failure = error.Locked });
+            self.end();
+        }
 
         fn run(job: *Job) void {
             const self: *Asked = @fieldParentPtr("job", job);
             const relay = self.relay;
             const its = &self.question.value;
-            var outcome = calls.perform(relay.files, relay.browser, relay.allocator, its.key, &its.work);
+            var outcome = calls.perform(relay.files, relay.browser, relay.allocator, its.key, &its.work, &self.asking) orelse return;
             if (outcome == .opened) relay.noteOpened(outcome.opened.open) catch |err| {
                 relay.files.letGo(outcome.opened.open);
                 outcome = .{ .failure = err };
@@ -170,6 +227,7 @@ pub const FileRelay = struct {
         fn end(self: *Asked) void {
             const relay = self.relay;
             self.question.deinit();
+            self.asking.deinit(relay.files.allocator);
             relay.allocator.destroy(self);
             relay.release();
         }
@@ -216,7 +274,27 @@ pub const FileRelay = struct {
         const call = try self.allocator.create(Asked);
         _ = self.refs.fetchAdd(1, .monotonic);
         call.* = .{ .relay = self, .id = id, .question = its };
-        if (self.files.sequence) |sequence| sequence.post(&call.job) else Asked.run(&call.job);
+        call.asking.waiter = &call.waiter;
+        if (work.* == .open_stream or work.* == .open_handle) {
+            _ = self.refs.fetchAdd(1, .monotonic);
+            call.asking.holder = .{ .context = self, .contend = contend, .deinit = letHolderGo };
+        }
+        call.start();
+    }
+
+    /// `store.Holder`: only the process knows whether its page is kept.
+    fn contend(context: *anyopaque, open: store.Id) store.Contention {
+        const self: *FileRelay = @ptrCast(@alignCast(context));
+        self.lock();
+        defer self.unlock();
+        if (self.is_over) return .breaks;
+        self.answerer.tell(.{ .open = open });
+        return .asked;
+    }
+
+    fn letHolderGo(context: *anyopaque) void {
+        const self: *FileRelay = @ptrCast(@alignCast(context));
+        self.release();
     }
 
     fn refused(what: []const u8) error{Malformed} {
@@ -228,10 +306,14 @@ pub const FileRelay = struct {
         const self: *FileRelay = @ptrCast(@alignCast(context));
         var its = note;
         defer its.deinit();
-        const open = its.value.open;
-        // (A stream that is being closed is the page's no more once that is done, and the page may not have heard of it.)
-        if (!self.has(open)) return;
-        self.forget(open);
-        self.files.letGo(open);
+        switch (its.value) {
+            // (A stream that is being closed is the page's no more once that is done, and the page may not have heard of it.)
+            .let_go => |open| if (self.has(open)) {
+                self.forget(open);
+                self.files.letGo(open);
+            },
+            // It is the page's until it lets it go: a script of it that runs still finds the file gone.
+            .contention => |c| if (self.has(c.open)) self.files.contentionAnswered(c.open, c.breaks),
+        }
     }
 };

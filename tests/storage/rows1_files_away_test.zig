@@ -186,3 +186,53 @@ test "a page's process that asks for an open file which it was not given, for a 
     try other.done(.{ .close = theirs });
     try one.expect(&.{"a"}, "theirs");
 }
+
+/// A page that is kept (`kept`), or shown, and whether it was asked.
+const KeptPage = struct {
+    kept: std.atomic.Value(bool) = .init(true),
+    asked: std.atomic.Value(u32) = .init(0),
+    holders: std.atomic.Value(u32) = .init(0),
+
+    fn holder(self: *KeptPage) files.store.Holder {
+        _ = self.holders.fetchAdd(1, .monotonic);
+        return .{ .context = self, .contend = contend, .deinit = gone };
+    }
+
+    fn contend(context: *anyopaque, _: u64) files.store.Contention {
+        const self: *KeptPage = @ptrCast(@alignCast(context));
+        _ = self.asked.fetchAdd(1, .monotonic);
+        return if (self.kept.load(.monotonic)) .breaks else .stays;
+    }
+
+    fn gone(context: *anyopaque) void {
+        const self: *KeptPage = @ptrCast(@alignCast(context));
+        _ = self.holders.fetchSub(1, .monotonic);
+    }
+};
+
+test "who wants a file waits for the word of the process whose page has it, and has it where that page is given up or its process goes" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var home: Home = undefined;
+    try home.start();
+    defer home.stop();
+    var page: KeptPage = .{};
+    defer testing.expectEqual(0, page.holders.load(.monotonic)) catch @panic("a holder is left");
+    var one: Page = undefined;
+    try one.start(&home);
+    defer one.end();
+    var other: Page = undefined;
+    try other.start(&home);
+    defer other.end();
+
+    try one.done(a_file);
+    const first = try one.open(&.{"a"}, false);
+    one.channel.hold(first, page.holder());
+    page.kept.store(false, .monotonic);
+    try testing.expectError(error.Locked, other.done(.{ .remove = .{ .path = &.{}, .name = "a", .recursive = false } }));
+    try testing.expectEqual(1, page.asked.load(.monotonic));
+    page.kept.store(true, .monotonic);
+    try other.done(.{ .remove = .{ .path = &.{}, .name = "a", .recursive = false } });
+    try testing.expectEqual(2, page.asked.load(.monotonic));
+    try testing.expectEqual(0, home.files.opens.count());
+    try testing.expectError(error.NotFound, one.done(.{ .write = .{ .open = first, .offset = 0, .bytes = "x" } }));
+}

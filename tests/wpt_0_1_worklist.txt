@@ -12985,6 +12985,7 @@ fetch/metadata/window-open.https.sub.html
 fetch/metadata/worker.https.sub.html
 file-system-access/getDirectory.https.any.js
 file-system-access/opaque-origin.https.window.js
+file-system-access/sandboxed_FileSystemDirectoryHandle-move.https.any.js
 forced-colors-mode/accent-color-keyword-forced-colors.html
 forced-colors-mode/forced-colors-mode-03.html
 forced-colors-mode/forced-colors-mode-09.html
@@ -13019,6 +13020,7 @@ fs/FileSystemDirectoryHandle-removeEntry.https.any.js
 fs/FileSystemDirectoryHandle-resolve.https.any.js
 fs/FileSystemFileHandle-create-sync-access-handle.https.window.js
 fs/FileSystemFileHandle-getFile.https.any.js
+fs/FileSystemFileHandle-move.https.any.js
 fs/FileSystemSyncAccessHandle-close.https.worker.js
 fs/FileSystemSyncAccessHandle-flush.https.worker.js
 fs/FileSystemSyncAccessHandle-getSize.https.worker.js
