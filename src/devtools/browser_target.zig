@@ -802,9 +802,8 @@ const CreateTabTask = struct {
             errdefer if (areas) |its| its.destroy();
             var arena_state: std.heap.ArenaAllocator = .init(side.allocator);
             defer arena_state.deinit();
-            // First, for its page may ask for them as soon as it is told of the tab.
             if (areas) |its| {
-                try remote.relays.session_storage.give(tab, its);
+                try remote.giveSessionStorage(tab, its);
                 areas = null;
             }
             return remote.makeTab(.{

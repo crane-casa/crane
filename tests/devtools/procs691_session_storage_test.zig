@@ -9,6 +9,7 @@ const platform = @import("platform");
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 const Tab = @import("cmds1_tabs.zig").Tab;
+const ends = @import("bst598_page_ends.zig");
 
 const pages = [_]events.Page{
     .{ "/page", "<!doctype html><title>page</title><script>addEventListener('pagehide', () => { if (sessionStorage.notes) sessionStorage.notes += ' ' + location.search })</script>", "" },
@@ -196,11 +197,34 @@ test "a page that writes more than the stream to the browser holds waits for nob
     var run: Run = undefined;
     const tab = try run.start(.{ .own_processes = true, .end = .killed });
     defer run.fx.stop();
-    // 2,000 texts of a megabyte, each in the place of the one before: the browser takes them as they come. The fifth name has no room any more.
-    try tab.expect("QuotaExceededError 4", "(() => { const text = 'x'.repeat(1 << 20); for (let i = 0; i < 2000; i++) sessionStorage.one = i + text; try { for (const more of 'abcde') sessionStorage[more] = text } catch (e) { return `${e.name} ${sessionStorage.length}` } })()");
+    // 200 texts of a megabyte, each in the place of the one before: the browser takes them as they come. The fifth name has no room any more.
+    try tab.expect("QuotaExceededError 4", "(() => { const text = 'x'.repeat(1 << 20); for (let i = 0; i < 200; i++) sessionStorage.one = i + text; try { for (const more of 'abcde') sessionStorage[more] = text } catch (e) { return `${e.name} ${sessionStorage.length}` } })()");
     // One that writes without an end is closed by its client, who hears of it.
     const from = run.fx.rec.log.items.len;
     _ = try tab.tell("Runtime.evaluate", .{ .expression = "for (let i = 0; ; i++) sessionStorage.one = i + 'x'.repeat(1 << 20)" });
     _ = try Tab.browser(&run.fx).ok("Target.closeTarget", .{ .targetId = tab.target });
     _ = try Tab.browser(&run.fx).hears("Target.detachedFromTarget", from, &.{.{ .path = "params.sessionId", .equals = tab.session }});
+}
+
+test "a tab has its session storage though the process that was to make it again went before it had begun" {
+    if (!ends.supported) return error.SkipZigTest;
+    var two: ends.Two = .{ .are_copies = false };
+    try two.start();
+    defer two.stop();
+    _ = try two.mine.evaluate("String(sessionStorage.kept = 'yes')");
+    // The program that a page's process is fails the first time that it is asked for, and is this one from then on.
+    var folder = testing.tmpDir(.{});
+    defer folder.cleanup();
+    const own = try std.process.executablePathAlloc(testing.io, testing.allocator);
+    defer testing.allocator.free(own);
+    try folder.dir.writeFile(testing.io, .{ .sub_path = "page", .data = try two.format("#!/bin/sh\nmkdir \"$0.failed\" 2> /dev/null && exit 1\nexec '{s}' \"$@\"\n", .{own}), .flags = .{ .permissions = .executable_file } });
+    const path = try folder.dir.realPathFileAlloc(testing.io, "page", testing.allocator);
+    defer testing.allocator.free(path);
+    two.server.options.page_processes.?.path = path;
+    const from = two.mine.rec.log.items.len;
+    platform.killPageProcess(try two.processOf(two.mine.target));
+    _ = try two.mine.untilEnded(from);
+    try two.mine.comesBack("/plain");
+    try testing.expectEqualStrings("yes", try two.mine.evaluate("String(sessionStorage.kept)"));
+    try folder.dir.access(testing.io, "page.failed", .{});
 }

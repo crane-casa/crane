@@ -316,14 +316,12 @@ pub const SessionStorageRelay = struct {
         if (self.tabs.fetchSwapRemove(tab)) |gone| gone.value.destroy();
     }
 
-    /// Another process stands in for `gone`'s, which went before it had begun: the tabs are its to make.
-    pub fn takeOver(self: *SessionStorageRelay, gone: *SessionStorageRelay) void {
-        lock(&gone.mutex);
-        defer unlock(&gone.mutex);
+    /// Another process stands in for one that went before it had begun, whose tabs are this one's to make: `left` is what `takeAll` took there.
+    pub fn takeOver(self: *SessionStorageRelay, left: *@FieldType(SessionStorageRelay, "tabs")) void {
         lock(&self.mutex);
         defer unlock(&self.mutex);
         invariant.assert(self.tabs.count() == 0, @src());
-        std.mem.swap(@TypeOf(self.tabs), &self.tabs, &gone.tabs);
+        std.mem.swap(@TypeOf(self.tabs), &self.tabs, left);
     }
 
     /// How many tabs have something here, and how much in all.
