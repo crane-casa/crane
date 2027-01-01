@@ -329,6 +329,12 @@ pub const Copies = struct {
     /// Number `n` of box `box`: how far it is from where the layout has it, and what is seen of that; null: all of it.
     pub const One = struct { box: Index, n: u32, by: platform.Point = .{}, area: ?Rect = null, in_pieces: bool = false };
 
+    /// What is in the top layer is held by nothing around it, and moved by nothing (paint.zig `under`). (A text has the style of its element.)
+    fn isOnTop(tree: *const Tree, index: Index) bool {
+        const box = tree.get(index);
+        return box.style.top_layer and box.kind != .text;
+    }
+
     /// "Such effects are applied per fragment: for example, rotation applied to a fragmented box will calculate a rotation origin for each fragment and independently rotate that fragment around its
     /// origin" (CSS Fragmentation 3 5.5): the outermost such box that box `index` is in, or is.
     fn movedInPieces(self: Copies, index: Index) ?Many {
@@ -337,10 +343,11 @@ pub const Copies = struct {
         var out: ?Many = null;
         var at = index;
         while (at != box_tree.none) : (at = tree.get(at).parent) {
-            if (!tree.get(at).isTransformed()) continue;
-            const pieces = tree.piecesOf(at) orelse continue;
             // APPROXIMATION: one in more than 256 columns or on more sheets is moved as one.
-            if (pieces.len > 1 and pieces.len <= 256) out = .{ .box = at, .count = @intCast(pieces.len), .in_pieces = true };
+            if (tree.get(at).isTransformed()) if (tree.piecesOf(at)) |pieces| if (pieces.len > 1 and pieces.len <= 256) {
+                out = .{ .box = at, .count = @intCast(pieces.len), .in_pieces = true };
+            };
+            if (isOnTop(tree, at)) break;
         }
         return out;
     }
@@ -358,14 +365,16 @@ pub const Copies = struct {
         var out: ?Many = null;
         var at = index;
         while (at != box_tree.none) : (at = tree.get(at).parent) {
+            const is_top = isOnTop(tree, at);
             if (tree.get(at).out_of_flow == .fixed) out = .{ .box = at, .count = sheets.count };
-            if (out != null) continue;
+            if (out != null) if (is_top) break else continue;
             if (has_tall) if (sheets.tall.get(at)) |tall| if (tree.isHeldIn(index, at)) {
                 out = .{ .box = at, .count = tall.more + 1, .tall = tall };
             };
             if (has_headers) if (sheets.headers.get(at)) |all| if (all.items.len != 0 and tree.isHeldIn(index, at)) {
                 out = .{ .box = at, .count = @intCast(all.items.len + 1), .down = all.items };
             };
+            if (is_top) break;
         }
         return out;
     }
