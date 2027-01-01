@@ -194,6 +194,13 @@ fn turned(arena: Allocator, red: []const results.Failure, passed: []const []cons
     return out.items;
 }
 
+/// The files that a command, or the log of a job, repeats the tests of.
+fn verifyFilesOf(text: []const u8) ?[]const u8 {
+    const word = "-Dverify-files=";
+    const at = (std.mem.find(u8, text, word) orelse return null) + word.len;
+    return text[at .. std.mem.findAnyPos(u8, text, at, " \n") orelse text.len];
+}
+
 /// How many tests the launcher says that it had in the program `suite`: those that passed,
 /// failed and were left out. The web tests' runner has a program for each of its files, `wpt_runner-<file>`.
 fn countedIn(log: []const u8, suite: []const u8) ?u32 {
@@ -322,10 +329,15 @@ fn endLeftOver(r: *const Run, place: []const u8, commits: []const []const u8) !v
 }
 
 /// Has every job done that did not pass at this commit before, and waits for all.
-fn finish(r: *const Run, asked: []Asked) !void {
+///
+/// `titles` are those of the tests that the change brings now: what an earlier call repeated may lack some of them.
+fn finish(r: *const Run, asked: []Asked, titles: []const []const u8) !void {
     for (asked) |*a| {
         const passed = switch (try r.jobs.state(r.arena, a.ask)) {
-            .ended => |code| code == 0 or (a.check.kind == .red and try isAnswer(r.arena, try r.jobs.log(r.arena, a.ask), code)),
+            .ended => |code| if (code != 0)
+                a.check.kind == .red and try isAnswer(r.arena, try r.jobs.log(r.arena, a.ask), code)
+            else
+                a.check.kind != .repeated or (try differences(r.arena, titles, try results.verified(r.arena, try r.jobs.log(r.arena, a.ask))))[0].len == 0,
             .running => true,
             .absent => false,
         };
@@ -468,7 +480,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         for (change.paths) |p| if (!reaches.isText(p)) return refuse(r, "--rides: {s} is no text that nothing but its round has to look at", .{p});
         var o = options;
         o.no_red = options.no_red orelse "text alone";
-        try handIn(r, change_name, branch, tip, file, o, if (try git.isAncestor(arena, base, r.settings.main)) null else base, &.{}, &.{}, at orelse Io.Clock.real.now(r.io).toSeconds());
+        try handIn(r, change_name, branch, tip, file, o, if (try git.isAncestor(arena, base, r.settings.main)) null else base, &.{}, &.{}, &.{}, at orelse Io.Clock.real.now(r.io).toSeconds());
         try r.say("lander: {s} {s} is handed in, and lands with the next round", .{ change_name, tip[0..9] });
         return 0;
     }
@@ -519,7 +531,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
             },
         };
     }
-    try finish(r, asked);
+    try finish(r, asked, titles.items);
 
     // What they said.
     var bad: usize = 0;
@@ -527,7 +539,9 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     for (asked) |*a| if (a.check.kind == .repeated) {
         passed = try results.verified(arena, a.log);
     };
+    var passed_count = passed.len;
     var turned_names: []const []const u8 = &.{};
+    var known: std.ArrayList([]const u8) = .empty;
     for (asked) |*a| {
         const job = results.parseJob(a.log) catch null;
         const found = try results.failures(arena, a.log, a.exit);
@@ -540,18 +554,23 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
             bad += 1;
             try r.say("== red: at {s} no test failed that passes now: {s}", .{ a.ask.commit[0..9], try logOf(r, a) });
             try results.write(r.out, found);
-        } else if (found.len > 0 or a.exit != 0) {
+        } else if ((found.len > 0 or a.exit != 0) and !try isKnown(r, a, found, &known)) {
             bad += 1;
             try r.say("== {s}: {s}", .{ a.check.name, try logOf(r, a) });
             try results.write(r.out, found);
         } else switch (a.check.kind) {
             .repeated => {
                 const lacking, const unknown = try differences(arena, titles.items, passed);
-                if (lacking.len + unknown.len == 0) continue;
+                // A kept job was asked for the files that the change had then; what landed since is no longer among them.
+                const fell_away = unknown.len > 0 and !std.mem.eql(u8, verifyFilesOf(a.log) orelse verifyFilesOf(a.check.command).?, verifyFilesOf(a.check.command).?);
+                if (lacking.len == 0 and (unknown.len == 0 or fell_away)) {
+                    passed_count -= @intCast(unknown.len);
+                    continue;
+                }
                 bad += 1;
                 try r.say("== repeated: not the tests that the files have: {s}", .{try logOf(r, a)});
                 for (lacking) |t| try r.say("  it did not run: {s}", .{t});
-                for (unknown) |t| try r.say("  no file has it: {s}", .{t});
+                if (!fell_away) for (unknown) |t| try r.say("  no file has it: {s}", .{t});
             },
             .directory => {
                 const directory = a.check.name["tests-".len..];
@@ -568,15 +587,19 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         }
     }
     if (bad > 0) {
-        try r.say("lander: {s} {s}: {d} of {d} jobs failed", .{ change_name, tip[0..9], bad, asked.len });
+        try r.say("lander: {s} {s}: {d} of {d} jobs failed; the same command at this commit asks for what failed alone", .{ change_name, tip[0..9], bad, asked.len });
         return 1;
+    }
+    for (known.items) |k| {
+        const name, const issue = std.mem.cutScalar(u8, k, '\t').?;
+        try r.say("known: {s}: {s}", .{ name, issue });
     }
     const file = options.message orelse {
         try r.say("lander: {s} {s}: {d} jobs passed; with --message=<file> it is handed in", .{ change_name, tip[0..9], asked.len });
         return 0;
     };
     const stands_on: ?[]const u8 = if (try git.isAncestor(arena, base, r.settings.main)) null else base;
-    try handIn(r, change_name, branch, tip, file, options, stands_on, asked, turned_names, at orelse Io.Clock.real.now(r.io).toSeconds());
+    try handIn(r, change_name, branch, tip, file, options, stands_on, asked, turned_names, known.items, at orelse Io.Clock.real.now(r.io).toSeconds());
     if (r.settings.drop.len > 0) {
         var places: std.ArrayList([]const u8) = .empty;
         // An earlier call of the same change may have been the one that started them.
@@ -591,7 +614,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         change_name,
         tip[0..9],
         asked.len,
-        passed.len,
+        passed_count,
         if (red != null) try std.fmt.allocPrint(arena, ", {d} seen to fail at {s}", .{ turned_names.len, red.?[0..9] }) else "",
         if (stands_on) |s| try std.fmt.allocPrint(arena, ", compared with {s} {s}, which main has to have first", .{ below.name, s[0..9] }) else "",
     });
@@ -621,7 +644,33 @@ pub const Paper = struct {
     rides: bool = false,
     /// `Options.web`.
     web: []const u8 = "",
+    /// What failed in a run of the proof and passed alone in it, and had an issue already: "<test>\t#<issue>".
+    known: []const []const u8 = &.{},
 };
+
+/// Whether nothing failed in `a` but tests that stand in the landing program's `known.txt` with their issue, and that passed
+/// alone right behind; they go into `into`. In the week before January 1, 2027 four proofs of changes that had nothing to do with
+/// such a test ended by one, and each lane proved the whole again. One that fails alone too may be the change's own doing.
+fn isKnown(r: *const Run, a: *const Asked, found: []const results.Failure, into: *std.ArrayList([]const u8)) !bool {
+    // The tests that the change brings are to pass each time, and what stands behind the tests in a command has not run.
+    if (found.len == 0 or a.check.kind == .repeated or std.mem.find(u8, a.check.command, " && ") != null) return false;
+    const text = Io.Dir.cwd().readFileAlloc(r.io, try std.fs.path.join(r.arena, &.{ r.settings.state, "known.txt" }), r.arena, .unlimited) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => return err,
+    };
+    var names: std.ArrayList([]const u8) = .empty;
+    for (found) |several| for (try results.apart(r.arena, several)) |f| {
+        if (!results.passedAlone(f)) return false;
+        var lines_ = std.mem.tokenizeAny(u8, text, "\r\n");
+        const line = while (lines_.next()) |l| {
+            const name, const issue = std.mem.cutScalar(u8, l, '\t') orelse continue;
+            if (std.mem.startsWith(u8, issue, "#") and std.mem.eql(u8, name, f.names[0])) break l;
+        } else return false;
+        try names.append(r.arena, line);
+    };
+    try into.appendSlice(r.arena, names.items);
+    return true;
+}
 
 /// Whether a message may be the one of `branch`: its first line names no other one. Whoever joins the change
 /// writes the branch and the commit into that line, so another change's words would land under its name.
@@ -639,9 +688,9 @@ pub fn writePaper(arena: Allocator, io: Io, git: Git, settings: *const Settings,
     if ((try git.run(arena, &.{ "update-ref", "-m", "lander: handed in", try std.fmt.allocPrint(arena, "refs/heads/ready/{s}", .{paper.change}), paper.commit })) == null) return error.ReadyNotMoved;
 }
 
-fn handIn(r: *const Run, change: []const u8, branch: []const u8, tip: []const u8, message: []const u8, options: Options, base: ?[]const u8, asked: []const Asked, tests: []const []const u8, now: i64) !void {
+fn handIn(r: *const Run, change: []const u8, branch: []const u8, tip: []const u8, message: []const u8, options: Options, base: ?[]const u8, asked: []const Asked, tests: []const []const u8, known_tests: []const []const u8, now: i64) !void {
     const arena = r.arena;
-    var paper: Paper = .{ .change = change, .branch = branch, .commit = tip, .message = message, .at = now, .no_red = options.no_red, .base = base, .rides = options.rides, .web = options.web };
+    var paper: Paper = .{ .change = change, .branch = branch, .commit = tip, .message = message, .at = now, .no_red = options.no_red, .base = base, .rides = options.rides, .web = options.web, .known = known_tests };
     var logs: std.ArrayList([]const u8) = .empty;
     var times: std.ArrayList(change_times.Record) = .empty;
     const known = try change_times.parse(arena, Io.Dir.cwd().readFileAlloc(r.io, r.settings.events, arena, .unlimited) catch |err| switch (err) {
@@ -944,6 +993,38 @@ test "a test that has an issue and passed alone ends no proof, and the paper nam
             try lane.expectSaid("1 of 4 jobs failed; the same command at this commit asks for what failed alone");
             try testing.expectEqual(null, try lane.repository.git.commit(arena, "ready/x"));
         }
+    }
+}
+
+test "what a kept job repeated is asked for no more than the change has now, and once more where it lacks a file" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    const gone = "VERIFY PASS gone_test.test.it has landed since: batched 10/10 in one process, alone 5/5\n" ++ both_pass;
+    const command = "crane-remote: command: zig build test-verify -Dverify-files={s} -j4 --summary line\n{s}";
+    for ([_]struct { files: []const u8, said: []const u8, more: usize, ends: u8 }{
+        // Another branch brought that file to main between the two calls.
+        .{ .files = "tests/csp/a_test.zig,tests/csp/gone_test.zig", .said = gone, .more = 0, .ends = 0 },
+        .{ .files = "tests/csp/gone_test.zig", .said = "VERIFY PASS gone_test.test.it has landed since: batched 10/10 in one process, alone 5/5", .more = 1, .ends = 1 },
+        // The files are the same, and a test ran that none of them has: whoever reads the names reads them wrong.
+        .{ .files = "tests/csp/a_test.zig", .said = gone, .more = 0, .ends = 1 },
+    }) |case| {
+        var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{
+            .{ .name = "tests-csp", .log = try lane.log(lane.tip, 0, both_ran) },
+            .{ .name = "check", .log = try lane.log(lane.tip, 0, "") },
+            .{ .name = "repeated", .log = try lane.log(lane.tip, 0, try std.fmt.allocPrint(arena, command, .{ case.files, case.said })) },
+            .{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, one_fails) },
+        } };
+        defer fake.deinit();
+        errdefer std.debug.print("{s}:\n{s}\n", .{ case.files, lane.text.written() });
+        _ = try lane.prove_(&fake, .{ .red = "HEAD~1" });
+        try testing.expectEqual(4, fake.started.items.len);
+        try testing.expectEqual(case.ends, try lane.prove_(&fake, .{ .red = "HEAD~1" }));
+        try testing.expectEqual(4 + case.more, fake.started.items.len);
     }
 }
 

@@ -191,6 +191,21 @@ pub fn failedEachTime(failure: Failure) bool {
     return false;
 }
 
+/// Whether it is one test that failed once and then passed each time that the launcher ran it alone:
+/// "FLAKY <test> (first run: timeout, ...; alone: pass pass)".
+pub fn passedAlone(failure: Failure) bool {
+    if (failure.kind != .@"test" or failure.names.len != 1) return false;
+    for (failure.lines) |line| {
+        if (!std.mem.startsWith(u8, std.mem.trimStart(u8, line, " "), "FLAKY ")) continue;
+        const at = (std.mem.find(u8, line, "; alone: ") orelse continue) + "; alone: ".len;
+        var words = std.mem.tokenizeScalar(u8, line[at .. std.mem.findAnyPos(u8, line, at, ";)") orelse line.len], ' ');
+        var n: usize = 0;
+        while (words.next()) |w| : (n += 1) if (!std.mem.eql(u8, w, "pass")) return false;
+        return n > 0;
+    }
+    return false;
+}
+
 /// Whether a test of it came to no end in the time that it had.
 pub fn hasNoEnd(failure: Failure) bool {
     for (failure.lines) |line| if (std.mem.find(u8, line, "(first run: timeout") != null) return true;
