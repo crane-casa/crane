@@ -35,6 +35,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const trace = @import("trace.zig");
 
 pub const Violation = enum(u8) {
     long_task,
@@ -82,6 +83,10 @@ pub const Monitor = struct {
     allocator: std.mem.Allocator,
     scope: ?*runtime.BrowserScope = null,
     subscriptions: std.ArrayListUnmanaged(Subscription) = .empty,
+    /// A client records a trace of the pages (trace.zig), which has their callbacks too.
+    is_traced: bool = false,
+    /// How many listeners have been called while this was there.
+    heard: u64 = 0,
     /// thresholds_: per violation, the smallest subscribed threshold; null
     /// for none.
     thresholds: [violation_count]?i64 = @splat(null),
@@ -132,7 +137,25 @@ pub const Monitor = struct {
             const slot = &self.thresholds[@backingInt(s.violation)];
             if (slot.* == null or s.threshold_ns < slot.*.?) slot.* = s.threshold_ns;
         }
-        self.publish(self.subscriptions.items.len > 0);
+        self.publish(self.subscriptions.items.len > 0 or self.is_traced);
+    }
+
+    /// A client records a trace of the pages of `scope`, or does no more. The Browser's thread.
+    pub fn setTraced(scope: *runtime.BrowserScope, is_traced: bool) void {
+        const monitor = if (is_traced) (of(scope) catch return) else (scope.existing(Monitor) orelse return);
+        if (monitor.is_traced == is_traced) return;
+        monitor.is_traced = is_traced;
+        monitor.recompute();
+    }
+
+    /// Since when what comes now runs, if a client records `kind` of a window's; null: as a rule.
+    pub fn traceBegins(self: *const Monitor, kind: trace.Kind) ?i64 {
+        return if (self.is_traced and trace.on(self.scope.?, kind) != null) trace.nowNs() else null;
+    }
+
+    /// It is over: `event`, which has gone on since `from`.
+    pub fn traceEnds(self: *const Monitor, event: trace.Event, from: i64) void {
+        if (trace.on(self.scope.?, event)) |recorder| recorder.span(event, from, trace.nowNs());
     }
 
     /// The scope's pointer to this monitor, while anything is subscribed.

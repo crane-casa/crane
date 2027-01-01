@@ -40,7 +40,7 @@ generator: on 2026-10-17 lane leaks4's regeneration picked up lane worklets' unm
 
 **Never run a bare `zig build`, and always pass `-j2`.** In a pool job the hosts' zig shim replaces
 the `-j` you pass with that host's fair share of root compiles, which it sizes from free memory and the
-builds sharing the host. So `-j2` is the Mac's hard cap, and on macos-1/macos-3 it is only a request (the user,
+builds sharing the host. So `-j2` is the Mac's hard cap, and on macos-1/macos-4 it is only a request (the user,
 2026-11-01: a fixed `-j2` left a quiet 64 GB host idle). `build.zig` installs
 19 artifacts, and every one that embeds the tree is a separate root-module
 analysis of ~1M lines at ~3 GB of RAM each, and a release's link takes 20 to 56 GB. One

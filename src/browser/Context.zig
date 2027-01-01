@@ -1368,6 +1368,12 @@ fn runTimerSteps(opaque_data: ?*anyopaque) void {
     data.executing = true;
     defer data.executing = false;
 
+    // (Around what the handler does, for a client that records a trace.)
+    const monitor = dom_mod.performance_monitor.active(data.realm);
+    const traced: ?i64 = if (monitor) |m| m.traceBegins(.timer_fire) else null;
+    const frame = if (traced != null) dom_mod.trace.frameIn(data.realm) else 0;
+    defer if (traced) |from| monitor.?.traceEnds(.{ .timer_fire = .{ .frame = frame, .timer = data.id } }, from);
+
     // Step 8.4 (the timer initialization steps' "6."): record timing info for
     // timer handler given handler, settings object and repeat (Long
     // Animation Frames), before the handler runs - for a string handler with
@@ -1382,7 +1388,6 @@ fn runTimerSteps(opaque_data: ?*anyopaque) void {
         // Blink's DOMTimer::Fired probe::UserCallback "setTimeout" /
         // "setInterval", recurring) - one load while none listens.
         .function => |function| {
-            const monitor = dom_mod.performance_monitor.active(data.realm);
             const started: ?i64 = if (monitor) |m| m.willCallback(true) else null;
             invokeTimerHandler(data.realm, function, data.arguments, timing != null);
             if (monitor) |m| if (m.didCallback(true, started)) |duration| m.reportHandler(data.realm, if (data.is_interval) "setInterval" else "setTimeout", true, duration);
@@ -1755,10 +1760,11 @@ fn initializeTimer(realm: runtime.Context, converted: runtime.WindowTimerHandler
     // Step 5: the 4ms clamp past nesting level 5. Steps 11-14: schedule, and
     // return the id - a zero timeout's task queued now (`queueAtCall`).
     const delay: u64 = @intCast(clampTimeout(timeout_ms, nesting));
-    if (delay == 0) {
-        if (queueAtCall(wrapper)) |queued| return @intCast(queued);
-    }
-    const id = scheduleTimer(timer, wrapper, delay) orelse return 0;
+    const queued = if (delay == 0) queueAtCall(wrapper) else null;
+    const id = queued orelse scheduleTimer(timer, wrapper, delay) orelse return 0;
+    if (id != 0) if (dom_mod.trace.onIn(realm, .timer_install)) |recorder| {
+        recorder.mark(.{ .timer_install = .{ .frame = dom_mod.trace.frameIn(realm), .timer = id, .timeout_ms = timeout_ms, .single_shot = !repeat } }, dom_mod.trace.nowNs());
+    };
     // takeId's ids are `long`s greater than zero.
     return @intCast(id);
 }
@@ -1772,6 +1778,9 @@ fn clearTimer(realm: runtime.Context, id: i32) void {
     // THIS window's map: an id another window's timer holds names nothing
     // here. The function's realm is the window whose method this is.
     if (TimerMap.of(realm).get(@intCast(id)) == null) return;
+    if (dom_mod.trace.onIn(realm, .timer_remove)) |recorder| {
+        recorder.mark(.{ .timer_remove = .{ .frame = dom_mod.trace.frameIn(realm), .timer = @intCast(id) } }, dom_mod.trace.nowNs());
+    }
     unregisterTimerContext(realm, @intCast(id));
 }
 
