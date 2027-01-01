@@ -9331,8 +9331,10 @@ fn processIframeAttributes(element: *runtime.Instance, initial_insertion: bool) 
     navigateIframeOrFrame(element, url, null, referrer_policy, initial_insertion);
 }
 
-/// The current state of `element`'s referrerpolicy content attribute.
+/// The current state of `element`'s referrerpolicy content attribute, which a frame of a frameset has not (HTML 16.3, "process the
+/// frame attributes").
 fn referrerPolicyOf(element: *runtime.Instance) fetch_mod.internal.ReferrerPolicy {
+    if (element.stateAs(interfaces.HTMLFrameElement.State) != null) return .empty;
     const attribute = interfaces.Element.call_getAttribute(element, runtime.DOMString.initInterned("referrerpolicy")) catch null;
     return fetch_mod.internal.policy_container.referrerPolicyFromAttribute(if (attribute) |a| a.asSlice() else null);
 }
