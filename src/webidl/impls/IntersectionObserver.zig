@@ -24,7 +24,6 @@ const infra = @import("infra");
 const margin = dom.intersection_margin;
 const visible_area = @import("html").visible_area;
 const Area = visible_area.Area;
-const clock = @import("clock");
 const browser_object_lists = @import("dom").browser_object_lists;
 
 pub const State = IntersectionObserver.State;
@@ -737,9 +736,6 @@ fn observersOf(document: *runtime.Instance, allocator: std.mem.Allocator) ?[]Hel
 ///
 /// Spec: https://w3c.github.io/IntersectionObserver/#run-the-update-intersection-observations-steps
 fn updateIntersectionObservationsStep(document: *runtime.Instance, frame: @import("dom").update_the_rendering.Frame) void {
-    // The entries' time keeps computeIntersections' clock (not yet the
-    // frame's relative high resolution time).
-    _ = frame;
     const allocator = document.ctx.allocator;
     // 1. Let observer list be the IntersectionObservers whose root is in the
     //    DOM tree of document.
@@ -752,7 +748,7 @@ fn updateIntersectionObservationsStep(document: *runtime.Instance, frame: @impor
     for (observers) |held| {
         const internal = held.live() orelse continue;
         forgetCollectedTargets(held.observer, internal);
-        computeIntersections(held.observer, internal) catch |err| {
+        computeIntersections(held.observer, internal, frame.timestamp_ns) catch |err| {
             // An observer whose update ran out of memory queues nothing this
             // time: a warning, as MutationObserver's notify logs its failed
             // invocations (lane leaks6), never an error report - nothing in
@@ -871,11 +867,13 @@ fn notifyIntersectionObservers(data: ?*anyopaque) void {
     }
 }
 
-/// Compute intersections for all observed targets
-fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !void {
+/// Compute intersections for all observed targets, in the frame that began at `frame_ns`.
+fn computeIntersections(observer: *runtime.Instance, internal: *InternalState, frame_ns: i64) !void {
     std.log.debug("[IntersectionObserver] computeIntersections: {} observations", .{internal.observations.len});
     const realm = observer.ctx;
-    const time: typedefs.DOMHighResTimeStamp = @as(f64, @floatFromInt(clock.monotonicMillis()));
+    // "The relative high resolution time given now and the observer's relevant global object": that of the page which made it, whoever's page the target is in, and the same as
+    // requestAnimationFrame() has in this frame.
+    const time: typedefs.DOMHighResTimeStamp = dom.performance_timeline.relativeCoarseTime(realm, @as(f64, @floatFromInt(frame_ns)) / std.time.ns_per_ms) orelse 0;
 
     for (internal.observations.items(), 0..) |*obs, idx| {
         std.log.debug("[IntersectionObserver] Processing observation {}", .{idx});
@@ -1043,8 +1041,9 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
             defer if (!rects_taken) bounding_rect.releaseIfUnwrapped(bounding_generation);
             // The entry's rootBounds: "For a same-origin-domain target, this will
             // be the root intersection rectangle. Otherwise, this will be null."
-            // A target with no box reports a zero one (`no_box`).
-            const bounds: Rect = if (no_box) .{} else root_rect.rect();
+            // A target with no box reports a zero one (`no_box`), and so does one that the root cannot see: Chrome 159, Firefox 162 and Safari 27.3 (remove-element.html,
+            // cross-document-root.html; GitHub #2500).
+            const bounds: Rect = if (no_box or skipped) .{} else root_rect.rect();
             const root_bounds: ?*runtime.Instance = if (own_origin) try rectOf(realm, bounds) else null;
             const root_generation = if (root_bounds) |made| runtime.SlabAllocator.generationOf(made) else 0;
             defer if (!rects_taken) if (root_bounds) |made| made.releaseIfUnwrapped(root_generation);
