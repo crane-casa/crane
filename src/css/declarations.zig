@@ -1531,7 +1531,7 @@ pub const DeclarationBlock = struct {
     }
 
     /// `indexOf`, by `places` where they were written down.
-    inline fn placeBy(self: *const DeclarationBlock, places: ?*const Places, l: Longhand) ?usize {
+    fn placeBy(self: *const DeclarationBlock, places: ?*const Places, l: Longhand) callconv(hot) ?usize {
         const known = places orelse return self.indexOf(l);
         const at = known[@backingInt(l)];
         return if (at == nowhere) null else at;
