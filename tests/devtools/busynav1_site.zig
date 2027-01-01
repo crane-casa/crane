@@ -111,8 +111,9 @@ const feed_js =
 
 /// How many chains /heavy.html runs: its queue always holds one task of
 /// each, so a step that waits for the page's queued tasks waits for this
-/// many of them.
-pub const heavy_chains = 12;
+/// many of them: more than the tests let a step wait that is to wait for none
+/// (`leg_bound`, 5), by two at the least.
+pub const heavy_chains = 8;
 
 /// The console message each task of /heavy.html and /heavy-log.html logs as
 /// it starts, before its chain's index.

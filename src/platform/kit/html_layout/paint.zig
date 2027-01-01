@@ -21,6 +21,7 @@ const gaps = @import("gaps.zig");
 const hit_test = @import("hit_test.zig");
 const inline_layout = @import("inline.zig");
 const markers = @import("markers.zig");
+const math = @import("math.zig");
 const moved = @import("moved.zig");
 const page_text = @import("page_text.zig");
 const replaced = @import("replaced.zig");
@@ -70,7 +71,7 @@ pub const Painter = struct {
     /// Those that are to be painted yet (`outlinesBefore`), the ones of the innermost layer last.
     /// The blocks whose contents are not painted yet (`replacedBefore`).
     replaced_blocks: std.ArrayList(Outlined) = .empty,
-    /// The markers beside list items that are not painted yet (`markersBefore`), by the flow that they are in, those of the innermost one last.
+    /// The markers beside list items, and the signs and bars of formulas, that are not painted yet (`markersBefore`), by the flow that they are in, those of the innermost one last.
     markers: std.ArrayList(Markers) = .empty,
     /// Of each box how many stand before it in the tree, once a marker waits.
     places_in_tree: []const u32 = &.{},
@@ -663,7 +664,7 @@ pub const Painter = struct {
     }
 
     /// The marker beside a list item is painted with the texts, over the backgrounds of the blocks behind the item, as in Chrome, Firefox and Safari; and right before what stands behind the item in the
-    /// tree, so that who reads the texts as they were painted, as the readers of a document do, has it before those of the item. `next` is painted now; null: nothing more is.
+    /// tree, so that who reads the texts as they were painted, as the readers of a document do, has it before those of the item. So are the root signs of a formula, and its bars, before what is in the root. `next` is painted now; null: nothing more is.
     fn markersBefore(self: *Painter, next: ?Index) Error!void {
         while (self.markers.items.len != 0) {
             const last = &self.markers.items[self.markers.items.len - 1];
@@ -677,7 +678,7 @@ pub const Painter = struct {
             while (last.done < last.items.items.len) : (last.done += 1) {
                 const item = last.items.items[last.done];
                 if (self.places_in_tree[item] > place) return;
-                if (self.isMarkerHere(item)) try self.markerOf(item);
+                if (self.tree.get(item).html_role == .formula) try self.signs(item) else if (self.isMarkerHere(item)) try self.markerOf(item);
             }
             _ = self.markers.pop();
         }
@@ -1050,6 +1051,7 @@ pub const Painter = struct {
         // (Nor of a pseudo-element with `display: contents`.)
         if (box.style.display.box == .contents) return;
         try self.decorate(index, .box);
+        if (box.html_role == .formula and hasSigns(self.tree, index)) try self.markerWaits(index);
         if (self.row) |*row| if (row.now + 1 != row.middles.len) return;
         if (self.caret) |*caret| if (caret.where != .in_text and caret.node.id == box.node.id) try self.caretBeside(index, caret);
         if (self.tree.sheets != null and box.node_kind == .element) try self.leads(index);
@@ -1948,6 +1950,36 @@ pub const Painter = struct {
         return self.to.add(.clip_path, .{ .path = try self.to.endPath() });
     }
 
+    /// Whether element `index` of a formula has a sign or a bar that is none of its text. (The sign of an operator stands in the place of its text, and is drawn with that.)
+    fn hasSigns(tree: *const Tree, index: Index) bool {
+        const record = tree.formulaOf(index) orelse return false;
+        return record.bar != null or record.operator.sign != null and record.facts.kind != .operator;
+    }
+
+    /// The bar of a fraction or of a root, and the root sign, of element `index` of a formula (`hasSigns`): in the colour of its text (MathML Core 3.3.2.1, 3.3.3.1). (By 3.1.4 they are over what is in
+    /// it. Here they are over the backgrounds of that, and under its letters, which they do not touch.)
+    noinline fn signs(self: *Painter, index: Index) Error!void {
+        const record = self.tree.formulaOf(index).?;
+        const root: ?*const @import("math_fonts.zig").Sign = if (record.facts.kind != .operator) (if (record.operator.sign) |*own| own else null) else null;
+        const held = try self.under(index);
+        const is_clipped = scroll_mod.shows(self.tree, index, self.tree.sizeOf(index)) != null;
+        try self.open(if (is_clipped) try std.mem.concat(self.scratch(), Held, &.{ held, &.{.{ .kind = .clip, .box = index }} }) else held);
+        const box = self.tree.get(index);
+        var look: platform.TextLook = .{};
+        if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, box.node, &look)) return;
+        const place = try self.placeOf(index);
+        const border = box.border();
+        const x = place.x + border[3] + box.padding[3];
+        const y = place.y + border[0] + box.padding[0];
+        if (root) |own| {
+            const at: platform.Point = .{ .x = x + record.sign_at.x, .y = y + record.sign_at.y };
+            if (own.is_mirrored) try self.to.add(.transform, .{ .a = -1, .e = number(2 * at.x + own.width) });
+            try self.text.writeSign(own, box.style, at, &look);
+            if (own.is_mirrored) try self.to.pop();
+        }
+        if (record.bar) |bar| if (look.color.alpha != 0) try self.to.add(.fill_rect, .{ .rect = text_writer.rectOf(.{ .x = x + bar.x, .y = y + bar.y, .width = bar.width, .height = bar.height }), .paint = .of(look.color) });
+    }
+
     /// Box `index` keeps the room of the sign for a picture beside the text that stands in for it (box_tree.zig `signIn`).
     fn sign(self: *Painter, index: Index) Error!void {
         const node = self.tree.get(self.tree.get(index).parent).node;
@@ -2205,6 +2237,8 @@ pub const Painter = struct {
             text.beside = self.text.beside;
         }
         defer self.text.beside = .{ 0, 0, 0 };
+        self.text.sign = if (self.tree.formulas != null) math.signOf(self.tree, index) else null;
+        defer self.text.sign = null;
         const start = self.tree.startOf(index);
         if (look.part_count != 0 and start != 0) {
             // (They are of all of the text, of which this box shows a part.)

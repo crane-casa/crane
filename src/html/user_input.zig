@@ -42,6 +42,7 @@ const dictionaries = @import("dictionaries");
 const webidl = @import("webidl");
 const dom = @import("dom");
 const form_associated = @import("form_associated.zig");
+const details = @import("details.zig");
 const focus = @import("focus.zig");
 const user_activation = @import("user_activation.zig");
 const close_watchers = @import("close_watchers.zig");
@@ -1502,12 +1503,12 @@ fn lockedMove(pointer: *Pointer, target: *Instance, modifiers: Modifiers) void {
     };
 }
 
-/// The first click-focusable inclusive ancestor of `target`, or null.
-fn clickFocusableAncestor(target: *Instance) ?*Instance {
+/// The first click-focusable inclusive ancestor of `target`, which was pressed at `point`, or null.
+fn clickFocusableAncestor(target: *Instance, point: ?@import("pointer_point.zig").Point) ?*Instance {
     var current: ?*Instance = target;
     while (current) |n| {
         if (isElement(n)) {
-            if (focus.isClickFocusable(n)) return n;
+            if (focus.isClickFocusable(n) and (focus.tabindexValue(n) != null or !details.hasOwnLegend(n) or (if (point) |at| details.isOnLegend(n, at.x, at.y) else false))) return n;
             // HTML 6.6.4, get the focusable area: a delegating host can
             // supply a click target even though it is not focusable itself.
             if (focus.getFocusableArea(n, .click)) |area| return area;
@@ -1747,7 +1748,7 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
         if (pointer) |p| p.slider = held else held.end();
     };
     const selections = field_caret.selectionsByScript(focus_target);
-    if (clickFocusableAncestor(focus_target)) |area| {
+    if (clickFocusableAncestor(focus_target, device.point)) |area| {
         focus.focusingSteps(area, null, .click);
     } else if (nodeDocument(focus_target)) |document| {
         focus.focusingSteps(document, null, .click);
@@ -3551,7 +3552,7 @@ fn moveInRadioGroup(radio: *Instance, direction: focus.Direction, modifiers: Mod
 fn isKeyboardActivatable(element: *Instance) bool {
     if (form_associated.isDisabled(element)) return false;
     return form_associated.isButtonControl(element) or isCheckable(element) or opensPicker(element) or
-        @import("details.zig").isSummaryForParentDetails(element);
+        details.isSummaryForParentDetails(element) or details.hasOwnLegend(element);
 }
 
 /// Whether `element` is a field that is a button, which asks for a file or a color (HTML 4.10.5.1.17, 4.10.5.1.14: "The input activation behavior for such an

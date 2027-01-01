@@ -9,6 +9,8 @@ const glyphs = @import("glyphs");
 const invariant = @import("invariant");
 const sorting = @import("sorting");
 const page_text = @import("page_text.zig");
+const math_letters = @import("math_letters.zig");
+const Sign = @import("math_fonts.zig").Sign;
 const text_metrics = @import("text_metrics.zig");
 const page_fonts = @import("page_fonts.zig");
 const upright = @import("upright.zig");
@@ -68,6 +70,8 @@ pub const Writer = struct {
     has_unseen: bool = false,
     /// Of the page's fonts that have letters on lines that go down: those that stand there in the place of others.
     standing: std.AutoArrayHashMapUnmanaged(*const Font, glyphs.Substitutes) = .empty,
+    /// What is drawn in the place of the letters of the text that is written now: an operator of a formula that was made larger.
+    sign: ?*const Sign = null,
     /// How the lines lie on the page whose letters are written now, for who turns the list with them (paint.zig `alongLines`): from left to right, or down or up it.
     lies: enum { level, down, up } = .level,
     /// A font of the list: `index`. A page's own is bolder or leans where the style says so and it has no such letters.
@@ -354,6 +358,7 @@ pub const Writer = struct {
 
     /// Every letter of the text that somebody has one for.
     pub fn placeLetters(self: *Writer, text: *page_text.Drawn, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error![]const Placed {
+        if (self.sign) |sign| return self.placeSign(sign, text.lines, text.text.shown, font, style);
         var all: std.ArrayList(Placed) = .empty;
         var row: std.ArrayList(page_text.Drawn.Letter) = .empty;
         var line: usize = 0;
@@ -1286,10 +1291,14 @@ pub const Writer = struct {
                     const glyph = its.file.glyphOf(character);
                     if (glyph != 0) return .{ .{ .font = its, .drawing = .{ .index = its.index, .slant = drawing.slant, .embolden = drawing.embolden } }, glyph };
                 }
+                const of_formula = math_letters.of(character);
+                // (A bold or a slanted letter of a formula is the one that our own bold or slanted face has.)
+                if (of_formula) |*letter| if (letter.is_alike) return self.glyphOf(.{ .installed = .{ .face = text_metrics.faceOfPlain(face, letter), .scale = installed.scale } }, style, look, letter.letter);
                 if (try self.machineFont(face, style, look, character)) |found| {
                     // (A key in colours is none for a digit that is a letter of the text: `emojiAt` has the two as one, or they are not to be.)
                     return if (character == emoji.key_cap and found[0].font.file.has_colours) null else found;
                 }
+                if (of_formula) |*letter| return self.glyphOf(.{ .installed = .{ .face = text_metrics.faceOfPlain(face, letter), .scale = installed.scale } }, style, look, letter.letter);
                 // The frame that a font has for what it has not, so that somebody sees that there is a letter: all three browsers have one.
                 machine_fonts.tellNone(&self.files.told, character);
                 const its = try self.builtInFont(.dejavu_sans);
@@ -1491,6 +1500,121 @@ pub const Writer = struct {
         var letters: page_text.Drawn = try .writtenBothWays(text, &own, 0, 0, own.direction == .rtl, self.scratch);
         const ink: Ink = if (outline > 0) .{ .fill = .of(.{ .alpha = 0 }), .stroke = paint, .stroke_width = outline } else .{ .fill = paint };
         try self.drawLetters(try self.placeLetters(&letters, &font, &own, &.{}), &ink, .{});
+    }
+
+    /// How far the letters of a text go over the baseline and under it, null for one that shows none; and the letter that it is, where it is one and no more.
+    pub const Covered = struct {
+        over: ?f64 = null,
+        under: f64 = 0,
+        one: ?One = null,
+
+        pub const One = struct {
+            file: *const glyphs.Font,
+            id: u16,
+            size: f64,
+
+            /// What its font says of formulas.
+            pub fn math(self: *const One) ?glyphs.math.Math {
+                return .of(self.file);
+            }
+        };
+    };
+
+    /// `Covered` of `text` in `style`, all of it on one line. Nothing is drawn.
+    pub fn covers(self: *Writer, style: *const platform.LayoutStyle, text: []const u8) Error!Covered {
+        var own = style.*;
+        own.white_space_collapse = .preserve;
+        own.text_wrap_mode = .nowrap;
+        own.letters = .along_lines;
+        const font: text_metrics.Font = .of(&own);
+        var letters: page_text.Drawn = try .writtenBothWays(text, &own, 0, 0, own.direction == .rtl, self.scratch);
+        const placed = try self.placeLetters(&letters, &font, &own, &.{});
+        var out: Covered = .{ .under = -std.math.inf(f64) };
+        if (placed.len == 1) if (placed[0].font) |its| {
+            out.one = .{ .file = &its.file, .id = placed[0].id, .size = placed[0].size };
+        };
+        for (placed) |*letter| {
+            const highest, const lowest = try self.reachOf(letter, &font) orelse continue;
+            out.over = if (out.over) |over| @max(over, highest) else highest;
+            out.under = @max(out.under, lowest);
+        }
+        return out;
+    }
+
+    /// The font that the text of `style` is in first, whatever letters it has not got (MathML Core 5.1, "the first available font"): Crane's for formulas where that is what the style asks for. Null for
+    /// one whose letters are squares, or that nobody has the file of.
+    pub fn firstOf(self: *Writer, style: *const platform.LayoutStyle) Error!?Covered.One {
+        const font: text_metrics.Font = .of(style);
+        switch (Owner.of(font.face, ' ')) {
+            .page => |face| {
+                const its = try self.pageFont(face) orelse return null;
+                return .{ .file = &its.file, .id = 0, .size = font.size * face.scale };
+            },
+            .installed => |installed| {
+                if (installed.face.square) return null;
+                const file = if (text_metrics.asksForMath(style)) try self.signsOf() else &(try self.builtInFont(BuiltIn.of(installed.face, style).face)).file;
+                return .{ .file = file, .id = 0, .size = font.size };
+            },
+        }
+    }
+
+    /// The font that Crane has for formulas.
+    pub fn signsOf(self: *Writer) Error!*const glyphs.Font {
+        return &(try self.builtInFont(.math)).file;
+    }
+
+    /// `sign` of a formula whose style is `style`, which begins at `at` on its baseline.
+    pub fn writeSign(self: *Writer, sign: *const Sign, style: *const platform.LayoutStyle, at: platform.Point, look: *const platform.TextLook) Error!void {
+        const font: text_metrics.Font = .of(style);
+        const line: TextLine = .{ .first = 0, .last = 0, .left = at.x, .right = at.x + sign.width, .top = at.y, .height = 0, .baseline = 0 };
+        var encoded: [4]u8 = undefined;
+        const shown = try self.scratch.dupe(u8, encoded[0 .. std.unicode.utf8Encode(sign.character, &encoded) catch return]);
+        try self.writePlaced((&line)[0..1], try self.placeSign(sign, (&line)[0..1], shown, &font, style), &font, style, look);
+    }
+
+    /// The pieces of the sign that stands in the place of the text `shown`, whose line is `rows`.
+    noinline fn placeSign(self: *Writer, sign: *const Sign, rows: []const TextLine, shown: []const u8, font: *const text_metrics.Font, style: *const platform.LayoutStyle) Error![]const Placed {
+        if (rows.len == 0) return &.{};
+        const line = &rows[0];
+        const its, const drawing = switch (sign.from) {
+            .signs => .{ try self.builtInFont(.math), Drawing{ .index = (try self.builtInFont(.math)).index } },
+            .own => found: {
+                const found = try self.glyphOf(.of(font.face, sign.character), style, &.{}, sign.character) orelse return &.{};
+                break :found .{ found[0].font, found[0].drawing };
+            },
+        };
+        const all = try self.scratch.alloc(Placed, sign.pieces.len);
+        const x = line.left + sign.from_text[0];
+        const y = line.top + line.baseline + sign.from_text[1];
+        // (Who copies the text has the character once: the last piece says it, and the others stand before the same character as that.)
+        for (all, sign.pieces, 0..) |*placed, *piece, i| placed.* = .{
+            .font = its,
+            .drawing = drawing,
+            .id = piece.glyph,
+            .size = sign.size,
+            .x = x + piece.x,
+            .y = y + piece.y,
+            .character = sign.character,
+            .shown = if (i + 1 == all.len) std.mem.trim(u8, shown, " \t\n\r\x0c") else "",
+            .line = 0,
+            .along = 0,
+            .level = y,
+        };
+        return all;
+    }
+
+    /// How far `letter` goes over the line's baseline, and under it; null for one that nobody sees.
+    fn reachOf(self: *Writer, letter: *const Placed, font: *const text_metrics.Font) Error!?[2]f64 {
+        if (letter.font) |its| {
+            self.outline.clear();
+            try its.file.outline(self.kept, letter.id, number(letter.size), .{ .slant = letter.drawing.slant, .embolden = letter.drawing.embolden }, &self.outline);
+            if (self.outline.extent()) |own| return .{ -letter.y - own.least.y, letter.y + own.most.y };
+            // (A letter that is a picture is about as high as its square.)
+            return if (its.file.has_colours) .{ 0.8 * letter.size - letter.y, 0.2 * letter.size + letter.y } else null;
+        }
+        const own = text_metrics.coveredBy(font.face, letter.character) orelse return null;
+        const scale = letter.size / text_metrics.units_per_em;
+        return .{ own[3] * scale - letter.y, letter.y - own[1] * scale };
     }
 
     /// `platform.LetterWriter`, for a drawing in the page.

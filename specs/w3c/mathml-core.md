@@ -4,7 +4,7 @@ height="48" width="72"}](https://www.w3.org/)
 
 # MathML Core
 
-[W3C Editor\'s Draft](https://www.w3.org/standards/types#ED) 01 October
+[W3C Editor\'s Draft](https://www.w3.org/standards/types#ED) 31 December
 2026
 
 More details about this document
@@ -548,6 +548,7 @@ MathML elements:
 - [`dir`](#dfn-dir)
 - [`displaystyle`](#dfn-displaystyle)
 - [`id`](#dfn-id)
+- [`lang`](#dfn-lang)
 - [`mathbackground`](#dfn-mathbackground)
 - [`mathcolor`](#dfn-mathcolor)
 - [`mathsize`](#dfn-mathsize)
@@ -562,9 +563,9 @@ MathML elements:
 ::: header-wrapper
 #### 2.1.4 Attributes common to HTML and MathML elements
 
-The [id], [class], [style], [`data-*`], [autofocus] and [nonce] and [tabindex] attributes have the same syntax and semantics as
+The [id], [class], [style], [lang], [`data-*`], [autofocus] and [nonce] and [tabindex] attributes have the same syntax and semantics as
 defined for [`id`](#dfn-id), [`class`](#dfn-class),
-[`style`](#dfn-style),
+[`style`](#dfn-style), [`lang`](#dfn-lang),
 [data-\*](https://html.spec.whatwg.org/#embedding-custom-non-visible-data-with-the-data-*-attributes),
 [`autofocus`](#dfn-autofocus), [`nonce`](#dfn-nonce) and
 [`tabindex`](#dfn-tabindex) attributes on HTML elements.
@@ -905,7 +906,9 @@ elements](#dfn-mathml-element) in the DOM must implement, and expose to
 scripts, the following [`MathMLElement`] interface, unless otherwise specified.
 
 ```
-WebIDL[Exposed=Window]
+WebIDL
+
+ [Exposed=Window]
 interface MathMLElement : Element ;
 MathMLElement includes GlobalEventHandlers;
 MathMLElement includes HTMLOrSVGOrMathMLElement;
@@ -1247,7 +1250,7 @@ layout algorithms using the following structure:
  line-ascent](#dfn-ink-line-ascent), [ink
  line-descent](#dfn-ink-line-descent),
  [line-ascent](#dfn-line-ascent) and
- [line-ascent](#dfn-line-ascent) of the math content.
+ [line-descent](#dfn-line-descent) of the math content.
  3. Calculation of offsets of child boxes within the [math content
  box](#dfn-math-content-box) as well as sizes and offsets of
  extra graphical items (bars, radical symbol, etc).
@@ -1400,7 +1403,8 @@ constraint] and [block stretch size
 constraint] parameters may be used on
 [embellished
 operators](#dfn-embellished-operator). The former indicates a target size that a
-[core operator](#dfn-core-operator) stretched along the [inline
+[core operator](#dfn-core-operator) stretched along the
+[inline
 axis](https://www.w3.org/TR/css-writing-modes-4/#inline-axis)
 should cover. The latter indicates an [ink
 line-ascent](#dfn-ink-line-ascent) and [ink
@@ -1910,8 +1914,8 @@ as follows:
 
 The [stretch axis] of an [embellished
 operator](#dfn-embellished-operator) is *inline* if its [core
-operator](#dfn-core-operator) contains only text content made of a single
-character `c`, and that character has inline [intrinsic stretch
+operator](#dfn-core-operator) contains only text content made of a
+single character `c`, and that character has inline [intrinsic stretch
 axis](#dfn-intrinsic-stretch-axis). Otherwise, the stretch axis of the
 [embellished
 operator](#dfn-embellished-operator) is *block*.
@@ -2004,9 +2008,9 @@ operator](#dfn-embellished-operator)] is as follows:
  embellished
  operator](#dfn-algorithm-for-determining-the-form-of-an-embellished-operator).
 3. If the [core
- operator](#dfn-core-operator) contains only text content
- `Content`, then set `Category` to the result of the [algorithm to
- determine the category of an
+ operator](#dfn-core-operator) contains only text
+ content `Content`, then set `Category` to the result of the
+ [algorithm to determine the category of an
  operator](#dfn-algorithm-to-determine-the-category-of-an-operator) `(Content, Form)` where `Form` is the
  [`form`](https://html.spec.whatwg.org/multipage/forms.html#the-form-element)
  calculated at the previous step.
@@ -2135,8 +2139,8 @@ Operators are laid out as follows:
  algorithm of [3.2.1.1 Layout of
  `<mtext>`](#layout-of-mtext).
  4. If the operator has the
- [`symmetric`](#dfn-symmetric) property then set
- the target sizes `T`~`ascent`~ and `T`~`descent`~ to
+ [`symmetric`](#dfn-symmetric) property then
+ set the target sizes `T`~`ascent`~ and `T`~`descent`~ to
  `S`~`ascent`~ and `S`~`descent`~ respectively:
  - `S`~`ascent`~ = max( `U`~`ascent`~ −
  [AxisHeight](#dfn-axisheight), `U`~`descent`~ +
@@ -2297,14 +2301,14 @@ Operators are laid out as follows:
  [line-under](https://www.w3.org/TR/css-writing-modes-4/#line-under)
  by a value Δ so that its center aligns with the center of the
  target when
- [`symmetric`](#dfn-symmetric): the ink ascent of the
- math content is the ascent of the stretchy glyph − Δ and the ink
- descent of the math content is the descent of the stretchy
- glyph + Δ.
+ [`symmetric`](#dfn-symmetric): the ink ascent
+ of the math content is the ascent of the stretchy glyph − Δ and
+ the ink descent of the math content is the descent of the
+ stretchy glyph + Δ.
  - If the operator has the
- [`symmetric`](#dfn-symmetric) property, then Δ =
- \[(ascent of stretchy glyph − descent of stretchy glyph) − 2
- \* [AxisHeight](#dfn-axisheight)\] / 2.
+ [`symmetric`](#dfn-symmetric) property, then
+ Δ = \[(ascent of stretchy glyph − descent of stretchy glyph) −
+ 2 \* [AxisHeight](#dfn-axisheight)\] / 2.
  - Otherwise, Δ = 0.
 
  :::::
@@ -2618,7 +2622,8 @@ axis] consists in the following steps:
  children into a first list `L`~`ToStretch`~ containing [embellished
  operators](#dfn-embellished-operator) with a
  [`stretchy`](#dfn-stretchy) property and block [stretch
- axis](#dfn-stretch-axis); and a second list `L`~`NotToStretch`~.
+ axis](#dfn-stretch-axis); and a second list
+ `L`~`NotToStretch`~.
 3. Perform layout without any stretch size constraint on all the items
  of `L`~`NotToStretch`~. If `L`~`ToStretch`~ is empty then stop. If
  `L`~`NotToStretch`~ is empty, perform layout with [block stretch
@@ -2726,8 +2731,8 @@ Similarly, the [ink
 line-descent](#dfn-ink-line-descent) (respectively
 [line-descent](#dfn-line-descent)) of the math content is the maximum of the
 [ink
-line-descents](#dfn-ink-line-descent) (respectively [ink
-line-ascents](#dfn-ink-line-ascent)) of all the
+line-descents](#dfn-ink-line-descent) (respectively
+[line-descents](#dfn-line-descent)) of all the
 [in-flow](https://www.w3.org/TR/css-display-3/#in-flow)
 children\'s [margin
 boxes](https://www.w3.org/TR/css-box-4/#margin-box).
@@ -3128,7 +3133,7 @@ baseline](#dfn-alphabetic-baseline) of the
 [numerator](#dfn-numerator) (respectively
 [denominator](#dfn-denominator)) is shifted away from the [alphabetic
 baseline](#dfn-alphabetic-baseline) by a distance of `TopShift` (respectively
-− `BottomShift`) towards the
+`BottomShift`) towards the
 [line-over](https://www.w3.org/TR/css-writing-modes-4/#line-over)
 (respectively
 [line-under](https://www.w3.org/TR/css-writing-modes-4/#line-under)).
@@ -3159,7 +3164,7 @@ all of them. [`mroot`](#dfn-mroot) has exactly two children: it is a root of ind
 second child (the number 3), applied to the first child (the square
 root). Also note these elements only change the font-size within the
 [`mroot`](#dfn-mroot) index, but it is scaled down more than within the
-numerator and denumerator of the fraction.
+numerator and denominator of the fraction.
 
 ``` {aria-busy="false"}
 <math>
@@ -4251,9 +4256,9 @@ If the `<munder>`, `<mover>` or `<munderover>` elements have a computed
 [math-style](#propdef-math-style) property equal to `compact` and their base
 is an [embellished
 operator](#dfn-embellished-operator) with the
-[`movablelimits`](#dfn-movablelimits) property, then their layout
-algorithms are respectively the same as the ones described for `<msub>`,
-`<msup>` and `<msubsup>` in [3.4.1.2 Base with
+[`movablelimits`](#dfn-movablelimits) property, then their
+layout algorithms are respectively the same as the ones described for
+`<msub>`, `<msup>` and `<msubsup>` in [3.4.1.2 Base with
 subscript](#base-with-subscript), [3.4.1.3 Base with
 superscript](#base-with-superscript) and [3.4.1.4 Base with
 subscript and
@@ -4284,7 +4289,8 @@ axis] is as follows.
  `L`~`ToStretch`~ containing [embellished
  operators](#dfn-embellished-operator) with a
  [`stretchy`](#dfn-stretchy) property and inline [stretch
- axis](#dfn-stretch-axis); and a second list `L`~`NotToStretch`~.
+ axis](#dfn-stretch-axis); and a second list
+ `L`~`NotToStretch`~.
 3. Perform layout without any stretch size constraint on all the items
  of `L`~`NotToStretch`~. If `L`~`ToStretch`~ is empty then stop. If
  `L`~`NotToStretch`~ is empty, perform layout with [inline stretch
@@ -4391,8 +4397,8 @@ considering three cases in the following order:
 
 1. The [munder base](#dfn-munder-base) is an [embellished
  operator](#dfn-embellished-operator) with the
- [`largeop`](#dfn-largeop) property. `UnderShift` is the maximum
- of
+ [`largeop`](#dfn-largeop) property. `UnderShift` is the
+ maximum of
 
  - [LowerLimitBaselineDropMin](#dfn-lowerlimitbaselinedropmin)
  - [LowerLimitGapMin](#dfn-lowerlimitgapmin) + the ascent of the [munder
@@ -4403,7 +4409,8 @@ considering three cases in the following order:
 2. The [munder base](#dfn-munder-base) is an [embellished
  operator](#dfn-embellished-operator) with the
  [`stretchy`](#dfn-stretchy) property and [stretch
- axis](#dfn-stretch-axis) inline. `UnderShift` is the maximum of:
+ axis](#dfn-stretch-axis) inline. `UnderShift` is the
+ maximum of:
 
  - [StretchStackBottomShiftDown](#dfn-stretchstackbottomshiftdown)
  - [StretchStackGapAboveMin](#dfn-stretchstackgapabovemin) + the ascent of the [munder
@@ -4555,7 +4562,8 @@ considering three cases in the following order:
 
 1. The [mover base](#dfn-mover-base) is an [embellished
  operator](#dfn-embellished-operator) with the
- [`largeop`](#dfn-largeop) property. `OverShift` is the maximum of
+ [`largeop`](#dfn-largeop) property. `OverShift` is the
+ maximum of
 
  - [UpperLimitBaselineRiseMin](#dfn-upperlimitbaselinerisemin)
  - [UpperLimitGapMin](#dfn-upperlimitgapmin) + the descent of the [mover
@@ -4566,7 +4574,8 @@ considering three cases in the following order:
 2. The [mover base](#dfn-mover-base) is an [embellished
  operator](#dfn-embellished-operator) with the
  [`stretchy`](#dfn-stretchy) property and [stretch
- axis](#dfn-stretch-axis) inline. `OverShift` is the maximum of:
+ axis](#dfn-stretch-axis) inline. `OverShift` is the
+ maximum of:
 
  - [StretchStackTopShiftUp](#dfn-stretchstacktopshiftup)
  - [StretchStackGapBelowMin](#dfn-stretchstackgapbelowmin) + the descent of the [mover
@@ -5256,7 +5265,9 @@ The `<a>` element must implement, and expose to scripts, the following
 [`MathMLAnchorElement`] interface.
 
 ```
-WebIDL[Exposed=Window]
+WebIDL
+
+ [Exposed=Window]
 interface MathMLAnchorElement : MathMLElement {
  [ReflectSetter] attribute USVString href;
  [Reflect] attribute DOMString target;
@@ -5594,18 +5605,18 @@ by applying the following rules:
 
 - The
  [font-size](https://www.w3.org/TR/css-fonts-4/#propdef-font-size)
- is scaled down when its specified value is `math` and the computed
+ is scaled down when its specified value is `math` and the specified
  value of
  [`math-depth`](#propdef-math-depth) is `auto-add` (default for
  [`mfrac`](#dfn-mfrac)) as described in [4.5 The `math-depth`
  property](#the-math-script-level-property).
-- Operators with the [`largeop`](#dfn-largeop) property do not follow rules
- from [3.2.4.3 Layout of operators](#layout-of-operators) to
- make them bigger.
+- Operators with the [`largeop`](#dfn-largeop) property do not follow
+ rules from [3.2.4.3 Layout of
+ operators](#layout-of-operators) to make them bigger.
 - Under-/overscripts attached to an operator with the
- [`movablelimits`](#dfn-movablelimits) property are actually drawn
- as sub-/superscripts as described in [3.4.2.1 Children of `<munder>`,
- `<mover>`,
+ [`movablelimits`](#dfn-movablelimits) property are actually
+ drawn as sub-/superscripts as described in [3.4.2.1 Children of
+ `<munder>`, `<mover>`,
  `<munderover>`](#children-of-munder-mover-munderover).
 - Smaller vertical gaps and shifts from the [OpenType MATH
  table](#opentype-math-table) are used for fractions and radicals, as
@@ -6406,8 +6417,8 @@ mmultiscripts > mprescripts ~ :nth-child(even) {
 
 This section describes how to determine values of [3.2.4.2
 Dictionary-based attributes](#dictionary-based-attributes) and
-[stretch axis](#dfn-stretch-axis) of operators. Compact tables
-below are suitable for computer manipulation, see [B.2 Operator
+[stretch axis](#dfn-stretch-axis) of operators. Compact
+tables below are suitable for computer manipulation, see [B.2 Operator
 Dictionary (human-readable)](#operator-dictionary-human) for
 an alternative presentation.
 
@@ -6425,7 +6436,7 @@ category] is as follows:
  `false` otherwise.
 
 The [algorithm to determine the category of an
-operator] (`Content`, `Form`) is as folllows:
+operator] (`Content`, `Form`) is as follows:
 
 1. If `Content` as an UTF-16 string does not have length or 1 or 2 then
  exit with category `Default`.
@@ -6787,12 +6798,13 @@ about how to use this dictionary and how to determine the values
 `Content` and `Form` indexing together the dictionary.
 
 The values for [`rspace`](#dfn-rspace) and
-[`lspace`](#dfn-lspace) are indicated in the corresponding columns.
-The values of [`stretchy`](#dfn-stretchy),
+[`lspace`](#dfn-lspace) are indicated in the corresponding
+columns. The values of
+[`stretchy`](#dfn-stretchy),
 [`symmetric`](#dfn-symmetric),
 [`largeop`](#dfn-largeop),
-[`movablelimits`](#dfn-movablelimits) are `true` if they are listed
-in the \"properties\" column.
+[`movablelimits`](#dfn-movablelimits) are `true` if they are
+listed in the \"properties\" column.
 
 <figure id="operator-dictionary-table">
 <table class="sortable">
@@ -16858,6 +16870,221 @@ are set apart from other normative text with
 `<strong class="advisement">`, like this: **UAs *MUST* provide an
 accessible alternative.**
 
+::: header-wrapper
+## H. References
+
+::: header-wrapper
+### H.1 Normative references
+
+\[BIDI\]
+: [Unicode Bidirectional
+ Algorithm](https://www.unicode.org/reports/tr9/tr9-52.html). Manish
+ Goregaokar मनीष गोरेगांवकर; Robin Leroy. Unicode Consortium. 1
+ September 2026. Unicode Standard Annex #9. URL:
+ <https://www.unicode.org/reports/tr9/tr9-52.html>
+
+\[css-align-3\]
+: [CSS Box Alignment Module Level
+ 3](https://www.w3.org/TR/css-align-3/). Elika Etemad; Tab Atkins Jr.
+ W3C. 8 October 2026. W3C Working Draft. URL:
+ <https://www.w3.org/TR/css-align-3/>
+
+\[css-backgrounds-3\]
+: [CSS Backgrounds and Borders Module Level
+ 3](https://www.w3.org/TR/css-backgrounds-3/). Elika Etemad; Brad
+ Kemper. W3C. 11 March 2024. CRD. URL:
+ <https://www.w3.org/TR/css-backgrounds-3/>
+
+\[css-box-4\]
+: [CSS Box Model Module Level 4](https://www.w3.org/TR/css-box-4/).
+ Elika Etemad. W3C. 4 August 2024. W3C Working Draft. URL:
+ <https://www.w3.org/TR/css-box-4/>
+
+\[CSS-CASCADE-4\]
+: [CSS Cascading and Inheritance Level
+ 4](https://www.w3.org/TR/css-cascade-4/). Elika Etemad; Tab Atkins
+ Jr. W3C. 13 January 2022. W3C Candidate Recommendation. URL:
+ <https://www.w3.org/TR/css-cascade-4/>
+
+\[css-color-4\]
+: [CSS Color Module Level 4](https://www.w3.org/TR/css-color-4/). Tab
+ Atkins Jr.; Chris Lilley; Lea Verou. W3C. 17 December 2026. CRD.
+ URL: <https://www.w3.org/TR/css-color-4/>
+
+\[CSS-DISPLAY-3\]
+: [CSS Display Module Level 3](https://www.w3.org/TR/css-display-3/).
+ Tab Atkins Jr.; Elika Etemad. W3C. 5 June 2026. CRD. URL:
+ <https://www.w3.org/TR/css-display-3/>
+
+\[CSS-FONTS-4\]
+: [CSS Fonts Module Level 4](https://www.w3.org/TR/css-fonts-4/).
+ Chris Lilley. W3C. 3 December 2026. W3C Working Draft. URL:
+ <https://www.w3.org/TR/css-fonts-4/>
+
+\[CSS-POSITION-3\]
+: [CSS Positioned Layout Module Level
+ 3](https://www.w3.org/TR/css-position-3/). Elika Etemad; Tab Atkins
+ Jr. W3C. 7 October 2025. W3C Working Draft. URL:
+ <https://www.w3.org/TR/css-position-3/>
+
+\[css-pseudo-4\]
+: [CSS Pseudo-Elements Module Level
+ 4](https://www.w3.org/TR/css-pseudo-4/). Elika Etemad; Alan Stearns.
+ W3C. 27 June 2025. W3C Working Draft. URL:
+ <https://www.w3.org/TR/css-pseudo-4/>
+
+\[css-sizing-3\]
+: [CSS Box Sizing Module Level
+ 3](https://www.w3.org/TR/css-sizing-3/). Tab Atkins Jr.; Elika
+ Etemad. W3C. 4 September 2026. W3C Working Draft. URL:
+ <https://www.w3.org/TR/css-sizing-3/>
+
+\[css-text-3\]
+: [CSS Text Module Level 3](https://www.w3.org/TR/css-text-3/). Elika
+ Etemad; Koji Ishii; Florian Rivoal. W3C. 14 August 2026. CRD. URL:
+ <https://www.w3.org/TR/css-text-3/>
+
+\[CSS-TEXT-4\]
+: [CSS Text Module Level 4](https://www.w3.org/TR/css-text-4/). Elika
+ Etemad; Koji Ishii; Alan Stearns; Florian Rivoal. W3C. 14
+ August 2026. W3C Working Draft. URL:
+ <https://www.w3.org/TR/css-text-4/>
+
+\[CSS-VALUES-4\]
+: [CSS Values and Units Module Level
+ 4](https://www.w3.org/TR/css-values-4/). Tab Atkins Jr.; Elika
+ Etemad. W3C. 12 March 2024. W3C Working Draft. URL:
+ <https://www.w3.org/TR/css-values-4/>
+
+\[CSS-WRITING-MODES-4\]
+: [CSS Writing Modes Level
+ 4](https://www.w3.org/TR/css-writing-modes-4/). Elika Etemad; Koji
+ Ishii. W3C. 30 July 2019. W3C Candidate Recommendation. URL:
+ <https://www.w3.org/TR/css-writing-modes-4/>
+
+\[CSS2\]
+: [Cascading Style Sheets Level 2 Revision 1 (CSS 2.1)
+ Specification](https://www.w3.org/TR/CSS2/). Bert Bos; Tantek Çelik;
+ Ian Hickson; Håkon Wium Lie. W3C. 7 June 2011. W3C Recommendation.
+ URL: <https://www.w3.org/TR/CSS2/>
+
+\[CSSOM\]
+: [CSS Object Model (CSSOM)](https://www.w3.org/TR/cssom-1/). Daniel
+ Glazman; Emilio Cobos Álvarez. W3C. 26 August 2021. W3C Working
+ Draft. URL: <https://www.w3.org/TR/cssom-1/>
+
+\[DOM\]
+: [DOM Standard](https://dom.spec.whatwg.org/). Anne van Kesteren.
+ WHATWG. Living Standard. URL: <https://dom.spec.whatwg.org/>
+
+\[HTML\]
+: [HTML Standard](https://html.spec.whatwg.org/multipage/). Anne van
+ Kesteren; Domenic Denicola; Dominic Farolino; Ian Hickson; Noam
+ Rosenthal; Philip Jägenstedt; Simon Pieters. WHATWG. Living
+ Standard. URL: <https://html.spec.whatwg.org/multipage/>
+
+\[INFRA\]
+: [Infra Standard](https://infra.spec.whatwg.org/). Anne van Kesteren;
+ Domenic Denicola. WHATWG. Living Standard. URL:
+ <https://infra.spec.whatwg.org/>
+
+\[OPEN-FONT-FORMAT\]
+: [Information technology --- Coding of audio-visual objects --- Part
+ 22: Open Font Format](https://www.iso.org/standard/74461.html).
+ ISO/IEC. January 2019. Published. URL:
+ <https://www.iso.org/standard/74461.html>
+
+\[RFC2119\]
+: [Key words for use in RFCs to Indicate Requirement
+ Levels](https://www.rfc-editor.org/info/rfc2119/). S. Bradner. IETF.
+ March 1997. Best Current Practice. URL:
+ <https://www.rfc-editor.org/info/rfc2119/>
+
+\[SELECT\]
+: [Selectors Level 3](https://www.w3.org/TR/selectors-3/). Tantek
+ Çelik; Elika Etemad; Daniel Glazman; Ian Hickson; Peter Linss; John
+ Williams. W3C. 6 November 2018. W3C Recommendation. URL:
+ <https://www.w3.org/TR/selectors-3/>
+
+\[SVG\]
+: [Scalable Vector Graphics (SVG) 1.0
+ Specification](https://www.w3.org/TR/SVG/). Jon Ferraiolo. W3C. 4
+ September 2001. W3C Recommendation. URL:
+ <https://www.w3.org/TR/SVG/>
+
+\[URL\]
+: [URL Standard](https://url.spec.whatwg.org/). Anne van Kesteren.
+ WHATWG. Living Standard. URL: <https://url.spec.whatwg.org/>
+
+\[webidl\]
+: [Web IDL Standard](https://webidl.spec.whatwg.org/). Edgar Chen;
+ Timothy Gu. WHATWG. Living Standard. URL:
+ <https://webidl.spec.whatwg.org/>
+
+::: header-wrapper
+### H.2 Informative references
+
+\[CSS-LAYOUT-API-1\]
+: [CSS Layout API Level 1](https://www.w3.org/TR/css-layout-api-1/).
+ Greg Whitworth; Ian Kilpatrick; Tab Atkins Jr.; Shane Stephens;
+ Robert O\'Callahan; Rossen Atanassov. W3C. 12 April 2018. FPWD. URL:
+ <https://www.w3.org/TR/css-layout-api-1/>
+
+\[css-text-decor-4\]
+: [CSS Text Decoration Module Level
+ 4](https://www.w3.org/TR/css-text-decor-4/). Elika Etemad; Koji
+ Ishii. W3C. 4 May 2022. W3C Working Draft. URL:
+ <https://www.w3.org/TR/css-text-decor-4/>
+
+\[cssom-view\]
+: [CSSOM View Module](https://www.w3.org/TR/cssom-view-1/). Simon
+ Fraser; Emilio Cobos Álvarez. W3C. 16 September 2025. W3C Working
+ Draft. URL: <https://www.w3.org/TR/cssom-view-1/>
+
+\[HOUDINI\]
+: [CSS-TAG Houdini Editor Drafts](https://drafts.css-houdini.org/).
+ URL: <https://drafts.css-houdini.org/>
+
+\[MATHML3\]
+: [Mathematical Markup Language (MathML) Version 3.0 2nd
+ Edition](https://www.w3.org/TR/MathML3/). David Carlisle; Patrick D
+ F Ion; Robert R Miner. W3C. 10 April 2014. W3C Recommendation. URL:
+ <https://www.w3.org/TR/MathML3/>
+
+\[MATHML4\]
+: [Mathematical Markup Language (MathML) Version
+ 4.0](https://w3c.github.io/mathml/). David Carlisle et al.W3C
+ Editor\'s Draft. URL: <https://w3c.github.io/mathml/>
+
+\[OPEN-TYPE-MATH-ILLUMINATED\]
+: [OpenType Math
+ Illuminated](https://www.tug.org/TUGboat/tb30-1/tb94vieth.pdf).
+ Ulrik Vieth. 2009. URL:
+ <https://www.tug.org/TUGboat/tb30-1/tb94vieth.pdf>
+
+\[OPEN-TYPE-MATH-IN-HARFBUZZ\]
+: [OpenType MATH in
+ HarfBuzz](https://frederic-wang.fr/2016/04/16/opentype-math-in-harfbuzz/).
+ Frédéric Wang. URL:
+ <https://frederic-wang.fr/2016/04/16/opentype-math-in-harfbuzz/>
+
+\[TEXBOOK\]
+: The TeXBook. Knuth, Donald E. Addison-Wesley Professional. 1984.
+
+\[UNICODE\]
+: [The Unicode Standard](https://www.unicode.org/versions/latest/).
+ Unicode Consortium. URL: <https://www.unicode.org/versions/latest/>
+
+\[xml-entity-names\]
+: [XML Entity Definitions for Characters (3rd
+ Edition)](https://www.w3.org/TR/xml-entity-names/). Patrick D F Ion;
+ David Carlisle. W3C. 7 March 2023. W3C Recommendation. URL:
+ <https://www.w3.org/TR/xml-entity-names/>
+
+[[↑]{aria-hidden="true"} Back to Top](#title)
+
+!(data:image/svg+xml;base64,PHN2ZyBjbGFzcz0icmVzcGVjLWNvcHktc3ByaXRlIiBhcmlhLWhpZGRlbj0idHJ1ZSI+PHN5bWJvbCBpZD0icmVzcGVjLWNvcHktaWNvbiIgdmlld2JveD0iMCAwIDE0IDE2Ij48cGF0aCBmaWxsLXJ1bGU9ImV2ZW5vZGQiIGQ9Ik0yIDEzaDR2MUgydi0xem01LTZIMnYxaDVWN3ptMiAzVjhsLTMgMyAzIDN2LTJoNXYtMkg5ek00LjUgOUgydjFoMi41Vjl6TTIgMTJoMi41di0xSDJ2MXptOSAxaDF2MmMtLjAyLjI4LS4xMS41Mi0uMy43LS4xOS4xOC0uNDIuMjgtLjcuM0gxYy0uNTUgMC0xLS40NS0xLTFWNGMwLS41NS40NS0xIDEtMWgzYzAtMS4xMS44OS0yIDItMiAxLjExIDAgMiAuODkgMiAyaDNjLjU1IDAgMSAuNDUgMSAxdjVoLTFWNkgxdjloMTB2LTJ6TTIgNWg4YzAtLjU1LS40NS0xLTEtMUg4Yy0uNTUgMC0xLS40NS0xLTFzLS40NS0xLTEtMS0xIC40NS0xIDEtLjQ1IDEtMSAxSDNjLS41NSAwLTEgLjQ1LTEgMXoiIC8+PC9zeW1ib2w+PHN5bWJvbCBpZD0icmVzcGVjLWNvcHktY2hlY2siIHZpZXdib3g9IjAgMCA2NCA2NCI+PHBhdGggZD0iTTU1IDE3YTMgMyAwIDAgMSAwIDRMMjYgNTBhMyAzIDAgMCAxLTQgMEw5IDM3YTMgMyAwIDEgMSA0LTRsMTEgMTEgMjctMjdhMyAzIDAgMCAxIDQgMHoiIC8+PC9zeW1ib2w+PC9zdmc+)
+
 [Permalink](#dfn-mathml-element)
 
 **Referenced in:**
@@ -17040,6 +17267,15 @@ accessible alternative.**
  elements](#ref-for-dfn-style-2 "§ 2.1.4 Attributes common to HTML and MathML elements")
 - [§ 2.2.2 CSS styling](#ref-for-dfn-style-3 "§ 2.2.2 CSS styling")
 
+[Permalink](#dfn-lang)
+
+**Referenced in:**
+
+- [§ 2.1.3 Global
+ Attributes](#ref-for-dfn-lang-1 "§ 2.1.3 Global Attributes")
+- [§ 2.1.4 Attributes common to HTML and MathML
+ elements](#ref-for-dfn-lang-2 "§ 2.1.4 Attributes common to HTML and MathML elements")
+
 [Permalink](#dfn-data)
 
 **Referenced in:**
@@ -17184,6 +17420,11 @@ accessible alternative.**
 - [§ 3.6 Linking
  \<a\>](#ref-for-dom-mathmlelement-4 "§ 3.6 Linking <a>")
 
+**Possible linking syntaxes:**
+
+- [Copy ]`{{MathMLElement}}`
+ !(data:image/svg+xml;base64,PHN2ZyBhcmlhLWhpZGRlbj0idHJ1ZSIgdmlld2JveD0iMCAwIDE0IDE2Ij4KICAgICAgPHVzZSBocmVmPSIjcmVzcGVjLWRmbi1wYW5lbC1jb3B5LWljb24iIC8+CiAgICA8L3N2Zz4=)
+
 [Permalink](#dfn-alphabetic-baseline)
 
 **Referenced in:**
@@ -17266,68 +17507,67 @@ accessible alternative.**
 - [§ 3.1.2 Layout
  Algorithms](#ref-for-dfn-line-ascent-2 "§ 3.1.2 Layout Algorithms")
  [(2)](#ref-for-dfn-line-ascent-3 "Reference 2")
- [(3)](#ref-for-dfn-line-ascent-4 "Reference 3")
 - [§ 3.2.1.1 Layout of
- \<mtext\>](#ref-for-dfn-line-ascent-5 "§ 3.2.1.1 Layout of <mtext>")
+ \<mtext\>](#ref-for-dfn-line-ascent-4 "§ 3.2.1.1 Layout of <mtext>")
 - [§ 3.2.4.3 Layout of
- operators](#ref-for-dfn-line-ascent-6 "§ 3.2.4.3 Layout of operators")
- [(2)](#ref-for-dfn-line-ascent-7 "Reference 2")
+ operators](#ref-for-dfn-line-ascent-5 "§ 3.2.4.3 Layout of operators")
+ [(2)](#ref-for-dfn-line-ascent-6 "Reference 2")
 - [§ 3.2.5 Space
- \<mspace\>](#ref-for-dfn-line-ascent-8 "§ 3.2.5 Space <mspace>")
+ \<mspace\>](#ref-for-dfn-line-ascent-7 "§ 3.2.5 Space <mspace>")
 - [§ 3.3.1.2 Layout of
- \<mrow\>](#ref-for-dfn-line-ascent-9 "§ 3.3.1.2 Layout of <mrow>")
- [(2)](#ref-for-dfn-line-ascent-10 "Reference 2")
+ \<mrow\>](#ref-for-dfn-line-ascent-8 "§ 3.3.1.2 Layout of <mrow>")
+ [(2)](#ref-for-dfn-line-ascent-9 "Reference 2")
 - [§ 3.3.2.1 Fraction with nonzero line
- thickness](#ref-for-dfn-line-ascent-11 "§ 3.3.2.1 Fraction with nonzero line thickness")
- [(2)](#ref-for-dfn-line-ascent-12 "Reference 2")
- [(3)](#ref-for-dfn-line-ascent-13 "Reference 3")
+ thickness](#ref-for-dfn-line-ascent-10 "§ 3.3.2.1 Fraction with nonzero line thickness")
+ [(2)](#ref-for-dfn-line-ascent-11 "Reference 2")
+ [(3)](#ref-for-dfn-line-ascent-12 "Reference 3")
 - [§ 3.3.2.2 Fraction with zero line
- thickness](#ref-for-dfn-line-ascent-14 "§ 3.3.2.2 Fraction with zero line thickness")
- [(2)](#ref-for-dfn-line-ascent-15 "Reference 2")
- [(3)](#ref-for-dfn-line-ascent-16 "Reference 3")
+ thickness](#ref-for-dfn-line-ascent-13 "§ 3.3.2.2 Fraction with zero line thickness")
+ [(2)](#ref-for-dfn-line-ascent-14 "Reference 2")
+ [(3)](#ref-for-dfn-line-ascent-15 "Reference 3")
 - [§ 3.3.3.2 Square
- root](#ref-for-dfn-line-ascent-17 "§ 3.3.3.2 Square root")
- [(2)](#ref-for-dfn-line-ascent-18 "Reference 2")
- [(3)](#ref-for-dfn-line-ascent-19 "Reference 3")
- [(4)](#ref-for-dfn-line-ascent-20 "Reference 4")
- [(5)](#ref-for-dfn-line-ascent-21 "Reference 5")
+ root](#ref-for-dfn-line-ascent-16 "§ 3.3.3.2 Square root")
+ [(2)](#ref-for-dfn-line-ascent-17 "Reference 2")
+ [(3)](#ref-for-dfn-line-ascent-18 "Reference 3")
+ [(4)](#ref-for-dfn-line-ascent-19 "Reference 4")
+ [(5)](#ref-for-dfn-line-ascent-20 "Reference 5")
 - [§ 3.3.3.3 Root with
- index](#ref-for-dfn-line-ascent-22 "§ 3.3.3.3 Root with index")
- [(2)](#ref-for-dfn-line-ascent-23 "Reference 2")
- [(3)](#ref-for-dfn-line-ascent-24 "Reference 3")
- [(4)](#ref-for-dfn-line-ascent-25 "Reference 4")
+ index](#ref-for-dfn-line-ascent-21 "§ 3.3.3.3 Root with index")
+ [(2)](#ref-for-dfn-line-ascent-22 "Reference 2")
+ [(3)](#ref-for-dfn-line-ascent-23 "Reference 3")
+ [(4)](#ref-for-dfn-line-ascent-24 "Reference 4")
 - [§ 3.3.6.1 Inner box and requested
- parameters](#ref-for-dfn-line-ascent-26 "§ 3.3.6.1 Inner box and requested parameters")
- [(2)](#ref-for-dfn-line-ascent-27 "Reference 2")
- [(3)](#ref-for-dfn-line-ascent-28 "Reference 3")
+ parameters](#ref-for-dfn-line-ascent-25 "§ 3.3.6.1 Inner box and requested parameters")
+ [(2)](#ref-for-dfn-line-ascent-26 "Reference 2")
+ [(3)](#ref-for-dfn-line-ascent-27 "Reference 3")
 - [§ 3.3.6.2 Layout of
- \<mpadded\>](#ref-for-dfn-line-ascent-29 "§ 3.3.6.2 Layout of <mpadded>")
+ \<mpadded\>](#ref-for-dfn-line-ascent-28 "§ 3.3.6.2 Layout of <mpadded>")
 - [§ 3.4.1.2 Base with
- subscript](#ref-for-dfn-line-ascent-30 "§ 3.4.1.2 Base with subscript")
- [(2)](#ref-for-dfn-line-ascent-31 "Reference 2")
- [(3)](#ref-for-dfn-line-ascent-32 "Reference 3")
+ subscript](#ref-for-dfn-line-ascent-29 "§ 3.4.1.2 Base with subscript")
+ [(2)](#ref-for-dfn-line-ascent-30 "Reference 2")
+ [(3)](#ref-for-dfn-line-ascent-31 "Reference 3")
 - [§ 3.4.1.3 Base with
- superscript](#ref-for-dfn-line-ascent-33 "§ 3.4.1.3 Base with superscript")
- [(2)](#ref-for-dfn-line-ascent-34 "Reference 2")
- [(3)](#ref-for-dfn-line-ascent-35 "Reference 3")
+ superscript](#ref-for-dfn-line-ascent-32 "§ 3.4.1.3 Base with superscript")
+ [(2)](#ref-for-dfn-line-ascent-33 "Reference 2")
+ [(3)](#ref-for-dfn-line-ascent-34 "Reference 3")
 - [§ 3.4.1.4 Base with subscript and
- superscript](#ref-for-dfn-line-ascent-36 "§ 3.4.1.4 Base with subscript and superscript")
- [(2)](#ref-for-dfn-line-ascent-37 "Reference 2")
+ superscript](#ref-for-dfn-line-ascent-35 "§ 3.4.1.4 Base with subscript and superscript")
+ [(2)](#ref-for-dfn-line-ascent-36 "Reference 2")
 - [§ 3.4.2.3 Base with
- underscript](#ref-for-dfn-line-ascent-38 "§ 3.4.2.3 Base with underscript")
- [(2)](#ref-for-dfn-line-ascent-39 "Reference 2")
- [(3)](#ref-for-dfn-line-ascent-40 "Reference 3")
+ underscript](#ref-for-dfn-line-ascent-37 "§ 3.4.2.3 Base with underscript")
+ [(2)](#ref-for-dfn-line-ascent-38 "Reference 2")
+ [(3)](#ref-for-dfn-line-ascent-39 "Reference 3")
 - [§ 3.4.2.4 Base with
- overscript](#ref-for-dfn-line-ascent-41 "§ 3.4.2.4 Base with overscript")
- [(2)](#ref-for-dfn-line-ascent-42 "Reference 2")
- [(3)](#ref-for-dfn-line-ascent-43 "Reference 3")
- [(4)](#ref-for-dfn-line-ascent-44 "Reference 4")
- [(5)](#ref-for-dfn-line-ascent-45 "Reference 5")
+ overscript](#ref-for-dfn-line-ascent-40 "§ 3.4.2.4 Base with overscript")
+ [(2)](#ref-for-dfn-line-ascent-41 "Reference 2")
+ [(3)](#ref-for-dfn-line-ascent-42 "Reference 3")
+ [(4)](#ref-for-dfn-line-ascent-43 "Reference 4")
+ [(5)](#ref-for-dfn-line-ascent-44 "Reference 5")
 - [§ 3.4.2.5 Base with underscript and
- overscript](#ref-for-dfn-line-ascent-46 "§ 3.4.2.5 Base with underscript and overscript")
+ overscript](#ref-for-dfn-line-ascent-45 "§ 3.4.2.5 Base with underscript and overscript")
 - [§ 3.4.3.1 Base with prescripts and
- postscripts](#ref-for-dfn-line-ascent-47 "§ 3.4.3.1 Base with prescripts and postscripts")
- [(2)](#ref-for-dfn-line-ascent-48 "Reference 2")
+ postscripts](#ref-for-dfn-line-ascent-46 "§ 3.4.3.1 Base with prescripts and postscripts")
+ [(2)](#ref-for-dfn-line-ascent-47 "Reference 2")
 
 [Permalink](#dfn-line-descent)
 
@@ -17336,57 +17576,59 @@ accessible alternative.**
 - [§ 3.1.1 Box Model](#ref-for-dfn-line-descent-1 "§ 3.1.1 Box Model")
 - [§ 3.1.2 Layout
  Algorithms](#ref-for-dfn-line-descent-2 "§ 3.1.2 Layout Algorithms")
+ [(2)](#ref-for-dfn-line-descent-3 "Reference 2")
 - [§ 3.2.1.1 Layout of
- \<mtext\>](#ref-for-dfn-line-descent-3 "§ 3.2.1.1 Layout of <mtext>")
+ \<mtext\>](#ref-for-dfn-line-descent-4 "§ 3.2.1.1 Layout of <mtext>")
 - [§ 3.2.4.3 Layout of
- operators](#ref-for-dfn-line-descent-4 "§ 3.2.4.3 Layout of operators")
- [(2)](#ref-for-dfn-line-descent-5 "Reference 2")
+ operators](#ref-for-dfn-line-descent-5 "§ 3.2.4.3 Layout of operators")
+ [(2)](#ref-for-dfn-line-descent-6 "Reference 2")
 - [§ 3.3.1.2 Layout of
- \<mrow\>](#ref-for-dfn-line-descent-6 "§ 3.3.1.2 Layout of <mrow>")
-- [§ 3.3.2.1 Fraction with nonzero line
- thickness](#ref-for-dfn-line-descent-7 "§ 3.3.2.1 Fraction with nonzero line thickness")
+ \<mrow\>](#ref-for-dfn-line-descent-7 "§ 3.3.1.2 Layout of <mrow>")
  [(2)](#ref-for-dfn-line-descent-8 "Reference 2")
- [(3)](#ref-for-dfn-line-descent-9 "Reference 3")
+- [§ 3.3.2.1 Fraction with nonzero line
+ thickness](#ref-for-dfn-line-descent-9 "§ 3.3.2.1 Fraction with nonzero line thickness")
+ [(2)](#ref-for-dfn-line-descent-10 "Reference 2")
+ [(3)](#ref-for-dfn-line-descent-11 "Reference 3")
 - [§ 3.3.2.2 Fraction with zero line
- thickness](#ref-for-dfn-line-descent-10 "§ 3.3.2.2 Fraction with zero line thickness")
- [(2)](#ref-for-dfn-line-descent-11 "Reference 2")
- [(3)](#ref-for-dfn-line-descent-12 "Reference 3")
+ thickness](#ref-for-dfn-line-descent-12 "§ 3.3.2.2 Fraction with zero line thickness")
+ [(2)](#ref-for-dfn-line-descent-13 "Reference 2")
+ [(3)](#ref-for-dfn-line-descent-14 "Reference 3")
 - [§ 3.3.3.2 Square
- root](#ref-for-dfn-line-descent-13 "§ 3.3.3.2 Square root")
- [(2)](#ref-for-dfn-line-descent-14 "Reference 2")
- [(3)](#ref-for-dfn-line-descent-15 "Reference 3")
+ root](#ref-for-dfn-line-descent-15 "§ 3.3.3.2 Square root")
+ [(2)](#ref-for-dfn-line-descent-16 "Reference 2")
+ [(3)](#ref-for-dfn-line-descent-17 "Reference 3")
 - [§ 3.3.3.3 Root with
- index](#ref-for-dfn-line-descent-16 "§ 3.3.3.3 Root with index")
- [(2)](#ref-for-dfn-line-descent-17 "Reference 2")
- [(3)](#ref-for-dfn-line-descent-18 "Reference 3")
- [(4)](#ref-for-dfn-line-descent-19 "Reference 4")
- [(5)](#ref-for-dfn-line-descent-20 "Reference 5")
+ index](#ref-for-dfn-line-descent-18 "§ 3.3.3.3 Root with index")
+ [(2)](#ref-for-dfn-line-descent-19 "Reference 2")
+ [(3)](#ref-for-dfn-line-descent-20 "Reference 3")
+ [(4)](#ref-for-dfn-line-descent-21 "Reference 4")
+ [(5)](#ref-for-dfn-line-descent-22 "Reference 5")
 - [§ 3.3.6.2 Layout of
- \<mpadded\>](#ref-for-dfn-line-descent-21 "§ 3.3.6.2 Layout of <mpadded>")
+ \<mpadded\>](#ref-for-dfn-line-descent-23 "§ 3.3.6.2 Layout of <mpadded>")
 - [§ 3.4.1.2 Base with
- subscript](#ref-for-dfn-line-descent-22 "§ 3.4.1.2 Base with subscript")
- [(2)](#ref-for-dfn-line-descent-23 "Reference 2")
- [(3)](#ref-for-dfn-line-descent-24 "Reference 3")
+ subscript](#ref-for-dfn-line-descent-24 "§ 3.4.1.2 Base with subscript")
+ [(2)](#ref-for-dfn-line-descent-25 "Reference 2")
+ [(3)](#ref-for-dfn-line-descent-26 "Reference 3")
 - [§ 3.4.1.3 Base with
- superscript](#ref-for-dfn-line-descent-25 "§ 3.4.1.3 Base with superscript")
- [(2)](#ref-for-dfn-line-descent-26 "Reference 2")
- [(3)](#ref-for-dfn-line-descent-27 "Reference 3")
+ superscript](#ref-for-dfn-line-descent-27 "§ 3.4.1.3 Base with superscript")
+ [(2)](#ref-for-dfn-line-descent-28 "Reference 2")
+ [(3)](#ref-for-dfn-line-descent-29 "Reference 3")
 - [§ 3.4.1.4 Base with subscript and
- superscript](#ref-for-dfn-line-descent-28 "§ 3.4.1.4 Base with subscript and superscript")
- [(2)](#ref-for-dfn-line-descent-29 "Reference 2")
-- [§ 3.4.2.3 Base with
- underscript](#ref-for-dfn-line-descent-30 "§ 3.4.2.3 Base with underscript")
+ superscript](#ref-for-dfn-line-descent-30 "§ 3.4.1.4 Base with subscript and superscript")
  [(2)](#ref-for-dfn-line-descent-31 "Reference 2")
- [(3)](#ref-for-dfn-line-descent-32 "Reference 3")
+- [§ 3.4.2.3 Base with
+ underscript](#ref-for-dfn-line-descent-32 "§ 3.4.2.3 Base with underscript")
+ [(2)](#ref-for-dfn-line-descent-33 "Reference 2")
+ [(3)](#ref-for-dfn-line-descent-34 "Reference 3")
 - [§ 3.4.2.4 Base with
- overscript](#ref-for-dfn-line-descent-33 "§ 3.4.2.4 Base with overscript")
- [(2)](#ref-for-dfn-line-descent-34 "Reference 2")
- [(3)](#ref-for-dfn-line-descent-35 "Reference 3")
+ overscript](#ref-for-dfn-line-descent-35 "§ 3.4.2.4 Base with overscript")
+ [(2)](#ref-for-dfn-line-descent-36 "Reference 2")
+ [(3)](#ref-for-dfn-line-descent-37 "Reference 3")
 - [§ 3.4.2.5 Base with underscript and
- overscript](#ref-for-dfn-line-descent-36 "§ 3.4.2.5 Base with underscript and overscript")
+ overscript](#ref-for-dfn-line-descent-38 "§ 3.4.2.5 Base with underscript and overscript")
 - [§ 3.4.3.1 Base with prescripts and
- postscripts](#ref-for-dfn-line-descent-37 "§ 3.4.3.1 Base with prescripts and postscripts")
- [(2)](#ref-for-dfn-line-descent-38 "Reference 2")
+ postscripts](#ref-for-dfn-line-descent-39 "§ 3.4.3.1 Base with prescripts and postscripts")
+ [(2)](#ref-for-dfn-line-descent-40 "Reference 2")
 
 [Permalink](#dfn-mathematical-baseline)
 
@@ -17434,23 +17676,22 @@ accessible alternative.**
 - [§ 3.3.1.2 Layout of
  \<mrow\>](#ref-for-dfn-ink-line-ascent-7 "§ 3.3.1.2 Layout of <mrow>")
  [(2)](#ref-for-dfn-ink-line-ascent-8 "Reference 2")
- [(3)](#ref-for-dfn-ink-line-ascent-9 "Reference 3")
 - [§ 3.3.2.1 Fraction with nonzero line
- thickness](#ref-for-dfn-ink-line-ascent-10 "§ 3.3.2.1 Fraction with nonzero line thickness")
+ thickness](#ref-for-dfn-ink-line-ascent-9 "§ 3.3.2.1 Fraction with nonzero line thickness")
 - [§ 3.3.2.2 Fraction with zero line
- thickness](#ref-for-dfn-ink-line-ascent-11 "§ 3.3.2.2 Fraction with zero line thickness")
+ thickness](#ref-for-dfn-ink-line-ascent-10 "§ 3.3.2.2 Fraction with zero line thickness")
 - [§ 3.3.3.2 Square
- root](#ref-for-dfn-ink-line-ascent-12 "§ 3.3.3.2 Square root")
+ root](#ref-for-dfn-ink-line-ascent-11 "§ 3.3.3.2 Square root")
 - [§ 3.4.1.2 Base with
- subscript](#ref-for-dfn-ink-line-ascent-13 "§ 3.4.1.2 Base with subscript")
+ subscript](#ref-for-dfn-ink-line-ascent-12 "§ 3.4.1.2 Base with subscript")
 - [§ 3.4.1.3 Base with
- superscript](#ref-for-dfn-ink-line-ascent-14 "§ 3.4.1.3 Base with superscript")
+ superscript](#ref-for-dfn-ink-line-ascent-13 "§ 3.4.1.3 Base with superscript")
 - [§ 3.4.1.4 Base with subscript and
- superscript](#ref-for-dfn-ink-line-ascent-15 "§ 3.4.1.4 Base with subscript and superscript")
- [(2)](#ref-for-dfn-ink-line-ascent-16 "Reference 2")
- [(3)](#ref-for-dfn-ink-line-ascent-17 "Reference 3")
+ superscript](#ref-for-dfn-ink-line-ascent-14 "§ 3.4.1.4 Base with subscript and superscript")
+ [(2)](#ref-for-dfn-ink-line-ascent-15 "Reference 2")
+ [(3)](#ref-for-dfn-ink-line-ascent-16 "Reference 3")
 - [§ 3.4.2.4 Base with
- overscript](#ref-for-dfn-ink-line-ascent-18 "§ 3.4.2.4 Base with overscript")
+ overscript](#ref-for-dfn-ink-line-ascent-17 "§ 3.4.2.4 Base with overscript")
 
 [Permalink](#dfn-ink-under-baseline)
 
@@ -18947,6 +19188,11 @@ accessible alternative.**
  \<a\>](#ref-for-dom-mathmlanchorelement-1 "§ 3.6 Linking <a>")
  [(2)](#ref-for-dom-mathmlanchorelement-2 "Reference 2")
 
+**Possible linking syntaxes:**
+
+- [Copy ]`{{MathMLAnchorElement}}`
+ !(data:image/svg+xml;base64,PHN2ZyBhcmlhLWhpZGRlbj0idHJ1ZSIgdmlld2JveD0iMCAwIDE0IDE2Ij4KICAgICAgPHVzZSBocmVmPSIjcmVzcGVjLWRmbi1wYW5lbC1jb3B5LWljb24iIC8+CiAgICA8L3N2Zz4=)
+
 [Permalink](#dom-mathmlanchorelement-href)
 [exported]
 
@@ -18955,12 +19201,22 @@ accessible alternative.**
 - [§ 3.6 Linking
  \<a\>](#ref-for-dom-mathmlanchorelement-href-1 "§ 3.6 Linking <a>")
 
+**Possible linking syntaxes:**
+
+- [Copy ]`{{MathMLAnchorElement/href}}`
+ !(data:image/svg+xml;base64,PHN2ZyBhcmlhLWhpZGRlbj0idHJ1ZSIgdmlld2JveD0iMCAwIDE0IDE2Ij4KICAgICAgPHVzZSBocmVmPSIjcmVzcGVjLWRmbi1wYW5lbC1jb3B5LWljb24iIC8+CiAgICA8L3N2Zz4=)
+
 [Permalink](#dom-mathmlanchorelement-target)
 [exported]
 
 **Referenced in:**
 
 - Not referenced in this document.
+
+**Possible linking syntaxes:**
+
+- [Copy ]`{{MathMLAnchorElement/target}}`
+ !(data:image/svg+xml;base64,PHN2ZyBhcmlhLWhpZGRlbj0idHJ1ZSIgdmlld2JveD0iMCAwIDE0IDE2Ij4KICAgICAgPHVzZSBocmVmPSIjcmVzcGVjLWRmbi1wYW5lbC1jb3B5LWljb24iIC8+CiAgICA8L3N2Zz4=)
 
 [Permalink](#dfn-maction)
 
@@ -19815,215 +20071,4 @@ accessible alternative.**
 - [§ 3.2.4.1 Embellished
  operators](#ref-for-dfn-intrinsic-stretch-axis-1 "§ 3.2.4.1 Embellished operators")
 
-::: header-wrapper
-## H. References
-
-::: header-wrapper
-### H.1 Normative references
-
-\[BIDI\]
-: [Unicode Bidirectional
- Algorithm](https://www.unicode.org/reports/tr9/tr9-52.html). Manish
- Goregaokar मनीष गोरेगांवकर; Robin Leroy. Unicode Consortium. 1
- September 2026. Unicode Standard Annex #9. URL:
- <https://www.unicode.org/reports/tr9/tr9-52.html>
-
-\[css-align-3\]
-: [CSS Box Alignment Module Level
- 3](https://www.w3.org/TR/css-align-3/). Elika Etemad; Tab Atkins Jr.
- W3C. 30 January 2026. W3C Working Draft. URL:
- <https://www.w3.org/TR/css-align-3/>
-
-\[css-backgrounds-3\]
-: [CSS Backgrounds and Borders Module Level
- 3](https://www.w3.org/TR/css-backgrounds-3/). Elika Etemad; Brad
- Kemper. W3C. 11 March 2024. CRD. URL:
- <https://www.w3.org/TR/css-backgrounds-3/>
-
-\[css-box-4\]
-: [CSS Box Model Module Level 4](https://www.w3.org/TR/css-box-4/).
- Elika Etemad. W3C. 4 August 2024. W3C Working Draft. URL:
- <https://www.w3.org/TR/css-box-4/>
-
-\[CSS-CASCADE-4\]
-: [CSS Cascading and Inheritance Level
- 4](https://www.w3.org/TR/css-cascade-4/). Elika Etemad; Tab Atkins
- Jr. W3C. 13 January 2022. W3C Candidate Recommendation. URL:
- <https://www.w3.org/TR/css-cascade-4/>
-
-\[css-color-4\]
-: [CSS Color Module Level 4](https://www.w3.org/TR/css-color-4/). Tab
- Atkins Jr.; Chris Lilley; Lea Verou. W3C. 30 September 2026. CRD.
- URL: <https://www.w3.org/TR/css-color-4/>
-
-\[CSS-DISPLAY-3\]
-: [CSS Display Module Level 3](https://www.w3.org/TR/css-display-3/).
- Tab Atkins Jr.; Elika Etemad. W3C. 5 June 2026. CRD. URL:
- <https://www.w3.org/TR/css-display-3/>
-
-\[CSS-FONTS-4\]
-: [CSS Fonts Module Level 4](https://www.w3.org/TR/css-fonts-4/).
- Chris Lilley. W3C. 13 September 2026. W3C Working Draft. URL:
- <https://www.w3.org/TR/css-fonts-4/>
-
-\[CSS-POSITION-3\]
-: [CSS Positioned Layout Module Level
- 3](https://www.w3.org/TR/css-position-3/). Elika Etemad; Tab Atkins
- Jr. W3C. 7 October 2025. W3C Working Draft. URL:
- <https://www.w3.org/TR/css-position-3/>
-
-\[css-pseudo-4\]
-: [CSS Pseudo-Elements Module Level
- 4](https://www.w3.org/TR/css-pseudo-4/). Elika Etemad; Alan Stearns.
- W3C. 27 June 2025. W3C Working Draft. URL:
- <https://www.w3.org/TR/css-pseudo-4/>
-
-\[css-sizing-3\]
-: [CSS Box Sizing Module Level
- 3](https://www.w3.org/TR/css-sizing-3/). Tab Atkins Jr.; Elika
- Etemad. W3C. 4 September 2026. W3C Working Draft. URL:
- <https://www.w3.org/TR/css-sizing-3/>
-
-\[css-text-3\]
-: [CSS Text Module Level 3](https://www.w3.org/TR/css-text-3/). Elika
- Etemad; Koji Ishii; Florian Rivoal. W3C. 14 August 2026. CRD. URL:
- <https://www.w3.org/TR/css-text-3/>
-
-\[CSS-TEXT-4\]
-: [CSS Text Module Level 4](https://www.w3.org/TR/css-text-4/). Elika
- Etemad; Koji Ishii; Alan Stearns; Florian Rivoal. W3C. 14
- August 2026. W3C Working Draft. URL:
- <https://www.w3.org/TR/css-text-4/>
-
-\[CSS-VALUES-4\]
-: [CSS Values and Units Module Level
- 4](https://www.w3.org/TR/css-values-4/). Tab Atkins Jr.; Elika
- Etemad. W3C. 12 March 2024. W3C Working Draft. URL:
- <https://www.w3.org/TR/css-values-4/>
-
-\[CSS-WRITING-MODES-4\]
-: [CSS Writing Modes Level
- 4](https://www.w3.org/TR/css-writing-modes-4/). Elika Etemad; Koji
- Ishii. W3C. 30 July 2019. W3C Candidate Recommendation. URL:
- <https://www.w3.org/TR/css-writing-modes-4/>
-
-\[CSS2\]
-: [Cascading Style Sheets Level 2 Revision 1 (CSS 2.1)
- Specification](https://www.w3.org/TR/CSS2/). Bert Bos; Tantek Çelik;
- Ian Hickson; Håkon Wium Lie. W3C. 7 June 2011. W3C Recommendation.
- URL: <https://www.w3.org/TR/CSS2/>
-
-\[CSSOM\]
-: [CSS Object Model (CSSOM)](https://www.w3.org/TR/cssom-1/). Daniel
- Glazman; Emilio Cobos Álvarez. W3C. 26 August 2021. W3C Working
- Draft. URL: <https://www.w3.org/TR/cssom-1/>
-
-\[DOM\]
-: [DOM Standard](https://dom.spec.whatwg.org/). Anne van Kesteren.
- WHATWG. Living Standard. URL: <https://dom.spec.whatwg.org/>
-
-\[HTML\]
-: [HTML Standard](https://html.spec.whatwg.org/multipage/). Anne van
- Kesteren; Domenic Denicola; Dominic Farolino; Ian Hickson; Philip
- Jägenstedt; Simon Pieters. WHATWG. Living Standard. URL:
- <https://html.spec.whatwg.org/multipage/>
-
-\[INFRA\]
-: [Infra Standard](https://infra.spec.whatwg.org/). Anne van Kesteren;
- Domenic Denicola. WHATWG. Living Standard. URL:
- <https://infra.spec.whatwg.org/>
-
-\[OPEN-FONT-FORMAT\]
-: [Information technology --- Coding of audio-visual objects --- Part
- 22: Open Font Format](https://www.iso.org/standard/74461.html).
- ISO/IEC. January 2019. Published. URL:
- <https://www.iso.org/standard/74461.html>
-
-\[RFC2119\]
-: [Key words for use in RFCs to Indicate Requirement
- Levels](https://www.rfc-editor.org/info/rfc2119/). S. Bradner. IETF.
- March 1997. Best Current Practice. URL:
- <https://www.rfc-editor.org/info/rfc2119/>
-
-\[SELECT\]
-: [Selectors Level 3](https://www.w3.org/TR/selectors-3/). Tantek
- Çelik; Elika Etemad; Daniel Glazman; Ian Hickson; Peter Linss; John
- Williams. W3C. 6 November 2018. W3C Recommendation. URL:
- <https://www.w3.org/TR/selectors-3/>
-
-\[SVG\]
-: [Scalable Vector Graphics (SVG) 1.0
- Specification](https://www.w3.org/TR/SVG/). Jon Ferraiolo. W3C. 4
- September 2001. W3C Recommendation. URL:
- <https://www.w3.org/TR/SVG/>
-
-\[URL\]
-: [URL Standard](https://url.spec.whatwg.org/). Anne van Kesteren.
- WHATWG. Living Standard. URL: <https://url.spec.whatwg.org/>
-
-\[webidl\]
-: [Web IDL Standard](https://webidl.spec.whatwg.org/). Edgar Chen;
- Timothy Gu. WHATWG. Living Standard. URL:
- <https://webidl.spec.whatwg.org/>
-
-::: header-wrapper
-### H.2 Informative references
-
-\[CSS-LAYOUT-API-1\]
-: [CSS Layout API Level 1](https://www.w3.org/TR/css-layout-api-1/).
- Greg Whitworth; Ian Kilpatrick; Tab Atkins Jr.; Shane Stephens;
- Robert O\'Callahan; Rossen Atanassov. W3C. 12 April 2018. FPWD. URL:
- <https://www.w3.org/TR/css-layout-api-1/>
-
-\[css-text-decor-4\]
-: [CSS Text Decoration Module Level
- 4](https://www.w3.org/TR/css-text-decor-4/). Elika Etemad; Koji
- Ishii. W3C. 4 May 2022. W3C Working Draft. URL:
- <https://www.w3.org/TR/css-text-decor-4/>
-
-\[cssom-view\]
-: [CSSOM View Module](https://www.w3.org/TR/cssom-view-1/). Simon
- Fraser; Emilio Cobos Álvarez. W3C. 16 September 2025. W3C Working
- Draft. URL: <https://www.w3.org/TR/cssom-view-1/>
-
-\[HOUDINI\]
-: [CSS-TAG Houdini Editor Drafts](https://drafts.css-houdini.org/).
- URL: <https://drafts.css-houdini.org/>
-
-\[MATHML3\]
-: [Mathematical Markup Language (MathML) Version 3.0 2nd
- Edition](https://www.w3.org/TR/MathML3/). David Carlisle; Patrick D
- F Ion; Robert R Miner. W3C. 10 April 2014. W3C Recommendation. URL:
- <https://www.w3.org/TR/MathML3/>
-
-\[MATHML4\]
-: [Mathematical Markup Language (MathML) Version
- 4.0](https://w3c.github.io/mathml/). David Carlisle et al.W3C
- Editor\'s Draft. URL: <https://w3c.github.io/mathml/>
-
-\[OPEN-TYPE-MATH-ILLUMINATED\]
-: [OpenType Math
- Illuminated](https://www.tug.org/TUGboat/tb30-1/tb94vieth.pdf).
- Ulrik Vieth. 2009. URL:
- <https://www.tug.org/TUGboat/tb30-1/tb94vieth.pdf>
-
-\[OPEN-TYPE-MATH-IN-HARFBUZZ\]
-: [OpenType MATH in
- HarfBuzz](https://frederic-wang.fr/2016/04/16/opentype-math-in-harfbuzz/).
- Frédéric Wang. URL:
- <https://frederic-wang.fr/2016/04/16/opentype-math-in-harfbuzz/>
-
-\[TEXBOOK\]
-: The TeXBook. Knuth, Donald E. Addison-Wesley Professional. 1984.
-
-\[UNICODE\]
-: [The Unicode Standard](https://www.unicode.org/versions/latest/).
- Unicode Consortium. URL: <https://www.unicode.org/versions/latest/>
-
-\[xml-entity-names\]
-: [XML Entity Definitions for Characters (3rd
- Edition)](https://www.w3.org/TR/xml-entity-names/). Patrick D F Ion;
- David Carlisle. W3C. 7 March 2023. W3C Recommendation. URL:
- <https://www.w3.org/TR/xml-entity-names/>
-
-[[↑]](#title)
+!(data:image/svg+xml;base64,PHN2ZyBjbGFzcz0icmVzcGVjLXZpc3VhbGx5LWhpZGRlbiIgYXJpYS1oaWRkZW49InRydWUiPgogICAgPHN5bWJvbCBpZD0icmVzcGVjLWRmbi1wYW5lbC1jb3B5LWljb24iIHZpZXdib3g9IjAgMCAxNCAxNiI+CiAgICAgIDxwYXRoIGZpbGwtcnVsZT0iZXZlbm9kZCIgZD0iTTIgMTNoNHYxSDJ2LTF6bTUtNkgydjFoNVY3em0yIDNWOGwtMyAzIDMgM3YtMmg1di0ySDl6TTQuNSA5SDJ2MWgyLjVWOXpNMiAxMmgyLjV2LTFIMnYxem05IDFoMXYyYy0uMDIuMjgtLjExLjUyLS4zLjctLjE5LjE4LS40Mi4yOC0uNy4zSDFjLS41NSAwLTEtLjQ1LTEtMVY0YzAtLjU1LjQ1LTEgMS0xaDNjMC0xLjExLjg5LTIgMi0yIDEuMTEgMCAyIC44OSAyIDJoM2MuNTUgMCAxIC40NSAxIDF2NWgtMVY2SDF2OWgxMHYtMnpNMiA1aDhjMC0uNTUtLjQ1LTEtMS0xSDhjLS41NSAwLTEtLjQ1LTEtMXMtLjQ1LTEtMS0xLTEgLjQ1LTEgMS0uNDUgMS0xIDFIM2MtLjU1IDAtMSAuNDUtMSAxeiIgLz4KICAgIDwvc3ltYm9sPgogIDwvc3ZnPg==)

@@ -19,6 +19,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const runtime = @import("runtime");
 const document_state = @import("dom").document_state;
+const document_internals = @import("dom").document_internals;
 
 fn printLayout(comptime T: type) void {
     @setEvalBranchQuota(100_000);
@@ -128,9 +129,11 @@ const pinned = 1584;
 test "Document's state has the size pinned here in a safe build" {
     const T = document_state.InternalState;
     if (!std.debug.runtime_safety) return;
-    if (@sizeOf(T) != pinned) {
+    // What a test hangs on its lists of ranges and of iterators is in no other build (dom.live_range_list `on_step`).
+    const size = @sizeOf(T) - @sizeOf(@FieldType(document_internals.LiveObjects, "on_step")) * 2;
+    if (size != pinned) {
         printLayout(T);
-        std.debug.print("Document's state: {d} bytes, pinned {d}\n", .{ @sizeOf(T), pinned });
+        std.debug.print("Document's state: {d} bytes, pinned {d}\n", .{ size, pinned });
         return error.SizePinMoved;
     }
 }

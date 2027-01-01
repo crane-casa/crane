@@ -14,6 +14,7 @@ const engine = @import("engine");
 const v8 = @import("v8");
 const ffi = v8.ffi;
 const give_up = @import("give_up");
+const clock = @import("clock");
 const page_mod = @import("evt657_page.zig");
 const Page = page_mod.Page;
 const ok = page_mod.ok;
@@ -108,7 +109,9 @@ test "node650: when a page rests its lists have no room, and its loop sleeps" {
         const waiting: give_up.Deadline = .default();
         while (waiting.on("the lists of an agent that rests")) {
             _ = engine.runEngineTasks(page.agent);
-            if (engine.nextEngineTaskDelay(page.agent) == null) break;
+            const delay = engine.nextEngineTaskDelay(page.agent) orelse break;
+            // (It waits as it is told, and looks every few milliseconds whether V8 has something for it.)
+            clock.sleep(@min(delay, 5 * std.time.ns_per_ms));
         } else return error.TheLoopNeverSleeps;
         const lists = try Lists.of(&page);
         try testing.expect(lists.released_room <= many / 100);

@@ -253,3 +253,17 @@ test "the kinds the crash reporter reads are the ones this module writes" {
     try testing.expectEqualStrings("invariant failed", invariant.kinds[1]);
     try testing.expectEqualStrings("unexpected error ", invariant.unexpected_prefix);
 }
+
+test "a message names its site as std.fmt would write it, whatever its numbers are" {
+    // The words are put together without std.fmt, which the compiler ran for each site (src/base/invariant.zig `siteMessage`).
+    inline for (.{ 0, 1, 9, 10, 99, 100, 734, 1000, 65_535, 124_000, 4_294_967_295 }) |n| {
+        const src: std.builtin.SourceLocation = .{ .module = "dom", .file = "style/engine.zig", .fn_name = "restyle", .line = n, .column = n / 3 };
+        const said = comptime std.fmt.comptimePrint("dom:style/engine.zig:{d}:{d} in restyle", .{ src.line, src.column });
+        const message = comptime invariant.siteMessage(invariant.assertion_kind, src);
+        try testing.expectEqualStrings("assertion failed at " ++ said, message);
+        try testing.expectEqualStrings("invariant failed at " ++ said ++ "\nit holds", invariant.failMessage(src, "it holds"));
+        // The same constant too, which a program has once: an array with a zero behind it, as the formatter's is.
+        const by_the_formatter: []const u8 = comptime std.fmt.comptimePrint("{s}", .{message});
+        try testing.expectEqual(by_the_formatter.ptr, @as([*]const u8, message.ptr));
+    }
+}

@@ -445,6 +445,7 @@ const RendererProcess = struct {
                 if (self.own_process) host.leavesAnd(.{ .context = self.channel, .run = hangUp }) else self.channel.close();
             },
             .cancel_download => |guid| try downloads_domain.CancelTask.post(self.side.?, guid),
+            .download_went_on => |its| try @as(@import("domains/page.zig").WentOnTask, .{ .side = self.side.?, .tab = its.tab, .guid = its.guid, .state = its.state, .received = its.received, .total = its.total }).post(),
         }
     }
 
@@ -639,9 +640,9 @@ const RendererProcess = struct {
     }
 
     /// PageSession.keeper's.
-    fn sayKept(context: *anyopaque, line: Line, domain: page_domains.Keeps, bytes: []const u8) void {
+    fn sayKept(context: *anyopaque, line: Line, domain: page_domains.Keeps, bytes: []const u8, comes_with_answer: bool) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
-        self.tell(.{ .kept = .{ .line = line, .state = .{ .domain = domain, .bytes = bytes } } });
+        self.tell(.{ .kept = .{ .line = line, .state = .{ .domain = domain, .bytes = bytes }, .comes_with_answer = comes_with_answer } });
     }
 
     fn tellAfterTurns(context: ?*anyopaque, _: *host_bridge.Browser) void {

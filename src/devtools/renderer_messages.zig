@@ -269,6 +269,9 @@ pub const ToPage = union(enum) {
     leave,
     /// A client cancels the download of that id.
     cancel_download: [36]u8,
+    /// One that the page's process has let go of went on, or ended, which its tab's sessions hear of there
+    /// (domains/page.zig `WentOnTask`).
+    download_went_on: struct { tab: TabId, guid: [36]u8, state: Download.State, received: u64, total: u64 },
 
     pub const WorkerOrder = enum(u8) {
         in_order,
@@ -346,8 +349,8 @@ pub const ToBrowser = union(enum) {
     dialog_closed: TabId,
 
     /// What the browser holds of a session's domain from here on, ahead of the answer to the command
-    /// that changed it (PageSession.beforeAnswer).
-    kept: struct { line: Line, state: KeptState },
+    /// that changed it (PageSession.beforeAnswer) and together with it: `comes_with_answer`.
+    kept: struct { line: Line, state: KeptState, comes_with_answer: bool },
     /// What has changed of a tab's session history, and its window.
     history: struct { tab: TabId, change: held_tab.HistoryChange },
     window: struct { tab: TabId, bounds: browser.viewport.WindowBounds },

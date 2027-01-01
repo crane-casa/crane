@@ -126,7 +126,7 @@ pub const Lent = struct {
     /// Whose it is, and which piece of it.
     lender: *anyopaque,
     capacity: usize,
-    /// On the thread that it was lent on.
+    /// On the thread that it was lent on, where the lender does not say that any will do.
     takeBack: *const fn (lent: Lent) void,
 
     pub fn giveBack(self: Lent) void {
