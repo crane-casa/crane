@@ -2025,10 +2025,7 @@ const Moving = struct {
     /// Whether box `index` is one that is on several sheets of paper as it is, parted by none, or is in such a one: what it holds goes on there with it (sheets.zig `Copies`).
     fn isInTall(self: *const Moving, index: Index) bool {
         const sheets = self.tree.sheets orelse return false;
-        if (sheets.tall.count() == 0) return false;
-        var at = index;
-        while (at != box_tree.none) : (at = self.tree.containingBlock(at)) if (sheets.tall.contains(at)) return true;
-        return false;
+        return sheets.tallAround(self.tree, index) != null;
     }
 
     /// The nearest positioned box around box `index` in the container, or that itself.
@@ -2375,6 +2372,7 @@ fn shareIn(tree: *Tree, general: Allocator, arena: *Arena, index: Index) Allocat
     }
     _ = arena.reset(.retain_capacity);
     const scratch = arena.allocator();
+    if (tree.sheets) |sheets| if (sheets.container == index) sheets.fill();
     var filling: Filling = undefined;
     try filling.init(tree, scratch, index, .{}, null);
     _ = try filling.all(&kept.contents, kept.rows);
