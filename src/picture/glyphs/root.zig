@@ -23,6 +23,7 @@
 //! | outline.zig | an outline, and how a bolder and a slanted one is made of it |
 //! | coverage.zig | how much of each pixel an outline covers |
 //! | masks.zig | that of letters, kept for the next one |
+//! | math.zig | what a font says of formulas, and how its signs grow |
 //! | builtin.zig | the fonts for a page that brings none |
 
 pub const Font = @import("font.zig").Font;
@@ -35,6 +36,7 @@ pub const compositions = @import("compositions.zig");
 pub const arabic_marks = @import("arabic_marks.zig");
 pub const bidi = @import("bidi.zig");
 pub const marks = @import("marks.zig");
+pub const math = @import("math.zig");
 pub const syllables = @import("syllables.zig");
 pub const words = @import("words.zig");
 pub const Place = @import("variations.zig").Place;
@@ -64,6 +66,7 @@ test {
     _ = @import("bidi.zig");
     _ = @import("compositions.zig");
     _ = @import("marks.zig");
+    _ = @import("math.zig");
     _ = @import("rules.zig");
     _ = @import("syllables.zig");
     _ = @import("words.zig");

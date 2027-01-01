@@ -3,7 +3,7 @@
 //! chromedriver, geckodriver and safaridriver are clients of a browser, and so is this one: windows
 //! are targets, a navigation is `Page.navigate` and the events that say what became of it, a prompt is
 //! `Page.javascriptDialogOpening`. What a command does in a document is the remote end's, on the
-//! page's thread (remote.zig), and `Crane._webDriverCommand` carries it there
+//! page's thread (remote.zig), and `Crane.webDriverCommand` carries it there
 //! (src/devtools/domains/crane_webdriver.zig). So the session does not know whether its pages are
 //! threads of this process or processes of their own (GitHub #691), where one that ends takes
 //! nothing of another window's with it.
@@ -377,8 +377,8 @@ pub const Session = struct {
         @"Page.frameStoppedLoading",
         @"Page.javascriptDialogOpening",
         @"Page.javascriptDialogClosed",
-        @"Crane._craneHeld",
-        @"Crane._craneNoPage",
+        @"Crane.heldByDialog",
+        @"Crane.navigationFailed",
         @"Inspector.targetCrashed",
         @"Inspector.targetReloadedAfterCrash",
     };
@@ -442,11 +442,11 @@ pub const Session = struct {
                 window.prompt = try promptOf(self.allocator, params);
             },
             .@"Page.javascriptDialogClosed" => window.dropPrompt(self.allocator),
-            .@"Crane._craneHeld" => {
-                window.held_by = if (devtools.ids.parseFrameId(textOf(params, "by"))) |token| token.navigable_id else null;
+            .@"Crane.heldByDialog" => {
+                window.held_by = if (devtools.ids.parseFrameId(textOf(params, "targetId"))) |token| token.navigable_id else null;
                 if (window.held_by != null and self.current == window.id) self.was_prompted = true;
             },
-            .@"Crane._craneNoPage" => {
+            .@"Crane.navigationFailed" => {
                 const text = try self.allocator.dupe(u8, textOf(params, "errorText"));
                 window.dropFailure(self.allocator);
                 window.failure = text;
@@ -491,6 +491,7 @@ pub const Session = struct {
         for ([_][2][]const u8{
             .{ "Page.enable", "{}" },
             .{ "Inspector.enable", "{}" },
+            .{ "Crane.enable", "{}" },
             .{ "Page.setLifecycleEventsEnabled", "{\"enabled\":true}" },
             .{ "Runtime.runIfWaitingForDebugger", "{}" },
         }) |its| self.client.post(its[0], its[1], window.session) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
@@ -856,6 +857,11 @@ pub const Session = struct {
                 const parameters = std.json.parseFromSlice(Value, self.allocator, trimmed, .{}) catch return error.InvalidJson;
                 defer parameters.deinit();
                 return self.cookies(allocator, .{ .add = parameters.value });
+            },
+            .set_storage_access => {
+                const parameters = std.json.parseFromSlice(Value, self.allocator, trimmed, .{}) catch return error.InvalidJson;
+                defer parameters.deinit();
+                return self.cookies(allocator, .{ .set_access = parameters.value });
             },
             .set_permission => return self.setPermission(allocator, trimmed),
             else => {},

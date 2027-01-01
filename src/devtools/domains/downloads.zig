@@ -25,6 +25,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const html = @import("html");
+const ipc = @import("ipc");
 const protocol = @import("../protocol/root.zig");
 const dispatch = @import("../dispatch.zig");
 const params_reader = @import("../params.zig");
@@ -48,8 +49,17 @@ const Known = struct {
     guid: [36]u8,
     /// The context that it is of.
     group: ids.Token,
-    /// The renderer that it is on its way in; null once it has ended.
+    /// The renderer that it is on its way in; null once it has ended, and for one that is `carried`.
     context: ?*targets.Context,
+    /// It is on its way without one: the context's store has it (html.downloads.Carrier; GitHub #2560).
+    carried: bool = false,
+    /// A hyperlink's request is out, and no client has heard of it: what came first, for its page may be gone when its response comes (GitHub #2196).
+    is_asked: bool = false,
+    /// A client has canceled it.
+    is_canceled: bool = false,
+    /// The page, and the navigable in it, that it is of.
+    page: ids.Token,
+    frame: ids.Token,
     total: u64,
 };
 
@@ -64,6 +74,10 @@ pub const State = struct {
     fn find(self: *State, guid: []const u8) ?*Known {
         for (self.known.items) |*one| if (std.mem.eql(u8, &one.guid, guid)) return one;
         return null;
+    }
+
+    fn forget(self: *State, one: *const Known) void {
+        _ = self.known.orderedRemove(one - self.known.items.ptr);
     }
 };
 
@@ -93,40 +107,81 @@ pub const Change = struct {
     }
 };
 
-/// A download of renderer `context` began, went on or ended.
+/// A download of renderer `context` was asked for, began, went on or ended.
 pub fn changed(server: *Server, context: *targets.Context, change: *const Change) void {
     const told = &change.told;
     const state = &server.downloads;
-    if (told.state == .begins) {
-        if (state.known.items.len >= most_ended) for (state.known.items, 0..) |one, i| if (one.context == null) {
-            _ = state.known.orderedRemove(i);
-            break;
-        };
-        state.known.append(server.allocator, .{ .guid = told.guid[0..36].*, .group = context.group().id, .context = context, .total = told.total }) catch {};
-        const frame = ids.frameId(context.side.token, if (server.isIts(context, told.tab, told.navigable)) told.navigable else 0);
-        for (server.sessions.items) |session| if (session.download_events) session.emit(B.downloadWillBegin, .{
-            .frameId = frame.slice(),
-            .guid = told.guid,
-            .url = told.url,
-            .suggestedFilename = told.suggested_filename,
-        });
-        return;
+    const known = state.find(told.guid);
+    // What a page says of one that is its no more, or never was, is not heard.
+    if (known) |one| if (one.context != context) return;
+    switch (told.state) {
+        .asked => if (known == null) add(server, context, told),
+        .given_up => if (known) |one| if (one.is_asked) {
+            state.forget(one);
+            server.retireIfUnused(context);
+        },
+        .begins => {
+            if (known == null) add(server, context, told) else if (!known.?.is_asked) return;
+            const one = state.find(told.guid) orelse return;
+            one.is_asked = false;
+            one.total = told.total;
+            for (server.sessions.items) |session| if (session.download_events) session.emit(B.downloadWillBegin, .{
+                .frameId = one.frame.slice(),
+                .guid = told.guid,
+                .url = told.url,
+                .suggestedFilename = told.suggested_filename,
+            });
+        },
+        .in_progress, .completed, .canceled => {
+            const one = known orelse return;
+            if (one.is_asked) return;
+            wentOn(server, one, told);
+            if (told.state == .in_progress) return;
+            // A renderer with no tab was kept for this.
+            server.retireIfUnused(context);
+        },
     }
+}
+
+fn add(server: *Server, context: *targets.Context, told: *const Told) void {
+    const state = &server.downloads;
+    if (state.known.items.len >= most_ended) for (state.known.items) |*one| if (one.context == null and !one.carried) {
+        state.forget(one);
+        break;
+    };
+    const page = server.pageTargetOf(context, told.tab);
+    state.known.append(server.allocator, .{
+        .guid = told.guid[0..36].*,
+        .group = context.group().id,
+        .context = context,
+        .is_asked = told.state == .asked,
+        .page = if (page) |target| target.id else ids.frameId(context.side.token, 0),
+        .frame = ids.frameId(context.side.token, if (server.isIts(context, told.tab, told.navigable)) told.navigable else 0),
+        .total = told.total,
+    }) catch {};
+}
+
+/// `known` has gone on, or has ended.
+fn wentOn(server: *Server, known: *Known, told: *const Told) void {
     progress(server, if (told.refused) |limit| @tagName(limit) else null, .{
         .guid = told.guid,
         .totalBytes = @floatFromInt(told.total),
         .receivedBytes = @floatFromInt(told.received),
-        .state = switch (told.state) {
-            .begins, .in_progress => .inProgress,
-            .completed => .completed,
-            .canceled => .canceled,
-        },
+        .state = progressOf(told.state),
         .filePath = told.path,
     });
     if (told.state == .in_progress) return;
-    if (state.find(told.guid)) |one| one.context = null;
-    // A renderer with no tab was kept for this.
-    server.retireIfUnused(context);
+    known.context = null;
+    known.carried = false;
+}
+
+/// `state` of one that has begun, as both domains say it.
+pub fn progressOf(state: Told.State) @FieldType(B.downloadProgress.Params, "state") {
+    return switch (state) {
+        .asked, .given_up, .begins, .in_progress => .inProgress,
+        .completed => .completed,
+        .canceled => .canceled,
+    };
 }
 
 fn progress(server: *Server, limit: ?[]const u8, params: B.downloadProgress.Params) void {
@@ -148,18 +203,25 @@ const LocalProgress = struct {
     };
 };
 
-/// Whether a download is on its way in renderer `context`, which goes on when the tab that
+/// Whether a download is on its way in renderer `context`, or was asked for there, which goes on when the tab that
 /// asked for it has closed.
 pub fn busy(server: *const Server, context: *const targets.Context) bool {
     for (server.downloads.known.items) |one| if (one.context == context) return true;
     return false;
 }
 
-/// Renderer `context` has gone, and its downloads with it.
+/// What `from`'s page has begun to download is `to`'s from here on, with its process (Server.leaveUnseen).
+pub fn moved(server: *Server, from: *const targets.Context, to: *targets.Context) void {
+    for (server.downloads.known.items) |*one| if (one.context == from) {
+        one.context = to;
+    };
+}
+
+/// Renderer `context` has gone, and its downloads with it, but for what it does not need any more (`Carried`).
 pub fn rendererGone(server: *Server, context: *const targets.Context) void {
     for (server.downloads.known.items) |*one| if (one.context == context) {
         one.context = null;
-        progress(server, null, .{ .guid = &one.guid, .totalBytes = @floatFromInt(one.total), .receivedBytes = 0, .state = .canceled });
+        if (!one.is_asked) progress(server, null, .{ .guid = &one.guid, .totalBytes = @floatFromInt(one.total), .receivedBytes = 0, .state = .canceled });
     };
 }
 
@@ -239,10 +301,70 @@ pub fn cancelDownload(session: *Session, params: B.cancelDownload.Params) !B.can
     const context = try contextOf(session, params.browserContextId);
     const server: *Server = @ptrCast(@alignCast(session.server.?));
     const known = server.downloads.find(params.guid);
-    if (known == null or !known.?.group.eql(context.group().id.slice())) return session.failWithCode(.invalid_params, "No download item found for the given GUID");
-    if (known.?.context) |renderer| try CancelTask.post(renderer.side, known.?.guid);
+    if (known == null or known.?.is_asked or !known.?.group.eql(context.group().id.slice())) return session.failWithCode(.invalid_params, "No download item found for the given GUID");
+    // (Its page may have let go of it already: `Carried.Task`.)
+    known.?.is_canceled = true;
+    if (known.?.context) |renderer| try CancelTask.post(renderer.side, known.?.guid) else if (known.?.carried) cancelCarried(context, known.?);
     return .{};
 }
+
+fn cancelCarried(context: *targets.Context, known: *const Known) void {
+    const profile = context.group().profile orelse return;
+    const store = profile.scope.existing(Store) orelse return;
+    if (comptime ipc.built_in) _ = store.carrier.cancel(&known.guid);
+}
+
+/// The downloads that the browser's process brings to their end without a page's (html.downloads.Carrier; GitHub #2560), on the devtools
+/// thread: a browser context's whose pages are processes of their own.
+pub const Carried = struct {
+    /// This server hears of those of `profile`.
+    pub fn watch(server: *Server, profile: *host_bridge.Profile) Allocator.Error!void {
+        (try profile.scope.of(Store)).carrier.setWatcher(.{ .context = server, .carried = carried, .changed = wentOnWithout });
+    }
+
+    /// It hears of none any more: they end.
+    pub fn leave(server: *Server, profile: *host_bridge.Profile) void {
+        if (comptime ipc.built_in) if (profile.scope.existing(Store)) |store| store.carrier.forgetWatcher(server);
+    }
+
+    fn carried(context: *anyopaque, guid: *const [36]u8) void {
+        const server: *Server = @ptrCast(@alignCast(context));
+        _ = server.postTask(Task, .{ .guid = guid.* });
+    }
+
+    fn wentOnWithout(context: *anyopaque, told: *const Told) void {
+        const server: *Server = @ptrCast(@alignCast(context));
+        _ = server.postTask(Task, .{ .guid = told.guid[0..36].*, .change = Change.copy(server.allocator, told) catch return });
+    }
+
+    const Task = struct {
+        guid: [36]u8,
+        /// Null: its page's process has let go of it. OWNED.
+        change: ?*Change = null,
+
+        pub fn run(task: *Task, server: *Server) void {
+            defer task.drop(server.allocator);
+            const known = server.downloads.find(&task.guid) orelse return;
+            const change = task.change orelse {
+                const context = known.context orelse return;
+                known.context = null;
+                known.carried = true;
+                if (known.is_canceled) cancelCarried(context, known);
+                // A renderer with no tab was kept for this.
+                return server.retireIfUnused(context);
+            };
+            // The sessions of its page hear of it there, wherever that is now (domains/page.zig `WentOnTask`).
+            for (server.target_list.items) |target| if (target.id.eql(known.page.slice())) if (target.context.side.remote) |remote| {
+                remote.tell(.{ .download_went_on = .{ .tab = target.tab, .guid = task.guid, .state = change.told.state, .received = change.told.received, .total = change.told.total } }) catch {};
+            };
+            wentOn(server, known, &change.told);
+        }
+
+        pub fn drop(task: *Task, _: Allocator) void {
+            if (task.change) |change| change.destroy();
+        }
+    };
+};
 
 /// `session` ends: what it has said is said no more.
 pub fn sessionEnded(server: *Server, session: *Session) void {

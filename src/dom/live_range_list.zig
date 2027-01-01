@@ -42,6 +42,7 @@
 //! (lane rangeuaf, part 2), not the list's.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 
 /// The list of `T`s (an object pointer) that its owner adds to, removes from
@@ -58,6 +59,13 @@ pub fn LiveList(comptime T: type) type {
         /// The walks in progress on this list, innermost first. Each lives
         /// on its walker's stack, between `beginWalk` and `endWalk`.
         walks: ?*Walk = null,
+        /// A test's: called in each step of a walk in progress, with the step's entry in hand.
+        on_step: if (builtin.is_test) ?StepHook else void = if (builtin.is_test) null else {},
+
+        pub const StepHook = struct {
+            context: *anyopaque,
+            call: *const fn (context: *anyopaque, list: *Self) void,
+        };
 
         pub const empty: Self = .{};
 
@@ -83,7 +91,14 @@ pub fn LiveList(comptime T: type) type {
                 const link = self.next orelse return null;
                 @import("work_counts.zig").add(.live_visits);
                 self.next = link.next;
-                return link.entry;
+                const entry = link.entry;
+                if (comptime builtin.is_test) self.stepped();
+                return entry;
+            }
+
+            /// A test build's: an entry was taken of this walk, here or by one that goes over the links itself (Range's `nextIn`).
+            pub fn stepped(self: *Walk) void {
+                if (self.list.walks == self) if (self.list.on_step) |hook| hook.call(hook.context, self.list);
             }
         };
 

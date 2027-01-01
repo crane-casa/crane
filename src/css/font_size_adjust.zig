@@ -16,6 +16,9 @@ pub const Metric = enum {
     ic_height,
     /// How high a "0" is that is set upright, for the `ch` unit: `font-size-adjust` has no word for it.
     ch_height,
+    /// How large its scripts are beside its letters, and the scripts of those (MathML Core 5.1): for `font-size: math` alone.
+    script_scale,
+    script_script_scale,
 
     pub fn name(self: Metric) []const u8 {
         return switch (self) {
@@ -24,16 +27,24 @@ pub const Metric = enum {
             .ch_width => "ch-width",
             .ic_width => "ic-width",
             .ic_height => "ic-height",
-            .ch_height => invariant.fail(@src(), "no style says how high a zero is"),
+            .ch_height, .script_scale, .script_script_scale => invariant.fail(@src(), "no style says how high a zero is, nor how large a script"),
         };
     }
+
+    /// Whether `font-size-adjust` has a word for it.
+    pub fn hasName(self: Metric) bool {
+        return switch (self) {
+            .ex_height, .cap_height, .ch_width, .ic_width, .ic_height => true,
+            .ch_height, .script_scale, .script_script_scale => false,
+        };
+    }
+
     fn parse(stream: *properties.Stream) ?Metric {
         const token = stream.peek();
         if (token.token_type != .ident) return null;
         inline for (@typeInfo(Metric).@"enum".field_values) |field_value| {
             const metric: Metric = @fromBackingInt(@intCast(field_value));
-            if (metric == .ch_height) continue;
-            if (tokens.nameEql(token.value, metric.name())) {
+            if (metric.hasName() and tokens.nameEql(token.value, metric.name())) {
                 _ = stream.next();
                 return metric;
             }

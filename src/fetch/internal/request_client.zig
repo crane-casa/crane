@@ -112,6 +112,8 @@ pub const RequestClient = struct {
     /// "determine the same-site mode" step 4 reads. False for a global that
     /// keeps no key.
     has_cross_site_ancestor: bool = false,
+    /// The settings object's "has storage access" (Storage Access API 3.1).
+    has_storage_access: bool = false,
     /// What of the network around it and of this machine the settings object
     /// may reach (Local Network Access 3.1.1): dom.local_network.reachOf.
     reach: address_space.Reach = .all,
@@ -199,6 +201,7 @@ pub fn populateRequestFromClient(request: *InternalRequest, client: RequestClien
     // Content's answer is - a redirect or a clone must not ask a later
     // document.
     request.client_has_cross_site_ancestor = client.has_cross_site_ancestor;
+    request.client_has_storage_access = client.has_storage_access;
     // And what its client may reach, whose permission is asked about now.
     request.client_reach = client.reach;
     // Not a step either (GitHub #560, [ruling net10-3]): a client handling

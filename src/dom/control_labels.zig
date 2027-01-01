@@ -10,4 +10,6 @@ pub const no_file = @import("platform").FileButton.no_file;
 /// After the count of a file input's files when it holds more than one
 /// (Blink IDS_FORM_FILE_MULTIPLE_UPLOAD, en-US "$1 files").
 pub const multiple_files_suffix = " files";
+/// What a details element without a summary shows in its place (style/html.css, `-internal-legend`; Chrome 159 and Firefox 161 say the same).
+pub const details = "Details";
 pub const password_mask = "\u{2022}";

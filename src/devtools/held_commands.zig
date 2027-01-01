@@ -88,12 +88,30 @@ pub fn holds(mode: Mode, method: []const u8) bool {
     };
 }
 
+/// Whether the devtools thread has nothing to do for `method` than to hand it to the page: Crane's own domain, but for who hears of it
+/// (domains/crane_webdriver.zig).
+pub fn isThePagesAlone(method: []const u8) bool {
+    return std.mem.startsWith(u8, method, "Crane.") and !std.mem.eql(u8, method, "Crane.enable") and !std.mem.eql(u8, method, "Crane.disable");
+}
+
 /// Whether Chrome's browser process answers `method` itself.
 pub fn answeredInBrowser(method: []const u8) bool {
     // devtools_session.cc kBrowserOnlyDomainPrefixes: "Target." is the
     // browser's alone (and target_handler.cc answers all of it).
     if (std.mem.startsWith(u8, method, "Target.")) return true;
     return answered_in_browser.has(method);
+}
+
+/// Whether `method`, which a page has not answered as its tab goes on in another process, is asked of that one's page (Server.leaveUnseen). Chrome sends what its
+/// old agent has not answered to the new one, but for what may run script, which the client hears ended with the page (DevToolsSession::AttachToAgent: a fact
+/// of devtools_session.cc, BSD-3-Clause, read on January 1, 2027). What a user does to a page is that page's too: Chrome's browser
+/// process has done it by then, and here the page answers it.
+pub fn isForNextPage(method: []const u8) bool {
+    return !may_run_script.has(method) and !isInput(method);
+}
+
+pub fn isInput(method: []const u8) bool {
+    return std.mem.startsWith(u8, method, "Input.");
 }
 
 /// Whether `method` asks nothing of the page, runs no script of it and takes nothing away that a

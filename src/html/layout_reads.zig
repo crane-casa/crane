@@ -363,12 +363,17 @@ pub fn contentBox(element: *runtime.Instance) ?platform.ContentBox {
 /// #710). Null when it has none, as `layoutBox`, and for an element in a
 /// drawing: none of these is for it.
 pub fn usedBox(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo) ?platform.UsedBox {
+    return usedBoxOf(element, dom.layout_source.idOf(element, pseudo));
+}
+
+/// ... of `box`, which is the element's or one of a pseudo-element of it.
+pub fn usedBoxOf(element: *runtime.Instance, box: platform.LayoutNode) ?platform.UsedBox {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
         const browser, const document = laidOut(element, .size) orelse return null;
         if (isDrawn(element)) return null;
-        return platform.usedBox(browser, dom.layout_source.nodeId(document), dom.layout_source.idOf(element, pseudo));
+        return platform.usedBox(browser, dom.layout_source.nodeId(document), box);
     }
 }
 
@@ -385,16 +390,16 @@ pub fn sizeInDrawing(element: *runtime.Instance) ?[2]f64 {
     return inside.drawing.resolvedSizeOf(inside.node, held.style) catch null;
 }
 
-/// The tracks of the grid container that the element's box is, or its pseudo-element's
+/// The tracks of the grid container that `box` is, the element's or one of a pseudo-element of it
 /// (protocol 6.9 gridTracks; CSS Grid 2 7.2.6), with sizes that are the caller's. Null when it
 /// has no such box, as `usedBox`.
-pub fn gridTracks(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo, axis: platform.GridAxis, allocator: std.mem.Allocator) std.mem.Allocator.Error!?platform.GridTracks {
+pub fn gridTracksOf(element: *runtime.Instance, box: platform.LayoutNode, axis: platform.GridAxis, allocator: std.mem.Allocator) std.mem.Allocator.Error!?platform.GridTracks {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
         const browser, const document = laidOut(element, .size) orelse return null;
         if (isDrawn(element)) return null;
-        return platform.gridTracks(browser, dom.layout_source.nodeId(document), dom.layout_source.idOf(element, pseudo), axis, allocator) catch error.OutOfMemory;
+        return platform.gridTracks(browser, dom.layout_source.nodeId(document), box, axis, allocator) catch error.OutOfMemory;
     }
 }
 

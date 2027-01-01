@@ -176,13 +176,50 @@ pub const Asked = struct {
         return borders.outline(self);
     }
 
+    /// How far from its box something is seen that it throws (`BoxToPaint.Part.reach`), in its own px: its shadows and those of its texts, its outline, and what its filter makes of all that is in it.
+    /// Infinite where that is not said by lengths. `is_open`: what stands in it may be larger than it, where its style does not cut that off.
+    pub fn farthest(self: *const Asked, is_open: bool) Error!f64 {
+        const style = self.style;
+        // (What is replaced may be larger than its box where that does not cut it off, and the image of a border, a line under a text and a filter of the page's own may be anywhere.)
+        if (is_open and style.keyword(.overflow_x) == .visible or !style.get(.border_image_source).isKeyword(.none) or !style.get(.text_underline_offset).isKeyword(.auto)) return std.math.inf(f64);
+        var out: f64 = 0;
+        for ([_]css.properties.Longhand{ .box_shadow, .text_shadow }) |longhand| {
+            const value = style.get(longhand);
+            switch (value) {
+                inline .box_shadow, .text_shadow => |own| for (own.items) |*one| {
+                    out = @max(out, try self.shadowReach(one));
+                },
+                else => {},
+            }
+        }
+        if (style.keyword(.outline_style) != .none) out = @max(out, (try lengths.of(self.scratch, style.get(.outline_width), 0) orelse 0) + @max(0, try lengths.of(self.scratch, style.get(.outline_offset), 0) orelse 0));
+        out += @max(0, try lengths.of(self.scratch, style.get(._webkit_text_stroke_width), 0) orelse 0);
+        const filter = style.get(.filter);
+        // (One is made of what the one before it has made.)
+        if (filter == .filter) for (filter.filter.items) |*item| {
+            if (item.* == .reference) return std.math.inf(f64);
+            out += switch (item.function.argument) {
+                .shadow => |*one| try self.shadowReach(one),
+                .scalar => |length| if (item.function.kind == .blur) 3 * @max(0, try lengths.of(self.scratch, length, 0) orelse 0) else 0,
+                else => 0,
+            };
+        };
+        return out;
+    }
+
+    /// (Of a `drop-shadow()` the third length is the deviation itself, of the others twice as much: three of them are as far as it is seen.)
+    fn shadowReach(self: *const Asked, one: anytype) Error!f64 {
+        var numbers: [4]f64 = @splat(0);
+        for (one.lengths[0..one.count], numbers[0..one.count]) |length, *to| to.* = try lengths.of(self.scratch, length, 0) orelse 0;
+        return @max(@abs(numbers[0]), @abs(numbers[1])) + 3 * @max(0, numbers[2]) + @max(0, numbers[3]);
+    }
+
     /// What stands in a replaced element: `image` in its content box, as `object-fit` and `object-position` have it (Images 3 5.5, 5.6), and what is outside of that is cut off.
     ///
     /// `view`: the part of it that is seen as all of it (`object-view-box`, Images 5 3.1), of its natural size: that part has the place that all of it would have, and what is beside it in the
     /// picture is beside it there.
     ///
-    /// `is_free`: `overflow` says whether it is cut off, which is `clip` in the browser's own rules for such elements (CSS Overflow 4 3.1). Of the others it is.
-    pub fn object(self: *const Asked, image: Image, view: ?dl.Rect, is_free: bool) Error!void {
+    pub fn object(self: *const Asked, image: Image, view: ?dl.Rect, reach: Reach) Error!void {
         const own = try shapes.Shapes.of(self);
         const area = own.content.rect;
         if (area.width <= 0 or area.height <= 0) return;
@@ -192,14 +229,48 @@ pub const Asked = struct {
             const scale = [2]f32{ at.width / part.width, at.height / part.height };
             break :all dl.Rect{ .x = at.x - part.x * scale[0], .y = at.y - part.y * scale[1], .width = @as(f32, @floatCast(natural.width.?)) * scale[0], .height = @as(f32, @floatCast(natural.height.?)) * scale[1] };
         } else try self.placeOfObject(area, natural);
-        const is_cut = (!is_free or self.style.keyword(.overflow_x) != .visible) and (own.content.isRound() or place.x < area.x or place.y < area.y or place.x + place.width > area.x + area.width + 0.01 or place.y + place.height > area.y + area.height + 0.01);
-        if (is_cut) try own.content.clip(self.to);
+        const limit = if (reach == .none) own.content else self.clipEdge(&own);
+        const cut = limit.rect;
+        const is_cut = (reach == .none or self.style.keyword(.overflow_x) != .visible or self.holdsPaint()) and (reach == .beyond or limit.isRound() or place.x < cut.x or place.y < cut.y or place.x + place.width > cut.x + cut.width + 0.01 or place.y + place.height > cut.y + cut.height + 0.01);
+        if (is_cut) try limit.clip(self.to);
         // (A drawing is on whole pixels, as a picture of pixels is: an icon on a line of text is sharp then.)
-        const snap = if (image == .picture and image.picture.what == .drawing) shapes.toPixels(place, self.zoom) else null;
+        // (What is of the page is on them already, and would be drawn narrower here than it is there.)
+        const snap = if (image == .picture and image.picture.what == .drawing and reach != .beyond) shapes.toPixels(place, self.zoom) else null;
         if (snap) |matrix| try self.to.add(.transform, matrix);
         try image.draw(self, place);
         if (snap != null) try self.to.pop();
         if (is_cut) try self.to.pop();
+    }
+
+    /// What is cut off of the picture in a replaced element.
+    pub const Reach = enum {
+        /// All that is outside of its content box.
+        none,
+        /// That, where `overflow` says so, which is `clip` in the browser's own rules for such elements (CSS Overflow 4 3.1), or paint containment.
+        by_style,
+        /// The same of a picture that has more to show than what is in its size: the one of a captured element, whose shadow reaches out of that (CSS View Transitions 1 7.7).
+        beyond,
+    };
+
+    /// The "overflow clip edge" of a replaced element (CSS Overflow 4 3.2): with `overflow: clip` and with paint containment that of `overflow-clip-margin`, which is the one of the content box in the
+    /// browser's own rules; with any other value the content box, and nothing beyond it.
+    fn clipEdge(self: *const Asked, own: *const shapes.Shapes) shapes.Edge {
+        const overflow = self.style.keyword(.overflow_x);
+        const says = self.style.get(.overflow_clip_margin);
+        if (overflow != .clip and overflow != .visible or says != .box_numeric) return own.content;
+        const limit = switch (says.box_numeric.kind) {
+            .clip_content => own.content,
+            .clip_border => own.border,
+            .clip_padding, .max_lines_auto => own.padding,
+        };
+        const by = says.box_numeric.number;
+        return if (by == .literal and by.literal.unit == .px) shapes.around(limit, by.literal.value) else limit;
+    }
+
+    /// Nothing of what is in the box is seen outside of it (CSS Contain 2 3.4).
+    fn holdsPaint(self: *const Asked) bool {
+        const contain = self.style.get(.contain);
+        return contain == .containment and contain.containment.paint;
     }
 
     /// Where in `area` something of such a size is.

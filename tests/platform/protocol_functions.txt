@@ -10,6 +10,7 @@ attachSignalStack
 audioOutputLatency
 batteryStatus
 beginTransaction
+boxPieces
 boxSize
 browserClock
 canMakePayment
@@ -56,6 +57,7 @@ createEventLoopPort
 createFile
 createKeySession
 createTopLevelTraversable
+createUnnamedFile
 cssEnvironmentRevision
 cssEnvironmentVariable
 currentLayout
@@ -119,6 +121,7 @@ ecdsaSign
 ecdsaVerify
 ed25519Sign
 ed25519Verify
+elementList
 encodeImage
 endProcess
 enterPictureInPicture
@@ -199,6 +202,7 @@ pageChannelShutdown
 pageChannelWrite
 pageProcessRoom
 pageSize
+paintPlaces
 pauseSpeech
 pauseTransfer
 pbkdf2

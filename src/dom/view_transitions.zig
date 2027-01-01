@@ -6,8 +6,8 @@
 //! (`DocumentState`, kept in its style engine beside the dynamic view
 //! transition style sheet the transition writes).
 //!
-//! A capture measures each box as the renderer has it: how large it is, and the matrix that brings it to where it is seen (`Box`). Its picture is view_transition_pictures.zig's, and there is none
-//! yet; the pseudo-elements have styles and animations and no boxes (GitHub #2506, which asks what it needs of `Shown` and `isCaptured`). The rules that the transition generates (setup transition pseudo-elements, update pseudo-element styles)
+//! A capture measures each box as the renderer has it: how large it is, and the matrix that brings it to where it is seen (`Box`). Its picture is view_transition_pictures.zig's.
+//! The pseudo-elements have boxes (dom.layout_source `TransitionPart`), which the painter shows those pictures in (dom.box_paint `Captured`). The rules that the transition generates (setup transition pseudo-elements, update pseudo-element styles)
 //! are a style sheet of the document (dom.style.engine matches it for them), which getComputedStyle() and the animations read. Without a renderer every box is 0x0 at the snapshot containing
 //! block's origin, and the document element's is that block, the viewport.
 //!
@@ -64,8 +64,14 @@ pub const DocumentState = struct {
     /// "rendering suppression for view transitions": the document has no frames (browser/rendering.zig), and who looks for what is at a point
     /// finds the document element (html.layout_reads.hitTest).
     rendering_suppression: bool = false,
+    /// What is seen of the document as long as that is true, where no picture that the transition has is the same.
+    held_page: ?HeldPage = null,
     /// "show view transition tree".
     show_tree: bool = false,
+    /// How many trees were shown until now: a box of one is none of the next.
+    trees: u8 = 0,
+    /// The layout has been told that the styles of all its boxes may be others since it began to read them last (dom.layout_source `TransitionBoxes`).
+    styles_told: bool = false,
     /// "update callback queue": each traced from the document in a slot of
     /// its own (`queueSlot`).
     queue: std.ArrayList(QueueEntry) = .empty,
@@ -78,10 +84,30 @@ pub const DocumentState = struct {
     pub fn deinit(self: *DocumentState, allocator: Allocator) void {
         // The edges die with the document's wrapper; nothing else is held.
         self.queue.deinit(allocator);
+        if (self.held_page) |*page| page.deinit();
         if (self.inbound) |params| params.destroy();
         self.* = .{};
     }
+
+    /// "Rendering suppression for view transitions" ends: the page is seen as it is.
+    fn goOn(self: *DocumentState) void {
+        self.rendering_suppression = false;
+        if (self.held_page) |*page| page.deinit();
+        self.held_page = null;
+    }
 };
+
+pub const HeldPage = pictures.Picture;
+
+/// What is seen of `document` while its rendering is suppressed for a view transition: the page as it was when its old state was captured (§7.3 step 4; "the visual output of the document does not
+/// change"). Null for any other one, and where no picture of it could be taken. BORROWED until script runs.
+pub fn heldPage(document: *runtime.Instance) ?*const HeldPage {
+    const state = stateOf(document) orelse return null;
+    if (!state.rendering_suppression) return null;
+    if (state.held_page) |*page| return page;
+    const transition = transitionOf(activeOf(document) orelse return null) orelse return null;
+    return if (transition.onlyRoot()) |captured| &captured.old_picture.? else null;
+}
 
 const active_slot: engine.TracedSlot = .{ .name = "Document:activeViewTransition" };
 
@@ -188,6 +214,9 @@ pub const OwnedPromise = struct {
     }
 };
 
+/// The two that a transition goes between.
+const State = enum { old, new };
+
 /// §7.1.3 a captured element: what the old state kept, and the new element.
 /// Computed values are kept as their serializations, for the dynamic
 /// sheet's rules.
@@ -198,6 +227,8 @@ pub const Captured = struct {
     has_old_image: bool = false,
     /// What the element looked like, or null where no picture can be taken of it: the pseudo-element is there then too, and shows nothing.
     old_picture: ?pictures.Picture = null,
+    /// Whether the element was the document's, whose picture is the page's: what is in the window, and the canvas under it.
+    old_is_root: bool = false,
     /// "old width", "old height" and "old transform".
     old_box: Box = .{},
     /// The same of the new element as it is now: written anew at each frame, by `updatePseudoElementStyles`, and never by who lays the page out.
@@ -211,9 +242,19 @@ pub const Captured = struct {
     /// "new element": traced from the transition (`newSlot`).
     new_element: ?Link = null,
     new_id: u64 = 0,
+    /// Level 2 "containing group name", of the new state where there is a new element. Owned.
+    containing: ?[]u8 = null,
+    /// Which captured element that is, whose `::view-transition-group-children()` its group is in; null where that is in `::view-transition`.
+    group: ?usize = null,
+    /// Whether it is that of another one.
+    has_children: bool = false,
+    /// What the edges of `old_box` and `new_box` look like, which those of its `::view-transition-group-children()` follow.
+    old_edges: Edges = .{},
+    new_edges: Edges = .{},
 
     fn deinit(self: *Captured, allocator: Allocator) void {
         allocator.free(self.name);
+        if (self.containing) |name| allocator.free(name);
         if (self.old_picture) |*picture| picture.deinit();
         for (self.old_values) |value| if (value) |v| allocator.free(v);
         freeClasses(allocator, self.classes);
@@ -222,8 +263,9 @@ pub const Captured = struct {
 
     /// What the next page gets of it: all but the new element, which there is none of. The picture goes over and is not copied.
     fn handOver(self: *Captured, allocator: Allocator) Allocator.Error!Captured {
-        var copy: Captured = .{ .name = try allocator.dupe(u8, self.name), .has_old_image = self.has_old_image, .old_box = self.old_box };
+        var copy: Captured = .{ .name = try allocator.dupe(u8, self.name), .has_old_image = self.has_old_image, .old_is_root = self.old_is_root, .old_box = self.old_box, .old_edges = self.old_edges };
         errdefer copy.deinit(allocator);
+        if (self.containing) |name| copy.containing = try allocator.dupe(u8, name);
         for (&copy.old_values, self.old_values) |*to, from| if (from) |value| {
             to.* = try allocator.dupe(u8, value);
         };
@@ -244,7 +286,14 @@ pub const Captured = struct {
             .group, .image_pair => true,
             .old => self.has_old_image,
             .new => self.new_element != null,
+            .group_children => self.has_children,
         };
+    }
+
+    /// Where its group begins its way, and where it ends: the box that it has in that state, or in the other one if it has none there.
+    fn at(self: *const Captured, state: State) struct { *const Box, *const Edges } {
+        const is_old = if (state == .old) self.has_old_image else self.new_element == null;
+        return if (is_old) .{ &self.old_box, &self.old_edges } else .{ &self.new_box, &self.new_edges };
     }
 
     /// The natural size of one of its two images: the border box that it is a picture of.
@@ -407,9 +456,16 @@ pub const Transition = struct {
         return link.get();
     }
 
-    fn find(self: *Transition, name: []const u8) ?*Captured {
+    fn find(self: *const Transition, name: []const u8) ?*Captured {
         for (self.named.items) |*captured| if (std.mem.eql(u8, captured.name, name)) return captured;
         return null;
+    }
+
+    /// The captured document element, where that is the only one and has an old picture.
+    fn onlyRoot(self: *const Transition) ?*const Captured {
+        if (self.named.items.len != 1) return null;
+        const captured = &self.named.items[0];
+        return if (captured.old_is_root and captured.old_picture != null) captured else null;
     }
 
     /// Level 2 §10.4: whether the class list captured for `name` contains
@@ -590,8 +646,13 @@ fn setup(transition: *Transition) !void {
         return;
     }
     // 4. "Set document's rendering suppression for view transitions to
-    // true."
-    if (stateOf(document)) |state| state.rendering_suppression = true;
+    // true." (Who asks for a picture of it until the new state is there has this one. Of a page with nothing but its root captured, which is most, that is the old image of the root. One that is too
+    // large to be kept is seen as it is.)
+    if (stateOf(document)) |state| {
+        state.goOn();
+        if (transition.onlyRoot() == null) state.held_page = pictures.Picture.take(transition.allocator, document) catch null;
+        state.rendering_suppression = true;
+    }
     // 5. Queue a global task on the DOM manipulation task source.
     try queueTask(transition, .after_capture);
 }
@@ -700,9 +761,25 @@ pub const Box = struct {
             const seen = layout_reads.mapRect(element, .{ .x = at[0], .y = at[1], .width = 0, .height = 0 }, .out_of) orelse return box;
             corner.* = .{ seen.x, seen.y };
         }
-        const seen = quad(corners, across, down) orelse return box;
+        const from = cornerOfAll(element);
+        const seen = product(quad(corners, across, down) orelse return box, translation(from[0], from[1]));
         box.matrix = product(product(translation(-box.width / 2, -box.height / 2), seen), translation(box.width / 2, box.height / 2));
         return box;
+    }
+
+    /// Where the rectangle around all pieces of `element` begins, which is its size, from the corner of the first one: an inline box that goes on on another line, or has a block in it, begins farther to
+    /// the left there.
+    fn cornerOfAll(element: *runtime.Instance) [2]f64 {
+        const layout_reads = @import("html").layout_reads;
+        const allocator = element.ctx.allocator;
+        const rects = layout_reads.clientRects(element, allocator) catch return .{ 0, 0 };
+        defer allocator.free(rects);
+        var out: [2]f64 = .{ 0, 0 };
+        if (rects.len > 1) for (rects) |rect| {
+            const own = layout_reads.mapRect(element, rect, .into) orelse continue;
+            out = .{ @min(out[0], own.x), @min(out[1], own.y) };
+        };
+        return out;
     }
 
     /// The one that brings 0, 0 and `across`, 0 and 0, `down` and the corner opposite to `corners`.
@@ -739,6 +816,34 @@ pub const Box = struct {
         return out;
     }
 
+    /// The same box as it is from the padding box of `outer` with `edges`, whose group-children's it is in (Level 2 "adjust nested view transition group transform"). One that is flattened to nothing has
+    /// no inverse, and nothing in it is seen: as it was, then.
+    fn within(self: *const Box, outer: *const Box, edges: *const Edges) Box {
+        const from = product(product(translation(outer.width / 2, outer.height / 2), outer.matrix), translation(-outer.width / 2, -outer.height / 2));
+        const back = inverse(from) orelse return self.*;
+        const own = product(product(translation(self.width / 2, self.height / 2), self.matrix), translation(-self.width / 2, -self.height / 2));
+        const in_it = product(translation(-edges.widths[3], -edges.widths[0]), product(back, own));
+        var out = self.*;
+        out.matrix = product(product(translation(-self.width / 2, -self.height / 2), in_it), translation(self.width / 2, self.height / 2));
+        return out;
+    }
+
+    fn inverse(m: [3][3]f64) ?[3][3]f64 {
+        var out: [3][3]f64 = undefined;
+        for (&out, 0..) |*row, i| for (row, 0..) |*cell, j| {
+            const a, const b = .{ (j + 1) % 3, (j + 2) % 3 };
+            const c, const d = .{ (i + 1) % 3, (i + 2) % 3 };
+            cell.* = m[a][c] * m[b][d] - m[a][d] * m[b][c];
+        };
+        const all = m[0][0] * out[0][0] + m[0][1] * out[1][0] + m[0][2] * out[2][0];
+        if (@abs(all) < 1e-9) return null;
+        // (The same place for w = 1 in the last corner, as all that is made here has it.)
+        for (&out) |*row| for (row) |*cell| {
+            cell.* /= all;
+        };
+        return out;
+    }
+
     /// As a style sheet has it. (The corners are doubles: what is beyond the tenth digit is none of the page's.)
     pub fn format(self: *const Box, writer: *std.Io.Writer) std.Io.Writer.Error!void {
         const m = &self.matrix;
@@ -757,6 +862,52 @@ pub const Box = struct {
         return if (rounded == 0) 0 else rounded;
     }
 };
+
+/// The border and the corners of a captured element, in px of the page: what its `::view-transition-group-children()` has by itself, so that an `overflow: clip` on that cuts its groups off as the element
+/// does its contents.
+pub const Edges = struct {
+    /// Top, right, bottom, left.
+    widths: [4]f64 = @splat(0),
+    /// From the top left corner round, along the top or the bottom and along the side.
+    radii: [4][2]f64 = @splat(.{ 0, 0 }),
+    /// The superellipse parameter of each.
+    shapes: [4]f64 = @splat(1),
+
+    /// (The box of the document element is the window, which has none.)
+    fn of(element: *runtime.Instance, is_root: bool, style: *const css.computed_style.ComputedStyle, box: *const Box) Edges {
+        if (is_root or @import("platform").capabilities.layout == .unsupported) return .{};
+        const layout_reads = @import("html").layout_reads;
+        if (layout_reads.isDrawn(element)) return .{};
+        var out: Edges = .{ .widths = (layout_reads.usedBox(element, .none) orelse return .{}).border };
+        const zoom = @import("zoom.zig").used(element);
+        const corners = (css.used_corners.of(element.ctx.allocator, style, box.width / zoom, box.height / zoom) catch null) orelse return out;
+        out.radii, out.shapes = .{ corners.radii, corners.shapes };
+        for (&out.radii) |*radius| for (radius) |*axis| {
+            axis.* *= zoom;
+        };
+        return out;
+    }
+
+    /// As the declarations of a rule.
+    pub fn format(self: *const Edges, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        const w = &self.widths;
+        const r = &self.radii;
+        try writer.print("border-width: {d}px {d}px {d}px {d}px; border-radius: {d}px {d}px {d}px {d}px / {d}px {d}px {d}px {d}px; corner-shape:", .{ w[0], w[1], w[2], w[3], r[0][0], r[1][0], r[2][0], r[3][0], r[0][1], r[1][1], r[2][1], r[3][1] });
+        for (self.shapes) |shape| if (std.math.isInf(shape)) try writer.print(" superellipse({s}infinity)", .{if (shape < 0) "-" else ""}) else try writer.print(" superellipse({d})", .{shape});
+        try writer.writeByte(';');
+    }
+};
+
+test "the box of a group in another one is counted from that one's padding box" {
+    const turned: Box = .{ .width = 100, .height = 100, .matrix = .{ .{ 0, -1, 60 }, .{ 1, 0, 20 }, .{ 0, 0, 1 } } };
+    // 7 px from both edges of its padding box, 20 by 20, and turned with it.
+    const own: Box = .{ .width = 20, .height = 20, .matrix = .{ .{ 0, -1, 131 }, .{ 1, 0, 30 }, .{ 0, 0, 1 } } };
+    const inside = own.within(&turned, &.{ .widths = .{ 2, 0, 0, 3 } });
+    for (inside.matrix, [3][3]f64{ .{ 1, 0, 7 }, .{ 0, 1, 7 }, .{ 0, 0, 1 } }) |row, want| for (row, want) |cell, number| try std.testing.expectApproxEqAbs(number, cell, 1e-9);
+    // And nothing is in one that is as wide as nothing.
+    const none: Box = .{ .width = 10, .height = 10, .matrix = .{ .{ 0, 0, 5 }, .{ 0, 0, 5 }, .{ 0, 0, 1 } } };
+    try std.testing.expectEqual(own, own.within(&none, &.{}));
+}
 
 test "the matrix of a captured box goes by its corners" {
     const written = struct {
@@ -861,7 +1012,63 @@ fn serializeComputed(allocator: Allocator, style: *const css.computed_style.Comp
 }
 
 /// An element that captures, and its name.
-pub const Named = struct { element: *runtime.Instance, name: []u8 };
+pub const Named = struct {
+    element: *runtime.Instance,
+    name: []u8,
+    /// Its `view-transition-group`, null for `normal`.
+    says: ?Nesting = null,
+    /// Its "used group name" (Level 2 12.5.4.3): the name of the one whose group its own is in.
+    containing: ?[]const u8 = null,
+
+    const Nesting = union(enum) { contain, nearest, name: []const u8 };
+};
+
+/// An element's "document-scoped view transition group" (Level 2 12.5.4.1); null for `normal`.
+fn nestingOf(arena: Allocator, style: *const css.computed_style.ComputedStyle) !?Named.Nesting {
+    return switch (style.get(.view_transition_group)) {
+        .keyword => |keyword| switch (keyword) {
+            .contain => .contain,
+            .nearest => .nearest,
+            .none => .{ .name = "" },
+            else => null,
+        },
+        .text => |text| .{ .name = try css.tokenizer.decode(arena, text.bytes) },
+        else => null,
+    };
+}
+
+/// Level 2 12.5.4.2, 12.5.4.3: in whose group the group of each of `elements` is. Nothing is looked for where the page has said nothing of it.
+fn nest(arena: Allocator, elements: []Named) !void {
+    for (elements) |*one| {
+        if (one.says != null) break;
+    } else return;
+    var places: std.AutoHashMapUnmanaged(*runtime.Instance, usize) = .empty;
+    for (elements, 0..) |*one, i| try places.put(arena, one.element, i);
+    for (elements) |*one| {
+        const own = one.says orelse .contain;
+        var up = style_engine.flatTreeParentElement(one.element);
+        while (up) |element| : (up = style_engine.flatTreeParentElement(element)) {
+            const ancestor = &elements[places.get(element) orelse continue];
+            switch (own) {
+                .nearest => {
+                    one.containing = ancestor.name;
+                    break;
+                },
+                .contain => if (ancestor.says != null) {
+                    one.containing = ancestor.name;
+                    break;
+                },
+                // "A child of the [group] generated by this element's flat tree ancestor element with a view-transition-name value that matches, if any. If no such element is present, (...) a direct child of
+                // the ::view-transition" (3.3). So in Chrome 159, and in the web platform tests: `none` leaves every group. (12.5.4.3 step 4 has "otherwise containingGroupName", which the same
+                // specification says nowhere else.)
+                .name => |name| if (std.mem.eql(u8, name, ancestor.name)) {
+                    one.containing = ancestor.name;
+                    break;
+                },
+            }
+        }
+    }
+}
 
 const same_name = "Two elements have the same view-transition-name.";
 
@@ -870,19 +1077,21 @@ fn namedElements(arena: Allocator, document: *runtime.Instance) !?[]Named {
     var found: std.ArrayList(Named) = .empty;
     var walk = ElementWalk.init(document) orelse return &.{};
     while (walk.next()) |element| {
-        // 7.1-7.2: no renderer skips contents or fragments a box.
         // 7.3-7.4: "If transitionName is none, or element is not rendered,
         // then continue."
         const style_hold = (try style_engine.computedStyle(element, null)) orelse continue;
         defer style_hold.release();
         const name = try transitionNameOf(arena, element, style_hold.style) orelse continue;
         if (!try style_engine.isBeingRendered(element)) continue;
+        // 7.1, 7.2: "If any flat tree ancestor of this element skips its contents, then continue. If element has more than one box fragment, then continue."
+        if (!pictures.isWhole(document, element)) continue;
         // 7.5 "If usedTransitionNames contains transitionName, then ...
         // return failure."
         for (found.items) |one| if (std.mem.eql(u8, one.name, name)) return null;
         // 7.6-7.8
-        try found.append(arena, .{ .element = element, .name = name });
+        try found.append(arena, .{ .element = element, .name = name, .says = try nestingOf(arena, style_hold.style) });
     }
+    try nest(arena, found.items);
     pictures.sortByPaint(document, found.items);
     return found.items;
 }
@@ -910,12 +1119,17 @@ fn captureOldState(transition: *Transition, document: *runtime.Instance) !?[]con
         errdefer capture.deinit(allocator);
         // 7.3-7.6: the snapshot containing block for the document element,
         // else the element's border box.
-        capture.old_box = .of(element, root != null and root.? == element, document);
+        capture.old_is_root = root != null and root.? == element;
+        capture.old_box = .of(element, capture.old_is_root, document);
+        // Level 2 12.5.4.4 "compute the old view-transition-group".
+        capture.containing = if (one.containing) |name| try allocator.dupe(u8, name) else null;
+        capture.old_edges = .of(element, capture.old_is_root, style, &capture.old_box);
         // 8.7-8.12
         for (captured_properties, 0..) |longhand, i| capture.old_values[i] = try serializeComputed(allocator, style, longhand);
         capture.classes = try classesOf(allocator, style);
         // 8.3 "capturing the image". (One that is too large is no picture to go on with: [ruling web1-16].)
-        capture.old_picture = pictures.Picture.take(allocator, element) catch |err| switch (err) {
+        // What a navigation waits for goes with that, and is from its memory.
+        capture.old_picture = pictures.Picture.take(if (transition.outbound) |its| its.allocator else allocator, element) catch |err| switch (err) {
             error.TooLarge => {
                 capture.deinit(allocator);
                 return "What an element with a view-transition-name shows is too large to be kept.";
@@ -957,7 +1171,17 @@ fn captureNewState(transition: *Transition, document: *runtime.Instance) !?[]con
         freeClasses(allocator, captured.classes);
         captured.classes = &.{};
         captured.classes = try classesOf(allocator, style_hold.style);
+        // Level 2 12.5.4.5 "compute the new view-transition-group".
+        const containing = if (one.containing) |name| try allocator.dupe(u8, name) else null;
+        if (captured.containing) |old| allocator.free(old);
+        captured.containing = containing;
     }
+    // 12.5.4.6 "reparent a ::view-transition-group() to its specified containing group". (None is in itself: a new element's is in a new one's, and one that is gone in one that was around it.)
+    for (transition.named.items) |*captured| if (captured.containing) |name| for (transition.named.items, 0..) |*other, i| if (other != captured and std.mem.eql(u8, other.name, name)) {
+        captured.group = i;
+        other.has_children = true;
+        break;
+    };
     return null;
 }
 
@@ -967,7 +1191,7 @@ fn activate(transition: *Transition) !void {
     if (transition.phase == .done) return;
     const document = transition.documentInstance() orelse return;
     // 2.
-    if (stateOf(document)) |state| state.rendering_suppression = false;
+    if (stateOf(document)) |state| state.goOn();
     // 3. "If transition's initial snapshot containing block size is not
     // equal to the snapshot containing block size, then skip".
     if (transition.initial_size) |initial| {
@@ -993,6 +1217,8 @@ fn activate(transition: *Transition) !void {
     }
     // 8.
     transition.phase = .animating;
+    if (stateOf(document)) |state| state.trees +%= 1;
+    treeMoved(document);
     // 9. "Resolve transition's ready promise."
     transition.ready.resolve(transition.owner, .undefined);
     update_the_rendering.requestFrame(document);
@@ -1128,39 +1354,49 @@ fn updatePseudoElementStyles(transition: *Transition, document: *runtime.Instanc
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(allocator);
     const root = interfaces.Document.get_documentElement(document) catch null;
+    // (First where each of them is: one that is in the group of another is counted from there.)
+    for (transition.named.items) |*captured| if (captured.newElement()) |element| {
+        // 3.1 "Return failure if ... capturedElement's new element has a flat tree ancestor that skips its contents", "is not rendered" or "has more than one box fragment".
+        if (!try style_engine.isBeingRendered(element) or !pictures.isWhole(document, element)) return false;
+        // 3.2-3.5: the snapshot containing block, else its border box.
+        const is_root = root != null and root.? == element;
+        captured.new_box = .of(element, is_root, document);
+        if (!captured.has_children) continue;
+        const style_hold = (try style_engine.computedStyle(element, null)) orelse return false;
+        defer style_hold.release();
+        captured.new_edges = .of(element, is_root, style_hold.style, &captured.new_box);
+    };
     for (transition.named.items) |*captured| {
         var name_buffer: std.ArrayList(u8) = .empty;
         defer name_buffer.deinit(allocator);
         try css.serialize.appendIdentifier(&name_buffer, allocator, captured.name);
         const name = name_buffer.items;
-        const new_element = if (captured.new_element) |link| link.get() else null;
+        const new_element = captured.newElement();
+        // Level 2 12.5.4.7 "adjust the group's transform to be relative to its containing ::view-transition-group()".
+        const around_it: ?*const Captured = if (captured.group) |at| &transition.named.items[at] else null;
+        const old_box = placed(&captured.old_box, around_it, .old);
         // §7.3.3 step 3.7-3.9: the animation rules.
         if (!captured.has_old_image) {
             try appendRule(&text, allocator, ":root::view-transition-new({s}) {{ animation-name: -ua-view-transition-fade-in; }}\n", .{name});
         } else if (new_element == null) {
             try appendRule(&text, allocator, ":root::view-transition-old({s}) {{ animation-name: -ua-view-transition-fade-out; }}\n", .{name});
         } else {
-            try appendRule(&text, allocator, "@keyframes -ua-view-transition-group-anim-{s} {{ from {{ transform: {f}; width: {d}px; height: {d}px; backdrop-filter: {s}; }} }}\n", .{ name, &captured.old_box, captured.old_box.width, captured.old_box.height, captured.old_values[4] orelse "none" });
+            try appendRule(&text, allocator, "@keyframes -ua-view-transition-group-anim-{s} {{ from {{ transform: {f}; width: {d}px; height: {d}px; backdrop-filter: {s}; }} }}\n", .{ name, &old_box, old_box.width, old_box.height, captured.old_values[4] orelse "none" });
             try appendRule(&text, allocator, ":root::view-transition-group({s}) {{ animation-name: -ua-view-transition-group-anim-{s}; }}\n", .{ name, name });
             try appendRule(&text, allocator, ":root::view-transition-image-pair({s}) {{ isolation: isolate; }}\n", .{name});
             try appendRule(&text, allocator, ":root::view-transition-old({s}) {{ animation-name: -ua-view-transition-fade-out, -ua-mix-blend-mode-plus-lighter; }}\n", .{name});
             try appendRule(&text, allocator, ":root::view-transition-new({s}) {{ animation-name: -ua-view-transition-fade-in, -ua-mix-blend-mode-plus-lighter; }}\n", .{name});
         }
         // §7.9 step 1: the group styles rule.
-        var box = captured.old_box;
+        // (What is gone goes along with what it was in.)
+        const box = placed(captured.at(.new)[0], around_it, if (new_element != null) .new else .old);
         var owned_values: [captured_properties.len]?[]u8 = @splat(null);
         defer for (owned_values) |value| if (value) |v| allocator.free(v);
         var values: [captured_properties.len][]const u8 = undefined;
         if (new_element) |element| {
-            // 3.1 "Return failure if ... capturedElement's new element is
-            // not rendered."
-            if (!try style_engine.isBeingRendered(element)) return false;
             const style_hold = (try style_engine.computedStyle(element, null)) orelse return false;
             defer style_hold.release();
             const style = style_hold.style;
-            // 3.2-3.5: the snapshot containing block, else its border box.
-            box = .of(element, root != null and root.? == element, document);
-            captured.new_box = box;
             // 3.6-3.11
             for (captured_properties, 0..) |longhand, i| {
                 owned_values[i] = try serializeComputed(allocator, style, longhand);
@@ -1170,6 +1406,12 @@ fn updatePseudoElementStyles(transition: *Transition, document: *runtime.Instanc
             values[i] = captured.old_values[i] orelse "initial";
         }
         try appendRule(&text, allocator, ":root::view-transition-group({s}) {{ width: {d}px; height: {d}px; transform: {f}; writing-mode: {s}; direction: {s}; text-orientation: {s}; mix-blend-mode: {s}; backdrop-filter: {s}; color-scheme: {s}; }}\n", .{ name, box.width, box.height, &box, values[0], values[1], values[2], values[3], values[4], values[5] });
+        // (The specification has no text for these. Chrome 159 has them so; Firefox 162 and Safari 27.3 have no such pseudo-element.)
+        if (captured.has_children) {
+            const moves = captured.has_old_image and new_element != null;
+            if (moves) try appendRule(&text, allocator, "@keyframes -ua-view-transition-group-children-anim-{s} {{ from {{ {f} }} }}\n", .{ name, &captured.old_edges });
+            try appendRule(&text, allocator, ":root::view-transition-group-children({s}) {{ {f} animation-name: {s}{s}; }}\n", .{ name, captured.at(.new)[1], if (moves) "-ua-view-transition-group-children-anim-" else "none", if (moves) name else "" });
+        }
     }
     // (Each frame asks, and each new sheet has every style of the page made again.)
     if (transition.rules) |rules| if (std.mem.eql(u8, text.items, rules)) return true;
@@ -1178,6 +1420,12 @@ fn updatePseudoElementStyles(transition: *Transition, document: *runtime.Instanc
     transition.rules = rules;
     try style_engine.setViewTransitionSheet(document, rules);
     return true;
+}
+
+/// `box` in the group of `around_it`, where that begins or ends its way, if it is in one: so it is where the element was at the one end and where it is at the other, whichever of the two is new.
+fn placed(box: *const Box, around_it: ?*const Captured, state: State) Box {
+    const outer, const edges = (around_it orelse return box.*).at(state);
+    return box.within(outer, edges);
 }
 
 fn appendRule(text: *std.ArrayList(u8), allocator: Allocator, comptime format: []const u8, args: anytype) !void {
@@ -1390,7 +1638,7 @@ pub fn skip(transition: *Transition, reason: runtime.JSValue) !void {
     // 4. "Set rendering suppression for view transitions to false."
     if (document) |doc| if (stateOf(doc)) |state| {
         if (state.rendering_suppression) {
-            state.rendering_suppression = false;
+            state.goOn();
             update_the_rendering.requestFrame(doc);
         }
         // 5. "If document's active view transition is transition, Clear view
@@ -1491,7 +1739,7 @@ pub fn documentDestroyed(document: *runtime.Instance) void {
     transition.phase = .done;
     transition.endTimeout();
     transition.proceed(null);
-    state.rendering_suppression = false;
+    state.goOn();
     // (No style of a document that goes hears of it.)
     setActive(document, state, null);
     clear(transition, document);
@@ -1552,6 +1800,12 @@ fn hasActiveAnimations(document: *runtime.Instance) bool {
     return false;
 }
 
+/// The layout of `document` hears that the pseudo-elements of a transition have come, or have gone: they are the last in the document element.
+fn treeMoved(document: *runtime.Instance) void {
+    const root = (interfaces.Document.get_documentElement(document) catch null) orelse return;
+    @import("layout_source.zig").changed(root, .tree);
+}
+
 /// §7.10 "clear view transition".
 fn clear(transition: *Transition, document: *runtime.Instance) void {
     const state = stateOf(document) orelse return;
@@ -1564,6 +1818,7 @@ fn clear(transition: *Transition, document: *runtime.Instance) void {
     // transition" (painting only); its edge goes.
     // 4. "Set document's show view transition tree to false."
     state.show_tree = false;
+    treeMoved(document);
     // 5. Remove the transition's rules from the dynamic sheet: it holds
     // this transition's only.
     style_engine.setViewTransitionSheet(document, null) catch {};
@@ -1594,15 +1849,39 @@ fn shownTransition(document: *runtime.Instance) ?*Transition {
 /// The transition that `document` shows, or null where the tree does not show. Each change of what it answers comes with a new dynamic style sheet (style_engine.setViewTransitionSheet), which has every
 /// style of the document made again: nobody is told apart from that.
 pub fn shown(document: *runtime.Instance) ?Shown {
-    return .{ .transition = shownTransition(document) orelse return null };
+    return .{ .transition = shownTransition(document) orelse return null, .state = stateOf(document).? };
 }
 
 pub const Shown = struct {
     transition: *const Transition,
+    state: *DocumentState,
+
+    /// A number that this tree has, and not the one before it.
+    pub fn serial(self: Shown) u8 {
+        return self.state.trees;
+    }
 
     /// The captured elements, in the order of their groups in the tree: the last one is painted above the others. BORROWED until script runs.
     pub fn captured(self: Shown) []const Captured {
         return self.transition.named.items;
+    }
+
+    /// Whether the layout is to be told now that the styles of all boxes may be others: it has not been since it read them.
+    pub fn tellsStyles(self: Shown) bool {
+        defer self.state.styles_told = true;
+        return !self.state.styles_told;
+    }
+
+    /// The layout reads them from here on.
+    pub fn read(self: Shown) void {
+        self.state.styles_told = false;
+    }
+
+    /// Which of the captured elements, and which part of it, the pseudo-element is that is called `name` (without "::"); null for any other.
+    pub fn placeOf(self: Shown, name: []const u8) ?struct { usize, Part } {
+        const named = splitNamed(name) orelse return null;
+        for (self.captured(), 0..) |*one, index| if (std.mem.eql(u8, one.name, named.argument)) return if (one.has(named.part)) .{ index, named.part } else null;
+        return null;
     }
 
     /// The size of the snapshot containing block, which `::view-transition` fills: the window, its scroll bars in it, and it does not change as long as the transition goes on.
@@ -1611,34 +1890,59 @@ pub const Shown = struct {
     }
 };
 
-/// Whether `element` is "captured in a view transition" now: what there is of it is painted into its picture, and not where it stands, nor hit there. So it is for the new elements of a transition that
-/// shows, and, while the pictures of the old state are taken, for each that one is taken of.
+/// The elements of `document` that are "captured in a view transition" now: what there is of one is painted into its picture, and not where it stands, nor hit there. So it is for the new elements of a
+/// transition that shows, and, while the pictures of the old state are taken, for each that one is taken of. Null where there is neither.
+pub fn capturedIn(document: *runtime.Instance) ?CapturedElements {
+    const transition = transitionOf(activeOf(document) orelse return null) orelse return null;
+    const tree = shownTransition(document);
+    if (tree == null and transition.capturing.len == 0) return null;
+    return .{ .capturing = transition.capturing, .shown = if (tree) |its| its.named.items else &.{} };
+}
+
 pub fn isCaptured(document: *runtime.Instance, element: *runtime.Instance) bool {
-    const transition = transitionOf(activeOf(document) orelse return false) orelse return false;
-    for (transition.capturing) |one| if (one.element == element) return true;
-    const tree = shown(document) orelse return false;
-    for (tree.captured()) |*captured| if (captured.newElement() == element) return true;
+    var all = capturedIn(document) orelse return false;
+    while (all.next()) |one| if (one == element) return true;
     return false;
 }
 
+pub const CapturedElements = struct {
+    capturing: []const Named,
+    shown: []const Captured,
+
+    pub fn next(self: *CapturedElements) ?*runtime.Instance {
+        if (self.capturing.len != 0) {
+            defer self.capturing = self.capturing[1..];
+            return self.capturing[0].element;
+        }
+        while (self.shown.len != 0) {
+            defer self.shown = self.shown[1..];
+            if (self.shown[0].newElement()) |element| return element;
+        }
+        return null;
+    }
+};
+
 /// The parts of the tree for one captured element (§3.2), from the outside in.
-pub const Part = enum {
+pub const Part = enum(u3) {
     group,
     image_pair,
     old,
     new,
+    /// What the groups are in that are in this one's.
+    group_children,
 
     /// The pseudo-element's name without its "::": `view-transition-group(`, the name, `)`. Who asks for its style (style_engine.computedStyle of the document element) says it so. OWNED by the caller.
     pub fn pseudoElement(self: Part, allocator: Allocator, name: []const u8) Allocator.Error![]u8 {
         return std.fmt.allocPrint(allocator, "{s}{s})", .{ self.prefix(), name });
     }
 
-    fn prefix(self: Part) []const u8 {
+    pub fn prefix(self: Part) []const u8 {
         return switch (self) {
             .group => "view-transition-group(",
             .image_pair => "view-transition-image-pair(",
             .old => "view-transition-old(",
             .new => "view-transition-new(",
+            .group_children => "view-transition-group-children(",
         };
     }
 };
@@ -1675,6 +1979,37 @@ pub fn originatesPseudoElement(element: *runtime.Instance, name: []const u8) boo
     return captured.has(named.part);
 }
 
+/// The pseudo-element of `element` that the one with the bare name `name` is in (§3.2); null for ::view-transition, which is in the document element, and for any other pseudo-element.
+pub fn around(element: *runtime.Instance, name: []const u8) ?Around {
+    const named = splitNamed(name) orelse return null;
+    if (named.part != .group) return aroundIn(null, named.part, named.argument);
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return aroundIn(null, named.part, named.argument);
+    return aroundIn(shownTransition(document), named.part, named.argument);
+}
+
+fn aroundIn(tree: ?*const Transition, part: Part, argument: []const u8) Around {
+    return switch (part) {
+        .group => {
+            const transition = tree orelse return .{ .part = null, .argument = argument };
+            const captured = transition.find(argument) orelse return .{ .part = null, .argument = argument };
+            return if (captured.group) |at| .{ .part = .group_children, .argument = transition.named.items[at].name } else .{ .part = null, .argument = argument };
+        },
+        .image_pair, .group_children => .{ .part = .group, .argument = argument },
+        .old, .new => .{ .part = .image_pair, .argument = argument },
+    };
+}
+
+pub const Around = struct {
+    /// Null for ::view-transition itself.
+    part: ?Part,
+    argument: []const u8,
+
+    /// Its bare name. OWNED by the caller.
+    pub fn allocName(self: Around, allocator: Allocator) Allocator.Error![]u8 {
+        return if (self.part) |part| part.pseudoElement(allocator, self.argument) else allocator.dupe(u8, "view-transition");
+    }
+};
+
 /// Whether `name` (bare) is a view transition pseudo-element's.
 pub fn isViewTransitionPseudoElement(name: []const u8) bool {
     return std.ascii.eqlIgnoreCase(name, "view-transition") or splitNamed(name) != null;
@@ -1688,9 +2023,15 @@ pub fn isViewTransitionPseudoElement(name: []const u8) bool {
 pub fn appendPseudoElementNames(document: *runtime.Instance, allocator: Allocator, names: *std.ArrayList([]u8)) Allocator.Error!void {
     const transition = shownTransition(document) orelse return;
     try appendOwned(allocator, names, try allocator.dupe(u8, "view-transition"));
-    for (transition.named.items) |*captured| {
+    try appendGroups(transition, null, allocator, names);
+}
+
+/// Those that are in the `::view-transition-group-children()` of the captured element at `group`, or in `::view-transition`. (No deeper than the page's elements are.)
+fn appendGroups(transition: *const Transition, group: ?usize, allocator: Allocator, names: *std.ArrayList([]u8)) Allocator.Error!void {
+    for (transition.named.items, 0..) |*captured, i| if (captured.group == group) {
         for (std.enums.values(Part)) |part| if (captured.has(part)) try appendOwned(allocator, names, try part.pseudoElement(allocator, captured.name));
-    }
+        if (captured.has_children) try appendGroups(transition, i, allocator, names);
+    };
 }
 
 /// Append `name` (OWNED) to `names`, or free it when it is there already.
@@ -1706,35 +2047,36 @@ fn appendOwned(allocator: Allocator, names: *std.ArrayList([]u8), name: []u8) Al
 }
 
 /// §3.2's tree, by name: whether the view transition pseudo-element
-/// `descendant` (a bare name) is a descendant of `ancestor` - every named
-/// one is under ::view-transition; a group's image pair and old and new
-/// images are under that group; the old and new images under their image
-/// pair. Whether either exists is the caller's question.
-pub fn isPseudoElementDescendant(ancestor: []const u8, descendant: []const u8) bool {
+/// `descendant` of `element` (a bare name) is a descendant of `ancestor`.
+/// Whether either exists is the caller's question.
+pub fn isPseudoElementDescendant(element: *runtime.Instance, ancestor: []const u8, descendant: []const u8) bool {
+    if (splitNamed(descendant) == null) return false;
+    const document = interfaces.Node.get_ownerDocument(element) catch null;
+    return isUnder(if (document) |own| shownTransition(own) else null, ancestor, descendant);
+}
+
+fn isUnder(tree: ?*const Transition, ancestor: []const u8, descendant: []const u8) bool {
     const below = splitNamed(descendant) orelse return false;
     if (std.ascii.eqlIgnoreCase(ancestor, "view-transition")) return true;
     const above = splitNamed(ancestor) orelse return false;
-    if (!std.mem.eql(u8, above.argument, below.argument)) return false;
-    return switch (above.part) {
-        .group => below.part != .group,
-        .image_pair => below.part == .old or below.part == .new,
-        .old, .new => false,
-    };
+    var at = aroundIn(tree, below.part, below.argument);
+    while (at.part) |part| : (at = aroundIn(tree, part, at.argument)) if (part == above.part and std.mem.eql(u8, at.argument, above.argument)) return true;
+    return false;
 }
 
 test "view transition pseudo-element tree: descendants by name" {
-    try std.testing.expect(isPseudoElementDescendant("view-transition", "view-transition-group(a)"));
-    try std.testing.expect(isPseudoElementDescendant("view-transition", "view-transition-new(a)"));
-    try std.testing.expect(isPseudoElementDescendant("view-transition-group(a)", "view-transition-image-pair(a)"));
-    try std.testing.expect(isPseudoElementDescendant("view-transition-group(a)", "view-transition-old(a)"));
-    try std.testing.expect(isPseudoElementDescendant("view-transition-image-pair(a)", "view-transition-new(a)"));
-    try std.testing.expect(!isPseudoElementDescendant("view-transition-group(a)", "view-transition-group(a)"));
-    try std.testing.expect(!isPseudoElementDescendant("view-transition-group(a)", "view-transition-image-pair(b)"));
-    try std.testing.expect(!isPseudoElementDescendant("view-transition-image-pair(a)", "view-transition-group(a)"));
-    try std.testing.expect(!isPseudoElementDescendant("view-transition-new(a)", "view-transition-old(a)"));
-    try std.testing.expect(!isPseudoElementDescendant("view-transition-group(a)", "before"));
-    try std.testing.expect(!isPseudoElementDescendant("before", "view-transition-group(a)"));
-    try std.testing.expect(!isPseudoElementDescendant("view-transition-group(a)", "view-transition"));
+    try std.testing.expect(isUnder(null, "view-transition", "view-transition-group(a)"));
+    try std.testing.expect(isUnder(null, "view-transition", "view-transition-new(a)"));
+    try std.testing.expect(isUnder(null, "view-transition-group(a)", "view-transition-image-pair(a)"));
+    try std.testing.expect(isUnder(null, "view-transition-group(a)", "view-transition-old(a)"));
+    try std.testing.expect(isUnder(null, "view-transition-image-pair(a)", "view-transition-new(a)"));
+    try std.testing.expect(!isUnder(null, "view-transition-group(a)", "view-transition-group(a)"));
+    try std.testing.expect(!isUnder(null, "view-transition-group(a)", "view-transition-image-pair(b)"));
+    try std.testing.expect(!isUnder(null, "view-transition-image-pair(a)", "view-transition-group(a)"));
+    try std.testing.expect(!isUnder(null, "view-transition-new(a)", "view-transition-old(a)"));
+    try std.testing.expect(!isUnder(null, "view-transition-group(a)", "before"));
+    try std.testing.expect(!isUnder(null, "before", "view-transition-group(a)"));
+    try std.testing.expect(!isUnder(null, "view-transition-group(a)", "view-transition"));
     try std.testing.expect(isViewTransitionPseudoElement("view-transition-old(x)"));
     try std.testing.expect(!isViewTransitionPseudoElement("before"));
 }
@@ -1755,8 +2097,9 @@ pub fn viewTransitionClasses(originating: *runtime.Instance, name: []const u8, c
 /// §3.1 (the view_transition_only_child style hook): whether the view
 /// transition pseudo-element `pseudo` ("view-transition-new(name)") of the
 /// tree `originating` - the document element - shows has no sibling, which
-/// is when :only-child matches it. The groups are the root's children; an
-/// image pair is its group's one child; an old image has a sibling when the
+/// is when :only-child matches it. The groups are the root's children or
+/// another's group-children's; an image pair is its group's one child where
+/// that has no group-children; an old image has a sibling when the
 /// pair holds a new one, and the other way round. False when no tree is
 /// shown, or it holds no such pseudo-element.
 pub fn viewTransitionOnlyChild(originating: *runtime.Instance, pseudo: []const u8) bool {
@@ -1767,8 +2110,11 @@ pub fn viewTransitionOnlyChild(originating: *runtime.Instance, pseudo: []const u
     const named = splitNamed(pseudo) orelse return false;
     const captured = transition.find(named.argument) orelse return false;
     return switch (named.part) {
-        .group => transition.named.items.len == 1,
-        .image_pair => true,
+        .group => for (transition.named.items) |*other| {
+            if (other != captured and other.group == captured.group) break false;
+        } else true,
+        .image_pair => !captured.has_children,
+        .group_children => false,
         .old => captured.has_old_image and captured.new_element == null,
         .new => captured.new_element != null and !captured.has_old_image,
     };

@@ -49,6 +49,7 @@ const relay_cache = @import("relay_cache.zig");
 const relay_passwords = @import("relay_passwords.zig");
 const Relayed = @import("relayed.zig").Relayed;
 const WalkedList = @import("../internal/walked_list.zig").WalkedList;
+pub const Lent = @import("../internal/body_pipe.zig").Lent;
 const http_fetch = @import("../algorithms/http_fetch.zig");
 const Cached = relay_cache.Cached;
 const Waiting = relay_cache.Waiting;
@@ -124,6 +125,9 @@ pub const NetworkRelay = struct {
     /// How much all of that counts (`most_later`).
     later_counted: usize = 0,
     last: messages.Id = 0,
+    /// The tab of its page is another process's from now on, which asks the server for the next page: this one asks for none any more. A navigation that its
+    /// thread began in that very moment would ask the server a second time (devtools/remote_renderer.zig `beLeft`; GitHub #2559).
+    is_left: std.atomic.Value(bool) = .init(false),
     /// For one message at a time.
     arena: std.heap.ArenaAllocator,
 
@@ -290,14 +294,7 @@ pub const NetworkRelay = struct {
             .taken => |said| {
                 const ex = (try self.taken(said.id, said.bytes)) orelse return;
                 defer ex.release();
-                lock(&ex.mutex);
-                const is_true = said.bytes <= ex.under_way;
-                if (is_true) ex.under_way -= @intCast(said.bytes);
-                const goes_on = ex.reader_paused and ex.under_way <= max_under_way / 2;
-                if (goes_on) ex.reader_paused = false;
-                unlock(&ex.mutex);
-                if (!is_true) return error.Malformed;
-                if (goes_on) ex.far.thread.pokeFor(ex);
+                if (!readOn(ex, said.bytes)) return error.Malformed;
             },
             .cancel => |id| {
                 if (id > self.last) return error.Malformed;
@@ -482,6 +479,7 @@ pub const NetworkRelay = struct {
             log.warn("a page's process asked for what may not be sent: {s}", .{why});
             return self.sayEnd(said.id, NetworkError.InvalidUrl, .{});
         }
+        if (self.is_left.load(.acquire)) if (said.request.cookies) |facts| if (facts.is_top_level_navigation) return self.sayEnd(said.id, NetworkError.Aborted, .{});
         if (first.len == body_len) {
             _ = self.begin(said.id, &said.request.asked(), null);
             return;
@@ -947,6 +945,62 @@ pub const NetworkRelay = struct {
         }
     }
 
+    /// `bytes` more of what was sent of `ex`'s body are read, and it goes on where it waited for that. False: so much was not sent.
+    fn readOn(ex: *Exchange, bytes: u64) bool {
+        lock(&ex.mutex);
+        const is_true = bytes <= ex.under_way;
+        if (is_true) ex.under_way -= @intCast(bytes);
+        const goes_on = ex.reader_paused and ex.under_way <= max_under_way / 2;
+        if (goes_on) ex.reader_paused = false;
+        unlock(&ex.mutex);
+        if (goes_on) ex.far.thread.pokeFor(ex);
+        return is_true;
+    }
+
+    /// The rest of the body of `id`, decoded as the page would have it, is `taker`'s from here on, and the page's process has nothing to
+    /// do with that transfer any more: it goes on without it. Null, and `taker` hears nothing: there is no such rest. The reading thread.
+    pub fn divert(self: *NetworkRelay, id: messages.Id, taker: Taker) ?Diverted {
+        const diverted = self.tryToDivert(id, taker) orelse return null;
+        // (It may have waited for the page.)
+        if (diverted.exchange) |ex| ex.far.thread.pokeFor(ex);
+        return diverted;
+    }
+
+    fn tryToDivert(self: *NetworkRelay, id: messages.Id, taker: Taker) ?Diverted {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        switch (self.transfers.get(id) orelse return null) {
+            .exchange => |ex| {
+                lock(&ex.mutex);
+                defer unlock(&ex.mutex);
+                const its = ex.relayed orelse return null;
+                if (ex.cancelled or !its.said.head or its.said.end) return null;
+                its.taker = taker;
+                // What the page has not read yet is nothing to this one.
+                ex.under_way = 0;
+                ex.reader_paused = false;
+                _ = self.transfers.swapRemove(id);
+                return .{ .at = its.said.bytes, .exchange = ex };
+            },
+            .waiting => return null,
+            .answer => |its| {
+                const at = its.at;
+                its.stored.retain();
+                taker.body(taker.context, .{ .bytes = its.body()[at..], .lender = its.stored, .capacity = 0, .takeBack = takeStoredBack });
+                taker.ended(taker.context, {});
+                taker.release(taker.context);
+                _ = self.transfers.swapRemove(id);
+                its.destroy(self.allocator);
+                return .{ .at = at, .exchange = null };
+            },
+        }
+    }
+
+    fn takeStoredBack(lent: Lent) void {
+        const stored: *StoredResponse = @ptrCast(@alignCast(lent.lender));
+        stored.release();
+    }
+
     /// The cookies of the answer to `ex` go into the jar, and none of them to the page: its
     /// process has no use for them, and one that script may not see is among them.
     fn keepCookies(self: *NetworkRelay, ex: *const Exchange, response: *const NetworkResponse) []const NetworkResponse.Header {
@@ -1090,6 +1144,11 @@ pub const NetworkRelay = struct {
             ex.cancelled = true;
             ended = out_of_memory;
         }
+        // Whose this is is settled as it is taken: `divert` counts what the page has.
+        const taker = relayed.taker;
+        if (taker == null) relayed.said.bytes += more;
+        if (head != null) relayed.said.head = true;
+        if (ended != null) relayed.said.end = true;
         // The page has not read so much of it: the thread reads no more until it has.
         ex.under_way += more;
         var is_to_stop = !is_kept or ex.under_way >= scheduler.max_buffered;
@@ -1163,6 +1222,11 @@ pub const NetworkRelay = struct {
             ex.taken_head = ex.taken.items.len;
             ex.recycle();
         }
+        if (taker) |its_taker| {
+            if (is_wanted) for (ex.taken.items) |*buffer| if (buffer.items.len != 0) its_taker.body(its_taker.context, ex.lend(buffer));
+            if (ended) |last| its_taker.ended(its_taker.context, last.result.stream);
+            return;
+        }
         if (is_wanted) if (ended) |last| last.result.stream catch |err| if (self.goesAgain(ex, err, last.requests_sent)) return;
         const last = if (ended != null and self.takeOut(ex.id, ex)) ended else null;
         if (is_wanted) for (ex.taken.items) |*buffer| saying.body(buffer.items);
@@ -1222,6 +1286,8 @@ pub const NetworkRelay = struct {
             defer unlock(&self.mutex);
             ex.relayed = null;
         }
+        // (The page was sent nothing of this one.)
+        its.said = .{};
         self.send(ex.id, request, its, ex, null) catch |why| switch (why) {
             error.Gone => {},
             else => {
@@ -1321,6 +1387,36 @@ pub const NetworkRelay = struct {
             .by_proxy = told.by_proxy,
             .framing = told.framing,
         };
+    }
+};
+
+/// Who has the rest of a body in the place of a page's process (`NetworkRelay.divert`): what the browser's does with one by itself. Each is
+/// called on the network's thread, or in `divert`, and waits for nothing.
+pub const Taker = struct {
+    context: *anyopaque,
+    /// More has come, decoded: the taker's until it gives it back, on any thread. What is not read (`Diverted.taken`) holds the transfer up.
+    body: *const fn (context: *anyopaque, piece: Lent) void,
+    /// That was all of it, or an error ended it.
+    ended: *const fn (context: *anyopaque, result: NetworkError!void) void,
+    /// It hears nothing more, once: of a transfer that ended, or of one that nobody wants.
+    release: *const fn (context: *anyopaque) void,
+};
+
+/// A transfer whose rest is a `Taker`'s. Any thread.
+pub const Diverted = struct {
+    /// How much of the body the page's process has, or is being sent.
+    at: u64,
+    /// A reference, OWNED. Null: the taker has had all of it.
+    exchange: ?*Exchange,
+
+    /// The taker has done with `bytes` of what it was given.
+    pub fn taken(self: Diverted, bytes: usize) void {
+        if (self.exchange) |ex| if (bytes != 0) invariant.assert(NetworkRelay.readOn(ex, bytes), @src());
+    }
+
+    /// The taker wants nothing more of it, and lets it go: once.
+    pub fn end(self: Diverted) void {
+        if (self.exchange) |ex| NetworkRelay.end(ex);
     }
 };
 

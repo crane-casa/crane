@@ -18,6 +18,7 @@ const devtools = @import("devtools");
 const platform = @import("platform");
 const ipc = @import("ipc");
 const give_up = @import("give_up");
+const page_ways = @import("page_ways.zig");
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 
@@ -272,7 +273,7 @@ const Fixture = struct {
         }
         self.profile = try browser.Profile.create(allocator, .{ .watches_memory = false });
         errdefer self.profile.release();
-        self.server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = program, .default_profile = self.profile, .renderer_limit = 8 });
+        self.server = try devtools.Server.start(allocator, page_ways.patient(.{ .port = 0, .page_processes = program, .default_profile = self.profile, .renderer_limit = 8 }));
         errdefer self.server.stop();
         var path: [96]u8 = undefined;
         self.client = try cdp.Client.openWebSocket(allocator, self.server.port, try std.fmt.bufPrint(&path, "/devtools/browser/{s}", .{self.server.browser_id.slice()}), null);

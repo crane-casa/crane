@@ -193,7 +193,7 @@ pub fn elementAnimations(element: *runtime.Instance, subtree: bool, pseudo_eleme
                 // §3.2; getAnimations-pseudoElement-option-on-view-
                 // transition.html: a group's subtree is the group and its
                 // image pair, Firefox 1/1).
-                return self.subtree and view_transitions.isPseudoElementDescendant(std.mem.trimStart(u8, wanted, ":"), std.mem.trimStart(u8, have, ":"));
+                return self.subtree and view_transitions.isPseudoElementDescendant(target, std.mem.trimStart(u8, wanted, ":"), std.mem.trimStart(u8, have, ":"));
             }
             if (!self.subtree) return target == self.element and target_pseudo == null;
             // "an inclusive descendant ... or a pseudo-element of such a

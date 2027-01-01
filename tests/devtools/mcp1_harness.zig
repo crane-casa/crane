@@ -64,7 +64,7 @@ pub const Harness = struct {
             },
             .processes => {
                 self.profile = try browser_mod.Profile.create(allocator, .{});
-                self.server = try devtools.Server.start(allocator, .{ .page_processes = page_ways.program(true, .{ .arguments = if (self.ends_on_purpose) &.{ "--type=page", "--ends-on-purpose" } else &.{"--type=page"} }), .first_window = if (self.first) |first| .{ .url = first.url } else .{}, .default_profile = self.profile, .context_config = self.config });
+                self.server = try devtools.Server.start(allocator, page_ways.patient(.{ .page_processes = page_ways.program(true, .{ .arguments = if (self.ends_on_purpose) &.{ "--type=page", "--ends-on-purpose" } else &.{"--type=page"} }), .first_window = if (self.first) |first| .{ .url = first.url } else .{}, .default_profile = self.profile, .context_config = self.config }));
             },
         }
         self.mcp_server = try mcp.server.McpServer.createWith(allocator, self.server, self.options);

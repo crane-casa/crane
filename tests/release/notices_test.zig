@@ -30,7 +30,7 @@ test "the licences beside the fonts that Crane draws with are in THIRD_PARTY_NOT
     const a = testing.allocator;
     const text = try readRepoFile(a, fixtures.notices);
     defer a.free(text);
-    for ([_][]const u8{ fixtures.fonts_license, fixtures.symbol_fonts_license }) |path| {
+    for ([_][]const u8{ fixtures.fonts_license, fixtures.symbol_fonts_license, fixtures.math_font_license }) |path| {
         errdefer std.debug.print("{s}\n", .{path});
         const own = try readRepoFile(a, path);
         defer a.free(own);

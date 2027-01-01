@@ -29,6 +29,39 @@ const small_kana = [_][2]u21{
     .{ 0x1B166, 0x30F2 }, .{ 0x1B167, 0x30F3 },
 };
 
+/// math-auto: the italic letter of mathematics for `cp`, else `cp` (MathML Core 4.2 and Appendix C.1, whose table this is).
+pub fn mathItalic(cp: u21) u21 {
+    return switch (cp) {
+        'h' => 0x210E,
+        'A'...'Z' => cp + 0x1D3F3,
+        'a'...'g', 'i'...'z' => cp + 0x1D3ED,
+        0x131 => 0x1D6A4,
+        0x237 => 0x1D6A5,
+        0x391...0x3A1, 0x3A3...0x3A9 => cp + 0x1D351,
+        0x3F4 => 0x1D6F3,
+        0x2207 => 0x1D6FB,
+        0x3B1...0x3C9 => cp + 0x1D34B,
+        0x2202 => 0x1D715,
+        0x3F5 => 0x1D716,
+        0x3D1 => 0x1D717,
+        0x3F0 => 0x1D718,
+        0x3D5 => 0x1D719,
+        0x3F1 => 0x1D71A,
+        0x3D6 => 0x1D71B,
+        else => cp,
+    };
+}
+
+test "math-auto has the italic letter of each that Appendix C.1 has, and of no other" {
+    const mapped = [_][2]u21{
+        .{ 'A', 0x1D434 },    .{ 'Z', 0x1D44D },   .{ 'a', 0x1D44E },   .{ 'g', 0x1D454 },    .{ 'h', 0x210E },    .{ 'i', 0x1D456 },   .{ 'z', 0x1D467 },
+        .{ 0x131, 0x1D6A4 },  .{ 0x237, 0x1D6A5 }, .{ 0x391, 0x1D6E2 }, .{ 0x3A1, 0x1D6F2 },  .{ 0x3F4, 0x1D6F3 }, .{ 0x3A3, 0x1D6F4 }, .{ 0x3A9, 0x1D6FA },
+        .{ 0x2207, 0x1D6FB }, .{ 0x3B1, 0x1D6FC }, .{ 0x3C9, 0x1D714 }, .{ 0x2202, 0x1D715 }, .{ 0x3F5, 0x1D716 }, .{ 0x3D6, 0x1D71B },
+    };
+    for (mapped) |one| try std.testing.expectEqual(one[1], mathItalic(one[0]));
+    for ([_]u21{ '0', ' ', '+', 0x3A2, 0xE9, 0x410, 0x221E, 0x1D434 }) |cp| try std.testing.expectEqual(cp, mathItalic(cp));
+}
+
 /// full-size-kana: the full-size Kana for a small Kana, else `cp`.
 pub fn fullSizeKana(cp: u21) u21 {
     var low: usize = 0;

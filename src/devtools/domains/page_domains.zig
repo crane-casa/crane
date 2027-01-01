@@ -35,8 +35,8 @@ pub const Handlers = struct {
     pub const Accessibility = @import("accessibility.zig");
     pub const Animation = @import("animation.zig");
     pub const WebAuthn = @import("webauthn.zig");
-    /// Crane's private, in-process-only methods for its MCP server:
-    /// get_page_markdown's (GitHub #465, [ruling md1-1]), and the watch by
+    /// Crane's own: a WebDriver server's (docs/devtools.md, GitHub #2610), and the private, in-process-only
+    /// methods for its MCP server: get_page_markdown's (GitHub #465, [ruling md1-1]), and the watch by
     /// which a client hears that a page is another one (GitHub #1494).
     pub const Crane = @import("crane_content.zig");
 };
@@ -58,7 +58,7 @@ pub const Handlers = struct {
 /// messagehandler/sessiondata/SessionData.sys.mjs); Safari's inspector sends all of it
 /// again. A page's process knows best what a command came to there, and the browser needs
 /// no second reading of each command: Chrome's way.
-pub const Keeps = enum(u8) { Page, Runtime, DOM, DOMSnapshot, DOMStorage, CSS, Emulation, Log, Inspector, Performance, Audits, Network, Fetch, Security, Accessibility, WebAuthn, Animation };
+pub const Keeps = enum(u8) { Page, Runtime, DOM, DOMSnapshot, DOMStorage, CSS, Emulation, Log, Inspector, Performance, Audits, Network, Fetch, Security, Accessibility, WebAuthn, Animation, Crane };
 
 comptime {
     for (@typeInfo(Handlers).@"struct".decl_names) |name| {

@@ -62,6 +62,7 @@ const Value = values.Value;
 const Keyword = values.Keyword;
 const Length = values.Length;
 const Display = values.Display;
+const math_depth = @import("math_depth.zig");
 const Declaration = declarations_mod.Declaration;
 const DeclarationBlock = declarations_mod.DeclarationBlock;
 pub const ComputedStyle = computed_mod.ComputedStyle;
@@ -245,6 +246,9 @@ pub const Context = struct {
     /// for the call; the style retains it. Null when the document has none:
     /// every custom property is unregistered and nothing below reads it.
     registered: ?*registered_mod.Snapshot = null,
+    /// Which element of MathML the element of `content_attributes` is: what `display: math` and `display: contents` compute to is by that
+    /// (MathML Core 4.1, Display 4 Appendix B). Asked of an element with one of the two alone. Null: none is one.
+    math_part: ?*const fn (*const anyopaque) MathPart = null,
     /// What base appearance the element (or pseudo-element) can have, for
     /// the UA sheet's -internal-auto-base() (substitution.zig) and the
     /// inherited in-base-appearance bit (ComputedStyle.flags.in_base_appearance).
@@ -340,6 +344,9 @@ pub const Dependencies = struct {
         return !(self.attr or self.tree_counts or self.random or self.container or self.system_font or self.font_metrics);
     }
 };
+
+/// `Context.math_part`. `other`: any element in MathML's namespace that is no part of a table.
+pub const MathPart = enum { none, other, table, row, cell };
 
 /// A slot that the user agent has between an element and its parent, by the `display` that it has (HTML 15.5.5, 15.5.16; GitHub #1701).
 /// The element inherits from the slot (CSS Shadow 1 4.1). What is inherited by itself has the parent's value on it; every other property has
@@ -1101,7 +1108,7 @@ fn storeCheck(ctx: Context, matched: []const Matched, style: *const ComputedStyl
     if (style.firstDifference(fresh)) |l| std.debug.panic("custom-property store hit differs from the cascade in {s}", .{@tagName(l)});
     if (style.firstObservableDifference(fresh, ctx.allocator) catch return) |l| std.debug.panic("custom-property store hit differs from the cascade in {s} (serialized)", .{@tagName(l)});
     if (style.flags.used_color_scheme != fresh.flags.used_color_scheme or style.flags.box_context != fresh.flags.box_context or
-        style.flags.holds_items != fresh.flags.holds_items or style.flags.holds_inline != fresh.flags.holds_inline or style.flags.is_item != fresh.flags.is_item or style.flags.zoomed != fresh.flags.zoomed or style.flags.has_own_look != fresh.flags.has_own_look or
+        style.flags.holds != fresh.flags.holds or style.flags.is_item != fresh.flags.is_item or style.flags.zoomed != fresh.flags.zoomed or style.flags.has_own_look != fresh.flags.has_own_look or
         style.flags.subgrid_ineligible != fresh.flags.subgrid_ineligible or style.flags.in_base_appearance != fresh.flags.in_base_appearance or
         style.font_size_origin != fresh.font_size_origin or style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or
         style.flags.forced_color != fresh.flags.forced_color or style.registered != fresh.registered)
@@ -3254,7 +3261,7 @@ const Builder = struct {
             .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape, .corner_start_start_shape, .corner_start_end_shape, .corner_end_start_shape, .corner_end_end_shape => if (v == .keyword) {
                 if (@import("corner_shape_values.zig").parameter(v.keyword)) |k| return .{ .number = k };
             },
-            .font_size => return Value.px(self.computeFontSize(v)),
+            .font_size => return Value.px(if (v.isKeyword(.math)) try self.mathFontSize() else self.computeFontSize(v)),
             .font_weight => return .{ .number = self.computeFontWeight(v) },
             .font_width => return @import("font_width.zig").compute(v),
             // CSS Writing Modes 4 §3.2.1.1: the obsolete SVG 1.1 values
@@ -3294,7 +3301,7 @@ const Builder = struct {
             .math_depth => {
                 const inherited = self.parentValue(.math_depth);
                 const depth: i32 = if (inherited == .integer) inherited.integer else 0;
-                if (@import("math_depth.zig").compute(v, depth, self.parentValue(.math_style).isKeyword(.compact))) |n| return .{ .integer = n };
+                if (math_depth.compute(v, depth, self.parentValue(.math_style).isKeyword(.compact))) |n| return .{ .integer = n };
             },
             .line_height => switch (v) {
                 .length => |len| if (len.unit == .percent) return Value.px(len.value / 100 * self.fontSize()),
@@ -3543,8 +3550,6 @@ const Builder = struct {
     /// that comes from the parent's smaller than 6px, and WebKit none smaller
     /// than 9px (its minimumLogicalFontSize).
     fn computeFontSize(self: *const Builder, v: Value) f64 {
-        // "Special mathematical scaling rules" (CSS Fonts 4 2.5) scale the parent's size by how much deeper `math-depth` is: no formula is laid out yet (GitHub #2435), and nothing is deeper.
-        if (v.isKeyword(.math)) return self.inheritedFontSize();
         const origin = &self.style.font_size_origin;
         const keyword: computed_mod.SizeKeyword = switch (v) {
             .keyword => |k| switch (k) {
@@ -3585,6 +3590,25 @@ const Builder = struct {
             return size;
         }
         return self.relativeFontSize(size);
+    }
+
+    /// MathML Core 4.5: "If the specified value of font-size is math then the computed value of font-size is obtained by multiplying the inherited value of
+    /// font-size by a nonzero scale factor".
+    noinline fn mathFontSize(self: *Builder) Allocator.Error!f64 {
+        const inherited = self.parentValue(.math_depth);
+        // 1. "Let A be the inherited math-depth value, B the computed math-depth value".
+        const from: i32 = if (inherited == .integer) inherited.integer else 0;
+        const own = try self.computeAndStore(.math_depth);
+        const to: i32 = if (own == .integer) own.integer else from;
+        if (from == to) return self.inheritedFontSize();
+        const parent = self.parentValue(.font_size).length.value;
+        var scales: math_depth.Scales = .usual;
+        if (self.ctx.font_metric_ratios != null) {
+            // "4. If the inherited first available font has an OpenType MATH table".
+            if (self.figureOf(self.ctx.parent, .script_scale)) |script| scales.script = script;
+            if (self.figureOf(self.ctx.parent, .script_script_scale)) |script_script| scales.script_script = script_script;
+        }
+        return self.relativeFontSize(math_depth.scaled(parent, from, to, scales));
     }
 
     /// `size`, which is relative to the parent's, in the element's own family.
@@ -3632,6 +3656,35 @@ const Builder = struct {
         };
     }
 
+    fn mathPart(self: *const Builder) MathPart {
+        const part_of = self.ctx.math_part orelse return .none;
+        // (`track` has put itself before the element's own. What is answered here need not be recorded: the style sheet of MathML has rules of their own for the parts of a table, and for
+        // every other element of its namespace, so no two that are not one part have a style of the same declarations.)
+        const attributes = self.original.content_attributes orelse self.ctx.content_attributes orelse return .none;
+        // (A pseudo-element is none of MathML's.)
+        return if (self.ctx.pseudo == null) part_of(attributes.context) else .none;
+    }
+
+    /// What `display` computes to by the element that has it, where it is `contents` or has `math` in it.
+    noinline fn adjustMath(self: *Builder, display: *Display) Allocator.Error!void {
+        const part = self.mathPart();
+        if (display.box == .contents) {
+            // Display 4 Appendix B: "For all MathML elements, display: contents computes to display: none."
+            if (part != .none) display.* = .none;
+            return;
+        }
+        // MathML Core 4.1: "For elements that are not MathML elements, if the specified value of display is block math or inline math then the computed
+        // value is block flow and inline flow respectively. For the mtable element the computed value is block table and inline table respectively. For the
+        // mtr element, the computed value is table-row. For the mtd element, the computed value is table-cell."
+        switch (part) {
+            .none => display.inner = .flow,
+            .other => {},
+            .table => display.inner = .table,
+            .row => display.* = .{ .box = .internal, .internal = .table_row },
+            .cell => display.* = .{ .box = .internal, .internal = .table_cell },
+        }
+    }
+
     fn setAdjusted(self: *Builder, l: Longhand, v: Value) Allocator.Error!void {
         if (computed_mod.identical(self.style.get(l), v)) return;
         self.record("adjusted");
@@ -3664,7 +3717,7 @@ const Builder = struct {
         if (rendered_in_top_layer) {
             const specified_position = s.keyword(.position);
             if (specified_position != .absolute and specified_position != .fixed) try s.set(.position, Value.kw(.absolute));
-            if (s.display().box == .contents) try s.set(.display, .{ .display = Display.block_flow });
+            if (s.display().box == .contents and self.mathPart() == .none) try s.set(.display, .{ .display = Display.block_flow });
         }
         // CSS 2.1 9.7: what is positioned absolutely or fixed does not float,
         // and its display is blockified (Display 4 2.7).
@@ -3673,12 +3726,14 @@ const Builder = struct {
         if (out_of_flow) try self.setAdjusted(.float, Value.kw(.none));
         const floated = s.keyword(.float) != .none;
         var display = s.display();
+        if (display.box == .contents or display.inner == .math) try self.adjustMath(&display);
         // What `inherit` took is a computed value, with nothing before it.
         display.was_inline = out_of_flow and display.box == .normal and display.outer == .inline_;
         // "A parent with a grid or flex display value blockifies the box's
         // display type."
-        const parent_blockifies = if (self.ctx.parent) |p| blockifiesChildren(p) and self.ctx.slot != .block else false;
-        const in_ruby = if (self.ctx.parent) |p| p.flags.holds_inline and self.ctx.slot != .block and !self.ctx.is_root else false;
+        const in_what = if (self.ctx.parent) |p| (if (self.ctx.slot != .block) p.flags.holds else .other) else .other;
+        const parent_blockifies = in_what == .items;
+        const in_ruby = in_what == .inlines and !self.ctx.is_root;
         if (self.ctx.is_root or out_of_flow or floated or parent_blockifies) display = display.blockified() else if (in_ruby) display = display.inlinified();
         // (A legend's is what the page says: "This does not change the computed value",
         // HTML 15.3.12. dom.style.rendered_legend.)
@@ -3709,23 +3764,25 @@ const Builder = struct {
         // serialization. No layout state or allocation is needed here.
         const containment = s.get(.contain).containment.computed();
         try s.set(.contain, .{ .containment = containment });
-        s.flags.holds_items = switch (display.box) {
-            .normal => display.inner == .flex or display.inner == .grid,
-            // It makes no box, and its children stand in its place (2.5).
-            .contents => parent_blockifies,
-            else => false,
-        };
-        s.flags.holds_inline = switch (display.box) {
-            // "If an inline box (inline flow) is inlinified, it recursively inlinifies all of its in-flow children."
-            .normal => display.inner == .ruby or display.outer == .inline_ and display.inner == .flow and in_ruby and !out_of_flow and !floated,
-            .internal => switch (display.internal) {
-                .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => true,
-                else => false,
+        s.flags.holds = switch (display.box) {
+            .normal => switch (display.inner) {
+                // (Chrome 160, Firefox 162 and Safari 27.3 leave an inline box in a `-webkit-box` inline: docs/deviations.md.)
+                .flex => if (display.legacy_webkit_box) .items_and_lines else .items,
+                .grid => .items,
+                .ruby => .inlines,
+                // "If an inline box (inline flow) is inlinified, it recursively inlinifies all of its in-flow children."
+                .flow => if (display.outer == .inline_ and in_ruby and !out_of_flow and !floated) .inlines else .other,
+                else => .other,
             },
-            .contents => in_ruby,
-            .none => false,
+            .internal => switch (display.internal) {
+                .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => .inlines,
+                else => .other,
+            },
+            // It makes no box, and its children stand in its place (2.5).
+            .contents => if (in_what == .inlines and !in_ruby) .other else in_what,
+            .none => .other,
         };
-        s.flags.is_item = parent_blockifies and !out_of_flow and display.box != .none and display.box != .contents;
+        s.flags.is_item = (parent_blockifies or in_what == .items_and_lines and !(display.box == .normal and display.outer == .inline_)) and !out_of_flow and display.box != .none and display.box != .contents;
         const parent_box = if (self.ctx.parent) |p| (if (self.ctx.slot == .block and p.flags.box_context == .grid) .other else p.flags.box_context) else .other;
         s.flags.box_context = if (parent_box == .suppressed or display.box == .none)
             .suppressed
@@ -3821,15 +3878,6 @@ const Builder = struct {
         }
     }
 };
-
-/// "A parent with a grid or flex display value blockifies the box's display
-/// type" (Display 4 2.7), the parent's or, past every display: contents, that
-/// of the box that it is in (GitHub #1376): what adjust() reads of the
-/// parent, and what a matched-properties cache hit compares (Blink
-/// StyleAdjuster::IsCacheCompatible: the layout parent's blockifying).
-pub fn blockifiesChildren(parent: *const ComputedStyle) bool {
-    return parent.flags.holds_items;
-}
 
 fn fixOverflow(k: Keyword) Keyword {
     return switch (k) {

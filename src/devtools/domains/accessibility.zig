@@ -652,7 +652,7 @@ const Serializer = struct {
             // select's pop-up has one in Chrome (a user-agent shadow
             // element) and none in Crane: it is followed as Chrome does. So
             // have a text field's inner editor and the text in it.
-            const nodeless = object.source == .nodeless and object.role != .MenuListPopup and !self.isOfTextField(child);
+            const nodeless = object.source == .nodeless and object.role != .MenuListPopup and object.role != .DisclosureTriangle and object.role != .DisclosureTriangleGrouped and !self.isOfTextField(child);
             if (object.ignored or nodeless) try pushReversed(self.arena, &stack, object.children.items);
             try out.append(self.arena, try self.build(child, false));
         }
