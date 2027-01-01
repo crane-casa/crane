@@ -180,6 +180,11 @@ pub const OrderlyEnd = struct {
         // A parent that reads no more of a full pipe would hold the write, and with it the end.
         var fds = [1]posix.pollfd{.{ .fd = 2, .events = posix.POLL.OUT, .revents = 0 }};
         if (std.c.poll(&fds, 1, 0) > 0) _ = std.c.write(2, text.ptr, text.len);
+        self.endBySignal();
+    }
+
+    /// The process ends by the signal that asked, as if nobody had heard it.
+    pub fn endBySignal(self: *const OrderlyEnd) noreturn {
         const sig = self.signal() orelse std.c._exit(1);
         const default: posix.Sigaction = .{ .handler = .{ .handler = posix.SIG.DFL }, .mask = posix.sigemptyset(), .flags = 0 };
         posix.sigaction(sig, &default, null);

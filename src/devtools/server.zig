@@ -2338,6 +2338,7 @@ pub const Server = struct {
             const t = s.target orelse continue;
             if (t.context != context or t.tab != tab or t.pending != null) continue;
             page.closing.store(true, .release);
+            page.gives_up.store(true, .release);
             if (context.side.remote) |remote| remote.tell(.{ .closing = page.line }) catch {};
         }
     }
@@ -2763,7 +2764,10 @@ pub const Server = struct {
         // of the half's DetachTask - goes nowhere (GH #613). Chrome's
         // DevToolsSession ends on the UI thread with the detach, and a
         // renderer's reply that comes after it finds no session to carry it.
-        if (session.page) |page| page.link.end();
+        if (session.page) |page| {
+            page.link.end();
+            page.gives_up.store(true, .release);
+        }
         if (session.target) |t| if (t.dialog != null) browser_side.DialogLeftTask.post(t.context.side, t.tab);
         if (notify) if (session.parent) |parent| {
             // A session on the browser (`attachBrowserSession`) has no target of the list.

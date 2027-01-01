@@ -107,6 +107,7 @@ pub const Settings = struct {
     preferences: @import("platform").UserPreferences,
     js_memory_limit: ?usize = null,
     picture_memory_limit: ?usize = null,
+    print_file_limit: ?u64 = null,
     unix_epoch: ?i64 = null,
     enable_test_utils: bool = false,
     enable_automation: bool = false,
@@ -124,6 +125,7 @@ pub const Settings = struct {
             .preferences = given.preferences,
             .js_memory_limit = given.js_memory_limit,
             .picture_memory_limit = given.picture_memory_limit,
+            .print_file_limit = given.print_file_limit,
             .unix_epoch = given.unix_epoch,
             .enable_test_utils = given.enable_test_utils,
             .enable_automation = given.enable_automation,
@@ -150,6 +152,7 @@ pub const Settings = struct {
             .preferences = self.preferences,
             .js_memory_limit = self.js_memory_limit,
             .picture_memory_limit = self.picture_memory_limit,
+            .print_file_limit = self.print_file_limit,
             .unix_epoch = self.unix_epoch,
             .enable_test_utils = self.enable_test_utils,
             .enable_automation = self.enable_automation,
@@ -377,6 +380,7 @@ test "a configuration crosses whole" {
         .focus = .active_tab,
         .js_memory_limit = 123456789,
         .picture_memory_limit = 12345678,
+        .print_file_limit = 5 << 32,
         .enable_automation = true,
     };
     const bytes = try ipc.wire.encode(arena, ToProcess, .{ .prepare = .{ .build = build_id, .first_id = own_ids, .settings = .of(&given), .is_copied = true } });
@@ -390,6 +394,7 @@ test "a configuration crosses whole" {
     try std.testing.expectEqual(.active_tab, config.focus);
     try std.testing.expectEqual(123456789, config.js_memory_limit);
     try std.testing.expectEqual(12345678, config.picture_memory_limit);
+    try std.testing.expectEqual(5 << 32, config.print_file_limit);
     try std.testing.expectEqual(given.back_forward_cache_size, config.back_forward_cache_size);
     try std.testing.expectEqual(null, config.profile_dir);
 }

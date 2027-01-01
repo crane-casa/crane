@@ -839,6 +839,7 @@ pub const protocol = struct {
     pub const realPath = posix.realPath;
     pub const tempDirectory = posix.tempDirectory;
     pub const createFile = posix.createFile;
+    pub const createUnnamedFile = posix.createUnnamedFile;
     pub const appendToFile = posix.appendToFile;
     pub const closeFile = posix.closeFile;
     pub const openFile = posix.openFile;

@@ -366,6 +366,7 @@ const RendererProcess = struct {
             },
             .closing => |line| if (self.sessions.get(line)) |session| {
                 session.closing.store(true, .release);
+                session.gives_up.store(true, .release);
                 // The page's thread may stand in a request that it holds.
                 fetch_interception.release(side, session, .blocking);
             },
@@ -378,6 +379,8 @@ const RendererProcess = struct {
                 browser_side.DialogLeftTask.post(side, session.value.tab);
                 fetch_interception.disablePage(side, session.value);
                 fetch_interception.release(side, session.value, .blocking);
+                // (What its page makes for it now is for nobody: a print ends by that, domains/printing.zig.)
+                session.value.gives_up.store(true, .release);
                 browser_side.DetachTask.post(side, session.value);
             },
             .revive => |r| browser_side.ReviveReloadTask.post(side, r.tab, self.sessions.get(r.line), r.command, r.reloads) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory,
