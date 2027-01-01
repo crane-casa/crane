@@ -161,7 +161,11 @@ fn chanceTest(line: []const u8) ?[]const u8 {
 /// The seed with which a test failed, where its launcher says it.
 pub fn seedOf(failure: Failure) ?[]const u8 {
     for (failure.lines) |line| {
-        const at = (std.mem.find(u8, line, ", seed 0x") orelse continue) + ", seed ".len;
+        // "  its seed: 0x5a3bf37e" stands below "VERIFY FAIL <test>". On January 1, 2027 a page that fails each time with its seed was asked for
+        // with three others, and landed as chance.
+        const at = for ([_][]const u8{ ", seed 0x", "  its seed: 0x" }) |w| {
+            if (std.mem.find(u8, line, w)) |at| break at + w.len - "0x".len;
+        } else continue;
         return line[at .. std.mem.findAnyPos(u8, line, at, ";)") orelse line.len];
     }
     return null;

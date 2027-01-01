@@ -293,7 +293,7 @@ const Judging = struct {
                 // What fails here lands by no other answer than a change that goes back.
                 if (try answerOf(arena, alone, f, left.items.len) != .passes) {
                     try still.append(arena, f);
-                } else if (!results.isNeverChance(f)) {
+                } else if (!results.isNeverChance(f) and isAskedWithItsSeed(f, left.items[0])) {
                     try self.note(.chance, check, f, log);
                 } else if (self.isKnown(f)) {
                     try self.note(.known, check, f, log);
@@ -301,7 +301,7 @@ const Judging = struct {
                     // It does not come when it is asked for, so no tree can say whose it is, and it is not chance.
                     try self.sendOut(suspects.items[0], .its_area, check, f, log);
                 } else {
-                    self.stuck = try std.fmt.allocPrint(arena, "{s} ends its process or leaks now and then, and {d} changes of the round reach it: {s}", .{ f.names[0], suspects.items.len, log });
+                    self.stuck = try std.fmt.allocPrint(arena, "{s} {s}, and {d} changes of the round reach it: {s}", .{ f.names[0], if (results.isNeverChance(f)) "ends its process or leaks now and then" else "failed with a seed that nobody could ask for again", suspects.items.len, log });
                 }
             }
             left = still;
@@ -382,7 +382,8 @@ const Judging = struct {
                 // One test may fail in two checks.
                 if (one.kind == .@"test" and (try seen.getOrPut(arena, one.names[0])).found_existing) continue;
                 const of = switch (one.kind) {
-                    .@"test" => blame_.suiteOf(one.step),
+                    // Those of one seed together: a question has one, and each test that was repeated has its own.
+                    .@"test" => try std.fmt.allocPrint(arena, "{s} {s}", .{ blame_.suiteOf(one.step), results.seedOf(one) orelse "" }),
                     .web, .row => @tagName(one.kind),
                     // Each error of the compiler and each program is a matter of its own.
                     else => try std.fmt.allocPrint(arena, "{d}", .{groups.count()}),
@@ -656,6 +657,12 @@ fn stepOf(arena: Allocator, specs: []const []const u8, suite: []const u8) ![]con
     const directory = if (std.mem.startsWith(u8, suite, "kit_")) "platform" else if (std.mem.findScalar(u8, suite, '-')) |i| suite[i + 1 ..] else "";
     for (specs) |s| if (std.mem.eql(u8, s, directory)) return std.fmt.allocPrint(arena, "test-launch -Dspec={s}", .{directory});
     return "test-launch";
+}
+
+/// Whether what passed when `first`'s seed was asked for says something about `failure`: only that it does not fail with this seed. One without a
+/// seed, or with another, has failed until somebody has looked: on January 1, 2027 a page that fails each time with its seed landed as chance.
+fn isAskedWithItsSeed(failure: Failure, first: Failure) bool {
+    return std.mem.eql(u8, results.seedOf(failure) orelse return false, results.seedOf(first) orelse return false);
 }
 
 /// A shell has nothing to read in it, and `*` stands for whatever is left out.
