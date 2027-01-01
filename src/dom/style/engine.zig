@@ -5306,7 +5306,7 @@ pub const TreeStyleReader = struct {
         self.series = null;
     }
 
-    /// The style of the pseudo-element `name` (none of a select's picker) of `element`, whose own the reader was asked for
+    /// The style of the pseudo-element `name` (none of a select's picker, nor a highlight) of `element`, whose own the reader was asked for
     /// last (`walkStyle`): the one that is there, where it is current, with none of a read's setup. BORROWED as `walkStyle`'s. Null where it
     /// has to be read. Debug builds read it as well, and fail if that is another one.
     pub fn walkPseudo(self: *TreeStyleReader, element: *runtime.Instance, name: []const u8) Error!?*const ComputedStyle {
@@ -5316,6 +5316,8 @@ pub const TreeStyleReader = struct {
         if (top.parent_state != state) return null;
         const own = if (state.cached) |*cached| cached else return null;
         const kept = state.pseudoCached(name) orelse return null;
+        // (Nobody asks for one here. It is right only where those above it are: `staleHighlights`.)
+        if (kept.above != 0) return null;
         const cached = &kept.cached;
         if (own.style != top.style or cached.parent_serial != own.serial) return null;
         if (cached.@"volatile" or own.@"volatile" or !cached.validFor(p.key, false)) return null;
@@ -5323,8 +5325,6 @@ pub const TreeStyleReader = struct {
         if (cached.animations != effects.component(element, name)) return null;
         // The style of its `::before`, made since its own was asked for, may have begun a transition: its own is an old one then, if it has a transition too.
         if (own.animations != 0 and own.animations != effects.component(element, null)) return null;
-        // A highlight is as it was where those above it are.
-        if (kept.above != 0 and staleHighlights(&p.key, .{ .element = element, .node = top.node, .state = state }, kept, name, &effects, if (p.engine.rare) |rare| knownHighlights(p, rare) else null) != 0) return null;
         const style = cached.style;
         if (builtin.mode == .debug) {
             if (p.engine.rare) |rare| rare.reader_fast_reads += 1;
