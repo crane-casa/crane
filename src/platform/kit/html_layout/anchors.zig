@@ -64,6 +64,12 @@ pub const Known = struct {
     parted: std.AutoArrayHashMapUnmanaged(u64, Rect) = .empty,
     /// Some style has an `anchor-scope`.
     has_scopes: bool = false,
+    /// That of each `display: contents` element that has one, by node: no box says it. It counts as long as the element is one (`Tree.contents`).
+    boxless: std.AutoArrayHashMapUnmanaged(u64, []const LayoutAnchors.Name) = .empty,
+    /// How many of `anchored` nobody sees (`Anchored.is_unseen`).
+    unseen: u32 = 0,
+    /// What the pass reads the document from: what a box is in that has no box itself.
+    source: ?*const platform.LayoutSource = null,
     /// How far everything is scrolled as the pass begins.
     scroll: Point = .{},
     positions: ?*const scroll_mod.Positions = null,
@@ -78,14 +84,23 @@ pub const Known = struct {
         self.remembered.deinit(allocator);
         self.chosen.deinit(allocator);
         self.parted.deinit(allocator);
+        self.forgetBoxless(allocator);
+        self.boxless.deinit(allocator);
         self.layers.deinit(allocator);
     }
 
     /// The tree has no boxes any more. (What is remembered stays, for the same nodes may have some again: `forgetGone`.)
-    pub fn clear(self: *Known) void {
+    pub fn clear(self: *Known, allocator: Allocator) void {
         dropping.all(&self.named);
         dropping.all(&self.anchored);
+        self.unseen = 0;
+        if (self.boxless.count() != 0) self.forgetBoxless(allocator);
         self.has_scopes = false;
+    }
+
+    fn forgetBoxless(self: *Known, allocator: Allocator) void {
+        for (self.boxless.values()) |names| allocator.free(names);
+        dropping.all(&self.boxless);
     }
 
     /// What `other` remembers, and how far everything is scrolled for it: for a layout of the same document that is compared with it.
@@ -93,6 +108,7 @@ pub const Known = struct {
         self.scroll = other.scroll;
         self.positions = other.positions;
         self.document = other.document;
+        self.source = other.source;
         for (other.remembered.keys(), other.remembered.values()) |node, *its| {
             var copy = try its.clone(allocator);
             errdefer copy.deinit(allocator);
@@ -112,7 +128,12 @@ pub const Known = struct {
     /// Box `index` is gone.
     pub fn drop(self: *Known, index: Index) void {
         _ = self.named.swapRemove(index);
-        _ = self.anchored.swapRemove(index);
+        self.dropAnchored(index);
+    }
+
+    fn dropAnchored(self: *Known, index: Index) void {
+        const gone = self.anchored.fetchSwapRemove(index) orelse return;
+        self.unseen -= @intFromBool(gone.value.is_unseen);
     }
 
     /// Those that have no box now begin anew when they have one (3.3, "anchor recalculation point").
@@ -147,6 +168,8 @@ pub const Anchored = struct {
     way: u32 = 0,
     /// On which axes of the page it stands over the middle of it.
     centered: [2]bool = .{ false, false },
+    /// Nobody sees it, as the last pass found (`noteSight`).
+    is_unseen: bool = false,
 };
 
 /// By which option, 0 for the box's own style, it is placed `now`, and by which it was at the `last` frame (`Known.note`), and what the style was then: another one
@@ -172,10 +195,26 @@ pub fn hear(tree: *Tree, allocator: Allocator, index: Index, style: *const Layou
     };
     if (says.name_count != 0) try known.named.put(allocator, index, {}) else _ = known.named.swapRemove(index);
     if (says.scope_count != 0) known.has_scopes = true;
-    if ((says.question_count != 0 or says.default != .none or says.option_count != 0) and tree.get(index).out_of_flow.isPositioned()) {
+    if ((says.question_count != 0 or says.default != .none or says.option_count != 0 or says.sight.no_overflow) and tree.get(index).out_of_flow.isPositioned()) {
         const own = try known.anchored.getOrPut(allocator, index);
         if (!own.found_existing) own.value_ptr.* = .{};
-    } else _ = known.anchored.swapRemove(index);
+    } else known.dropAnchored(index);
+}
+
+/// `style` is that of `node`, a `display: contents` element, from now on.
+pub fn hearBoxless(tree: *Tree, allocator: Allocator, node: u64, style: *const LayoutStyle) Allocator.Error!void {
+    const known = &tree.anchors;
+    const scopes: []const LayoutAnchors.Name = if (style.anchors) |says| says.scopesOf() else &.{};
+    if (scopes.len == 0) {
+        if (known.boxless.fetchSwapRemove(node)) |gone| allocator.free(gone.value);
+        return;
+    }
+    const names = try allocator.dupe(LayoutAnchors.Name, scopes);
+    errdefer allocator.free(names);
+    const kept = try known.boxless.getOrPut(allocator, node);
+    if (kept.found_existing) allocator.free(kept.value_ptr.*);
+    kept.value_ptr.* = names;
+    known.has_scopes = true;
 }
 
 /// A pass places the positioned boxes now: what they are asked for is known.
@@ -290,19 +329,43 @@ fn isMatch(tree: *const Tree, index: Index, asks: *const LayoutAnchors, anchor: 
     const says = tree.nodeStyle(anchor).anchors orelse return false;
     const own = for (says.namesOf()) |own| {
         // (Each of the two is kept to the same part of the page.)
-        if (asks.finds(name, own) and (!tree.anchors.has_scopes or scopeOf(tree, anchor, own) == scopeOf(tree, tree.get(index).parent, own))) break true;
+        if (asks.finds(name, own) and (!tree.anchors.has_scopes or scopeOf(tree, anchor, own) == scopeAround(tree, index, own))) break true;
     } else false;
     return own and isAcceptable(tree, index, anchor);
 }
 
-/// The nearest box, `index` or around it, that keeps `name` to what is in it (2.2, "strictly matched"); `none` where nothing does.
-fn scopeOf(tree: *const Tree, index: Index, name: LayoutAnchors.Name) Index {
+/// The same of what is around box `index` alone.
+fn scopeAround(tree: *const Tree, index: Index, name: LayoutAnchors.Name) u64 {
+    const boxless = boxlessScope(tree, index, name);
+    return if (boxless != 0) boxless else scopeOf(tree, tree.get(index).parent, name);
+}
+
+/// The nearest element, that of box `index` or around it, that keeps `name` to what is in it (2.2, "strictly matched"): its node; 0 where nothing does.
+fn scopeOf(tree: *const Tree, index: Index, name: LayoutAnchors.Name) u64 {
     var at = index;
     while (at != none) : (at = tree.get(at).parent) {
-        const says = tree.nodeStyle(at).anchors orelse continue;
-        for (says.scopesOf()) |own| if (own.tree == name.tree and (own.name == name.name or own.name == 0)) return at;
+        if (tree.nodeStyle(at).anchors) |says| if (keeps(says.scopesOf(), name)) return tree.get(at).node.id;
+        const boxless = boxlessScope(tree, at, name);
+        if (boxless != 0) return boxless;
     }
-    return none;
+    return 0;
+}
+
+/// The nearest element without a box, between box `index` and the box that it is in, that keeps `name` to what is in it.
+fn boxlessScope(tree: *const Tree, index: Index, name: LayoutAnchors.Name) u64 {
+    const node = tree.get(index).node;
+    if (tree.anchors.boxless.count() == 0 or node.id == 0) return 0;
+    const source = tree.anchors.source orelse return 0;
+    var around = source.parent(source.context, node);
+    while (around.id != 0 and tree.contents.contains(around.id)) : (around = source.parent(source.context, around)) {
+        if (tree.anchors.boxless.get(around.id)) |scopes| if (keeps(scopes, name)) return around.id;
+    }
+    return 0;
+}
+
+fn keeps(scopes: []const LayoutAnchors.Name, name: LayoutAnchors.Name) bool {
+    for (scopes) |own| if (own.tree == name.tree and (own.name == name.name or own.name == 0)) return true;
+    return false;
 }
 
 /// 2.3, "acceptable anchor element": whether box `anchor` is laid out before the positioned box `index`, whatever is in them. What is skipped has no box.
@@ -430,6 +493,86 @@ pub fn noteSeen(tree: *Tree, frame: fragments.Frame) void {
         if (own.default == none) continue;
         own.seen = seenBy(tree, frame, index, own.default, null);
     }
+}
+
+/// The layout is done, and what sticks is where it sticks: which of the boxes here nobody sees, by their `position-visibility` (6.6). A scroll makes another pass where there are such
+/// boxes, so this holds until then.
+pub fn noteSight(tree: *Tree, frame: fragments.Frame) void {
+    const known = &tree.anchors;
+    for (known.anchored.values()) |*own| own.is_unseen = false;
+    known.unseen = 0;
+    // (The anchor of one may be another one, or in it, and is not seen then either.)
+    for (0..known.anchored.count()) |_| {
+        const before = known.unseen;
+        for (known.anchored.keys(), known.anchored.values()) |index, *own| {
+            if (own.is_unseen or !isUnseen(tree, frame, index, own)) continue;
+            own.is_unseen = true;
+            known.unseen += 1;
+        }
+        if (known.unseen == before) return;
+    }
+}
+
+/// Whether nobody sees box `index` for what its own style, or that of a box that it is in, says in `position-visibility`: the "force-hidden" of the text, of which a
+/// `visibility: visible` in it says nothing else.
+pub fn isOutOfSight(tree: *const Tree, index: Index) bool {
+    if (tree.anchors.unseen == 0) return false;
+    var at = index;
+    while (at != none) : (at = tree.get(at).parent) if (tree.anchors.anchored.getPtr(at)) |own| if (own.is_unseen) return true;
+    return false;
+}
+
+fn isUnseen(tree: *const Tree, frame: fragments.Frame, index: Index, own: *const Anchored) bool {
+    const style = tree.nodeStyle(index);
+    const says = style.anchors orelse return false;
+    if (own.default != none) {
+        if (says.sight.anchor_visible and (tree.nodeStyle(own.default).visibility != .visible or isOutOfSight(tree, own.default) or isCutOff(tree, frame, index, own.default))) return true;
+    } else if (says.sight.anchor_valid and asksForDefault(style, says)) return true;
+    // (One that no pass has placed has its questions yet, and no place.)
+    if (!says.sight.no_overflow or asksStill(tree.get(index).style)) return false;
+    return !hasRoom(tree, index, block.roomOf(tree, frame.viewport, index));
+}
+
+/// Whether an inset of `style`, a box's, is not answered yet.
+fn asksStill(style: *const LayoutStyle) bool {
+    for (&style.inset) |*length| {
+        if (length.step_count == 0) continue;
+        for (style_mod.stepsOf(style)[length.first_step..][0..length.step_count]) |*step| if (step.kind == .question) return true;
+    }
+    return false;
+}
+
+/// "If the box references the default anchor box".
+fn asksForDefault(style: *const LayoutStyle, says: *const LayoutAnchors) bool {
+    if (says.area.is_said or style.align_self.by_anchor or style.justify_self.by_anchor) return true;
+    for (says.questionsOf()) |*question| if (question.name.name == 0) return true;
+    return false;
+}
+
+/// "Clipped by intervening boxes": whether a box between `anchor` and the containing block of box `index` shows nothing of it. APPROXIMATION: of its border box, where the text has its
+/// ink overflow, and of what `overflow` and paint containment cut off, and not `clip-path`.
+fn isCutOff(tree: *const Tree, frame: fragments.Frame, index: Index, anchor: Index) bool {
+    const holder = tree.containingBlock(index);
+    const matrices: moved.Matrices = .{ .tree = tree, .frame = frame };
+    const scrolled = frame.scrolledBy(tree, anchor);
+    var place = placeOf(tree, anchor);
+    place.x -= scrolled.x;
+    place.y -= scrolled.y;
+    place = matrices.seen(anchor, place);
+    var left_, var top_ = .{ place.x, place.y };
+    var right_, var bottom_ = .{ place.x + place.width, place.y + place.height };
+    var at = tree.scrolledIn(anchor);
+    while (at != none and at != holder) : (at = tree.scrolledIn(at)) {
+        const box = tree.get(at);
+        const shown = scroll_mod.shows(tree, at, .{ .width = box.width, .height = box.height }) orelse continue;
+        const edges = matrices.seenEdges(at, tree.cornerOf(at).scrolled(frame.scrolledBy(tree, at)).edges(shown.edges));
+        left_ = @max(left_, edges.left);
+        top_ = @max(top_, edges.top);
+        right_ = @min(right_, edges.right);
+        bottom_ = @min(bottom_, edges.bottom);
+    }
+    // "If anchor has non-zero area, it must also have a non-zero intersection area to be considered not fully clipped."
+    return if (place.width > 0 and place.height > 0) right_ <= left_ or bottom_ <= top_ else right_ < left_ or bottom_ < top_;
 }
 
 /// Where `anchor` is seen, in the layout that box `index` is in: scrolled as `frame` says, and moved by the transforms between it and the containing block of
@@ -648,7 +791,12 @@ fn fits(ctx: *block.Context, index: Index, way: u32, now: *Remembered) Allocator
     if (way != 0 and tree.nodeStyle(index).anchors.?.optionsOf()[way - 1].is_none) return false;
     try settle(ctx, index, way, now);
     try block.placeAsSaid(ctx, index);
-    const room = roomOf(tree.get(index).style, block.roomOf(tree, ctx.viewport, index));
+    return hasRoom(tree, index, block.roomOf(tree, ctx.viewport, index));
+}
+
+/// The same of where it is, in containing block `cb`.
+fn hasRoom(tree: *const Tree, index: Index, cb: block.Room) bool {
+    const room = roomOf(tree.get(index).style, cb);
     // "If cb rect was negative-size in either axis and corrected into zero-size, continue."
     if (room.width < 0 or room.height < 0) return false;
     const box = tree.get(index);

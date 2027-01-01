@@ -224,6 +224,7 @@ fn samePlacement(one: ?*const LayoutPlacement, other: ?*const LayoutPlacement) b
 pub fn sameAnchors(one: ?*const LayoutAnchors, other: ?*const LayoutAnchors) bool {
     const a = one orelse return other == null;
     const b = other orelse return false;
+    if (a.sight != b.sight) return false;
     return a.default == b.default and std.meta.eql(a.default_name, b.default_name) and sameItems(a.aroundOf(), b.aroundOf()) and std.meta.eql(a.area, b.area) and a.order == b.order and sameOptions(a.optionsOf(), b.optionsOf()) and a.implicit.id == b.implicit.id and
         sameItems(a.namesOf(), b.namesOf()) and sameItems(a.scopesOf(), b.scopesOf()) and sameItems(a.questionsOf(), b.questionsOf());
 }
@@ -244,7 +245,7 @@ fn sameOptions(a: []const LayoutAnchors.Option, b: []const LayoutAnchors.Option)
 /// A copy of `anchors`, all of it, for who keeps the style: `freeAnchors` lets it go.
 pub fn copyAnchors(allocator: std.mem.Allocator, anchors: *const LayoutAnchors) std.mem.Allocator.Error!*const LayoutAnchors {
     const copy = try allocator.create(LayoutAnchors);
-    copy.* = .{ .default = anchors.default, .default_name = anchors.default_name, .implicit = anchors.implicit, .area = anchors.area, .order = anchors.order };
+    copy.* = .{ .default = anchors.default, .default_name = anchors.default_name, .implicit = anchors.implicit, .area = anchors.area, .order = anchors.order, .sight = anchors.sight };
     errdefer freeAnchors(allocator, copy);
     if (anchors.name_count != 0) copy.names = (try allocator.dupe(LayoutAnchors.Name, anchors.namesOf())).ptr;
     copy.name_count = anchors.name_count;
@@ -418,7 +419,7 @@ pub fn hashStyle(style: *const LayoutStyle) u64 {
         std.hash.autoHash(&hasher, .{ line.kind, line.count, line.name });
     };
     if (style.anchors) |anchors| {
-        std.hash.autoHash(&hasher, .{ anchors.default, anchors.default_name.name, anchors.default_name.tree, anchors.implicit.id, anchors.order });
+        std.hash.autoHash(&hasher, .{ anchors.default, anchors.default_name.name, anchors.default_name.tree, anchors.implicit.id, anchors.order, @as(u8, @bitCast(anchors.sight)) });
         hashArea(&hasher, &anchors.area);
         for (anchors.optionsOf()) |*option| {
             hashArea(&hasher, &option.area);

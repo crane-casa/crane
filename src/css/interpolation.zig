@@ -817,6 +817,7 @@ pub fn mixLengths(allocator: Allocator, a: Value, ka: f64, b: Value, kb: f64) Al
     if (a == .length and b == .length and a.length.unit == b.length.unit) {
         return .{ .length = .{ .value = a.length.value * ka + b.length.value * kb, .unit = a.length.unit } };
     }
+    if (asksAnchor(a) or asksAnchor(b)) return .{ .calculation = try math.mix(allocator, termOf(a), ka, termOf(b), kb) };
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(allocator);
     try text.appendSlice(allocator, "calc((");
@@ -840,6 +841,19 @@ pub fn mixLengths(allocator: Allocator, a: Value, ka: f64, b: Value, kb: f64) Al
         return .{ .calculation = try retainedCopy(computed) };
     }
     return .{ .calculation = computed };
+}
+
+/// Whether the layout is asked for a part of `v`, a place or a size of an anchor.
+fn asksAnchor(v: Value) bool {
+    return v == .calculation and v.calculation.asksAnchor();
+}
+
+fn termOf(v: Value) math.Term {
+    return switch (v) {
+        .length => |len| .{ .number = .{ .value = len.value, .unit = if (len.unit == .percent) .percent else .px } },
+        .calculation => |c| .{ .expression = c },
+        else => invariant.fail(@src(), "mixLengths is given only lengths and calculations"),
+    };
 }
 
 fn retainedCopy(expression: *math.Expression) Allocator.Error!*math.Expression {
