@@ -417,6 +417,64 @@ test "one function more changes the parts that have it and its text, and no othe
     try testing.expectEqual(1, changed);
 }
 
+/// The parts of a release whose objects are kept, each compared with the file.
+const KeptParts = struct {
+    fn of(memory: Allocator, program: []const u8) ![]const []const u8 {
+        const text = try bitstream.padded(memory, program);
+        var splitter: split.Splitter = try .init(memory, text, 16, .ofKept(&.{}));
+        var checker: check.Checker = .init(memory, text, try splitter.namesOfAll(), splitter.alike);
+        checker.to_copy = splitter.lent;
+        checker.visible = splitter.visible;
+        checker.entered = splitter.entered;
+        checker.copies = splitter.copies;
+        const parts = try memory.alloc([]const u8, 16);
+        for (parts, 0..) |*bytes, number| {
+            const part = try splitter.part(@intCast(number));
+            try testing.expectEqual(null, try checker.next(part));
+            bytes.* = try memory.dupe(u8, part.text);
+        }
+        try testing.expectEqual(null, checker.end());
+        return parts;
+    }
+
+    fn others(before: []const []const u8, after: []const []const u8) usize {
+        var count: usize = 0;
+        for (before, after) |a, b| count += @intFromBool(!std.mem.eql(u8, a, b));
+        return count;
+    }
+};
+
+test "in a release of kept parts an array of another length changes the part that has it, and none that names it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Program = struct {
+        /// Eight functions read a table, each from a place of its own. It is so long that they have its name alone.
+        fn of(memory: Allocator, entries: usize) ![]const u8 {
+            var b: Builder = try .init(.{ .allocator = memory, .name = "program", .target = &builtin.target });
+            const array = try b.arrayType(entries, .i64);
+            const table = try b.addVariable(try b.strtabString("names.table"), array, .default);
+            const values = try memory.alloc(Builder.Constant, entries);
+            for (values, 0..) |*value, i| value.* = try b.intConst(.i64, i);
+            try table.setInitializer(try b.arrayConst(array, values), &b);
+            table.setMutability(.constant, &b);
+            table.ptrConst(&b).global.setLinkage(.internal, &b);
+            for (0..8) |i| {
+                const function = try b.addFunction(try b.fnType(.i64, &.{.i64}, .normal), try b.strtabStringFmt("file{d}.f", .{i}), .default);
+                var wip: Builder.WipFunction = try .init(&b, .{ .function = function, .strip = true });
+                defer wip.deinit();
+                wip.cursor = .{ .block = try wip.block(0, "") };
+                const at = try wip.gep(.inbounds, .i64, table.toValue(&b), &.{wip.arg(0)}, "");
+                _ = try wip.ret(try wip.bin(.add, try wip.load(.normal, .i64, at, .default, ""), try b.intValue(.i64, i), ""));
+                try wip.finish();
+            }
+            return std.mem.sliceAsBytes(try b.toBitcode(memory, .{ .name = "test", .version = .{ .major = 0, .minor = 17, .patch = 1 } }));
+        }
+    };
+    const before = try KeptParts.of(arena, try Program.of(arena, 600));
+    try testing.expectEqual(1, KeptParts.others(before, try KeptParts.of(arena, try Program.of(arena, 601))));
+}
+
 test "in a release of kept parts a small function is in each part that calls it, and a change of a larger one is in one part" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -429,36 +487,12 @@ test "in a release of kept parts a small function is in each part that calls it,
         try functions.append(arena, .{ .name = try std.fmt.allocPrint(arena, "large{d}.f", .{i}), .adds = @intCast(i), .says = "a text", .line = 7, .gives = 0, .calls = 0, .type = .long });
         try functions.append(arena, .{ .name = try std.fmt.allocPrint(arena, "user{d}.g", .{i}), .says = "another text", .line = 8, .gives = 0, .calls = 1 + 2 * i, .type = .long });
     }
-    const Parts = struct {
-        fn of(memory: Allocator, all: []const Function) ![]const []const u8 {
-            const text = try bitstream.padded(memory, try programOf(memory, all, 100));
-            var splitter: split.Splitter = try .init(memory, text, 16, .ofKept(&.{}));
-            var checker: check.Checker = .init(memory, text, try splitter.namesOfAll(), splitter.alike);
-            checker.to_copy = splitter.lent;
-            checker.visible = splitter.visible;
-            checker.entered = splitter.entered;
-            checker.copies = splitter.copies;
-            const parts = try memory.alloc([]const u8, 16);
-            for (parts, 0..) |*bytes, number| {
-                const part = try splitter.part(@intCast(number));
-                try testing.expectEqual(null, try checker.next(part));
-                bytes.* = try memory.dupe(u8, part.text);
-            }
-            try testing.expectEqual(null, checker.end());
-            return parts;
-        }
-        fn others(before: []const []const u8, after: []const []const u8) usize {
-            var count: usize = 0;
-            for (before, after) |a, b| count += @intFromBool(!std.mem.eql(u8, a, b));
-            return count;
-        }
-    };
-    const before = try Parts.of(arena, functions.items);
+    const before = try KeptParts.of(arena, try programOf(arena, functions.items, 100));
     functions.items[5].adds = 1000;
-    try testing.expectEqual(1, Parts.others(before, try Parts.of(arena, functions.items)));
+    try testing.expectEqual(1, KeptParts.others(before, try KeptParts.of(arena, try programOf(arena, functions.items, 100))));
     functions.items[5].adds = 2;
     functions.items[0].adds = 4;
-    try testing.expect(Parts.others(before, try Parts.of(arena, functions.items)) > 2);
+    try testing.expect(KeptParts.others(before, try KeptParts.of(arena, try programOf(arena, functions.items, 100))) > 2);
 }
 
 test "a function that says another text changes its own part, and no other" {
