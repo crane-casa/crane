@@ -287,6 +287,28 @@ fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step,
     }
 }
 
+/// Has the lints run beside one another. A run that has more than its output for a result holds the build's own output
+/// for as long as it takes, and each other such run waits: the lints were one after another, two minutes of each proof
+/// of a change (GitHub #2035). So each is run by tools/quietly.zig, which says what one said if it fails.
+fn lintsSideBySide(b: *std.Build, lints: *std.Build.Step, quietly: *std.Build.Step.Compile) void {
+    const under = stepsUnder(b.allocator, lints);
+    var steps = under.keyIterator();
+    while (steps.next()) |step| {
+        const run = step.*.cast(std.Build.Step.Run) orelse continue;
+        if (!run.has_side_effects or run.stdio != .infer_from_args or run.captured_stdout != null or run.captured_stderr != null) continue;
+        run.addArtifactArg(quietly);
+        run.argv.insert(b.allocator, 0, run.argv.pop().?) catch @panic("OOM");
+        run.expectExitCode(0);
+    }
+}
+
+/// The module of a lint whose run costs more than its making: it looks at each word of every source, and in a Debug build
+/// that is 145 to 241 billion instructions. Optimized, with its checks, it is made with 90, once, and runs with a tenth
+/// (GitHub #2035). Its tests are a Debug build's.
+fn optimizedLint(b: *std.Build, path: []const u8) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path(path), .target = b.graph.host, .optimize = .ReleaseSafe });
+}
+
 /// Every step that `step` needs, and itself.
 fn stepsUnder(gpa: std.mem.Allocator, step: *std.Build.Step) std.AutoHashMapUnmanaged(*std.Build.Step, void) {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
@@ -8719,6 +8741,11 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
     }) }), "tools-lint_steps", null).step);
 
+    // tools/quietly.zig: runs each lint of `lints` (lintsSideBySide), std-only.
+    const quietly_module = b.createModule(.{ .root_source_file = b.path("tools/quietly.zig"), .target = b.graph.host, .optimize = .Debug });
+    const quietly = b.addExecutable(.{ .name = "quietly", .root_module = quietly_module });
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = quietly_module }), "tools-quietly", null).step);
+
     // tools/zig_toolchain.zig: the configure's refusal of every Zig but the
     // pinned 0.17 (the comptime block at the top of this file), std-only.
     const zig_toolchain_tests = b.addTest(.{ .root_module = b.createModule(.{
@@ -8829,10 +8856,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     });
-    const lint_impls_exe = b.addExecutable(.{
-        .name = "lint_impls_boundary",
-        .root_module = lint_impls_module,
-    });
+    const lint_impls_exe = b.addExecutable(.{ .name = "lint_impls_boundary", .root_module = optimizedLint(b, "tools/lint_impls_boundary.zig") });
 
     const lint_impls_step = b.step("lint-impls", "Fail on new references into impls (use -- --update after paying debt down)");
     const lint_impls = b.addRunArtifact(lint_impls_exe);
@@ -8880,10 +8904,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     });
-    const lint_engine_exe = b.addExecutable(.{
-        .name = "lint_engine_boundary",
-        .root_module = lint_engine_module,
-    });
+    const lint_engine_exe = b.addExecutable(.{ .name = "lint_engine_boundary", .root_module = optimizedLint(b, "tools/lint_engine_boundary.zig") });
 
     const lint_engine_step = b.step("lint-engine", "Fail on new references to the engine outside its adapter: the engine boundary (use -- --update after paying debt down)");
     const lint_engine = b.addRunArtifact(lint_engine_exe);
@@ -8918,10 +8939,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     });
-    const lint_platform_exe = b.addExecutable(.{
-        .name = "lint_platform_boundary",
-        .root_module = lint_platform_module,
-    });
+    const lint_platform_exe = b.addExecutable(.{ .name = "lint_platform_boundary", .root_module = optimizedLint(b, "tools/lint_platform_boundary.zig") });
 
     const lint_platform_step = b.step("lint-platform", "Fail on new OS or platform-library references outside src/platform/ (use -- --update after paying debt down)");
     const lint_platform = b.addRunArtifact(lint_platform_exe);
@@ -11123,6 +11141,8 @@ pub fn build(b: *std.Build) void {
     if (launch.sanitize_thread) {
         for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, &module_graph, launch, step);
     }
+
+    lintsSideBySide(b, lints_step, quietly);
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
