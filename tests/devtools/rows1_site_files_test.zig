@@ -196,3 +196,22 @@ test "a site's room and its clearing hold for a handle as well" {
         }
     }.steps);
 }
+
+test "a handle is sent to another window and kept in a database, and is the same file there" {
+    try eachForm(struct {
+        fn steps(tab: Tab) !void {
+            try tab.expect("put", "put('a/b', 'text')");
+            try tab.expect("true text", "(async () => { const h = await file('a/b'); const c = new MessageChannel(); const got = new Promise(done => c.port2.onmessage = e => done(e.data.h)); c.port1.postMessage({ h }); const g = await got; return await g.isSameEntry(h) + ' ' + await (await g.getFile()).text() })()");
+            // Another page of the site, in a process of its own where each has one.
+            const second = try tab.opened("/page", null);
+            try second.expect("ready", "(async () => { globalThis.b = new BroadcastChannel('h'); globalThis.got = new Promise(done => b.onmessage = e => done(e.data)); return 'ready' })()");
+            try tab.expect("sent", "(async () => { const b = new BroadcastChannel('h'); b.postMessage(await (await root()).getDirectoryHandle('a')); return 'sent' })()");
+            try second.expect("directory a b", "(async () => { const d = await got; return [d.kind, d.name, await names(d)].join(' ') })()");
+            try tab.expect("kept", "(async () => { const db = await new Promise(done => { const r = indexedDB.open('d', 1); r.onupgradeneeded = () => r.result.createObjectStore('s'); r.onsuccess = () => done(r.result) }); const t = db.transaction('s', 'readwrite'); const h = await file('a/b'); const u = db.transaction('s', 'readwrite'); u.objectStore('s').put(h, 1); await new Promise(done => u.oncomplete = done); db.close(); return 'kept' })()");
+            try second.expect("b text", "(async () => { const db = await new Promise(done => { const r = indexedDB.open('d', 1); r.onsuccess = () => done(r.result) }); const h = await new Promise(done => { const r = db.transaction('s').objectStore('s').get(1); r.onsuccess = () => done(r.result) }); db.close(); return h.name + ' ' + await (await h.getFile()).text() })()");
+            // To another origin it does not go, and the event there has no data (HTML 9.3.3).
+            try tab.expect("messageerror null", "new Promise(done => { onmessage = e => done(e.data); const f = document.createElement('iframe'); f.sandbox = 'allow-scripts'; f.srcdoc = `<script>onmessageerror = e => parent.postMessage(e.type + ' ' + e.data, '*')</` + 'script>'; f.onload = async () => f.contentWindow.postMessage(await root(), '*'); document.body.append(f) })");
+            try tab.expect("messageerror null", "(async () => { const w = new Worker('data:text/javascript,' + encodeURIComponent(`onmessageerror = e => postMessage(e.type + ' ' + e.data)`)); const said = new Promise(done => w.onmessage = e => done(e.data)); w.postMessage(await root()); return said })()");
+        }
+    }.steps);
+}
