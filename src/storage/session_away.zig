@@ -29,6 +29,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const invariant = @import("invariant");
+const dropping = @import("dropping");
 const ipc = @import("ipc");
 const TombstoneGuard = @import("infra").tombstones.TombstoneGuard;
 const standard = @import("standard.zig");
@@ -375,7 +376,7 @@ pub const ToldArea = struct {
             memory.free(entry.key_ptr.*);
             memory.free(entry.value_ptr.*);
         }
-        map.clearRetainingCapacity();
+        dropping.all(map);
     }
 
     /// `name` has `value` now; null: it is no more. No name: none is.

@@ -28,6 +28,7 @@ const build_options = @import("build_options");
 const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const invariant = @import("invariant");
+const dropping = @import("dropping");
 const runtime = @import("runtime");
 const hr_time = @import("hr_time");
 const ids = @import("ids.zig");
@@ -4025,7 +4026,7 @@ pub const Server = struct {
             if (c.navigates) answerAborted(target, &c) else dispatch.sendError(c.session.link, c.command, @backingInt(json_rpc.Code.server_error), page_has_gone, null);
             self.allocator.free(c.raw);
         }
-        commands.shrinkRetainingCapacity(count);
+        dropping.from(&commands, count);
         if (last != null) if (self.tabAgain(target, commands.items)) return;
         // Nobody asked for another (`stopHungScripts`), who asked has gone, or there is no process for
         // it: the page has ended, and that is what is said of it now.
