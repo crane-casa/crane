@@ -94,16 +94,16 @@ pub const Seen = struct {
         };
         const out = held_style.hold(element.ctx, made);
         errdefer out.release();
-        {
-            errdefer letGo(made);
-            try self.looks.ensureUnusedCapacity(self.keep, 1);
-        }
-        if (self.looks.fetchRemove(key)) |last| {
-            letGo(last.value.of);
-            letGo(last.value.is);
+        const look = self.looks.getOrPut(self.keep, key) catch |err| {
+            letGo(made);
+            return err;
+        };
+        if (look.found_existing) {
+            letGo(look.value_ptr.of);
+            letGo(look.value_ptr.is);
         }
         @constCast(held.style).retain();
-        self.looks.putAssumeCapacityNoClobber(key, .{ .of = held.style, .is = made });
+        look.value_ptr.* = .{ .of = held.style, .is = made };
         held.release();
         return out;
     }
@@ -173,6 +173,7 @@ pub const Seen = struct {
         const outside: ?HeldStyle = while (true) {
             try down.append(self.keep, at);
             const around = style_engine.flatTreeParentElement(at.instance()) orelse break null;
+            // held-style: released at the end, as `outside`
             if (at == link) break try style_engine.computedStyle(around, name);
             at = bridge.getNodeBase(around) orelse return null;
             if (self.visited.get(keyOf(at, name))) |known| {
