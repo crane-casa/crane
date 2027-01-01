@@ -80,6 +80,7 @@ pub const wire_blobs = @import("wire_blobs.zig");
 pub const transferables = @import("transferables.zig");
 pub const selection = @import("selection.zig");
 pub const range_boundaries = @import("range_boundaries.zig");
+pub const highlight_paint = @import("highlight_paint.zig");
 /// A list the mutation algorithms walk while its entries may leave it: a
 /// document's live ranges and NodeIterators.
 pub const live_range_list = @import("live_range_list.zig");
