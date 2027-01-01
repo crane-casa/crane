@@ -39,6 +39,7 @@ const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
 const anchors = @import("anchors.zig");
 const replaced = @import("replaced.zig");
+const subgrid = @import("subgrid.zig");
 const inline_layout = @import("inline.zig");
 const flex = @import("flex.zig");
 const table = @import("table.zig");
@@ -3542,7 +3543,8 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
     if (ctx.tree.itemOf(index)) |item| {
         const is_known = item.widths_hold and (!item.widths_by_height or of_height: {
             const heights = heightsOf(ctx, index);
-            break :of_height item.widths_of.eql(&heights) or ctx.tree.recallWidths(index, &heights);
+            // (What a subgrid told the columns around it is what it said last, `subgrid.Inside.told`: an answer from before that has none of it, as in `Grid.hasSaid`.)
+            break :of_height item.widths_of.eql(&heights) or (!subgrid.isOn(ctx.tree, index, 0) and ctx.tree.recallWidths(index, &heights));
         });
         if (is_known) {
             out.* = .{ .min = item.least, .max = item.most };

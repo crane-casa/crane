@@ -2924,6 +2924,10 @@ fn keyDownSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: M
             if (select_picker.typeAhead(focused, key.text.?)) return;
         }
     }
+    // Space clicks what it was pressed on, at its release: an element that has
+    // got the focus from its keydown is not that (Chrome, Firefox and Safari:
+    // uievents/order-of-events/focus-events/focus-management-expectations.html).
+    if (focused != target and isKey(key, " ") and isKeyboardActivatable(focused)) return;
     defaultKeyDownAction(keyboard, focused, key, modifiers);
 }
 
