@@ -306,6 +306,40 @@ fn lintsSideBySide(b: *std.Build, lints: *std.Build.Step, quietly: *std.Build.St
     }
 }
 
+/// `run` is done when its program ends with 0, and what it says is collected and shown then, whether it passes or fails, as
+/// a suite's is: it holds the build's output no longer than that takes (`nothingHoldsTheOutput`). Its error output, that
+/// is: what such a program writes to the other one nobody reads (tools/test_launcher/main.zig `saysOnStderr`).
+fn saysAsItEnds(run: *std.Build.Step.Run) void {
+    run.expectExitCode(0);
+}
+
+/// Fails each of `tops` that has a run under it which holds the build's own output for as long as it takes (GitHub #2035):
+/// every other step that has a word to say waits for that at its end, and gives back its share of the memory, and lets go
+/// what depends on it, only then. One that writes to the output itself is such a run, and one that says nothing of its
+/// output and is never a cache hit; a run that expects an exit code is not: what it says is collected, and shown as it ends.
+///
+/// A step may be there with an option alone: `check`, which `check-configure-cache` builds under each of its flag sets,
+/// fails with them too.
+fn nothingHoldsTheOutput(b: *std.Build, tops: []const *std.Build.Step, check: *std.Build.Step) void {
+    for (tops) |top| {
+        const under = stepsUnder(b.allocator, top);
+        var steps = under.keyIterator();
+        while (steps.next()) |step| {
+            const run = step.*.cast(std.Build.Step.Run) orelse continue;
+            if (run.captured_stdout != null or run.captured_stderr != null) continue;
+            const holds = switch (run.stdio) {
+                .inherit => true,
+                .infer_from_args => run.has_side_effects,
+                else => false,
+            };
+            if (!holds) continue;
+            const fail = b.addFail(b.fmt("build.zig: the step `{s}` under `{s}` holds the build's output while it runs, and every other step waits: expect its exit code (`expectExitCode(0)`), and what it says is shown as it ends", .{ run.step.name, top.name }));
+            top.dependOn(&fail.step);
+            check.dependOn(&fail.step);
+        }
+    }
+}
+
 /// The module of a lint whose run costs more than its making: it looks at each word of every source, and in a Debug build
 /// that is 145 to 241 billion instructions. Optimized, with its checks, it is made with 90, once, and runs with a tenth
 /// (GitHub #2035). Its tests are a Debug build's.
@@ -2519,6 +2553,7 @@ fn checkTestFilters(b: *std.Build, launch: *const TestLaunch) void {
         // It looks for the files that the patterns may mean.
         check.setCwd(b.path("."));
         check.has_side_effects = true;
+        saysAsItEnds(check);
         top.step.dependOn(&check.step);
     }
 }
@@ -2777,7 +2812,7 @@ fn testVerifySelection(b: *std.Build, build_probe: *std.Build.Step.Compile) *Tes
         run.setCwd(b.path("."));
         // A verification is a run, never a cache hit.
         run.has_side_effects = true;
-        run.stdio = .inherit;
+        saysAsItEnds(run);
         v.step.dependOn(&run.step);
     }
     v.files = files.items;
@@ -2834,7 +2869,7 @@ fn addTestVerifyIn(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     run.setCwd(b.path("."));
     // A verification is a run, never a cache hit.
     run.has_side_effects = true;
-    run.stdio = .inherit;
+    saysAsItEnds(run);
     v.step.dependOn(&run.step);
 }
 
@@ -2887,7 +2922,7 @@ fn addSrcTestVerify(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Bui
     run.setCwd(b.path("."));
     // A verification is a run, never a cache hit.
     run.has_side_effects = true;
-    run.stdio = .inherit;
+    saysAsItEnds(run);
     v.step.dependOn(&run.step);
 }
 
@@ -2968,7 +3003,7 @@ fn addVerifyRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.S
     run.setCwd(b.path("."));
     // A verification is a run, never a cache hit.
     run.has_side_effects = true;
-    run.stdio = .inherit;
+    saysAsItEnds(run);
     launch.verify.step.dependOn(&run.step);
 }
 
@@ -9123,9 +9158,12 @@ pub fn build(b: *std.Build) void {
     // each flag set, a sub-build of this root with `--cache-poison=disallowed`
     // - under which the configure panics at the first poisoning call, naming
     // it - builds check-configure-environment, which fails on any Run step
-    // that carries an environment of its own. Nothing else is built.
+    // that carries an environment of its own, and on a step of the tests or
+    // the lints that holds the build's output while it runs
+    // (nothingHoldsTheOutput): one that an option alone brings is in no
+    // other configuration (GitHub #2624). Nothing else is built.
     const configure_cache_step = b.step("check-configure-cache", "Check that no configure of this build poisons Zig's configure cache or copies the configure-time environment into a Run step: a sub-build per flag set with --cache-poison=disallowed (nothing is compiled)");
-    const configure_environment_step = b.step("check-configure-environment", "Fail on any Run step this configuration gives an environment of its own (check-configure-cache builds it under each flag set)");
+    const configure_environment_step = b.step("check-configure-environment", "Fail on any Run step this configuration gives an environment of its own, or that holds the build's output while it runs (check-configure-cache builds it under each flag set)");
     // The flag sets: the gates' own, and each one under which the configure
     // used to read the checkout or ask the machine (the one-binary layout's
     // module roots, git, the system network library's features), with this build's
@@ -9138,6 +9176,8 @@ pub fn build(b: *std.Build) void {
         &.{ engine_flag, "-Dsanitize-thread" },
         &.{ engine_flag, "-Dverify-base=HEAD" },
         &.{ engine_flag, kit_build.system_library_flag },
+        // And what brings steps of its own: the checks of a filter, the compilers that stay.
+        &.{ engine_flag, "-Dtest-filter=basic_parser*", "-Dstay" },
     }) |flags| {
         const sub_build = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "check-configure-environment", "--cache-poison=disallowed" });
         sub_build.setName(b.fmt("configure this build with --cache-poison=disallowed {s}", .{std.mem.join(b.allocator, " ", flags) catch @panic("OOM")}));
@@ -11183,6 +11223,8 @@ pub fn build(b: *std.Build) void {
     }
 
     lintsSideBySide(b, lints_step, quietly);
+
+    nothingHoldsTheOutput(b, &.{ launch.step, launch.verify.step, lints_step }, configure_environment_step);
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
