@@ -385,7 +385,9 @@ pub const Picturing = struct {
         const entry = try (if (self.as_stored) &self.stored else &self.images).getOrPut(self.keep, file);
         if (entry.found_existing) return entry.value_ptr.*;
         entry.value_ptr.* = null;
-        const its = file.decodeNow(self.keep, self.as_stored) catch |err| switch (err) {
+        // ("For animated raster image formats (...), the first frame of the animation sequence is used", CSS Shapes 1 4. Chrome 159 has that; Firefox 162 and Safari 27.3 the one that is seen as the lines
+        // are laid out.)
+        const its = (if (self.only_pixels) file.decodeFirst(self.keep, self.as_stored) else file.decodeNow(self.keep, self.as_stored)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return null,
         };
@@ -870,7 +872,14 @@ fn missing(asked: *const Asked, style: *const ComputedStyle, instead: image_sour
 pub fn shapeImage(asked: *const Asked, style: *const ComputedStyle) Error!void {
     const it = asked.styled(style);
     const image = try box_picture.Image.of(&it, style.get(.shape_outside)) orelse return;
-    return image.draw(&it, rectOf(asked.what.box));
+    const target = rectOf(asked.what.box);
+    // (The pixels that it has, and nothing between them: smoothed, a larger one would reach over its own edge. CSS Shapes 1 4 says nothing of it; so do Chrome 159 and Firefox 162, and Safari 27.3
+    // has the smooth one.)
+    if (image == .picture and image.picture.what == .pixels) {
+        const own = image.picture.what.pixels;
+        return it.to.add(.image, .{ .image = own.image, .source = .of(0, 0, @floatFromInt(own.width), @floatFromInt(own.height)), .target = target, .sampling = .nearest });
+    }
+    return image.draw(&it, target);
 }
 
 /// The gradient or the colour that is all of the `content` of a pseudo-element: it has no size, moves nothing (generated_pictures.zig `ofContent`), and fills the box as large as that is, in Chrome 160,
