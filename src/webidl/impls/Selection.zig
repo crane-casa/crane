@@ -87,12 +87,14 @@ pub const InternalState = struct {
     /// `liveRange`'s teardown net.
     range_generation: u64 = 0,
 
-    /// The range that the user has, where an end of it is in a shadow tree (GitHub #1294). `range` is the page's, and stands at the outermost
-    /// host then: what a tree holds is its own, and a closed one keeps it from the page (Blink's DomSelection::ShadowAdjustedNode, WebKit's
-    /// DOMSelection::shadowAdjustedNode; Firefox names the nodes). The engine goes by this one (`rangeOfUser`; src/dom/selection.zig). Kept as
-    /// `range` is, by an edge, and dropped when the selection is another one.
-    within: ?*runtime.Instance = null,
-    within_generation: u64 = 0,
+    /// What is selected, where an end of it is in a shadow tree (GitHub #1294, #2106): a live range is of one tree, and holds no more than
+    /// one of the two ends then. They are of the one tree that both are in, where the second is empty, or the one of each. `getComposedRanges()`
+    /// answers them, they are what is highlighted, and the engine goes by them (`rangeOfUser`; src/dom/selection.zig).
+    ends: [2]Marks = .{ .{}, .{} },
+    /// The user made it, or the engine for him, and the page is shown the places of the outermost hosts: what a tree holds is its own, and a
+    /// closed one keeps it from the page (Blink's DomSelection::ShadowAdjustedNode, WebKit's DOMSelection::shadowAdjustedNode; Firefox names
+    /// the nodes). What the page selected itself is where it put it.
+    is_users: bool = false,
 
     /// The document this selection belongs to. Its generation is only the
     /// teardown safety net.
@@ -147,8 +149,11 @@ pub const InternalState = struct {
 
     pub fn deinit(self: *InternalState, selection: *runtime.Instance) void {
         if (liveRange(self)) |range| dom.selection.associateRange(range, selection, false);
-        if (liveWithin(self)) |range| dom.selection.associateRange(range, selection, false);
-        self.within = null;
+        for (&self.ends) |*marks| {
+            for (marks.list.items) |*mark| if (mark.live()) |range| dom.selection.associateRange(range, selection, false);
+            marks.list.deinit(self.allocator);
+            marks.* = .{};
+        }
         // Don't free the range - its wrapper owns it. The edge to it goes
         // with this selection's wrapper; nothing to end here, which may run
         // while the collector does (engine.forgetTracedChild must not).
@@ -162,35 +167,66 @@ pub const InternalState = struct {
 
     /// Make `range` the range of `selection` (whose state this is), keeping it while it is one (see `range`): the page's, which is shown it.
     fn setRange(self: *InternalState, selection: *runtime.Instance, range: *runtime.Instance, direction: Direction) !void {
-        const before = snapshot(self);
-        try self.take(selection, .range, range);
-        self.end(selection, .within);
-        self.setDirection(selection, direction, before);
+        const points = dom.range_boundaries.of(range) orelse return;
+        return self.select(selection, range, null, .of(&points), direction, .pages);
     }
 
     /// ... and the user's, or the engine's for him: with an end in a shadow tree it is his alone, and the page has the host's place.
     fn setRangeOfUser(self: *InternalState, selection: *runtime.Instance, range: *runtime.Instance, direction: Direction) !void {
-        const ends = dom.range_boundaries.of(range) orelse return;
-        const start = placeInDocument(ends.start_container, ends.start_offset);
-        const last = placeInDocument(ends.end_container, ends.end_offset);
-        if (start.node == ends.start_container and last.node == ends.end_container) return self.setRange(selection, range, direction);
+        const points = dom.range_boundaries.of(range) orelse return;
+        const ends: Places = .of(&points);
+        const shown = ends.inDocument();
+        if (std.meta.eql(shown, ends)) return self.setRange(selection, range, direction);
         const generation = runtime.SlabAllocator.generationOf(range);
         errdefer range.releaseIfUnwrapped(generation);
-        const shown = try newRange(selection, start.node, start.offset, last.node, last.offset);
-        const before = snapshot(self);
-        try self.take(selection, .range, shown);
-        self.take(selection, .within, range) catch |err| {
-            self.end(selection, .within);
-            return err;
-        };
-        self.setDirection(selection, direction, before);
+        return self.select(selection, try newRange(selection, shown.start.node, shown.start.offset, shown.end.node, shown.end.offset), range, ends, direction, .users);
     }
 
-    /// ... and take both away.
+    /// From `ends.start` to `ends.end`, which are in two trees.
+    fn setEnds(self: *InternalState, selection: *runtime.Instance, ends: Places, direction: Direction, who: Whose) !void {
+        // ("Set the end" of a range whose start is in another tree sets both: it is collapsed at the later one.)
+        const shown = if (who == .users) ends.inDocument() else ends;
+        return self.select(selection, try newRange(selection, shown.start.node, shown.start.offset, shown.end.node, shown.end.offset), null, ends, direction, who);
+    }
+
+    /// `range` is the page's from now on, and what is selected goes from one of `ends` to the other; `whole`: a range that has both. On an error
+    /// the selection has what it had, or `range` alone.
+    fn select(self: *InternalState, selection: *runtime.Instance, range: *runtime.Instance, whole: ?*runtime.Instance, ends: Places, direction: Direction, who: Whose) !void {
+        const before = snapshot(self);
+        try self.take(selection, range);
+        defer self.setDirection(selection, direction, before);
+        try self.putMarks(selection, whole, ends, who);
+    }
+
+    /// The marks of `ends`; none where both are in the document's own tree.
+    fn putMarks(self: *InternalState, selection: *runtime.Instance, whole: ?*runtime.Instance, ends: Places, who: Whose) !void {
+        // (It may be the one that there is: nothing else keeps that while the marks are made again.)
+        var hold: dom.node_holds.TaskHold = .{};
+        defer if (whole != null and hold.state == .held) hold.release();
+        if (whole) |range| if (self.ends[0].list.getLastOrNull()) |last| if (last.live() == range) hold.take(range);
+        self.endMarks(selection);
+        self.is_users = who == .users;
+        const roots = [2]*runtime.Instance{ getRoot(ends.start.node), getRoot(ends.end.node) };
+        if (!isShadowRoot(roots[0]) and !isShadowRoot(roots[1])) return;
+        errdefer self.endMarks(selection);
+        if (roots[0] == roots[1]) {
+            const both = whole orelse try newRange(selection, ends.start.node, ends.start.offset, ends.end.node, ends.end.offset);
+            return self.ends[0].put(self.allocator, selection, .start, both, roots[0]);
+        }
+        for (&self.ends, [2]PositionResult{ ends.start, ends.end }, roots, [2]Marks.Which{ .start, .end }) |*marks, at, root, which|
+            try marks.put(self.allocator, selection, which, try newRange(selection, at.node, at.offset, at.node, at.offset), root);
+    }
+
+    fn endMarks(self: *InternalState, selection: *runtime.Instance) void {
+        self.ends[0].end(selection, .start);
+        self.ends[1].end(selection, .end);
+    }
+
+    /// ... and take all of it away.
     fn clear(self: *InternalState, selection: *runtime.Instance) void {
         const before = snapshot(self);
-        self.end(selection, .range);
-        self.end(selection, .within);
+        self.end(selection);
+        self.endMarks(selection);
         self.setDirection(selection, .none, before);
     }
 
@@ -200,54 +236,142 @@ pub const InternalState = struct {
         if (!std.meta.eql(before, snapshot(self))) scheduleSelectionchange(selection) catch {};
     }
 
-    /// Keep `range` as `which` of the two. On an error, which is that it could not be kept, the selection has what it had, and a range that
-    /// script has not seen, which nothing else keeps, is freed.
-    fn take(self: *InternalState, selection: *runtime.Instance, comptime which: Which, range: *runtime.Instance) !void {
-        if (self.live(which) == range) return;
-        const generation = runtime.SlabAllocator.generationOf(range);
-        engine.traceChildChecked(selection, range, which.slot()) catch |err| {
-            range.releaseIfUnwrapped(generation);
-            return err;
-        };
-        self.dissociate(selection, which);
-        @field(self, @tagName(which)) = range;
-        @field(self, @tagName(which) ++ "_generation") = generation;
+    /// Keep `range` as the page's. On an error, which is that it could not be kept, the selection has what it had, and a range that script has
+    /// not seen, which nothing else keeps, is freed.
+    fn take(self: *InternalState, selection: *runtime.Instance, range: *runtime.Instance) !void {
+        if (liveRange(self) == range) return;
+        const generation = try keep(selection, range, range_slot);
+        if (liveRange(self)) |old| dom.selection.associateRange(old, selection, false);
+        self.range = range;
+        self.range_generation = generation;
         dom.selection.associateRange(range, selection, true);
     }
 
-    fn end(self: *InternalState, selection: *runtime.Instance, comptime which: Which) void {
-        if (@field(self, @tagName(which)) == null) return;
-        self.dissociate(selection, which);
-        @field(self, @tagName(which)) = null;
-        @field(self, @tagName(which) ++ "_generation") = 0;
-        engine.forgetTracedChild(selection, which.slot());
+    /// (One that was freed under the selection is none: its slot may hold another object.)
+    fn end(self: *InternalState, selection: *runtime.Instance) void {
+        if (self.range == null) return;
+        if (liveRange(self)) |old| dom.selection.associateRange(old, selection, false);
+        self.range = null;
+        self.range_generation = 0;
+        engine.forgetTracedChild(selection, range_slot);
     }
-
-    /// The range that is `which` now is told of no more, unless it is the other one too. (One that was freed under the selection is none: its
-    /// slot may hold another object.)
-    fn dissociate(self: *InternalState, selection: *runtime.Instance, comptime which: Which) void {
-        const old = self.live(which) orelse return;
-        if (self.live(if (which == .range) .within else .range) != old) dom.selection.associateRange(old, selection, false);
-    }
-
-    fn live(self: *const InternalState, comptime which: Which) ?*runtime.Instance {
-        return if (which == .range) liveRange(self) else liveWithin(self);
-    }
-
-    /// The two ranges a selection may have: `range` and `within`.
-    const Which = enum {
-        range,
-        within,
-
-        fn slot(comptime self: Which) engine.TracedSlot {
-            return if (self == .range) range_slot else within_slot;
-        }
-    };
 };
 
-/// The members that a selection keeps its two ranges in (engine.traceChildChecked).
+/// `range` by an edge from `owner` from now on: its generation. On an error one that nobody has seen is freed.
+fn keep(owner: *runtime.Instance, range: *runtime.Instance, slot: engine.TracedSlot) !u64 {
+    const generation = runtime.SlabAllocator.generationOf(range);
+    engine.traceChildChecked(owner, range, slot) catch |err| {
+        range.releaseIfUnwrapped(generation);
+        return err;
+    };
+    return generation;
+}
+
+/// The two ends of what is selected, the earlier one first (`comesBefore`).
+const Places = struct {
+    start: PositionResult,
+    end: PositionResult,
+
+    fn of(points: *const dom.range_boundaries.Boundaries) Places {
+        return .{ .start = .{ .node = points.start_container, .offset = points.start_offset }, .end = .{ .node = points.end_container, .offset = points.end_offset } };
+    }
+
+    /// As the page is shown those of its user.
+    fn inDocument(self: Places) Places {
+        return .{ .start = placeInDocument(self.start.node, self.start.offset), .end = placeInDocument(self.end.node, self.end.offset) };
+    }
+
+    fn boundaries(self: Places) dom.range_boundaries.Boundaries {
+        return .{ .start_container = self.start.node, .start_offset = self.start.offset, .end_container = self.end.node, .end_offset = self.end.offset };
+    }
+};
+
+/// Where an end of what is selected is, in shadow trees: live ranges that nobody else has, the last one that end's own.
+///
+/// The others are where the hosts of the trees around it are, the outermost first, each collapsed in its host before the first child. So the steps
+/// that the DOM has for live ranges say where the end is when one of them goes, or anything that it is in: "set its start to (parent, index)"
+/// of what went, and what was in there is no more than that place (`Selection.rangeMutated`). So is it in Chrome 160 and
+/// Safari 27.3 (WPT selection/shadow-dom/tentative/Selection-getComposedRanges-dom-mutations-removal.html); Firefox 162 loses the end.
+/// Each is kept by an edge from the one before it, so that an end that is lifted out of a tree forgets and keeps nothing new.
+const Marks = struct {
+    list: std.ArrayList(Mark) = .empty,
+
+    const Which = enum { start, end };
+    const Mark = struct {
+        range: *runtime.Instance,
+        generation: u64,
+        /// The host that it is in; null for the end's own.
+        host: ?*runtime.Instance,
+
+        fn live(self: *const Mark) ?*runtime.Instance {
+            return if (runtime.SlabAllocator.generationOf(self.range) == self.generation) self.range else null;
+        }
+    };
+
+    fn slotOf(comptime which: Which) engine.TracedSlot {
+        return if (which == .start) within_slot else end_slot;
+    }
+
+    /// `own`, whose tree has the root `root`, and the hosts around that.
+    fn put(self: *Marks, allocator: std.mem.Allocator, selection: *runtime.Instance, which: Which, own: *runtime.Instance, root: *runtime.Instance) !void {
+        const generation = runtime.SlabAllocator.generationOf(own);
+        errdefer own.releaseIfUnwrapped(generation);
+        var depth: usize = 0;
+        var at = root;
+        while (isShadowRoot(at)) : (depth += 1) at = getRoot(try interfaces.ShadowRoot.get_host(at));
+        try self.list.ensureTotalCapacity(allocator, depth + 1);
+        // (From the outermost in, as each one keeps the next.)
+        for (0..depth) |level| {
+            at = root;
+            for (0..depth - 1 - level) |_| at = getRoot(try interfaces.ShadowRoot.get_host(at));
+            const host = try interfaces.ShadowRoot.get_host(at);
+            try self.add(selection, which, try newRange(selection, host, 0, host, 0), host);
+        }
+        try self.add(selection, which, own, null);
+    }
+
+    fn add(self: *Marks, selection: *runtime.Instance, which: Which, range: *runtime.Instance, host: ?*runtime.Instance) !void {
+        const generation = if (self.list.items.len != 0) try keep(self.list.getLast().range, range, inner_slot) else switch (which) {
+            inline else => |one| try keep(selection, range, slotOf(one)),
+        };
+        self.list.appendAssumeCapacity(.{ .range = range, .generation = generation, .host = host });
+        dom.selection.associateRange(range, selection, true);
+    }
+
+    fn end(self: *Marks, selection: *runtime.Instance, comptime which: Which) void {
+        if (self.list.items.len == 0) return;
+        for (self.list.items) |*mark| if (mark.live()) |range| dom.selection.associateRange(range, selection, false);
+        @import("dropping").all(&self.list);
+        engine.forgetTracedChild(selection, slotOf(which));
+    }
+
+    fn place(self: *const Marks) ?dom.range_boundaries.Boundaries {
+        const own = self.list.getLastOrNull() orelse return null;
+        return dom.range_boundaries.of(own.live() orelse return null);
+    }
+
+    /// The host that `range` was in, one of these, has gone with all that is in it, and the end is where `range` is now: the host. Null: it is none of them, or has not.
+    fn lifted(self: *Marks, selection: *runtime.Instance, range: *runtime.Instance) ?*runtime.Instance {
+        for (self.list.items, 0..) |*mark, i| {
+            if (mark.range != range) continue;
+            const host = mark.host orelse return null;
+            const points = dom.range_boundaries.of(range) orelse return null;
+            if (points.start_container == host) return null;
+            for (self.list.items[i + 1 ..]) |*inner| if (inner.live()) |one| dom.selection.associateRange(one, selection, false);
+            @import("dropping").from(&self.list, i + 1);
+            mark.host = null;
+            engine.forgetTracedChild(range, inner_slot);
+            return host;
+        }
+        return null;
+    }
+};
+
+/// The members that a selection keeps its ranges in (engine.traceChildChecked), and a mark the next one inwards (`Marks`).
 const range_slot: engine.TracedSlot = .{ .name = "range" };
 const within_slot: engine.TracedSlot = .{ .name = "within" };
+const end_slot: engine.TracedSlot = .{ .name = "end" };
+const inner_slot: engine.TracedSlot = .{ .name = "inner" };
 
 /// The selection's range: null when it has none, or when the Range was freed
 /// under it. Every reader goes through this, so a dead range reads as an
@@ -271,26 +395,38 @@ fn liveRange(internal: *const InternalState) ?*runtime.Instance {
     return range;
 }
 
-/// `InternalState.within`, as `liveRange` reads `range`.
-fn liveWithin(internal: *const InternalState) ?*runtime.Instance {
-    const range = internal.within orelse return null;
-    if (runtime.SlabAllocator.generationOf(range) != internal.within_generation) return null;
-    return range;
-}
-
-/// ... with its ends, while it is in the document.
+/// Where what is selected begins and ends, if that has an end in a shadow tree or is in two trees (`InternalState.ends`), while it is in the document.
 fn endsWithin(internal: *const InternalState) ?dom.range_boundaries.Boundaries {
-    return inDocument(internal, dom.range_boundaries.of(liveWithin(internal) orelse return null));
+    if (internal.ends[0].list.items.len == 0) return null;
+    var points = internal.ends[0].place() orelse return null;
+    if (isInTwoTrees(internal)) {
+        const last = internal.ends[1].place() orelse return null;
+        points.end_container = last.end_container;
+        points.end_offset = last.end_offset;
+    }
+    return inDocument(internal, points);
 }
 
-/// The range that the engine goes by: what the user has in a shadow tree, and else the page's.
+/// Its ends are in two trees, or were when they were put there: no range has both.
+fn isInTwoTrees(internal: *const InternalState) bool {
+    return internal.ends[1].list.items.len != 0;
+}
+
+/// What is selected is its user's, in a shadow tree: the page is shown where the hosts are.
+fn showsHosts(internal: *const InternalState) bool {
+    return internal.is_users and endsWithin(internal) != null;
+}
+
+/// The range that the engine goes by, and gives other ends to: what is selected, in a shadow tree too. Null where that is in two trees, which a range is not.
 fn rangeOfUser(internal: *const InternalState) ?*runtime.Instance {
-    return if (endsWithin(internal) != null) internal.within else liveRange(internal);
+    if (endsWithin(internal) == null) return liveRange(internal);
+    if (isInTwoTrees(internal)) return null;
+    return (if (internal.is_users) null else liveRange(internal)) orelse internal.ends[0].list.getLast().live();
 }
 
 /// Whose the next range is that an operation makes of the one there is: the user's stays his.
 fn whose(internal: *const InternalState) Whose {
-    return if (endsWithin(internal) != null) .users else .pages;
+    return if (showsHosts(internal)) .users else .pages;
 }
 
 const Whose = enum { pages, users };
@@ -358,6 +494,7 @@ pub fn deinit(instance: *runtime.Instance) void {
 pub fn installHooks() void {
     dom.selection.install(.{ .bind_document = &bindDocument, .range_mutated = &rangeMutated, .schedule_change = &scheduleSelectionchange, .enter_control = &enterControl, .caret_of = &caretOf, .take_caret = &takeCaret, .operations = .{
         .range_of = &rangeForEngine,
+        .bounds_of = &boundsForEngine,
         .ends_of = &endsForEngine,
         .collapse = &collapseForUser,
         .extend = &extendForUser,
@@ -374,6 +511,10 @@ pub fn installHooks() void {
 fn rangeForEngine(selection: *runtime.Instance) ?*runtime.Instance {
     const internal = getInternal(selection) orelse return null;
     return if (visibleBoundaries(internal) != null) rangeOfUser(internal) else null;
+}
+
+fn boundsForEngine(selection: *runtime.Instance) ?dom.range_boundaries.Boundaries {
+    return visibleBoundaries(getInternal(selection) orelse return null);
 }
 
 fn endsForEngine(selection: *runtime.Instance) ?dom.selection.Ends {
@@ -446,13 +587,13 @@ fn isIn(internal: *const InternalState, control: *runtime.Instance) bool {
     return b.start_container == b.end_container and b.start_offset == b.end_offset and b.start_container == parentNode(control);
 }
 
-fn rangeMutated(selection: *runtime.Instance, range: *runtime.Instance, containers_changed: bool, by: dom.selection.ChangedBy) void {
+fn rangeMutated(selection: *runtime.Instance, range: *runtime.Instance, before: *const dom.range_boundaries.Boundaries, by: dom.selection.ChangedBy) void {
     const internal = getInternal(selection) orelse return;
-    if (liveWithin(internal) == range) return scheduleSelectionchange(selection) catch {};
-    if (liveRange(internal) != range) return;
     const b = dom.range_boundaries.of(range) orelse return;
-    // The page has given the range that it was shown other ends: that one is what is selected now.
-    if (by == .range) internal.end(selection, .within);
+    if (liveRange(internal) != range) return marksMoved(internal, selection, range);
+    if (!isInTwoTrees(internal) and std.meta.eql(before.*, b)) return;
+    const containers_changed = before.start_container != b.start_container or before.end_container != b.end_container;
+    const selected = snapshot(internal);
     // An offset-only setter cannot change its container's document. Adoption
     // separately updates Range ownership; offset changes still queue an event.
     if (containers_changed and (!isInDocument(internal, b.start_container) or !isInDocument(internal, b.end_container))) {
@@ -463,7 +604,82 @@ fn rangeMutated(selection: *runtime.Instance, range: *runtime.Instance, containe
         // WebKit Range::updateAssociatedSelection/updateDocument (WebCore/dom/Range.cpp).
         return internal.clear(selection);
     }
+    // The page has given the range that it was shown another end, or both: what is selected goes from there to the other one that it had, in whichever tree that is.
+    // (The place was told by then, so a want of memory leaves the range alone as what is selected.)
+    if (by != .tree) {
+        const were = (if (internal.is_users) null else endsWithin(internal)) orelse before.*;
+        var ends: Places = .of(&were);
+        const now: Places = .of(&b);
+        switch (by) {
+            .start => if (comesBefore(ends.end, now.start)) {
+                ends = now;
+            } else {
+                ends.start = now.start;
+            },
+            .end => if (comesBefore(now.end, ends.start)) {
+                ends = now;
+            } else {
+                ends.end = now.end;
+            },
+            .range, .contents, .tree => ends = now,
+        }
+        internal.putMarks(selection, null, ends, .pages) catch {};
+        if (std.meta.eql(before.*, b) and std.meta.eql(selected, snapshot(internal))) return;
+    }
     scheduleSelectionchange(selection) catch {};
+}
+
+/// One of the selection's own ranges has moved (`Marks`).
+fn marksMoved(internal: *InternalState, selection: *runtime.Instance, range: *runtime.Instance) void {
+    for (&internal.ends) |*marks| for (marks.list.items) |*mark| {
+        if (mark.range != range) continue;
+        if (mark.host == null) return scheduleSelectionchange(selection) catch {};
+        const host = marks.lifted(selection, range) orelse return;
+        // "The range should be kept in the shadow because it's referred by JS as a range", and it is the selection's no more (WPT
+        // selection/selection-range-in-shadow-after-the-shadow-removed.tentative.html).
+        if (!internal.is_users) if (liveRange(internal)) |shown| if (dom.range_boundaries.of(shown)) |points| if (isWithin(points.start_container, host)) internal.end(selection);
+        return scheduleSelectionchange(selection) catch {};
+    };
+}
+
+/// Whether `node` is `host`, or in it or in a shadow tree of it.
+fn isWithin(node: *runtime.Instance, host: *runtime.Instance) bool {
+    var at = node;
+    while (at != host) at = parentNode(at) orelse hostOf(at) orelse return false;
+    return true;
+}
+
+fn isShadowRoot(node: *runtime.Instance) bool {
+    return node.stateAs(interfaces.ShadowRoot.State) != null;
+}
+
+fn hostOf(root: *runtime.Instance) ?*runtime.Instance {
+    return if (isShadowRoot(root)) interfaces.ShadowRoot.get_host(root) catch null else null;
+}
+
+/// Whether `a` comes before `b`, in the order of the document with each shadow tree before the children of its host (WPT
+/// selection/shadow-dom/tentative/Selection-getComposedRanges-slot.html: "should follow DOM tree order").
+fn comesBefore(a: PositionResult, b: PositionResult) bool {
+    // Up from `a`, and in each tree up from `b`, to the tree that both are in, or the hosts around them.
+    var one = a;
+    var from_host = false;
+    while (true) {
+        const root = getRoot(one.node);
+        var other = b;
+        var to_host = false;
+        while (true) {
+            const other_root = getRoot(other.node);
+            if (other_root == root) {
+                const position = boundary_points.position(DomTree, one.node, one.offset, other.node, other.offset);
+                // (A place that is right where the other's host begins is before all that is in there.)
+                return position == .before or (position == .equal and to_host and !from_host);
+            }
+            other = .{ .node = hostOf(other_root) orelse break, .offset = 0 };
+            to_host = true;
+        }
+        one = .{ .node = hostOf(root) orelse return false, .offset = 0 };
+        from_host = true;
+    }
 }
 
 fn bindDocument(selection: *runtime.Instance, document: *runtime.Instance) void {
@@ -479,9 +695,9 @@ fn associatedDocument(internal: *const InternalState) ?*runtime.Instance {
     return if (link.isLive()) link.instance else null;
 }
 
-/// Read the live range instead of a second copy of its boundary points. The engine's (`rangeOfUser`).
+/// Read the live ranges instead of a second copy of their boundary points. The engine's: what is selected, whatever trees it is in.
 fn boundaries(internal: *const InternalState) ?dom.range_boundaries.Boundaries {
-    return dom.range_boundaries.of(rangeOfUser(internal) orelse return null);
+    return endsWithin(internal) orelse dom.range_boundaries.of(liveRange(internal) orelse return null);
 }
 
 /// ... in the document.
@@ -492,10 +708,8 @@ fn visibleBoundaries(internal: *const InternalState) ?dom.range_boundaries.Bound
 /// Those that the page is shown: where the host is now that what the user has is in, and of a range that the page put into a shadow tree
 /// itself, there.
 fn pageBoundaries(internal: *const InternalState) ?dom.range_boundaries.Boundaries {
-    const ends = endsWithin(internal) orelse return inDocument(internal, dom.range_boundaries.of(liveRange(internal) orelse return null));
-    const start = placeInDocument(ends.start_container, ends.start_offset);
-    const end = placeInDocument(ends.end_container, ends.end_offset);
-    return .{ .start_container = start.node, .start_offset = start.offset, .end_container = end.node, .end_offset = end.offset };
+    const ends = (if (internal.is_users) endsWithin(internal) else null) orelse return inDocument(internal, dom.range_boundaries.of(liveRange(internal) orelse return null));
+    return Places.of(&ends).inDocument().boundaries();
 }
 
 fn inDocument(internal: *const InternalState, ends: ?dom.range_boundaries.Boundaries) ?dom.range_boundaries.Boundaries {
@@ -554,7 +768,7 @@ pub fn get_focusOffset(instance: *runtime.Instance) anyerror!u32 {
 /// A collapsed selection is also known as a caret.
 pub fn get_isCollapsed(instance: *runtime.Instance) anyerror!bool {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    if (endsWithin(internal) != null) return isCollapsed(pageBoundaries(internal) orelse return true);
+    if (showsHosts(internal)) return isCollapsed(pageBoundaries(internal) orelse return true);
     return isCollapsed(dom.range_boundaries.of(liveRange(internal) orelse return true) orelse return true);
 }
 
@@ -603,8 +817,8 @@ pub fn call_getRangeAt(instance: *runtime.Instance, index: u32) anyerror!*runtim
     const ends = pageBoundaries(internal) orelse return noRange(index);
     if (index != 0) return noRange(index);
     // An element that was put before the host does not move a range that stands there, and the host is one place further.
-    if (endsWithin(internal) != null and !std.meta.eql(dom.range_boundaries.of(liveRange(internal).?), ends))
-        try internal.take(instance, .range, try newRange(instance, ends.start_container, ends.start_offset, ends.end_container, ends.end_offset));
+    if (showsHosts(internal) and !std.meta.eql(if (liveRange(internal)) |range| dom.range_boundaries.of(range) else null, @as(?dom.range_boundaries.Boundaries, ends)))
+        try internal.take(instance, try newRange(instance, ends.start_container, ends.start_offset, ends.end_container, ends.end_offset));
     return liveRange(internal).?;
 }
 
@@ -707,7 +921,8 @@ pub fn call_collapseToEnd(instance: *runtime.Instance) anyerror!void {
 
 fn collapseToAs(instance: *runtime.Instance, side: dom.selection.Side, who: Whose) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const b = boundaries(internal) orelse return error.InvalidStateError;
+    // (What a page has selected over two trees is for its own methods the range that it has, which is of one: Chrome 160 and Firefox 162.)
+    const b = (if (who == .pages and isInTwoTrees(internal)) pageBoundaries(internal) else boundaries(internal)) orelse return error.InvalidStateError;
     const node, const offset = switch (side) {
         .start => .{ b.start_container, b.start_offset },
         .end => .{ b.end_container, b.end_offset },
@@ -727,12 +942,14 @@ fn extendAs(instance: *runtime.Instance, node: *runtime.Instance, off: u32, who:
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     // Steps 1-2: the document check precedes empty-selection and offset errors.
     if (!isInDocument(internal, node)) return;
-    const b = boundaries(internal) orelse return error.InvalidStateError;
+    const b = (if (who == .pages and isInTwoTrees(internal)) pageBoundaries(internal) else boundaries(internal)) orelse return error.InvalidStateError;
     try validateBoundary(node, off);
     // Steps 3-7: compare the old anchor with the new focus in their common tree.
     const anchor = if (internal.direction == .backward) b.end_container else b.start_container;
     const anchor_offset = if (internal.direction == .backward) b.end_offset else b.start_offset;
     const same_root = getRoot(anchor) == getRoot(node);
+    // (Step 5 is for a page: what its user extends is selected from where he began.)
+    if (!same_root and who == .users) return setEndsAs(instance, anchor, anchor_offset, node, off, who);
     const backward = same_root and boundary_points.position(DomTree, node, off, anchor, anchor_offset) == .before;
     const range = if (!same_root)
         try newRange(instance, node, off, node, off)
@@ -759,21 +976,18 @@ fn setEndsAs(instance: *runtime.Instance, anchorNode: *runtime.Instance, anchorO
     if (!isInDocument(internal, anchorNode) or !isInDocument(internal, focusNode)) return;
     try validateBoundary(anchorNode, anchorOffset);
     try validateBoundary(focusNode, focusOffset);
-    // Steps 3-5: compare boundary points, including ancestor/descendant positions.
-    const same_root = getRoot(anchorNode) == getRoot(focusNode);
-    const backward = same_root and boundary_points.position(DomTree, focusNode, focusOffset, anchorNode, anchorOffset) == .before;
-    // Step 5 tests anchor-before-focus, independently of step 7's direction.
-    // Different roots take the else branch; the last Range setter collapses
-    // at the anchor. Blink DomSelection::setBaseAndExtent uses this order;
-    // Chrome/Firefox pass selection-nested-video.html (WPT 23b0b89b1a).
-    const anchor_before_focus = same_root and boundary_points.position(DomTree, anchorNode, anchorOffset, focusNode, focusOffset) == .before;
-    const range = if (anchor_before_focus)
-        try newRange(instance, anchorNode, anchorOffset, focusNode, focusOffset)
+    // Steps 3-5 and 7: compare boundary points, including ancestor/descendant positions; of two trees too (`comesBefore`).
+    const anchor: PositionResult = .{ .node = anchorNode, .offset = anchorOffset };
+    const focus: PositionResult = .{ .node = focusNode, .offset = focusOffset };
+    const backward = comesBefore(focus, anchor);
+    const ends: Places = if (backward) .{ .start = focus, .end = anchor } else .{ .start = anchor, .end = focus };
+    const direction: Direction = if (backward) .backward else .forward;
+    // Step 6.
+    if (getRoot(anchorNode) == getRoot(focusNode))
+        try put(internal, instance, try newRange(instance, ends.start.node, ends.start.offset, ends.end.node, ends.end.offset), direction, who)
     else
-        try newRange(instance, focusNode, focusOffset, anchorNode, anchorOffset);
-    // Steps 6-7.
-    try put(internal, instance, range, if (backward) .backward else .forward, who);
-    focusFollows(range, who);
+        try internal.setEnds(instance, ends, direction, who);
+    if (who == .pages) if (liveRange(internal)) |range| focusFollows(range, who);
 }
 
 /// Selection API - selectAllChildren(node)
@@ -870,7 +1084,10 @@ fn modifyAs(instance: *runtime.Instance, is_extend: bool, is_forward: bool, gran
             if (std.meta.eql(kept.selection, snapshot(internal))) selection.focus_form = kept.form;
         }
         const bounds = visibleBoundaries(internal) orelse return;
-        if (!isCollapsed(bounds)) {
+        if (isInTwoTrees(internal)) {
+            // (To the end of it that is on that side.)
+            if (!is_extend and is_character and !isCollapsed(bounds)) return if (is_forward) collapseAs(instance, bounds.end_container, bounds.end_offset, who) else collapseAs(instance, bounds.start_container, bounds.start_offset, who);
+        } else if (!isCollapsed(bounds)) {
             selection.range = .{
                 .start = .{ .node = bounds.start_container, .offset = bounds.start_offset },
                 .end = .{ .node = bounds.end_container, .offset = bounds.end_offset },
@@ -880,7 +1097,7 @@ fn modifyAs(instance: *runtime.Instance, is_extend: bool, is_forward: bool, gran
         const modified = vp.modifyPosition(instance.ctx.allocator, &internal.visible_positions, selection, is_extend, is_forward, vp_granularity) orelse return;
         const target = modified.point;
         if (is_extend) {
-            try extendAs(instance, target.node, target.offset, who);
+            try extendFrom(internal, instance, target.node, target.offset, who);
         } else {
             try collapseAs(instance, target.node, target.offset, who);
         }
@@ -928,10 +1145,17 @@ fn takeCaretAs(instance: *runtime.Instance, to: page_lines.Caret, is_extend: boo
     const from = caretOf(instance) orelse return;
     internal.modify_start = .{ .selection = snapshot(internal), .upstream = from.upstream, .column = from.column };
     if (is_extend)
-        try extendAs(instance, to.position.node, to.position.offset, who)
+        try extendFrom(internal, instance, to.position.node, to.position.offset, who)
     else
         try collapseAs(instance, to.position.node, to.position.offset, who);
     internal.modify_focus = .{ .selection = snapshot(internal), .upstream = to.upstream, .column = to.column };
+}
+
+/// The focus goes to (`node`, `offset`) from where it was: what is selected over two trees keeps its anchor.
+fn extendFrom(internal: *InternalState, instance: *runtime.Instance, node: *runtime.Instance, offset: u32, who: Whose) !void {
+    const anchor = (endsForEngine(instance) orelse return).anchor;
+    if (!isInTwoTrees(internal) and getRoot(anchor.node) == getRoot(node)) return extendAs(instance, node, offset, who);
+    return setEndsAs(instance, anchor.node, anchor.offset, node, offset, who);
 }
 
 /// Result of a position calculation
@@ -961,7 +1185,8 @@ pub fn call_deleteFromDocument(instance: *runtime.Instance) anyerror!void {
     defer if (!std.meta.eql(before, snapshot(internal))) {
         scheduleSelectionchange(instance) catch {};
     };
-    try Range.call_deleteContents(rangeOfUser(internal).?);
+    // (Of what a user has over two trees nothing goes: the page's range has the hosts in it.)
+    try Range.call_deleteContents((if (isInTwoTrees(internal) and !internal.is_users) liveRange(internal) else rangeOfUser(internal)) orelse return);
 }
 
 /// Selection API - containsNode(node, allowPartialContainment)
@@ -969,7 +1194,8 @@ pub fn call_deleteFromDocument(instance: *runtime.Instance) anyerror!void {
 pub fn call_containsNode(instance: *runtime.Instance, node: *runtime.Instance, allowPartialContainment: webidl.Opt(bool)) anyerror!bool {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const b = boundaries(internal) orelse return false;
-    if (!isInDocument(internal, node) or getRoot(node) != getRoot(b.start_container)) return false;
+    const in_two = isInTwoTrees(internal);
+    if (!isInDocument(internal, node) or (!in_two and getRoot(node) != getRoot(b.start_container))) return false;
     // Browser rule: plain DOM containment overcounts nodes absent from the
     // flat tree. Chrome/Firefox pass 24/24 in selection-at-nodes-not-part-of-
     // flattened-tree.html, Safari 13/24 (cc74d2669f). Blink containsNode uses
@@ -978,6 +1204,10 @@ pub fn call_containsNode(instance: *runtime.Instance, node: *runtime.Instance, a
     if (!try participatesInFlatTree(internal.allocator, node)) return false;
     const partial = allowPartialContainment.was_passed and allowPartialContainment.value;
     const length = try nodeLength(node);
+    if (in_two) {
+        const ends: Places = .of(&b);
+        return !comesBefore(.{ .node = node, .offset = if (partial) length else 0 }, ends.start) and !comesBefore(ends.end, .{ .node = node, .offset = if (partial) 0 else length });
+    }
     return boundary_points.position(DomTree, b.start_container, b.start_offset, node, if (partial) length else 0) != .after and
         boundary_points.position(DomTree, b.end_container, b.end_offset, node, if (partial) 0 else length) != .before;
 }
@@ -1186,12 +1416,73 @@ pub fn serialize(instance: *runtime.Instance) anyerror!runtime.USVString {
     if (try textControlSelectedText(instance, internal)) |text| return text;
     const b = visibleBoundaries(internal) orelse return "";
     if (b.start_container == b.end_container and b.start_offset == b.end_offset) return "";
+    if (isInTwoTrees(internal)) return textOfTrees(instance, .of(&b));
     const range = rangeOfUser(internal) orelse return "";
     const common = try Range.get_commonAncestorContainer(range);
     var text = try @import("html").inner_text.getRenderedText(common, b);
     defer text.deinit(common.ctx.allocator);
     if (text.isEmpty()) return "";
     return instance.ctx.allocator.dupe(u8, text.asSlice());
+}
+
+/// The text between `ends`, which are in two trees: what is behind the first one in each tree around it, then what is between the two in the tree
+/// that both are in, and what is before the last one in each tree around that. Each tree is on lines of its own. (Safari 27.3 has the text
+/// of the trees on the way too; Chrome 160 stops at the end of the first tree, and Firefox 162 says nothing.)
+fn textOfTrees(instance: *runtime.Instance, ends: Places) !runtime.USVString {
+    const allocator = instance.ctx.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    var from = ends.start;
+    while (true) {
+        const root = getRoot(from.node);
+        // (Up from the last one to this tree, if it is around that.)
+        var to: ?PositionResult = ends.end;
+        while (to) |at| {
+            const its = getRoot(at.node);
+            if (its == root) break;
+            to = if (hostOf(its)) |host| .{ .node = host, .offset = 0 } else null;
+        }
+        const last: PositionResult = to orelse .{ .node = root, .offset = countChildren(root) };
+        try appendText(allocator, &out, instance, from, last);
+        if (to != null) break;
+        from = behindHost(hostOf(root) orelse break) orelse break;
+    }
+    // Down again, from the tree that both are in.
+    const common = getRoot(from.node);
+    var depth: usize = 0;
+    var root = getRoot(ends.end.node);
+    while (root != common) : (depth += 1) root = getRoot(hostOf(root) orelse break);
+    while (depth != 0) {
+        depth -= 1;
+        var at = ends.end;
+        for (0..depth) |_| at = .{ .node = hostOf(getRoot(at.node)).?, .offset = 0 };
+        try appendText(allocator, &out, instance, .{ .node = getRoot(at.node), .offset = 0 }, at);
+    }
+    if (out.items.len == 0) {
+        out.deinit(allocator);
+        return "";
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// Before the children of `host`, which come behind its shadow tree where that shows them, and else behind the host.
+fn behindHost(host: *runtime.Instance) ?PositionResult {
+    const parent = parentNode(host) orelse return null;
+    return .{ .node = parent, .offset = getChildIndex(parent, host) + 1 };
+}
+
+fn appendText(allocator: std.mem.Allocator, out: *std.ArrayList(u8), instance: *runtime.Instance, from: PositionResult, to: PositionResult) !void {
+    if (!comesBefore(from, to)) return;
+    const range = try newRange(instance, from.node, from.offset, to.node, to.offset);
+    const generation = runtime.SlabAllocator.generationOf(range);
+    defer range.releaseIfUnwrapped(generation);
+    const common = try Range.get_commonAncestorContainer(range);
+    var text = try @import("html").inner_text.getRenderedText(common, dom.range_boundaries.of(range) orelse return);
+    defer text.deinit(common.ctx.allocator);
+    const own = std.mem.trim(u8, text.asSlice(), "\n");
+    if (own.len == 0) return;
+    if (out.items.len != 0) try out.append(allocator, '\n');
+    try out.appendSlice(allocator, own);
 }
 
 /// The stringifier's "If the selection is within a textarea or input

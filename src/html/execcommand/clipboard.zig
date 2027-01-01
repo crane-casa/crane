@@ -355,7 +355,12 @@ fn selectedContents(document: *Instance, scratch: std.mem.Allocator) ![]const Pa
         try parts.append(scratch, .{ .mime_type = "text/plain", .data = try scratch.dupe(u8, text) });
         return parts.items;
     }
-    const range = dom.selection.rangeOf(selection) orelse return &.{};
+    const range = dom.selection.rangeOf(selection) orelse {
+        // (From one tree into another: no range has that, whose contents would be cloned.)
+        if (text.len == 0) return &.{};
+        try parts.append(scratch, .{ .mime_type = "text/plain", .data = try scratch.dupe(u8, text) });
+        return parts.items;
+    };
     if (try interfaces.AbstractRange.get_collapsed(range)) return &.{};
     const fragment = try interfaces.Range.call_cloneContents(range);
     defer dom.node_creation.destroyUninserted(fragment);

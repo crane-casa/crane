@@ -25,6 +25,7 @@ const dom = @import("dom");
 const interfaces = @import("interfaces");
 const dictionaries = @import("dictionaries");
 const html = @import("html");
+const platform = @import("platform");
 const keys = @import("keys.zig");
 const input = @import("input.zig");
 const remote_end = @import("remote_end.zig");
@@ -346,9 +347,10 @@ pub const ActionsRun = struct {
         // reads (fullscreen/rendering/fullscreen-css-transition.html).
         const is_option = form_associated.isElementNamed(element, "option");
         const container = if (is_option) selectOf(element) orelse element else element;
-        scrollIntoView(container);
+        const is_cut_off = isInView(container) != true and !scrollAsAUser(container, allocator);
         // Steps 6 and 7: its container is in view, and nothing is before it.
         if (keptFromAClick(container)) |why| return why;
+        if (is_cut_off or isInView(container) == false) return .{ .code = .element_not_interactable, .message = "nobody can scroll the element into sight" };
         if (coverOf(container)) |cover| return .{ .code = .element_click_intercepted, .message = saidOf(cover, &self.said) };
         // Step 8, an option element: its container is what is clicked.
         if (is_option) return self.clickOption(element);
@@ -709,28 +711,71 @@ fn takesAsWritten(element: *Instance, text: []const u8) bool {
 /// What scrollIntoView returns is discarded. A promise of the ELEMENT's realm, it comes back OWNED, as every impl's result is: released here
 /// (lane codegen1: dropped unreleased, its handle kept that realm for the life of the process).
 fn scrollIntoView(element: *Instance) void {
-    if (isInView(element)) return;
+    if (isInView(element) == true) return;
     const options: dictionaries.ScrollIntoViewOptions = .{ .base = .{ .behavior = ._instant_ }, .block = ._end_, .@"inline" = ._nearest_ };
     if (interfaces.Element.call_scrollIntoView(element, .passed(.{ .scroll_into_view_options = options }))) |result| {
         (engine.Owned{ .value = result }).release();
     } else |_| {}
 }
 
-/// Whether some of the box of `element` is in the viewport of its document, and that so on outward.
-fn isInView(element: *Instance) bool {
+/// "In view" (12.1): `element` "is a member of its own pointer-interactable paint tree, given the pretense that its pointer events are not disabled": it, or something in it, is found at its
+/// middle, in its frame and that in the page, whatever lies over it. So what a panel cuts off is not in view, wherever that stands in the window (GitHub #2554). Null where nobody can say: with no
+/// renderer, and for one without a size.
+fn isInView(element: *Instance) ?bool {
+    if (platform.capabilities.layout == .unsupported or !html.pointer_point.hasSize(element)) return null;
+    const middle = html.pointer_point.centreOf(element) orelse return null;
     var current = element;
     while (true) {
-        const document = (interfaces.Node.get_ownerDocument(current) catch null) orelse return false;
-        const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
-        const rect = interfaces.Element.call_getBoundingClientRect(current) catch return false;
-        const generation = runtime.SlabAllocator.generationOf(rect);
-        defer rect.releaseIfUnwrapped(generation);
-        const x, const y = .{ interfaces.DOMRect.get_x(rect) catch return false, interfaces.DOMRect.get_y(rect) catch return false };
-        const width, const height = .{ interfaces.DOMRect.get_width(rect) catch return false, interfaces.DOMRect.get_height(rect) catch return false };
-        if (width <= 0 or height <= 0 or x + width <= 0 or y + height <= 0) return false;
-        if (x >= @as(f64, @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0)) or y >= @as(f64, @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0))) return false;
+        const document = html.pointer_point.ownerDocument(current) orelse return false;
+        const width, const height = html.visible_area.viewportOf(document) orelse return false;
+        const at = html.pointer_point.fromPage(document, middle);
+        if (at.x < 0 or at.y < 0 or at.x >= width or at.y >= height) return false;
+        const allocator = element.ctx.allocator;
+        const found = html.layout_reads.hitTestOf(document, at.x, at.y, .all, .shown_in, allocator) catch return null;
+        defer allocator.free(found);
+        for (found) |one| {
+            if (isWithin(one, current)) break;
+        } else return false;
         current = focus.containerOf(document) orelse return true;
     }
+}
+
+/// Whether `element` is `around`, or is shown in it.
+fn isWithin(element: *Instance, around: *Instance) bool {
+    var at: ?*Instance = element;
+    while (at) |one| : (at = form_associated.flatParentOf(one)) if (one == around) return true;
+    return false;
+}
+
+/// `scrollIntoView` for a click: false, and nothing is scrolled, where a box would have to be that only a script can scroll (`overflow: hidden`): a slide of a row of pictures that waits for its turn, say, which
+/// nobody could click. Chrome 159 says so too, and webdriver/tests/classic/element_click/interactability.py asks for it; Firefox 162 and Safari 27.3 do not pass that test. (The page itself goes
+/// wherever it can: many a one is held so while a dialog is open.)
+fn scrollAsAUser(element: *Instance, allocator: std.mem.Allocator) bool {
+    const Held = struct { box: *Instance, left: f64, top: f64, is_across: bool, is_down: bool };
+    var list: std.ArrayList(Held) = .empty;
+    defer list.deinit(allocator);
+    var at: ?*Instance = element;
+    while (at) |one| : (at = form_associated.flatParentOf(one) orelse focus.containerOf(one)) {
+        if (form_associated.isElementNamed(one, "html") or form_associated.isElementNamed(one, "body")) continue;
+        const held = (dom.style.engine.computedStyle(one, null) catch continue) orelse continue;
+        defer held.release();
+        const is_across = held.style.keyword(.overflow_x) == .hidden;
+        const is_down = held.style.keyword(.overflow_y) == .hidden;
+        if (!is_across and !is_down) continue;
+        list.append(allocator, .{ .box = one, .left = interfaces.Element.get_scrollLeft(one) catch 0, .top = interfaces.Element.get_scrollTop(one) catch 0, .is_across = is_across, .is_down = is_down }) catch break;
+    }
+    scrollIntoView(element);
+    for (list.items) |held| {
+        const left = interfaces.Element.get_scrollLeft(held.box) catch held.left;
+        const top = interfaces.Element.get_scrollTop(held.box) catch held.top;
+        if (!(held.is_across and left != held.left or held.is_down and top != held.top)) continue;
+        for (list.items) |one| {
+            interfaces.Element.set_scrollLeft(one.box, one.left) catch {};
+            interfaces.Element.set_scrollTop(one.box, one.top) catch {};
+        }
+        return false;
+    }
+    return true;
 }
 
 /// The container of `option` (12.5.1): its select.

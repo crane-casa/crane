@@ -974,6 +974,7 @@ pub const SVGURIReference = @import("SVGURIReference.zig").SVGURIReference;
 pub const SVGUnitTypes = @import("SVGUnitTypes.zig").SVGUnitTypes;
 pub const SVGUseElement = @import("SVGUseElement.zig").SVGUseElement;
 pub const SVGViewElement = @import("SVGViewElement.zig").SVGViewElement;
+pub const SVGZoomAndPan = @import("SVGZoomAndPan.zig").SVGZoomAndPan;
 pub const Sanitizer = @import("Sanitizer.zig").Sanitizer;
 pub const Scheduler = @import("Scheduler.zig").Scheduler;
 pub const Scheduling = @import("Scheduling.zig").Scheduling;

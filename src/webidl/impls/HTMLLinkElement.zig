@@ -719,7 +719,7 @@ fn blocksRendering(element: *runtime.Instance, document: *runtime.Instance, indi
     // elements of an HTML parser whose associated Document is doc".
     return switch (indicated) {
         .element => |target| dom_module.document_rendering.onParserStack(document, target),
-        .none, .top_of_the_document => true,
+        .none, .top_of_the_document, .text => true,
     };
 }
 

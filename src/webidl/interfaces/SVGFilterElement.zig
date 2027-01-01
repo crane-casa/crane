@@ -11,13 +11,14 @@ const typedefs = @import("typedefs");
 const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const SVGElement = @import("interfaces").SVGElement;
+const SVGURIReference = @import("mixins").SVGURIReference;
 const DOMStringMap = @import("interfaces").DOMStringMap;
 const CSSOMString = @import("typedefs").CSSOMString;
 const HTMLCollection = @import("interfaces").HTMLCollection;
+const DOMPointInit = @import("dictionaries").DOMPointInit;
 const ViewTransitionUpdateCallbackOrStartViewTransitionOptions = @import("typedefs").ViewTransitionUpdateCallbackOrStartViewTransitionOptions;
 const GeometryNode = @import("typedefs").GeometryNode;
 const NamedNodeMap = @import("interfaces").NamedNodeMap;
-const DOMPointInit = @import("dictionaries").DOMPointInit;
 const USVString = @import("typedefs").USVString;
 const Element = @import("interfaces").Element;
 const CheckVisibilityOptions = @import("dictionaries").CheckVisibilityOptions;
@@ -56,9 +57,9 @@ const DOMRect = @import("interfaces").DOMRect;
 const ViewTransition = @import("interfaces").ViewTransition;
 const SpatialNavigationSearchOptions = @import("dictionaries").SpatialNavigationSearchOptions;
 const GetAnimationsOptions = @import("dictionaries").GetAnimationsOptions;
+const SVGAnimatedString = @import("interfaces").SVGAnimatedString;
 const EventHandler = @import("typedefs").EventHandler;
 const ConvertCoordinateOptions = @import("dictionaries").ConvertCoordinateOptions;
-const SVGAnimatedString = @import("interfaces").SVGAnimatedString;
 const SVGAnimatedLength = @import("interfaces").SVGAnimatedLength;
 const UnrestrictedDoubleOrKeyframeAnimationOptions = @import("typedefs").UnrestrictedDoubleOrKeyframeAnimationOptions;
 const SpatialNavigationDirection = @import("enums").SpatialNavigationDirection;
@@ -87,7 +88,9 @@ pub const SVGFilterElement = struct {
         pub const spec_url: ?[]const u8 = null;
         pub const BaseType = SVGElement.State;
         pub const ParentInterface = SVGElement;
-        pub const MixinTypes = &.{};
+        pub const MixinTypes = &.{
+            SVGURIReference,
+        };
         pub const extended_attributes = .{
             .{ .name = "Exposed", .value = .{ .identifier = "Window" } },
         };
@@ -104,6 +107,7 @@ pub const SVGFilterElement = struct {
             .{ "y", "get_y", null },
             .{ "width", "get_width", null },
             .{ "height", "get_height", null },
+            .{ "href", "get_href", null },
         });
 
         /// [SameObject] attributes whose child the owner keeps (in its State, its rare
@@ -115,6 +119,7 @@ pub const SVGFilterElement = struct {
             "y",
             "width",
             "height",
+            "href",
         };
 
         /// Method binding hints for V8Interface (JS name, Zig function name, arity) - ONLY own instance methods,
@@ -250,6 +255,7 @@ pub const SVGFilterElement = struct {
             .{ "y", "get_y", null },
             .{ "width", "get_width", null },
             .{ "height", "get_height", null },
+            .{ "href", "get_href", null },
         });
 
         /// Properties to define lazily (rarely accessed) - ONLY own properties
@@ -274,6 +280,8 @@ pub const SVGFilterElement = struct {
             cached_width_generation: u64 = 0,
             cached_height: ?*runtime.Instance = null,
             cached_height_generation: u64 = 0,
+            cached_href: ?*runtime.Instance = null,
+            cached_href_generation: u64 = 0,
             _internal: ?*SVGFilterElementImpl.InternalState = null,
         },
     );
@@ -281,6 +289,7 @@ pub const SVGFilterElement = struct {
     const delegates = .{
         .get_filterUnits = if (implemented.get_filterUnits) &get_filterUnits else null,
         .get_height = if (implemented.get_height) &get_height else null,
+        .get_href = if (implemented.get_href) &get_href else null,
         .get_primitiveUnits = if (implemented.get_primitiveUnits) &get_primitiveUnits else null,
         .get_width = if (implemented.get_width) &get_width else null,
         .get_x = if (implemented.get_x) &get_x else null,
@@ -485,6 +494,23 @@ pub const SVGFilterElement = struct {
         return value;
     }
 
+    /// Extended attributes: [SameObject]
+    pub inline fn kept_href(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_href orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_href_generation)) cached else null;
+    }
+
+    pub fn get_href(instance: *runtime.Instance) anyerror!*runtime.Instance {
+        const state = instance.getState(State);
+        // [SameObject] - Return cached instance
+        if (kept_href(state)) |cached| return cached;
+        const value = try mixins.SVGURIReference.get_href(instance);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "href", .per_miss);
+        state.own.cached_href = value;
+        state.own.cached_href_generation = runtime.SlabAllocator.generationOf(value);
+        return value;
+    }
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
@@ -496,5 +522,6 @@ pub const SVGFilterElement = struct {
         .get_y = @hasDecl(SVGFilterElementImpl, "get_y"),
         .get_width = @hasDecl(SVGFilterElementImpl, "get_width"),
         .get_height = @hasDecl(SVGFilterElementImpl, "get_height"),
+        .get_href = mixins.SVGURIReference.implemented.get_href,
     };
 };

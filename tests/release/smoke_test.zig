@@ -33,16 +33,19 @@ test "the page ran when its console line is in the output; the banner is the ver
 }
 
 test "a run passes only when the page ran from the built-in snapshot and Ctrl-C ended it with status 0" {
-    try testing.expect((smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
-    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .exit_status = 1, .snapshot = true, .banner = "" }).passed());
-    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .exit_status = null, .snapshot = true, .banner = "" }).passed());
-    try testing.expect(!(smoke.Result{ .ran = false, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
+    try testing.expect((smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .pictured = true, .printed = true, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
+    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .pictured = true, .printed = true, .exit_status = 1, .snapshot = true, .banner = "" }).passed());
+    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .pictured = true, .printed = true, .exit_status = null, .snapshot = true, .banner = "" }).passed());
+    try testing.expect(!(smoke.Result{ .ran = false, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .pictured = true, .printed = true, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
     // GitHub #1394: every page ran, and no client could evaluate anything.
-    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = false, .evaluated_by_mcp = true, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
-    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = false, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
+    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = false, .evaluated_by_mcp = true, .pictured = true, .printed = true, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
+    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = false, .pictured = true, .printed = true, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
+    // GitHub #2553: a browser that draws nothing, or prints nothing, is no release.
+    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .pictured = false, .printed = true, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
+    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .pictured = true, .printed = false, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
     // GitHub #211: the program carries its snapshot, so one that started
     // without it is broken even when its page ran.
-    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .exit_status = 0, .snapshot = false, .banner = "" }).passed());
+    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .pictured = true, .printed = true, .exit_status = 0, .snapshot = false, .banner = "" }).passed());
 }
 
 test "the smoke asks for an evaluation over MCP, a line for each message, and reads the answer to it alone (GitHub #1394)" {
@@ -112,6 +115,83 @@ test "a program that ships must die of a failed check in a hot function, and say
         defer testing.allocator.free(log);
         const crash = try smoke.runHotCheck(testing.allocator, io, &.{"/bin/sh"}, program, log);
         try testing.expectEqual(case.passes, crash.passed());
+    }
+}
+
+/// A PNG of 200 by 100: red on its left half, white on the other, each row with another filter.
+const right_picture = "iVBORw0KGgoAAAANSUhEUgAAAMgAAABkCAYAAADDhn8LAAAAt0lEQVR42u3XvQ1AABSFUX+9RilqG1hIqbGB8WygNgkxAPVNnC+5C7xXnWIfxstypqzK5ymFYprOwxGCqpxAeq+e225zhpz6dXGEoBonkD4CY0gXpEO6IF2CdEgXpEuQbpAO6YJ0SJcgXZAO6ZIgHdIF6ZAuSJcgHdIF6RKkG6RDuiAd0iVIF6RDuiRIh3RBOqQL0iVIh3RBugTpBumQLkiHdAnSBemCdAnSIV2QDumCdAnSBemQLkG6QTo75LJYAAAAt0lEQVSkC9IhXYJ0QbogXYJ0SBekQ7ogXYJ0QTqkS5BukA7pgnRIlwTpkC5IlyAd0gXpkC5IlyBdkA7pEqQbpEO6IB3SJUE6pAvSJUiHdEE6pAvSJUgXpEO6BOkG6ZAuSBekS5AO6YJ0CdIhXZAO6YJ0CdIF6ZAuQbpBOqQL0gXpEqRDuiBdgnRIF6QL0iFdgnRBOqRLkG6QDumQDumCdAnSIV2QLkE6pAvSBemQLkG6IB3Spf91AyFjoYoRuXz1AAAAAElFTkSuQmCC";
+/// The same in blue, and one that is a row less high.
+const wrong_colour = "iVBORw0KGgoAAAANSUhEUgAAAMgAAABkCAYAAADDhn8LAAAAdUlEQVR42u3TMQ0AIAwAQYbqYK4D/G84YEYJVUHS4U7CJx859xu0ce4SoZGQAAwCBgGDgEHAIGAQMAgYBAwCGAQMAgYBg4BBwCBgEDAIGAQMAhgEDAIGAYOAQcAgYBAwCBgEMAgYBAwCBgGDgEHAIGAQMAgYBDAIGARO97FUAAAAdklEQVQMAgYBg4BBwCBgEDAIYBAwCBgEDAIGAYOAQcAgYBAwCGAQMAgYBAwCBgGDgEHAIGAQwCBgEDAIGAQMAgYBg4BBwCBgEMAgYBAwCBgEDAIGAYOAQcAgYBAJwCBgEDAIGAQMAgYBg4BBwCCAQcAgYBD4qQARQgWN6upoTgAAAABJRU5ErkJggg==";
+const wrong_size = "iVBORw0KGgoAAAANSUhEUgAAAMgAAABjCAIAAABR4djkAAAAl0lEQVR42u3SMREAIAwAMWqEGQf43+qgc51goQNjXsJfIvdZmnW7TBgWYIEFFlhggQWWC2CBBRZYYIElsMACCyywwBJYYIEFFlhgCSywwAILLLAEFlhggQUWWAILLLDAAgssgQUWWGCBBZbAAgsssMACS2CBBRZYYIElsMACCyywwBJYYIEFFlhgCSywwAILLLAEFlhggQUWWAIL4xwlXQAAAJhJREFULLDAAgsssEwACyywwAILLIEFFlhggQWWwAILLLDAAktggQUWWGCBJbDAAgsssMASWGCBBRZYYAkssMACCyywBBZYYIEFFlgCCyywwAILLIEFFlhggQWWwAILLLDAAktggQUWWGCBJbDAAgsssMASWGCBBRZYYIEFFlhggQUWWGAJLLDAAgsssAQWWGCBBRZYAutbDxXbKEpL5n3GAAAAAElFTkSuQmCC";
+
+fn bytesOf(comptime base64: []const u8) [std.base64.standard.Decoder.calcSizeForSlice(base64) catch unreachable]u8 {
+    @setEvalBranchQuota(100_000);
+    var out: [std.base64.standard.Decoder.calcSizeForSlice(base64) catch unreachable]u8 = undefined;
+    std.base64.standard.Decoder.decode(&out, base64) catch unreachable;
+    return out;
+}
+
+test "the colour of a place is read out of a picture, whatever filter its row has" {
+    inline for ([_]struct { base64: []const u8, channels: usize }{
+        .{ .base64 = "iVBORw0KGgoAAAANSUhEUgAAAAcAAAAKCAIAAAD3rtNaAAAAT0lEQVR42mNgYGBQZWXw4mLI52eYIsKwU5LhnhwDI3c0UJQdDTEBRbmj2bmj+bijRbmjZbijlbmjtZjFtjFIbOCT2CAksUFUYoOkxAYZiQ0KLCC1UNxPnAAAAE9JREFUrOzcrHzcrKLcrDIQxGB+nCHmjHLjRbdl1zJP3+758GC96NNLjE5KQNu00BAO24xmMUgYKEgYKEsYqEsYaM0w0JMwMMS0TZmbVQsAvYAm/vgB7sIAAAAASUVORK5CYII=", .channels = 3 },
+        .{ .base64 = "iVBORw0KGgoAAAANSUhEUgAAAAcAAAAKCAYAAAB4zEQNAAAAW0lEQVR42mNgYGD4r8rK8M+Li+FvPj/DnykiDL93SjL8uifH8JORO5rhnyor+39smAko+Z87mh2I+YBYFIhlgFgZiLX+M4ttY6iT2MD3X2KDEBCLArEkEMsAscJ/FrBO2+3yLwAAAFxJREFUoBHcrECdrECdrDJwzGB+nOFXzBnln40X3X4su5b5/fTtnm8fHqz/Kvr00hdGJyWGn6qsWv+xYfwOMprFUC1hoPBfwkAZiNWBWOv/DAM9IG2Iy0FAnUBjAYU9a1+H3eWbAAAAAElFTkSuQmCC", .channels = 4 },
+    }) |case| {
+        const file = bytesOf(case.base64);
+        for (0..10) |y| for (0..7) |x| {
+            const found = try smoke.colourAt(testing.allocator, &file, x, y);
+            try testing.expectEqual([2]u32{ 7, 10 }, found.size);
+            try testing.expectEqual([3]u8{ @truncate(x * 37 + y * 11), @truncate(x * 5 + y * 91), @truncate(x * y * 7) }, found.colour);
+        };
+        try testing.expectError(error.NoSuchPlace, smoke.colourAt(testing.allocator, &file, 7, 0));
+        // Cut off anywhere it is no picture, and no crash.
+        for (0..file.len) |n| try testing.expect(std.meta.isError(smoke.colourAt(testing.allocator, file[0..n], 3, 9)));
+    }
+}
+
+test "the sheets of a PDF are counted, and it has to have its letters" {
+    const two = "%PDF-1.7\n1 0 obj\n<< /Type /Pages /Count 2 >>\nendobj\n2 0 obj\n<< /Type /Page /Parent 1 0 R >>\nendobj\n3 0 obj\n<</Type/Page>>\nendobj\n4 0 obj\n<< /FontFile2 5 0 R >>\nendobj\n%%EOF\n";
+    try testing.expectEqual(2, smoke.sheetsOf(two));
+    try testing.expect(smoke.isRightPrint(two));
+    try testing.expect(!smoke.isRightPrint(two[0 .. two.len - 6]));
+    try testing.expect(!smoke.isRightPrint(two[1..]));
+    for ([_][2][]const u8{ .{ "/FontFile2", "/Nothing" }, .{ "<</Type/Page>>", "<</Type/Pages>>" } }) |change| {
+        const other = try std.mem.replaceOwned(u8, testing.allocator, two, change[0], change[1]);
+        defer testing.allocator.free(other);
+        try testing.expect(!smoke.isRightPrint(other));
+    }
+}
+
+test "the release has to take a picture of a page and to print one on two sheets (GitHub #2553)" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    for ([_]struct { []const u8, []const u8 }{ .{ "right.png", &bytesOf(right_picture) }, .{ "colour.png", &bytesOf(wrong_colour) }, .{ "size.png", &bytesOf(wrong_size) }, .{ "two.pdf", "%PDF-1.7\n<< /Type /Page >>\n<< /Type /Page >>\n/FontFile3\n%%EOF\n" }, .{ "one.pdf", "%PDF-1.7\n<< /Type /Page >>\n/FontFile3\n%%EOF\n" } }) |file| try tmp.dir.writeFile(io, .{ .sub_path = file[0], .data = file[1] });
+    // What stands for the program: it copies a file to where it is told to write one.
+    for ([_]struct { picture: []const u8, pdf: []const u8, status: u8 = 0, pictured: bool, printed: bool }{
+        .{ .picture = "right.png", .pdf = "two.pdf", .pictured = true, .printed = true },
+        .{ .picture = "colour.png", .pdf = "one.pdf", .pictured = false, .printed = false },
+        .{ .picture = "size.png", .pdf = "nothing.pdf", .pictured = false, .printed = false },
+        .{ .picture = "two.pdf", .pdf = "right.png", .pictured = false, .printed = false },
+        // It wrote them, and ended as one that failed.
+        .{ .picture = "right.png", .pdf = "two.pdf", .status = 3, .pictured = false, .printed = false },
+    }, 0..) |case, i| {
+        const name = try std.fmt.allocPrint(testing.allocator, "crane-{d}", .{i});
+        defer testing.allocator.free(name);
+        const script = try std.fmt.allocPrint(testing.allocator, "case \"$1\" in --screenshot=*) cp \"${{0%/*}}/{s}\" \"${{1#--screenshot=}}\";; --print-to-pdf=*) cp \"${{0%/*}}/{s}\" \"${{1#--print-to-pdf=}}\";; *) exit 9;; esac; exit {d}", .{ case.picture, case.pdf, case.status });
+        defer testing.allocator.free(script);
+        try tmp.dir.writeFile(io, .{ .sub_path = name, .data = script });
+        const program = try std.fs.path.join(testing.allocator, &.{ dir, name });
+        defer testing.allocator.free(program);
+        const log = try std.fs.path.join(testing.allocator, &.{ dir, "log" });
+        defer testing.allocator.free(log);
+        const drawn = try smoke.runDrawn(testing.allocator, io, &.{"/bin/sh"}, program, log);
+        try testing.expectEqual(case.pictured, drawn.pictured);
+        try testing.expectEqual(case.printed, drawn.printed);
+        // Nothing of it stays.
+        try testing.expectError(error.FileNotFound, tmp.dir.access(io, "log.png", .{}));
+        try testing.expectError(error.FileNotFound, tmp.dir.access(io, "log.pdf", .{}));
     }
 }
 
@@ -342,9 +422,9 @@ test "the smoke finds the port of the program's DevTools server in the line that
 }
 
 test "a smoke says in a line what did not pass" {
-    const text = try smoke.words(testing.allocator, .{ .ran = true, .evaluated_by_devtools = false, .evaluated_by_mcp = true, .exit_status = 0, .snapshot = true, .banner = "" });
+    const text = try smoke.words(testing.allocator, .{ .ran = true, .evaluated_by_devtools = false, .evaluated_by_mcp = true, .pictured = true, .printed = true, .exit_status = 0, .snapshot = true, .banner = "" });
     defer testing.allocator.free(text);
-    try testing.expectEqualStrings("ran 42, from its built-in snapshot; an evaluation with arguments over the DevTools port NOT ANSWERED RIGHT, over MCP answered right; exit status after SIGINT: 0", text);
+    try testing.expectEqualStrings("ran 42, from its built-in snapshot; an evaluation with arguments over the DevTools port NOT ANSWERED RIGHT, over MCP answered right; a picture of a page, one printed on two sheets; exit status after SIGINT: 0", text);
 }
 
 /// A Mach-O program that loads `library` (<mach-o/loader.h>: the header of 32 bytes and one LC_LOAD_DYLIB).
@@ -367,7 +447,7 @@ test "a program that loads a library that is not the system's does not pass, wha
     // on them, and the release tool refused them, a night later.
     const foreign = try smoke.foreignLibraries(testing.allocator, &programLoading("/usr/lib/libc++.1.dylib"));
     defer testing.allocator.free(foreign);
-    const refused: smoke.Result = .{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .exit_status = 0, .snapshot = true, .banner = "", .foreign_libraries = foreign };
+    const refused: smoke.Result = .{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .pictured = true, .printed = true, .exit_status = 0, .snapshot = true, .banner = "", .foreign_libraries = foreign };
     try testing.expect(!refused.passed());
     const text = try smoke.words(testing.allocator, refused);
     defer testing.allocator.free(text);

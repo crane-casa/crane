@@ -39,18 +39,10 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Operation: getDirectory
-///
-/// Returns the root directory of the origin-private file system.
-///
+/// The getDirectory() method: the root of the site's own files.
 /// Spec: https://fs.spec.whatwg.org/#dom-storagemanager-getdirectory
-///
-/// Note: This requires the File System Access API which is not yet implemented.
 pub fn call_getDirectory(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    // TODO: Implement File System Access API integration
-    // Returns Promise<FileSystemDirectoryHandle>
-    return error.InvalidState; // Not implemented
+    return @import("fs").handles.getDirectory(instance);
 }
 
 /// The persisted() method (Storage 7).

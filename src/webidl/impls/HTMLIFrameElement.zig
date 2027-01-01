@@ -700,6 +700,8 @@ fn createNavigationDocument(
             integration.next_beginning = null;
             dom_module.fragment_scroll.beginAt(document_instance, beginning);
         }
+        giveDirective(integration, document_instance);
+        if (integration.next_loads_at_top) dom_module.document_rare_data.setLoadsAtTop(document_instance) catch {};
         // The host page's traversable: the host's names for the page's
         // document follow it now, before its parser runs.
         if (integration.host_realms) |host| if (host.document_created) |notify| notify(host.context, document_instance);
@@ -1152,6 +1154,10 @@ const Navigation = struct {
     /// through its redirects. Owned (`copyRequestHeaders`), freed with the
     /// record on every way the navigation ends.
     request_headers: ?[]RequestHeader = null,
+    /// What its URL had behind `:~:`, or that of the last redirect. Owned.
+    directive: ?[]u8 = null,
+    /// A user asked for it, now or at the page that it leaves, which has used that for no directive: "request's text directive user activation".
+    by_user: bool = false,
     /// The user navigated from the browser's UI (userInvolvement "browser
     /// UI"), which no self-referential URL bound applies to.
     browser_initiated: bool = false,
@@ -1244,6 +1250,8 @@ const Navigation = struct {
     /// the source document can go while the fetch is in flight. Null with
     /// no source document.
     csp_reporter: ?dom_module.csp_violations.GuardedReporter = null,
+    /// The source document may run no scripts (`SourceSnapshot.runs_no_scripts`).
+    asker_runs_no_scripts: bool = false,
     /// "cspNavigationType", which "navigate to a javascript: URL" step 5 asks
     /// CSP 4.2.4 with.
     csp_navigation_type: @import("csp").navigation_check.NavigationType = .other,
@@ -1359,6 +1367,7 @@ const Navigation = struct {
         if (self.reserved_url) |u| self.allocator.free(u);
         if (self.response) |*r| r.deinit();
         if (self.srcdoc) |s| self.allocator.free(s);
+        if (self.directive) |directive| self.allocator.free(directive);
         if (self.markup) |m| self.allocator.free(m);
         if (self.javascript_result) |r| self.allocator.free(r);
         if (self.javascript_url) |u| self.allocator.free(u);
@@ -1981,6 +1990,16 @@ fn initiatorSameOrigin(source: ?*const SourceSnapshot, active_url: []const u8) b
     return std.mem.eql(u8, a, b);
 }
 
+/// Whether the initiator's origin is the "same origin" as `active`'s (HTML 7.1.1), by its record where it is an opaque one; true with no source.
+fn isOfOriginOf(source: ?*const SourceSnapshot, active: *runtime.Instance, allocator: std.mem.Allocator) bool {
+    const snapshot = source orelse return true;
+    if (snapshot.origin_record) |record| if (record == dom_module.document_origin.record(active)) return true;
+    const own = snapshot.origin orelse return false;
+    const its = documentOriginOf(active, allocator) orelse return false;
+    defer allocator.free(its);
+    return std.mem.eql(u8, own, its) and !std.mem.eql(u8, own, "null");
+}
+
 /// Navigate step 22's condition: whether `active`'s origin is "same
 /// origin-domain" (HTML 7.1.1.2) with `source`'s - navigate's
 /// sourceDocument's, as its snapshot holds it; true with no source (the
@@ -2064,10 +2083,12 @@ fn crossSiteForCookies(allocator: std.mem.Allocator, target: *html_core.Browsing
 /// into the document.
 pub const SourceSnapshot = struct {
     allocator: std.mem.Allocator,
-    /// Step 6.2: sourceDocument's node navigable is not allowed by
-    /// sandboxing to navigate the target (html.user_activation.
-    /// sandboxBlocksNavigation).
-    sandbox_blocked: bool = false,
+    /// Step 6.2: sourceDocument's node navigable is not allowed to
+    /// navigate the target (html.user_activation.navigationDisallowed).
+    disallowed: bool = false,
+    /// sourceDocument's active sandboxing flag set has the sandboxed scripts
+    /// browsing context flag: it starts no script, here or elsewhere.
+    runs_no_scripts: bool = false,
     /// Not a spec step: the framebusting rule for a top-level target
     /// (html.user_activation.topNavigationBlocked).
     top_navigation_blocked: bool = false,
@@ -2180,8 +2201,9 @@ fn takeSourceSnapshot(source: *runtime.Instance, target: *html_core.BrowsingCont
 
 fn fillSourceSnapshot(snapshot: *SourceSnapshot, source: *runtime.Instance, target: *html_core.BrowsingContext, url: []const u8, options: SnapshotOptions) error{ OutOfMemory, NoPolicyContainer }!void {
     const allocator = snapshot.allocator;
+    snapshot.runs_no_scripts = dom_module.document_scripts.scriptsSandboxed(source);
     snapshot.top_navigation_blocked = html_module.user_activation.topNavigationBlocked(source, target, url);
-    snapshot.sandbox_blocked = html_module.user_activation.sandboxBlocksNavigation(source, target);
+    snapshot.disallowed = html_module.user_activation.navigationDisallowed(source, target);
     snapshot.url = try documentUrlOf(source, allocator);
     snapshot.referrer = requestReferrerOf(source, allocator);
     // Step 2's source policy container.
@@ -2229,7 +2251,11 @@ fn fillSourceSnapshot(snapshot: *SourceSnapshot, source: *runtime.Instance, targ
 /// its source was fully active, from the snapshot taken then
 /// (`NavigateOptions.source_snapshot`). Not modelled, stated: WebDriver
 /// BiDi.
-pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: NavigateOptions) void {
+pub fn navigate(integration: *IFrameIntegration, given_url: []const u8, options: NavigateOptions) void {
+    // URL Fragment Text Directives 3.3.1: "let fragment directive be the result of running remove the fragment directive on url". (Not of a
+    // script's address, which is no entry's URL.)
+    const split: dom_module.text_directives.Split = if (navigate_steps.isJavascript(given_url)) .{ .url = given_url } else .of(given_url);
+    const url = split.url;
     // The navigation's start: the moment navigate is entered, which the new
     // document's time origin becomes (performance_timeline's
     // createNavigationTimingEntry states the browsers it follows) - read
@@ -2276,7 +2302,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     // (a SecurityError where exceptions are enabled: navigateFromLocation).
     // A traversal's navigation was checked by "apply the history step".
     if (options.traversal_entry == 0 and options.user_involvement != .browser_ui and
-        source != null and source.?.sandbox_blocked) return;
+        source != null and source.?.disallowed) return;
 
     // Step 7: "Let navigationId be the result of generating a random UUID" -
     // here a number - before the steps that may refuse the navigation
@@ -2357,7 +2383,14 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     // Step 14: a fragment navigation commits now, in the same document.
     if (in_the_document) {
         if (options.outcome) |out| out.* = .same_document;
-        navigateToFragment(integration, url, active_url, history_handling, options);
+        navigateToFragment(integration, url, active_url, history_handling, options, split.directive, .{
+            .by_user = options.user_involvement != .none or (source != null and source.?.has_transient_activation),
+            .by_browser = options.user_involvement == .browser_ui,
+            .same_origin = isOfOriginOf(source, active.?, allocator),
+            .alone = aloneInGroup(browsing_context),
+            .top_level = browsing_context.parent == null,
+            .same_document = true,
+        });
         return;
     }
     // A document's script address, for the navigation observer (CDP frameScheduledNavigation).
@@ -2484,6 +2517,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         .asked_at = if (asker == .user) html_core.navigation.apply_history_step.timeOf(browsing_context) else 0,
         .page_transition = if (options.user_involvement == .browser_ui) options.page_transition else null,
         .navigation_start = navigation_start,
+        .asker_runs_no_scripts = source != null and source.?.runs_no_scripts,
         .csp_navigation_type = options.csp_navigation_type,
         .first_navigation = first_navigation,
         // Step 8: "Let targetSnapshotParams be the result of snapshotting
@@ -2492,6 +2526,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         // Its iframe element referrer policy (whatwg/html#11560).
         .target_iframe_referrer_policy = iframeElementReferrerPolicy(integration),
     };
+    if (split.directive) |directive| record.directive = allocator.dupe(u8, directive) catch null;
     record.required_csp = determineRequiredCSP(integration, url) catch {
         record.destroy();
         return;
@@ -2637,6 +2672,12 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     // expect no Sec-Fetch-User for history.back() and forward().
     if (source == null and options.traversal_entry == 0 and options.user_involvement == .browser_ui) {
         record.has_transient_activation = true;
+    }
+    // URL Fragment Text Directives 3.5.4, "create navigation params by fetching" steps 3 and 4. (A window.open() in a click has no user
+    // involvement in HTML, and the activation of its window, which the three browsers ask.)
+    if (options.traversal_entry == 0) {
+        const handed_on = if (active) |document| dom_module.text_directives.takeActivation(document) else false;
+        record.by_user = handed_on or options.user_involvement != .none or record.has_transient_activation;
     }
     if (navigableContext(integration)) |realm| record.privacy_control = dom_module.privacy_control.atNavigationOf(browsing_context, realm);
     // "Apply the history step" step 12.4 for a traversal or reload no
@@ -4110,7 +4151,7 @@ fn fetchDone(context: *anyopaque, outcome: fetch_mod.algorithms.FetchError!fetch
     // document of the URL navigated to (navigation-redirect.https.html,
     // "SW-fetched response from different URL"). Every other response's URL
     // is that URL already.
-    const current_url: ?[]u8 = if (record.fetch) |f| record.allocator.dupe(u8, f.requestCurrentUrl()) catch null else null;
+    const current_url: ?[]u8 = if (record.fetch) |f| settledUrl(record, f.requestCurrentUrl()) else null;
     defer if (current_url) |u| record.allocator.free(u);
     const handle = record.fetch;
     record.fetch = null;
@@ -4491,6 +4532,19 @@ fn followManualRedirect(record: *Navigation, f: *fetch_mod.algorithms.AsyncFetch
     }
     // 21.6. Process the next manual redirect.
     f.processNextManualRedirect(record.reserved_client, dom_module.service_worker_clients.routeOfReserved(record.reserved_client));
+}
+
+/// The URL that a navigation's request has come to without its directive, which is the record's from now on (URL Fragment Text Directives 3.3.1,
+/// "create navigation params by fetching"). A redirect to a URL with no fragment goes on with the one of the URL before, and with its directive:
+/// Chrome 160 and Firefox 162 do, and so has redirects.html, where the text has none for it.
+fn settledUrl(record: *Navigation, url: []const u8) ?[]u8 {
+    const split: dom_module.text_directives.Split = .of(url);
+    const is_same_fragment = std.mem.eql(u8, navigate_steps.fragmentOf(split.url) orelse "", navigate_steps.fragmentOf(record.url) orelse "");
+    if (split.directive != null or !is_same_fragment) {
+        if (record.directive) |old| record.allocator.free(old);
+        record.directive = if (split.directive) |directive| record.allocator.dupe(u8, directive) catch null else null;
+    }
+    return record.allocator.dupe(u8, split.url) catch null;
 }
 
 /// HTML "attempt to create a non-fetch scheme document" step 3: `url`, where
@@ -5242,6 +5296,9 @@ fn commitAfterFinalize(integration: *IFrameIntegration, record: *Navigation, wai
     // And its X-Robots-Tag, a crawl signal the document keeps (#465).
     integration.setNextRobotsTag(if (response.headers) |h| h.get("x-robots-tag") else null);
     defer integration.setNextRobotsTag(null);
+    // Document Policy 9.5, steps 2 and 3: a header that is no dictionary, or has another type there, says nothing.
+    integration.next_loads_at_top = if (response.headers) |h| if (h.get("document-policy")) |header| (fetch_mod.internal.structured_fields.parseDictionaryBoolean(integration.allocator, header, "force-load-at-top") catch null) orelse false else false else false;
+    defer integration.next_loads_at_top = false;
     integration.setNextContentLanguage(if (response.headers) |h| h.get("content-language") else null);
     defer integration.setNextContentLanguage(null);
     integration.next_last_modified = response.last_modified;
@@ -6652,6 +6709,9 @@ fn commitInRealm(integration: *IFrameIntegration, record: *Navigation, response:
     defer integration.next_persisted_state = null;
     integration.next_beginning = beginningOf(integration, record);
     defer integration.next_beginning = null;
+    const brought = directiveOf(integration, record, final_url);
+    integration.next_directive = &brought;
+    defer integration.next_directive = null;
     // The navigation observer's `committed`, told by the document factory
     // when the new document is made (`reportCommitted`): this navigation's.
     integration.committing_navigation_id = record.id;
@@ -6731,6 +6791,7 @@ fn restorePersistedState(integration: *IFrameIntegration) void {
         integration.next_beginning = null;
         dom_module.fragment_scroll.beginAt(document, beginning);
     }
+    giveDirective(integration, document);
     const bytes = integration.next_persisted_state orelse return;
     integration.next_persisted_state = null;
     html_module.forms.form_state.setStateForNewControls(document, bytes);
@@ -6743,6 +6804,36 @@ fn beginningOf(integration: *IFrameIntegration, record: *const Navigation) ?dom_
     const bc = integration.browsing_context orelse return null;
     const history = bc.jointHistory() catch return null;
     return history.beginningOf(record.traversal_entry, record.traversal_entry != record.traversal_from);
+}
+
+/// What the document that `record` makes, of `url`, has of a directive: the record's, which its entry of the history gets, or for a traversal and a
+/// reload the entry's.
+fn directiveOf(integration: *IFrameIntegration, record: *const Navigation, url: []const u8) dom_module.text_directives.Brought {
+    const bc = integration.browsing_context orelse return .{};
+    const history = bc.jointHistory() catch return .{};
+    if (record.traversal_entry != 0) return .{ .state = (history.entryById(record.traversal_entry) orelse return .{}).directive };
+    var out: dom_module.text_directives.Brought = .{ .activated = record.by_user };
+    const directive = record.directive orelse return out;
+    const entry = if (record.listed) |listed| listed.entry else (history.currentEntry(bc.id) orelse return out).id;
+    out.state = history.setDirective(entry, directive) catch return out;
+    out.entry = entry;
+    out.asked = .{
+        .by_user = record.by_user,
+        .by_browser = record.browser_initiated,
+        // ("If initiator origin is non-null and document's origin is same origin with initiator origin".)
+        .same_origin = if (record.request_origin) |origin| if (tupleOriginOf(url)) |own| std.mem.eql(u8, origin, own) else false else false,
+        .alone = aloneInGroup(bc),
+        .top_level = bc.parent == null,
+    };
+    return out;
+}
+
+fn giveDirective(integration: *IFrameIntegration, document: *runtime.Instance) void {
+    const brought: *const dom_module.text_directives.Brought = @ptrCast(@alignCast(integration.next_directive orelse return));
+    integration.next_directive = null;
+    if (brought.giveTo(document)) return;
+    const history = (integration.browsing_context orelse return).jointHistory() catch return;
+    _ = history.setDirective(brought.entry, null) catch {};
 }
 
 /// The persisted form control states `record`'s traversal restores
@@ -7572,7 +7663,7 @@ fn leaveHistory(history: ?*html_core.navigation.joint_history.JointHistory, chil
 /// HTML "navigate to a fragment" (§7.4.2.3.3) - synchronous: the navigate
 /// event, then the document's URL changes now, and hashchange is queued if
 /// the fragment did. Scrolling (15: no layout) is not modelled, stated.
-fn navigateToFragment(integration: *IFrameIntegration, url: []const u8, old_url: []const u8, handling: navigate_steps.HistoryHandling, options: NavigateOptions) void {
+fn navigateToFragment(integration: *IFrameIntegration, url: []const u8, old_url: []const u8, handling: navigate_steps.HistoryHandling, options: NavigateOptions, directive: ?[]const u8, asked: dom_module.text_directives.Asked) void {
     const allocator = integration.allocator;
     // Steps 1-5: the navigate event, with the destination's navigation API
     // state - navigate()'s, else the active entry's. "If continue is false,
@@ -7599,6 +7690,7 @@ fn navigateToFragment(integration: *IFrameIntegration, url: []const u8, old_url:
     // The event's handlers ran script: a navigable taken away is not
     // navigated.
     if (integration.state == .discarded) return;
+    const let_in: ?[]const u8 = if (directive) |its| if (activeDocumentOf(integration)) |document| if (dom_module.text_directives.isLetIn(document, asked)) its else null else null else null;
     // Steps 6-14: the new entry on the same document, with the destination's
     // navigation API state and a null classic history API state, made the
     // navigable's active entry - pending in the joint session history until
@@ -7606,6 +7698,9 @@ fn navigateToFragment(integration: *IFrameIntegration, url: []const u8, old_url:
     // document's History index and length its best guess (steps 10-12, and
     // step 15's update writes them).
     var pending: ?html_core.navigation.joint_history.SameDocumentNavigation = null;
+    // URL Fragment Text Directives 3.3.1: a fragment that comes without a directive leaves the texts marked that are.
+    var directive_state: html_core.navigation.joint_history.DirectiveState = .{};
+    defer if (directive_state.value) |value| allocator.free(value);
     if (integration.browsing_context) |bc| {
         if (bc.ensureHistoryEntries(&history_documents.infoOf)) |history| {
             // The entry left keeps the viewport's scroll position ("save
@@ -7617,6 +7712,9 @@ fn navigateToFragment(integration: *IFrameIntegration, url: []const u8, old_url:
             }
             const api_state = destination_state.clone(allocator) catch null;
             pending = history.navigateSameDocument(bc.id, url, .null, jointHandling(handling), api_state) catch null;
+            if (pending) |nav| if (let_in) |its| if (history.setDirective(nav.entry, its) catch null) |state| {
+                directive_state = .{ .id = state.id, .value = allocator.dupe(u8, its) catch null };
+            };
             // The browser's record of a push the browser itself made at the
             // top level (user agent data): typed, or the transition the host
             // named - Chrome 160 lists Page.navigate to a fragment as typed,
@@ -7675,7 +7773,11 @@ fn navigateToFragment(integration: *IFrameIntegration, url: []const u8, old_url:
     // which sets its target element (:target), now that its URL is the
     // fragment's. The popstate listeners may have taken the frame away.
     if (integration.state == .discarded) return;
-    if (activeDocumentOf(integration)) |document| dom_module.fragment_scroll.scrollToTheFragment(document);
+    if (activeDocumentOf(integration)) |document| {
+        dom_module.text_directives.give(document, directive_state, true);
+        dom_module.fragment_scroll.scrollToTheFragment(document);
+        dom_module.text_directives.done(document);
+    }
 }
 
 /// "Update document for history step application" step 6.4.3 for a
@@ -7971,7 +8073,8 @@ fn javascriptNavigation(integration: *IFrameIntegration, record: *Navigation) vo
 
 fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigation) void {
     // Step 6: "evaluate a javascript: URL".
-    const result = evaluateJavascriptUrl(integration, record.url);
+    // (A document that may run no scripts starts none in another one either, which may: as if it ran and gave nothing. GitHub #2547; docs/deviations.md.)
+    const result = if (record.asker_runs_no_scripts) null else evaluateJavascriptUrl(integration, record.url);
     const html = result orelse {
         // Step 7: no new document. On initial insertion into an initial
         // about:blank document, the iframe load event steps still run.
@@ -8630,6 +8733,8 @@ fn findNavigableByName(document: *runtime.Instance, name: []const u8) Chosen {
                 break :blk dom_module.browser_state.browsingContextOf(window) orelse continue;
             };
             if (!std.mem.eql(u8, browsing_context.target_name, name)) continue;
+            // Step 4.2.1: one that it may not navigate is not found, and the name opens a page of its own.
+            if (html_module.user_activation.isOthersNavigable(document, browsing_context)) continue;
             if (integrationOfBrowsingContext(browsing_context)) |integration| return .{ .navigable = integration };
             return .{ .page = entry.document };
         }
@@ -9016,7 +9121,7 @@ fn navigateFromLocation(ctx: ?*anyopaque, url: []const u8, request: html_core.wi
     if (html_module.user_activation.topNavigationBlocked(source, integration.browsing_context.?, url)) return false;
     // Navigate step 6.2.1: "If exceptionsEnabled is true, then throw a
     // SecurityError" - a Location navigation's are.
-    if (html_module.user_activation.sandboxBlocksNavigation(source, integration.browsing_context.?)) return false;
+    if (html_module.user_activation.navigationDisallowed(source, integration.browsing_context.?)) return false;
     var behavior = request.history_behavior;
     if (activeDocumentOf(integration)) |document| {
         // Step 3: "If location's relevant Document is not yet completely

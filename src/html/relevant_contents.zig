@@ -185,9 +185,10 @@ const Held = struct {
             if (dom.style.engine.flatTreeParentElement(entry.node() orelse continue)) |around| try self.note(around);
         };
         const selection = (try interfaces.Document.call_getSelection(document)) orelse return;
-        const range = dom.selection.rangeOf(selection) orelse return;
-        if (!try interfaces.AbstractRange.get_collapsed(range)) self.range = range;
-        for ([_]*Instance{ try interfaces.AbstractRange.get_startContainer(range), try interfaces.AbstractRange.get_endContainer(range) }) |end| try self.note(end);
+        const ends = dom.selection.boundsOf(selection) orelse return;
+        // (TODO(GitHub #2106): what lies between two ends in two trees is not asked for: no range has both.)
+        if (!dom.selection.isCollapsed(selection)) self.range = dom.selection.rangeOf(selection);
+        for ([_]*Instance{ ends.start_container, ends.end_container }) |end| try self.note(end);
     }
 
     fn note(self: *Held, node: *Instance) !void {

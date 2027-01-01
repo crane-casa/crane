@@ -722,7 +722,7 @@ fn errnoError(e: std.posix.E) Error {
         // O_NOFOLLOW at a symbolic link: ELOOP (Linux and macOS).
         .ACCES, .PERM, .ROFS, .LOOP => error.AccessDenied,
         .EXIST => error.AlreadyExists,
-        .NOSPC, .DQUOT => error.NoSpace,
+        .NOSPC, .DQUOT, .FBIG => error.NoSpace,
         .NOMEM => error.OutOfMemory,
         .BUSY => error.Busy,
         else => error.Io,
@@ -751,7 +751,7 @@ pub fn writeFilePrivate(path: Str, bytes: Bytes) Error!void {
     return writeAll(fd, bytes.slice());
 }
 
-pub fn createFile(path: Str, readers: platform.FileReaders) Error!platform.FileWriter {
+pub fn createFile(path: Str, readers: platform.FileReaders) Error!platform.OpenFile {
     var path_buffer: [std.fs.max_path_bytes + 1]u8 = undefined;
     const z = try pathZ(&path_buffer, path.slice());
     // O_EXCL: a symbolic link is a name that is taken.
@@ -763,13 +763,75 @@ pub fn createFile(path: Str, readers: platform.FileReaders) Error!platform.FileW
     return if (fd < 0) errnoError(lastErrno()) else @fromBackingInt(fd);
 }
 
-pub fn appendToFile(file: platform.FileWriter, bytes: Bytes) Error!void {
+pub fn appendToFile(file: platform.OpenFile, bytes: Bytes) Error!void {
     return writeAll(@intCast(@backingInt(file)), bytes.slice());
 }
 
-pub fn closeFile(file: platform.FileWriter) Error!void {
+pub fn closeFile(file: platform.OpenFile) Error!void {
     // EINTR: the descriptor is closed all the same, on Linux and on macOS.
     if (std.c.close(@intCast(@backingInt(file))) != 0) switch (lastErrno()) {
+        .INTR => {},
+        else => |e| return errnoError(e),
+    };
+}
+
+pub fn openFile(path: Str, opening: platform.FileOpening) Error!platform.OpenFile {
+    var path_buffer: [std.fs.max_path_bytes + 1]u8 = undefined;
+    const z = try pathZ(&path_buffer, path.slice());
+    const new = opening == .new;
+    const flags: std.c.O = .{ .ACCMODE = .RDWR, .CREAT = new, .EXCL = new, .NOFOLLOW = true, .CLOEXEC = true };
+    const fd = std.c.open(z, flags, @as(c_uint, 0o600));
+    return if (fd < 0) errnoError(lastErrno()) else @fromBackingInt(fd);
+}
+
+/// macOS refuses one call over 2 GB.
+const most_at_once = 1 << 30;
+
+pub fn readFileAt(file: platform.OpenFile, offset: u64, buffer: []u8) Error!usize {
+    var got: usize = 0;
+    while (got < buffer.len) {
+        // No file is longer than this says, so nothing is there.
+        const at = std.math.cast(i64, offset +| got) orelse break;
+        const n = std.c.pread(@intCast(@backingInt(file)), buffer.ptr + got, @min(buffer.len - got, most_at_once), at);
+        if (n == 0) break;
+        if (n < 0) {
+            const e = lastErrno();
+            if (e == .INTR) continue;
+            return errnoError(e);
+        }
+        got += @intCast(n);
+    }
+    return got;
+}
+
+pub fn writeFileAt(file: platform.OpenFile, offset: u64, bytes: Bytes) Error!void {
+    const data = bytes.slice();
+    if (std.math.cast(i64, offset +| data.len) == null) return error.NoSpace;
+    var written: usize = 0;
+    while (written < data.len) {
+        const n = std.c.pwrite(@intCast(@backingInt(file)), data.ptr + written, @min(data.len - written, most_at_once), @intCast(offset + written));
+        if (n < 0) {
+            const e = lastErrno();
+            if (e == .INTR) continue;
+            return errnoError(e);
+        }
+        written += @intCast(n);
+    }
+}
+
+pub fn resizeFile(file: platform.OpenFile, size: u64) Error!void {
+    const length = std.math.cast(i64, size) orelse return error.NoSpace;
+    while (std.c.ftruncate(@intCast(@backingInt(file)), length) != 0) switch (lastErrno()) {
+        .INTR => {},
+        // (POSIX lets a length over the file system's own limit be either.)
+        .INVAL => return error.NoSpace,
+        else => |e| return errnoError(e),
+    };
+}
+
+pub fn syncFile(file: platform.OpenFile) Error!void {
+    // fsync on macOS too, as the stores' commits are (SQLite's default there): the disk's own cache may still have it.
+    while (std.c.fsync(@intCast(@backingInt(file))) != 0) switch (lastErrno()) {
         .INTR => {},
         else => |e| return errnoError(e),
     };
