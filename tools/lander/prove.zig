@@ -94,6 +94,8 @@ pub const Change = struct {
     also: []const []const u8 = &.{},
     /// Whether it has to do with what a Crane without processes for its pages leaves out.
     in_both_forms: bool = false,
+    /// Whether the build of its commit knows -Danalyzed-tests.
+    analyzed_tests: bool = false,
 };
 
 pub const Check = struct {
@@ -794,6 +796,9 @@ test "a change's jobs come from its files" {
         const without = try plan(arena, .{ .paths = &.{path}, .also = &.{"browser"} });
         try testing.expectEqualStrings(both, without[0].command);
     }
+    // Nobody runs the second form here: its analysis says whether it compiles.
+    const analyzed = try plan(arena, .{ .paths = &.{"src/devtools/x.zig"}, .also = &.{"dom"}, .analyzed_tests = true });
+    try testing.expectEqualStrings("zig build test-launch -Dspec=dom -Dlaunch-seed=random -j4 --summary line && zig build check-tests -Danalyzed-tests -Dspec=dom -Dplatform-without=page_processes -j4 --summary line", analyzed[0].command);
     try testing.expectEqualStrings("zig build test-browser -Dlaunch-seed=random -j4 --summary line", (try plan(arena, .{ .paths = &.{"src/browser/AGENTS.md"}, .also = &.{"browser"} }))[0].command);
     try testing.expectEqualStrings("tests-storage check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/storage/x/y.zig"} })));
     // A list that the tools' tests hold against the tree is asked for, though no code changed.
