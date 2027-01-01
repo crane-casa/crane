@@ -78,7 +78,9 @@ fn drawImage(instance: *runtime.Instance, image: typedefs.CanvasImageSource, giv
     };
     // 4. The source rectangle defaults to the whole image at its natural
     //    size; the destination size defaults to the source's.
-    var sx, var sy, var sw, var sh = given_source orelse [4]f64{ 0, 0, @floatFromInt(source_image.width), @floatFromInt(source_image.height) };
+    const width: f64 = @floatFromInt(if (source_image.seen[0] != 0) source_image.seen[0] else source_image.width);
+    const height: f64 = @floatFromInt(if (source_image.seen[0] != 0) source_image.seen[1] else source_image.height);
+    var sx, var sy, var sw, var sh = given_source orelse [4]f64{ 0, 0, width, height };
     var dx = given_destination.x;
     var dy = given_destination.y;
     var dw = given_destination.w orelse sw;
@@ -107,8 +109,12 @@ fn drawImage(instance: *runtime.Instance, image: typedefs.CanvasImageSource, giv
     // "When the source rectangle is outside the source image, the source
     // rectangle must be clipped to the source image and the destination
     // rectangle must be clipped in the same proportion."
-    const across = clipped(sx, sw, dx, dw, source_image.width) orelse return;
-    const down = clipped(sy, sh, dy, dh, source_image.height) orelse return;
+    var across = clipped(sx, sw, dx, dw, width) orelse return;
+    var down = clipped(sy, sh, dy, dh, height) orelse return;
+    if (source_image.seen[0] != 0) {
+        across.inPixels(source_image.width, width);
+        down.inPixels(source_image.height, height);
+    }
     // 6. Paint the source rectangle onto the destination rectangle.
     if (source_image.pixels.len != 0 or source_image.later != null) {
         try dom.canvas_2d.drawImage(state, source_image, .{ across.from, down.from, across.length, down.length }, .{ across.to, down.to, across.on, down.on });
@@ -124,12 +130,24 @@ fn drawImage(instance: *runtime.Instance, image: typedefs.CanvasImageSource, giv
 }
 
 /// One direction of the two rectangles: `length` of the source from `from` on, on `on` of the destination from `to` on.
-const Side = struct { from: f64, length: f64, to: f64, on: f64 };
+const Side = struct {
+    from: f64,
+    length: f64,
+    to: f64,
+    on: f64,
+
+    /// Of a picture that is meant to be `seen` long there and has `pixels`.
+    fn inPixels(self: *Side, pixels: u32, seen: f64) void {
+        const scale = @as(f64, @floatFromInt(pixels)) / seen;
+        self.from *= scale;
+        self.length *= scale;
+    }
+};
 
 /// Null where nothing of the image is asked for.
-fn clipped(from: f64, length: f64, to: f64, on: f64, size: u32) ?Side {
+fn clipped(from: f64, length: f64, to: f64, on: f64, size: f64) ?Side {
     const first = @max(from, 0);
-    const last = @min(from + length, @as(f64, @floatFromInt(size)));
+    const last = @min(from + length, size);
     if (!(last > first)) return null;
     if (first == from and last == from + length) return .{ .from = from, .length = length, .to = to, .on = on };
     const scale = on / length;
