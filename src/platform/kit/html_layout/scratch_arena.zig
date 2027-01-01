@@ -80,6 +80,8 @@ pub const Arena = struct {
             .retain_with_limit => |limit| limit,
         };
         if (first.next == null and first.size - @sizeOf(Piece) <= most) {
+            // (Who still reads what was in it finds nothing there.)
+            if (builtin.mode == .debug) @memset(@as([*]u8, @ptrFromInt(first.begins()))[0 .. self.at - first.begins()], undefined);
             self.at = first.begins();
             return true;
         }

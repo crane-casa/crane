@@ -3,7 +3,9 @@
 //! up, as for a Web Lock (html.web_locks) and a database (dom.indexeddb), for else a site whose every page opens its database finds it taken by
 //! the page that it has just left.
 //!
-//! Chrome does the same (content/browser/file_system_access/file_system_access_lock_manager.cc, asked from outside: version 160).
+//! The whole page goes, and is loaded anew when the person goes back to it; it never comes back with a handle that is closed. Chrome 160 does so.
+//! Firefox 162 and Safari 27.3 keep the page with its handle, and refuse the page that is shown (a NoModificationAllowedError; of Safari an
+//! InvalidStateError) for as long as the other is kept: asked on January 1, 2027. The standard says nothing of it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

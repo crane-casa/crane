@@ -68,7 +68,7 @@
 2 src/dom/names.zig
 32 src/dom/node_base.zig
 25 src/dom/node_copy.zig
-17 src/dom/node_holds.zig
+16 src/dom/node_holds.zig
 2 src/dom/node_lists.zig
 17 src/dom/node_rare_data.zig
 43 src/dom/node_steps.zig
