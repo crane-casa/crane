@@ -190,12 +190,38 @@ test "a profile says how often each block of a program ran" {
     try testing.expectApproxEqRel(500, most / @as(f64, @floatFromInt(std.mem.max(u64, seldom))), 0.01);
 }
 
+test "a profile says which of the compiler's functions run, by which a release is divided (GitHub #2039)" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const text = try read(arena, profile);
+    const at = std.mem.indexOf(u8, text, "\nwhat runs: ") orelse return error.NoSuchList;
+    var lines = std.mem.splitScalar(u8, text[at + 1 ..], '\n');
+    const said = try std.fmt.parseInt(usize, lines.first()["what runs: ".len..], 10);
+    var names: std.StringHashMapUnmanaged(void) = .empty;
+    for (0..said) |_| try names.put(arena, lines.next() orelse return error.TooFew, {});
+    try testing.expectEqual(said, names.count());
+    // And of all that the compiler had a sum of eight digits.
+    const sums = std.mem.cutPrefix(u8, lines.next() orelse "", "of functions: ") orelse return error.NoSums;
+    try testing.expect(sums.len % 8 == 0 and sums.len / 8 > said);
+    // The loop that did nearly everything, and what was copied into one that ran. What no run asks
+    // for is not there. Two of the same code are both there: with the counts of both under the name of
+    // one, the other would be put with what never runs.
+    for ([_][]const u8{ "counted_program.sumOf", "counted_program.mix", "counted_program.unasked", "counted_program.oneTwin", "counted_program.otherTwin" }, [_]bool{ true, true, false, true, true }) |name, runs| {
+        testing.expectEqual(runs, names.contains(name)) catch |err| {
+            std.debug.print("{s} in\n{s}", .{ name, text[at + 1 ..] });
+            return err;
+        };
+    }
+}
+
 test "the program that is optimized with its own profile has all of it, and an edited one says what is gone" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
     const arena = state.allocator();
+    // All but what is so seldom that the list of what runs lacks it, and that is optimized without.
     const own = try read(arena, report);
-    testing.expect(std.mem.startsWith(u8, own, "100.0 percent of the counts ")) catch |err| {
+    testing.expect(try std.fmt.parseFloat(f64, own[0..std.mem.indexOfScalar(u8, own, ' ').?]) >= 99.5) catch |err| {
         std.debug.print("{s}", .{own});
         return err;
     };
@@ -238,6 +264,16 @@ test "a program that is optimized as one has the system's memcpy, and none of it
     // The reader reads: the function that the program has under a name of its own.
     try testing.expectEqualStrings("counted_step ", try symbols.definedIn(arena, file, &.{ "counted_step", "no such function" }));
     try testing.expectEqualStrings("", try symbols.definedIn(arena, file, &.{ "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen" }));
+}
+
+test "of a table that is installed at the start a program has only whether it was" {
+    // What reads it has the table's functions and numbers themselves, whatever stands next to them.
+    if (program.len == 0) return error.SkipZigTest;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const file = try std.Io.Dir.cwd().readFileAllocOptions(testing.io, program, arena, .limited(16 << 20), .@"8", null);
+    try testing.expectEqualStrings("counted_program.weighed ", try symbols.definedIn(arena, file, &.{ "counted_program.weighed", "counted_program.steps" }));
 }
 
 test "the machine code that a process makes of each part of a program is the linker's own of the whole (GitHub #2039)" {

@@ -28,7 +28,7 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const NodeBase = @import("node_base.zig").NodeBase;
 const instance_bridge = @import("instance_bridge.zig");
-const Hook = @import("hook.zig").Hook;
+const Known = @import("hook.zig").Known;
 
 pub const State = enum {
     /// Designated by a pointing device (:hover).
@@ -55,15 +55,17 @@ pub const Implementation = struct {
 };
 
 // process-wide: immutable function pointers Document installs once at process start (crane.Process); they read only the document they are given, so one serves every Browser and thread
-var implementation: Hook(?Implementation) = .init(null);
+var implementation: Known(Implementation) = .init(null);
 
 /// Called by Document's installHooks, once, at process start (process_start.zig).
-pub fn install(impl: Implementation) void {
-    var whole = impl;
-    // A pointer, since the tests below are linked without the style engine.
-    whole.moved = &@import("style/designations.zig").pointed;
-    whole.passed_on = &@import("html").still_pointer.passedOn;
-    implementation.install(whole);
+pub fn install(comptime impl: Implementation) void {
+    implementation.install(comptime whole: {
+        var whole = impl;
+        // A pointer, since the tests below are linked without the style engine.
+        whole.moved = &@import("style/designations.zig").pointed;
+        whole.passed_on = &@import("html").still_pointer.passedOn;
+        break :whole whole;
+    });
 }
 
 /// `document`'s element for `state`, while it is still in `document`

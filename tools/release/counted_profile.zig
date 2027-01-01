@@ -24,7 +24,7 @@
 //! front (by_use.zig, GitHub #1704).
 //!
 //!   counted_profile optimize [--profile=<file> --indexed=<out> --report=<out> --least=<percent> | --record=true]
-//!                            [--code=<LLVM code>... --functions=<out>] [--library=<file>...] [--taken=<out>]
+//!                            [--code=<LLVM code>... --functions=<out>] [--library=<file>...] [--beside=<object>...] [--taken=<out>]
 //!                            [--format=elf|macho] -- <the linker and its arguments>
 //!       the step that optimizes a program at its link. With a profile the counts are handed over,
 //!       and the report says how much of the profile the program still has, and that it is to be
@@ -32,8 +32,9 @@
 //!       its counter. The names of the program's functions are written. With --taken the linker is
 //!       told what those libraries take from the program (taken_symbols.zig), and that file has the
 //!       names. A Mach-O program (--format=macho; else it is ELF) is one of which the linker makes
-//!       the objects and nothing more (`Unread`)
-//!   counted_profile finish --object=<file>... --made=<out>... [--library=<file>...] [--format=elf|macho]
+//!       the objects and nothing more (`Unread`). --beside: machine code of the program's own that
+//!       is made already, and takes from the rest of the program as a library does
+//!   counted_profile finish --object=<file>... --made=<out>... [--beside=<object>...] [--library=<file>...] [--format=elf|macho]
 //!                          [--counted=<report> --report=<out>] [--profile=<file> --functions=<names> --arranged=<out>...]
 //!       reads the machine code of such a program before its last link, and writes it again: no
 //!       object may show the last link a function of the program's own under a name of a library's.
@@ -50,7 +51,7 @@
 //!       the training pages (training.zig) run in the recording program, and
 //!       what they counted as a profile; on Linux with the list of what runs
 //!       when
-//!   counted_profile merge --program=<recording program> --functions=<names>
+//!   counted_profile merge --program=<recording program> --functions=<names> [--made-of=<index> --names=<sums>] [--divided-by=<profile>]
 //!                         --target=<name> --commit=<sha> --out=<file>
 //!                         [--lists=<directory>] <directory>[:<weight>]...
 //!       the profile of the counters that the recording program's processes left
@@ -83,6 +84,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const testing = std.testing;
 const taken_symbols = @import("taken_symbols.zig");
+const what_runs = @import("what_runs");
 const by_use = @import("by_use.zig");
 const first_calls = @import("first_calls.zig");
 const training = @import("training.zig");
@@ -240,6 +242,10 @@ pub fn addDefined(gpa: Allocator, arena: Allocator, file: *Io.Reader, functions:
 
 /// What a page's run said of one function.
 pub const Counted = struct {
+    /// Its name as the program had it. A release's functions have numbers that are made from
+    /// what they do (tools/llvm_parts/names.zig), so one of the same name is the same function.
+    /// A profile from before December 2026 has the next one in its place.
+    name: []const u8,
     /// Its name without Zig's numbers, and which of the functions with that
     /// name it is: the `rank`th (from 0) of `of`.
     bare: []const u8,
@@ -274,6 +280,10 @@ pub const Profile = struct {
     /// (by_use.zig). None in a profile that was recorded before there was such
     /// a list, and in one of another system than Linux.
     by_use: []const by_use.Listed = &.{},
+    /// Which of the compiler's functions run, by their names before LLVM's first optimization, and
+    /// which there were: a release is divided by that (tools/llvm_parts/what_runs.zig, GitHub
+    /// #2039). The program that was counted was divided by the same, where it was divided.
+    seen: what_runs.Seen = .{},
 };
 
 const first_line = "crane counted profile 1";
@@ -281,23 +291,26 @@ const first_line = "crane counted profile 1";
 const list_line = "by use: ";
 
 /// The profile's text: its head, then a line for each function that ran, then
-/// the list of what runs when, if there is one.
+/// the list of what runs when, if there is one, and the list of what runs.
 pub fn writeProfile(out: *Io.Writer, profile: Profile) Io.Writer.Error!void {
     try out.print("{s}\ntarget: {s}\ncommit: {s}\nfunctions: {d}\n", .{ first_line, profile.target, profile.commit, profile.functions.len });
     for (profile.functions) |f| {
-        try out.print("{s}\t{d}/{d}\t{x}\t", .{ f.bare, f.rank + 1, f.of, f.shape });
+        try out.print("{s}\t{d}/{d}\t{x}\t", .{ f.name, f.rank + 1, f.of, f.shape });
         for (f.counts, 0..) |c, i| try out.print("{s}{d}", .{ if (i == 0) "" else " ", c });
         try out.writeByte('\n');
     }
-    if (profile.by_use.len == 0) return;
-    try out.print("{s}{d}\n", .{ list_line, profile.by_use.len });
-    try by_use.writeLines(out, profile.by_use);
+    if (profile.by_use.len > 0) {
+        try out.print("{s}{d}\n", .{ list_line, profile.by_use.len });
+        try by_use.writeLines(out, profile.by_use);
+    }
+    try what_runs.writeSeen(out, profile.seen);
 }
 
 pub const ParseError = error{ NotAProfile, BadLine } || Allocator.Error;
 
 /// `text` as a profile; its strings point into it.
-pub fn parseProfile(arena: Allocator, text: []const u8) ParseError!Profile {
+pub fn parseProfile(arena: Allocator, whole: []const u8) ParseError!Profile {
+    const text, const seen = what_runs.cutSeen(arena, whole) catch |err| return if (err == error.BadList) error.BadLine else error.OutOfMemory;
     var lines = std.mem.splitScalar(u8, text, '\n');
     if (!std.mem.eql(u8, lines.first(), first_line)) return error.NotAProfile;
     const target = std.mem.cutPrefix(u8, lines.next() orelse "", "target: ") orelse return error.NotAProfile;
@@ -306,7 +319,8 @@ pub fn parseProfile(arena: Allocator, text: []const u8) ParseError!Profile {
     const functions = try arena.alloc(Counted, std.fmt.parseInt(u32, said, 10) catch return error.NotAProfile);
     for (functions) |*f| {
         var parts = std.mem.splitScalar(u8, lines.next() orelse return error.BadLine, '\t');
-        f.bare = parts.first();
+        f.name = parts.first();
+        f.bare = try withoutNumbers(arena, f.name);
         const place = parts.next() orelse return error.BadLine;
         const slash = std.mem.indexOfScalar(u8, place, '/') orelse return error.BadLine;
         const rank = std.fmt.parseInt(u32, place[0..slash], 10) catch return error.BadLine;
@@ -322,12 +336,12 @@ pub fn parseProfile(arena: Allocator, text: []const u8) ParseError!Profile {
         f.counts = counts;
     }
     const after = lines.next() orelse "";
-    if (after.len == 0) return .{ .target = target, .commit = commit, .functions = functions };
+    if (after.len == 0) return .{ .target = target, .commit = commit, .functions = functions, .seen = seen };
     const listed = std.mem.cutPrefix(u8, after, list_line) orelse return error.BadLine;
     const list = try arena.alloc(by_use.Listed, std.fmt.parseInt(u32, listed, 10) catch return error.BadLine);
     for (list) |*f| f.* = try by_use.parseLine(lines.next() orelse return error.BadLine);
     if (lines.next()) |last| if (last.len != 0) return error.BadLine;
-    return .{ .target = target, .commit = commit, .functions = functions, .by_use = list };
+    return .{ .target = target, .commit = commit, .functions = functions, .by_use = list, .seen = seen };
 }
 
 // ----------------------------------------------------------------------------
@@ -352,10 +366,22 @@ pub const Fitted = struct {
 pub fn fit(arena: Allocator, profile: Profile, functions: *const Functions) Allocator.Error!Fitted {
     var records: std.ArrayList(Record) = .empty;
     const given = try arena.alloc([]const []const u8, profile.functions.len);
+    // Whose name is there still is itself.
+    var themselves: std.StringHashMapUnmanaged(void) = .empty;
+    for (profile.functions) |counted| if (functions.exact.contains(counted.name)) try themselves.put(arena, counted.name, {});
     for (profile.functions, given) |counted, *names| {
         names.* = &.{};
         const group = functions.groups.get(counted.bare) orelse continue;
-        names.* = if (group.items.len == counted.of) group.items[counted.rank..][0..1] else group.items;
+        if (themselves.contains(counted.name)) {
+            names.* = try arena.dupe([]const u8, &.{counted.name});
+        } else {
+            // One of those that are nobody's.
+            var others: std.ArrayList([]const u8) = .empty;
+            for (group.items) |name| if (!themselves.contains(name)) try others.append(arena, name);
+            // Where nobody has kept its name and there are as many as there were, each has its place.
+            const as_before = others.items.len == group.items.len and group.items.len == counted.of;
+            names.* = if (as_before) others.items[counted.rank..][0..1] else others.items;
+        }
         for (names.*) |name| try records.append(arena, .{ .name = name, .shape = counted.shape, .counts = counted.counts });
     }
     std.mem.sort(Record, records.items, {}, struct {
@@ -740,10 +766,10 @@ pub const Tally = struct {
     /// The functions that ran, by the names in `functions`. A counter that was
     /// ever passed says at least 1: nought means never.
     pub fn functionsOf(tally: Tally, arena: Allocator, program: Program, functions: *const Functions) Allocator.Error![]const Counted {
-        const Place = struct { bare: []const u8, rank: u32, of: u32 };
+        const Place = struct { name: []const u8, bare: []const u8, rank: u32, of: u32 };
         var places: std.AutoHashMapUnmanaged(u64, Place) = .empty;
         for (functions.groups.keys(), functions.groups.values()) |bare, group| for (group.items, 0..) |name, rank| {
-            const place: Place = .{ .bare = bare, .rank = @intCast(rank), .of = @intCast(group.items.len) };
+            const place: Place = .{ .name = name, .bare = bare, .rank = @intCast(rank), .of = @intCast(group.items.len) };
             try places.put(arena, keyOf(name), place);
             try places.put(arena, keyOf(try std.fmt.allocPrint(arena, "ld-temp.o;{s}", .{name})), place);
         };
@@ -758,7 +784,7 @@ pub const Tally = struct {
             if ((try seen.getOrPut(arena, .{ f.key, f.shape })).found_existing) continue;
             const counts = try arena.alloc(u64, f.len);
             for (counts, sums) |*c, sum| c.* = if (sum == 0) 0 else @max(1, @as(u64, @intFromFloat(@round(sum))));
-            try counted.append(arena, .{ .bare = place.bare, .rank = place.rank, .of = place.of, .shape = f.shape, .counts = counts });
+            try counted.append(arena, .{ .name = place.name, .bare = place.bare, .rank = place.rank, .of = place.of, .shape = f.shape, .counts = counts });
         }
         std.mem.sort(Counted, counted.items, {}, Counted.before);
         return counted.items;
@@ -825,8 +851,13 @@ pub fn main(init: std.process.Init) !u8 {
 /// runs ("lto<O3>") are the ones that put the counters in, and the ones that
 /// read the counts at the very same places. (What the makers of the machine code are
 /// told: kit_build.zig `machineCodeFlags`.)
+///
+/// Last of all functions of the same code are made one. The compiler has LLVM do that in its first
+/// optimization, which is too early here: their counts would stand under the name of one of them
+/// (tools/llvm_parts/program_in_parts.zig `code`).
+const without_counts = [_][]const u8{"--lto-newpm-passes=lto<O3>,mergefunc"};
 const with_counts = [_][]const u8{
-    "--lto-newpm-passes=pgo-instr-use,lto<O3>",
+    "--lto-newpm-passes=pgo-instr-use,lto<O3>,mergefunc",
     // No values were recorded (`writeIndexed`): it need not say so of each function.
     "-mllvm",
     "-disable-vp=true",
@@ -845,7 +876,7 @@ fn runOptimize(arena: Allocator, io: Io, all: []const []const u8) !u8 {
     const profile_path = option(args, "profile");
     const records = option(args, "record") != null;
     if (profile_path != null and records) fail("optimize: either --profile= or --record=", .{});
-    if (records) try command.appendSlice(arena, &for_recording);
+    if (records) try command.appendSlice(arena, &for_recording) else if (profile_path == null) try command.appendSlice(arena, &without_counts);
     try prepare(arena, io, args, format, &command);
     var unread: ?Unread = if (format == .macho) .{} else null;
 
@@ -911,14 +942,27 @@ fn prepare(arena: Allocator, io: Io, args: []const []const u8, format: taken_sym
         try command.appendSlice(arena, &with_counts);
         try command.appendSlice(arena, &.{ "-mllvm", try std.fmt.allocPrint(arena, "-pgo-test-profile-file={s}", .{indexed_path}) });
     }
-    const taken, _ = try librariesOf(own, io, args);
+    var taken, _ = try librariesOf(own, io, args);
+    for (args) |arg| if (std.mem.cutPrefix(u8, arg, "--beside=")) |path| {
+        taken.add(own, read(own, io, path)) catch |err| fail("{s}: {t}", .{ path, err });
+    };
     if (option(args, "taken")) |path| {
         var text: Io.Writer.Allocating = .init(own);
         var at: usize = 0;
-        while (taken.next(&at, format)) |name| try text.writer.print("-u\n{s}\n", .{name});
+        while (taken.next(&at, format)) |name| try writeKept(&text.writer, name);
         write(io, path, text.written());
         try command.append(arena, try std.fmt.allocPrint(arena, "@{s}", .{path}));
     }
+}
+
+/// Has the linker keep `name`, in a file of its arguments: a name of Zig's may have spaces and quotes.
+fn writeKept(w: *Io.Writer, name: []const u8) Io.Writer.Error!void {
+    try w.writeAll("-u\n\"");
+    for (name) |c| {
+        if (c == '"' or c == '\\') try w.writeByte('\\');
+        try w.writeByte(c);
+    }
+    try w.writeAll("\"\n");
 }
 
 /// The functions that the program's code defines, in the files that `args` name.
@@ -958,7 +1002,12 @@ fn runFinish(arena: Allocator, io: Io, args: []const []const u8) !u8 {
     var arranged: []const u8 = "";
     if (option(args, "profile")) |path| {
         const profile = parseProfile(arena, read(arena, io, path)) catch |err| fail("{s}: not a counted profile ({t})", .{ path, err });
-        const functions = try parseFunctions(arena, read(arena, io, need(args, "functions")));
+        var functions = try parseFunctions(arena, read(arena, io, need(args, "functions")));
+        // What another process has made of the program: its objects are among the others.
+        for (args) |arg| if (std.mem.cutPrefix(u8, arg, "--beside=")) |beside| {
+            for (taken_symbols.functionsOf(arena, read(arena, io, beside)) catch |err| fail("{s}: {t}", .{ beside, err })) |name| try functions.add(arena, name);
+        };
+        functions.sort();
         arranged = try arrange(arena, io, args, profile.by_use, &functions, objects.items, libraries);
     }
     for (objects.items, made.items) |object, path| write(io, path, object.bytes);
@@ -1181,12 +1230,50 @@ fn merge(arena: Allocator, io: Io, args: []const []const u8, directories: []cons
         if (found == 0) fail("{s}: no process of this program left its counters there", .{path});
     }
     const counted = try tally.functionsOf(arena, program, &functions);
+    var profile: Profile = .{ .target = need(args, "target"), .commit = need(args, "commit"), .functions = counted, .by_use = list };
+    // The counts are of a program that was divided by what a profile had seen, and fit one that is
+    // divided the same way: that is the new profile's too. Where it was one part, it is made here.
+    const divided: what_runs.Seen = if (option(args, "divided-by")) |path| (what_runs.cutSeen(arena, read(arena, io, path)) catch |err| fail("{s}: {t}", .{ path, err }))[1] else .{};
+    const now: what_runs.Seen = if (option(args, "made-of")) |path| .{
+        .runs = try whatRuns(arena, what_runs.Index.read(arena, read(arena, io, path)) catch |err| fail("{s}: {t}", .{ path, err }), counted, &functions),
+        .known = if (option(args, "names")) |names| what_runs.readSums(arena, read(arena, io, names)) catch |err| fail("{s}: {t}", .{ names, err }) else &.{},
+    } else .{};
+    profile.seen = if (divided.runs.len > 0) divided else now;
+    const out = need(args, "out");
     var text: Io.Writer.Allocating = .init(arena);
-    try writeProfile(&text.writer, .{ .target = need(args, "target"), .commit = need(args, "commit"), .functions = counted, .by_use = list });
-    write(io, need(args, "out"), text.written());
-    std.debug.print("counted_profile: {d} of {d} functions ran; {d} bytes in {s}\n", .{ counted.len, functions.count(), text.written().len, need(args, "out") });
+    try writeProfile(&text.writer, profile);
+    write(io, out, text.written());
+    std.debug.print("counted_profile: {d} of {d} functions ran; {d} bytes in {s}\n", .{ counted.len, functions.count(), text.written().len, out });
+    if (divided.runs.len > 0 and now.runs.len > 0) {
+        // Beside it one with what was seen today, for a program that is to be recorded anew.
+        const known: what_runs.Runs = try .init(arena, divided);
+        var missing: usize = 0;
+        for (now.runs) |name| missing += @intFromBool(!try known.has(arena, name));
+        profile.seen = now;
+        text.clearRetainingCapacity();
+        try writeProfile(&text.writer, profile);
+        const next = try std.fmt.allocPrint(arena, "{s}.next", .{out});
+        write(io, next, text.written());
+        std.debug.print("counted_profile: the program was divided by {d} functions that ran once. Of the {d} that run today {d} were not in its first part. {s} has what was seen today, for a recording in a program that is divided by it\n", .{ divided.runs.len, now.runs.len, missing, next });
+    } else if (profile.seen.runs.len > 0) std.debug.print("counted_profile: {d} of the compiler's functions run\n", .{profile.seen.runs.len});
     if (list.len > 0) std.debug.print("counted_profile: {d} functions are listed by when they run, of {d} pages\n", .{ list.len, runs.pages.len });
     return 0;
+}
+
+/// Which of the compiler's functions those are that ran, and those that were copied into them. All of
+/// them, once is enough: the ones that make 99.9 % of the counts are half as many, and what a page does
+/// in a loop may be among the others. A getter that had run 555,000 times was, and took 14 % more
+/// instructions in a part that LLVM optimizes without the counts.
+fn whatRuns(arena: Allocator, index: what_runs.Index, counted: []const Counted, functions: *const Functions) ![]const []const u8 {
+    var ran: std.ArrayList([]const u8) = .empty;
+    for (counted) |f| try ran.append(arena, functions.groups.get(f.bare).?.items[f.rank]);
+    const names = try arena.dupe([]const u8, try index.madeOf(arena, ran.items));
+    std.mem.sortUnstable([]const u8, names, {}, struct {
+        fn before(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.before);
+    return names;
 }
 
 /// All that the directory `path` holds of the program's processes counts for
@@ -1277,10 +1364,10 @@ test "functions that share a name stand in the order of their numbers" {
 }
 
 const small: Profile = .{ .target = "x86_64-linux", .commit = "0123456789abcdef0123456789abcdef01234567", .functions = &.{
-    .{ .bare = "end__struct_", .rank = 0, .of = 2, .shape = 0xabc, .counts = &.{ 10, 0 } },
-    .{ .bare = "end__struct_", .rank = 1, .of = 2, .shape = 0xabc, .counts = &.{ 1, 7 } },
-    .{ .bare = "gone", .shape = 5, .counts = &.{100} },
-    .{ .bare = "same", .shape = 0xffffffffffffffff, .counts = &.{ 1000, 900, 100 } },
+    .{ .name = "end__struct_", .bare = "end__struct_", .rank = 0, .of = 2, .shape = 0xabc, .counts = &.{ 10, 0 } },
+    .{ .name = "end__struct_", .bare = "end__struct_", .rank = 1, .of = 2, .shape = 0xabc, .counts = &.{ 1, 7 } },
+    .{ .name = "gone", .bare = "gone", .shape = 5, .counts = &.{100} },
+    .{ .name = "same", .bare = "same", .shape = 0xffffffffffffffff, .counts = &.{ 1000, 900, 100 } },
 } };
 
 test "a profile's text says what the profile says" {
@@ -1331,6 +1418,43 @@ test "a profile's list of what runs when stands behind its counts, and one witho
     try testing.expectError(error.BadLine, parseProfile(arena, try std.mem.concat(arena, u8, &.{ out.written(), "some\tfree\n" })));
 }
 
+test "a profile's list of the functions that run stands at its end, with another list before it and without" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    for ([_][]const by_use.Listed{ &.{}, &.{.{ .use = .start, .name = "same", .rank = 0, .of = 1 }} }) |list| {
+        var with = small;
+        with.by_use = list;
+        with.seen = .{ .runs = &.{ "end__struct_321", "of.what(.{ .it = 1 })" }, .known = &.{ 1, 0xfe } };
+        var out: Io.Writer.Allocating = .init(arena);
+        try writeProfile(&out.writer, with);
+        try testing.expect(std.mem.endsWith(u8, out.written(), "\nwhat runs: 2\nend__struct_321\nof.what(.{ .it = 1 })\nof functions: 00000001000000fe\n"));
+        try testing.expectEqualDeep(with, try parseProfile(arena, out.written()));
+        try testing.expectError(error.BadLine, parseProfile(arena, out.written()[0 .. out.written().len - "of.what(.{ .it = 1 })\nof functions: 00000001000000fe\n".len]));
+    }
+}
+
+test "what runs is every function that ran, and what they are made of" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const functions = try functionsNamed(arena, &.{ "loop__func_7", "loop__func_12", "seldom", "v8_Object_Get" });
+    const index: what_runs.Index = .{
+        .names = &.{ "loop__func_12", "add", "loop__func_7", "seldom", "of_seldom", "never", "of_never" },
+        .functions = &.{ &.{ 0, 1 }, &.{2}, &.{ 3, 4 }, &.{ 5, 6 } },
+    };
+    // One of them ran once.
+    const counted = [_]Counted{
+        .{ .name = "loop__func_7", .bare = "loop__func_", .rank = 0, .of = 2, .shape = 1, .counts = &.{ 4000, 500 } },
+        .{ .name = "loop__func_12", .bare = "loop__func_", .rank = 1, .of = 2, .shape = 1, .counts = &.{ 40000, 1 } },
+        .{ .name = "seldom", .bare = "seldom", .shape = 2, .counts = &.{1} },
+        .{ .name = "v8_Object_Get", .bare = "v8_Object_Get", .shape = 3, .counts = &.{9000} },
+    };
+    const names = try whatRuns(arena, index, &counted, &functions);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "add", "loop__func_12", "loop__func_7", "of_seldom", "seldom" }), names);
+    try testing.expectEqual(@as(usize, 0), (try whatRuns(arena, index, &.{}, &functions)).len);
+}
+
 test "each function gets its own counts under the number that it has today" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
@@ -1345,6 +1469,33 @@ test "each function gets its own counts under the number that it has today" {
     try testing.expectEqual(0, fitted.given[2].len);
 }
 
+test "a function that has its name still gets its own counts, whatever came beside it, and one that changed is among the others" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    // The names of a release say what the functions do.
+    const before: Profile = .{ .target = "x", .commit = "y", .functions = &.{
+        .{ .name = "loop__func_500", .bare = "loop__func_", .rank = 0, .of = 3, .shape = 1, .counts = &.{5} },
+        .{ .name = "loop__func_900", .bare = "loop__func_", .rank = 2, .of = 3, .shape = 1, .counts = &.{9} },
+    } };
+    // One came in front of them: neither gets another one's counts, and it gets none.
+    const more = try fit(arena, before, &try functionsNamed(arena, &.{ "loop__func_100", "loop__func_500", "loop__func_700", "loop__func_900" }));
+    try testing.expectEqual(2, more.records.len);
+    for (more.records, [_][]const u8{ "loop__func_500", "loop__func_900" }, [_]u64{ 5, 9 }) |record, name, count| {
+        try testing.expectEqualStrings(name, record.name);
+        try testing.expectEqualSlices(u64, &.{count}, record.counts);
+    }
+    // The second one has changed. Its counts are for those that nobody knows, and the optimizer
+    // takes them where the shape is right.
+    const changed = try fit(arena, before, &try functionsNamed(arena, &.{ "loop__func_500", "loop__func_700", "loop__func_800" }));
+    try testing.expectEqual(1, changed.given[0].len);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "loop__func_700", "loop__func_800" }), changed.given[1]);
+    // Its text has the names, and they are read back with the names without numbers.
+    var out: Io.Writer.Allocating = .init(arena);
+    try writeProfile(&out.writer, before);
+    try testing.expectEqualDeep(before, try parseProfile(arena, out.written()));
+}
+
 test "where another number of functions share a name today, each gets the counts of all" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
@@ -1354,8 +1505,8 @@ test "where another number of functions share a name today, each gets the counts
     for (fitted.records) |record| try testing.expectEqualSlices(u64, &.{ 11, 7 }, record.counts);
     // Of two shapes, both: the optimizer takes the one that the function has.
     const two: Profile = .{ .target = "", .commit = "", .functions = &.{
-        .{ .bare = "f__anon_", .rank = 0, .of = 2, .shape = 1, .counts = &.{3} },
-        .{ .bare = "f__anon_", .rank = 1, .of = 2, .shape = 2, .counts = &.{ 4, 5 } },
+        .{ .name = "f__anon_", .bare = "f__anon_", .rank = 0, .of = 2, .shape = 1, .counts = &.{3} },
+        .{ .name = "f__anon_", .bare = "f__anon_", .rank = 1, .of = 2, .shape = 2, .counts = &.{ 4, 5 } },
     } };
     const both = try fit(arena, two, &try functionsNamed(arena, &.{"f__anon_7"}));
     try testing.expectEqual(2, both.records.len);
@@ -1632,7 +1783,7 @@ test "a profile keeps its counts under another list" {
     for ([_][2][]const u8{ .{ "calls/at-rest", "_ZN2v83New\nmain\n" }, .{ "calls/shop.html", "walk__anon_9\n" }, .{ "functions", "main\nwalk__anon_4\nwalk__anon_9\n" } }) |file|
         try dir.dir.writeFile(io, .{ .sub_path = file[0], .data = file[1] });
     const path = try dir.dir.realPathFileAlloc(io, ".", arena);
-    const had: Profile = .{ .target = "aarch64-linux", .commit = "abc", .functions = &.{.{ .bare = "main", .shape = 7, .counts = &.{ 3, 4 } }}, .by_use = &.{.{ .use = .start, .name = "_ZN2v83Old" }} };
+    const had: Profile = .{ .target = "aarch64-linux", .commit = "abc", .functions = &.{.{ .name = "main", .bare = "main", .shape = 7, .counts = &.{ 3, 4 } }}, .by_use = &.{.{ .use = .start, .name = "_ZN2v83Old" }} };
     var text: Io.Writer.Allocating = .init(arena);
     try writeProfile(&text.writer, had);
     try dir.dir.writeFile(io, .{ .sub_path = "old", .data = text.written() });
@@ -1661,10 +1812,17 @@ test "a run is for one of the first uses or a training page's, by its file's nam
     try testing.expectEqual(3, runs.pages[0].len + runs.pages[1].len);
 }
 
+test "the linker is told a name of Zig's as one argument" {
+    var buffer: [64]u8 = undefined;
+    var w: Io.Writer = .fixed(&buffer);
+    try writeKept(&w, "a.Of(.{ .x = \"y\\\" }).run");
+    try testing.expectEqualStrings("-u\n\"a.Of(.{ .x = \\\"y\\\\\\\" }).run\"\n", w.buffered());
+}
+
 test "a report says its share, and another text says none" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
-    const kept: Fit = .{ .functions = 4, .functions_kept = 3, .counts = 1000, .counts_kept = 987, .gone = &.{.{ .bare = "gone", .shape = 7, .counts = &.{ 9, 4 } }} };
+    const kept: Fit = .{ .functions = 4, .functions_kept = 3, .counts = 1000, .counts_kept = 987, .gone = &.{.{ .name = "gone", .bare = "gone", .shape = 7, .counts = &.{ 9, 4 } }} };
     const text = try reportText(state.allocator(), small, kept, 98.7);
     try testing.expectEqual(98.7, counted_bar.percentOf(text).?);
     try testing.expect(std.mem.endsWith(u8, text, "\nthe most of the others, in percent of all counts:\n  1.30  gone\n"));

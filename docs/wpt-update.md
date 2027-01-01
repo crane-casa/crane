@@ -51,6 +51,23 @@ any other, and no published number has them.
 - An update of the suite needs the three runs of the new revision before the first comparison: a file that upstream
   changed and that does not pass any more leaves with that reason.
 
+## The reference tests (tests/wpt_reference_guard.txt)
+
+A reference test draws two pages and compares the pictures. Since pages are drawn, thousands pass, and neither list above has
+one (GitHub #2442). Behind main the check `reference` draws all that pass, with `crane-webdriver` and the suite's own runner. What
+does not pass is asked three times more, and then three times of the last commit that passed: lost there too, it is nobody's
+of today; else it is a loss like a script test's.
+
+- `zig build wpt-reference-guard -- --run=<results> --run=<results> --run=<results> --commit=<sha> --date=<date>` writes the
+  list from three runs. A run is a file with a line for each test: its address, a tab, `PASS` or what else.
+- The list grows by that. No test leaves it in silence: `--gone=<file>` names those that do, each with its reason, and
+  tests/wpt_reference_gone.txt keeps them. The list's head says how many tests were ever in it, and a unit test holds
+  the two files to that number, so a line that somebody takes out by hand fails.
+- `--suite=<file>`, every reference test of the suite, takes out what an update of the suite has no more.
+- A pass says that both pages are drawn alike, not that they are right: two empty pages pass too. A change that draws one of
+  them for the first time can lose such a test. That is a reason for `--gone`, with what the other browsers show.
+- The published results have them as a number of their own, never added to the script tests'.
+
 ## Before the window (no host is touched)
 
 1. **The sync commit**, in a scratch clone of the fork under your worktree's `tmp/`. Fetch upstream
