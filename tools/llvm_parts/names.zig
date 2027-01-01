@@ -12,8 +12,9 @@
 //!   are counted. A function with a structure in it is one to the names of what that has;
 //! - of a function: of its own code. What that names is in the sum by its name, another
 //!   copy by its name and type alone, so that a change of one does not change the names of
-//!   those that call it. The line and the column that `@src()` gives are not in the sum: one
-//!   line more in a file moves all that follow it there, and is no other code. Nor is what only
+//!   those that call it. The line and the column that `@src()` gives are not in the sum, nor those
+//!   that a text says, as that of a check does: one line more in a file moves all that follow it
+//!   there, and is no other code. Nor is what only
 //!   a debugger reads, nor the processor that the program is for: a release that somebody makes
 //!   for his own machine has the names of the one that a counted profile was recorded of;
 //! - of a constant, and of the table of a `switch`: of its value, with all that is in it.
@@ -186,6 +187,8 @@ const Namer = struct {
     /// type, each with its line and column.
     place: ?usize = null,
     places: std.AutoHashMapUnmanaged(u32, u64) = .empty,
+    /// Of each text that says such a place the sum with it: `own` is without.
+    exacts: std.AutoHashMapUnmanaged(u32, u64) = .empty,
     /// The sum of each variable and function at each step, with what it names as that was at the
     /// step before; 0 where it is not known yet. And those of the constants at this step.
     sums: [steps + 1][]u64 = @splat(&.{}),
@@ -444,7 +447,7 @@ const Namer = struct {
         for (self.texts.items) |constant| {
             const fields = try s.again(&s.constants, s.constants.at.items[constant]);
             _ = try self.nameInText(fields[1..], false);
-            self.own[s.named.items.len + constant] = sum(try self.sumOfType(s.typed.items[constant], 0), fields);
+            try self.sumConstant(@intCast(s.named.items.len + constant), fields);
         }
     }
 
@@ -580,11 +583,54 @@ const Namer = struct {
                 try records.ofConstant(fields, InTable{ .namer = self });
                 for (self.others.items[from..]) |other| self.given[other] = true;
             }
-            self.own[value] = sum(try self.sumOfType(of_type, 0), fields);
+            try self.sumConstant(@intCast(value), fields);
             self.names[value] = .{ .from = from, .to = @intCast(self.others.items.len) };
             // The line and the column are the last two that it names.
             if (is_place) try self.places.put(self.memory, @intCast(value), try self.numberOf(self.others.items[self.others.items.len - 2]) << 32 | try self.numberOf(self.others.items[self.others.items.len - 1]));
         }
+    }
+
+    /// Of a constant with what its record says, `fields`.
+    fn sumConstant(self: *Namer, value: u32, fields: []u64) Error!void {
+        const exactly = sum(try self.sumOfType(self.splitter.typed.items[value - self.splitter.named.items.len], 0), fields);
+        self.own[value] = exactly;
+        if (!records.isText(fields[0])) return;
+        const rest = withoutPlaces(fields) orelse return;
+        try self.exacts.put(self.memory, value, exactly);
+        // Nor is its type, which says how long it is.
+        self.own[value] = sum(4, rest);
+    }
+
+    /// A text that says where something stands in the source, `dom:tree.zig:98:13 in remove`, without the line and the
+    /// column: they are others with each line above them. Null for any other. Its letters move up in `fields`.
+    fn withoutPlaces(fields: []u64) ?[]const u64 {
+        var to: usize = 0;
+        var i: usize = 0;
+        while (i < fields.len) {
+            fields[to] = fields[i];
+            to += 1;
+            i += 1;
+            if (!isSource(fields[0..to])) continue;
+            const line = digitsAt(fields, i);
+            const column = digitsAt(fields, i + line);
+            if (line > 0 and column > 0) i += line + column;
+        }
+        return if (to < fields.len) fields[0..to] else null;
+    }
+
+    fn isSource(letters: []const u64) bool {
+        const ending = ".zig";
+        if (letters.len < ending.len) return false;
+        for (letters[letters.len - ending.len ..], ending) |letter, c| if (letter != c) return false;
+        return true;
+    }
+
+    /// How many letters a `:` and the digits after it are at `from`; 0 where there are none.
+    fn digitsAt(letters: []const u64, from: usize) usize {
+        if (from >= letters.len or letters[from] != ':') return 0;
+        var to = from + 1;
+        while (to < letters.len and letters[to] >= '0' and letters[to] <= '9') to += 1;
+        return if (to > from + 1) to - from else 0;
     }
 
     /// The bits of a small number among the constants.
@@ -664,6 +710,7 @@ const Namer = struct {
                 fields[1 + split.variable_field.value] = 0;
                 fields[1 + split.type_field] = try self.sumOfType(fields[1 + split.type_field], 0);
                 self.written[value] = sum(0, fields);
+                if (self.exacts.contains(@intCast(n.of))) fields[1 + split.type_field] = 0;
                 fields[1 + split.variable_field.linkage] = ofItsFile(fields[1 + split.variable_field.linkage]);
                 self.own[value] = sum(1, fields);
                 try self.others.append(self.memory, @intCast(n.of));
@@ -936,7 +983,7 @@ const Namer = struct {
 
     /// Of all that is written in it: one is there for another only where that is the same.
     fn exact(self: *const Namer, value: u32) u64 {
-        return if (value < self.written.len) sum(self.own[value], &.{self.written[value]}) else self.own[value];
+        return if (value < self.written.len) sum(self.own[value], &.{self.written[value]}) else self.exacts.get(value) orelse self.own[value];
     }
 
     fn isFunction(self: *const Namer, value: usize) bool {
