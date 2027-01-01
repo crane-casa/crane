@@ -976,6 +976,25 @@ test "a quick build is the release crane's code, not optimized at link time, and
     try testing.expect(!releaseLibrary(releaseCrane(.safe).modes).quick);
 }
 
+test "a quick build is made for the processor that ships, wherever it is built, and -Dcpu and -Dtarget say otherwise (#2201)" {
+    // What tools/release/targets.zig ships, system by system.
+    const ships = [_][2][]const u8{ .{ "aarch64-macos", "apple_m1" }, .{ "x86_64-macos", "baseline" }, .{ "x86_64-linux", "baseline" }, .{ "aarch64-linux", "baseline" } };
+    for (ships) |shipped| {
+        const named = try std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = shipped[0], .cpu_features = shipped[1] }));
+        // The default on a machine of that system: nothing named but the system.
+        var query = defaultTarget(true);
+        query.cpu_arch = named.cpu.arch;
+        query.os_tag = named.os.tag;
+        const made = try std.zig.system.resolveTargetQuery(testing.io, query);
+        try testing.expectEqualStrings(named.cpu.model.name, made.cpu.model.name);
+        try testing.expect(named.cpu.features.eql(made.cpu.features));
+    }
+    // So its modes do not say that the processor was the machine's.
+    try testing.expect(!cpuIsNative(defaultTarget(true)));
+    // Every other build is made for the machine, as it always was.
+    try testing.expect(cpuIsNative(defaultTarget(false)));
+}
+
 test "what ships is optimized with a counted profile, and nothing that is measured beside it or tests it is (#790)" {
     const crane = releaseCrane(.safe).modes;
     try testing.expect(crane.counted_profile);
