@@ -898,7 +898,7 @@ pub const PseudoElementSelector = struct {
 /// One of the named view transition pseudo-elements' names (View
 /// Transitions 1 §5.2.1), as the parser keeps them (lowercase).
 pub fn isNamedViewTransitionName(name: []const u8) bool {
-    for ([_][]const u8{ "view-transition-group", "view-transition-image-pair", "view-transition-old", "view-transition-new" }) |named| {
+    for ([_][]const u8{ "view-transition-group", "view-transition-image-pair", "view-transition-old", "view-transition-new", "view-transition-group-children" }) |named| {
         if (std.mem.eql(u8, name, named)) return true;
     }
     return false;
@@ -2281,10 +2281,10 @@ pub const Parser = struct {
     };
 
     const functional_pseudo_elements = [_][]const u8{
-        "slotted",             "part",                  "highlight",
-        "cue",                 "view-transition-group", "view-transition-image-pair",
-        "view-transition-old", "view-transition-new",   "picker",
-        "scroll-button",
+        "slotted",             "part",                           "highlight",
+        "cue",                 "view-transition-group",          "view-transition-image-pair",
+        "view-transition-old", "view-transition-new",            "picker",
+        "scroll-button",       "view-transition-group-children",
     };
 
     /// 16: <legacy-pseudo-element-selector> = ':' [before | after | first-line | first-letter].

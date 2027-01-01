@@ -5719,6 +5719,7 @@ const Painting = struct {
             },
             .group_end => {},
             .has_outline => return @intFromBool(node.id % 5 == 0),
+            .reach => {},
             .link => try to.add(.link, .{ .rect = box, .target = try to.textOf("#x") }),
             // (Its colour says whose it is.)
             else => try to.add(.fill_rect, .{ .rect = box, .paint = .of(.hex(@intCast(node.id % (1 << 24)))) }),

@@ -58,6 +58,10 @@ pub const Painter = struct {
     to: *dl.Builder,
     /// All of the page that the picture may show, in the viewport's coordinates.
     canvas: Rect,
+    /// What is seen of the page, where that is known: a box that has nothing in it is left out (`isUnseen`). Null: everything may be.
+    seen: ?Rect = null,
+    /// How far from itself each box is seen that was asked for that, with what is around it; less than nothing for any other.
+    reaches: []f64 = &.{},
     /// The box of the element whose own picture this is, and of no other (`Layout.elementList`); `none` for the page's.
     alone: Index = box_tree.none,
     corners: Corners,
@@ -1028,6 +1032,7 @@ pub const Painter = struct {
         // (Nor has a drawing to be, for what is in it: each shape says it of itself.)
         const has_shapes = box.replaced == .svg and box.kind != .text;
         if (box.style.visibility != .visible and !is_group and !has_shapes) return;
+        if (self.seen != null and try self.isUnseen(index)) return;
         if (self.tree.any_moved and self.isTurnedAway(index)) return;
         if (self.isElsewhere(index)) return;
         try self.open(try self.under(index));
@@ -1059,6 +1064,58 @@ pub const Painter = struct {
         if (box.part() == .column or box.part() == .column_group) return;
         const nowhere: Rect = .{};
         if (try self.ask(index, .has_outline, nowhere, .{ .whole = nowhere }) != 0) try self.outlines.append(self.kept, .{ .box = index, .layer = self.layerAround(index) });
+    }
+
+    /// Whether box `index` is so far from all that is seen that nothing of it is: a window shows a screen of a page that may have a hundred, and most of the work of a picture is in the boxes.
+    fn isUnseen(self: *Painter, index: Index) Error!bool {
+        const seen = self.seen.?;
+        // (A letter hangs over its box by less than that, and so do a marker, a caret and a line under a text.)
+        const near = 1000;
+        if (fragments.standsIn(self.tree, self.frame, index, widened(seen, near))) return false;
+        const thrown = try self.reachOf(index);
+        return thrown != std.math.inf(f64) and (thrown == 0 or !fragments.standsIn(self.tree, self.frame, index, widened(seen, near + thrown)));
+    }
+
+    fn widened(rect: Rect, by: f64) Rect {
+        return .{ .x = rect.x - by, .y = rect.y - by, .width = rect.width + 2 * by, .height = rect.height + 2 * by };
+    }
+
+    /// How far from box `index` something is seen of it, or of what is in it: by its own shadows and filters, and those of all that it is in. Infinite where a matrix moves it, or a part of it may be
+    /// anywhere.
+    fn reachOf(self: *Painter, index: Index) Error!f64 {
+        const tree = self.tree;
+        if (self.reaches.len == 0) {
+            self.reaches = try self.kept.alloc(f64, tree.boxes.items.len);
+            @memset(self.reaches, -1);
+        }
+        // Up to one that is known, and down again.
+        var way: std.ArrayList(Index) = .empty;
+        var at = index;
+        var sum: f64 = 0;
+        while (at != box_tree.none) : (at = tree.get(at).parent) {
+            if (self.reaches[at] >= 0) {
+                sum = self.reaches[at];
+                break;
+            }
+            try way.append(self.scratch(), at);
+            // (Nothing that is around what is in the top layer moves it.)
+            if (tree.get(at).isTopLayer()) break;
+        }
+        while (way.pop()) |one_| {
+            sum += if (sum == std.math.inf(f64)) 0 else try self.ownReach(one_);
+            self.reaches[one_] = sum;
+        }
+        return sum;
+    }
+
+    fn ownReach(self: *Painter, index: Index) Error!f64 {
+        const box = self.tree.get(index);
+        if (box.isTransformed()) return std.math.inf(f64);
+        // (A text throws what its element says, and an anonymous box nothing.)
+        if (box.kind == .text or box.node.id == 0) return 0;
+        const nowhere: Rect = .{};
+        const said = try self.askOf(box.node, .{ .part = .reach, .box = nowhere, .whole = nowhere, .viewport = nowhere });
+        return if (said == platform.BoxToPaint.Part.anywhere) std.math.inf(f64) else @floatFromInt(said);
     }
 
     /// On paper: where box `index` leads to, and those around it whose lines it stands on, which are no higher than their letters. (What is on a sheet again is no other place.)

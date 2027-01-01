@@ -3808,6 +3808,11 @@ pub const BoxToPaint = extern struct {
         shadow = 13,
         /// The button of a file's control (`ControlLabel.button`): all of its box but the letters.
         file_button = 14,
+        /// How far from its box something is seen that the element throws, or that one of its texts does, or anything in it by a filter of its: shadows, an outline. Nothing is written, and the answer is in
+        /// px of the page, `anywhere` where that cannot be said. The renderer leaves out what is farther than that from all that is seen (`displayList`).
+        reach = 15,
+
+        pub const anywhere: i32 = std.math.maxInt(i32);
 
         pub const background: i32 = 1;
         pub const hides: i32 = 2;
@@ -4462,7 +4467,7 @@ pub inline fn lineEnds(browser: *BrowserPlatform, document: LayoutNode, node: La
 }
 
 /// What there is to be seen of `document` as it is now, laid out where that is to do, written into `to` (GitHub #717): in the viewport's coordinates, so that what is scrolled away is above and to the
-/// left of 0. The page's canvas is `canvas`, which is the viewport for the window alone and all of the page for a picture of that. True from a renderer that wrote it; false: it has no layout to say
+/// left of 0. The page's canvas is `canvas`, which is the viewport for the window alone and all of the page for a picture of that, and nothing beyond it is seen: what reaches nowhere into it need not be written. True from a renderer that wrote it; false: it has no layout to say
 /// anything of, or nothing is written. The caller says how large the list is, and what is under it.
 pub inline fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: Rect, to: *display_list.Builder) Error!bool {
     comptime gate(.layout, "displayList");
@@ -4470,8 +4475,8 @@ pub inline fn displayList(browser: *BrowserPlatform, document: LayoutNode, canva
 }
 
 /// The picture of an element of `document` that is captured (LayoutSource.captured), as `displayList` writes one: all that is in it but for what is captured itself, with what the element says of its own
-/// look - its opacity, its filter - and nothing that is around it, nor its own transform. Its border box begins at 0, 0; the document element's is the whole window, with the canvas of the page. False
-/// where the element has no box.
+/// look - its opacity, its filter - and nothing that is around it, nor its own transform. Its border box begins at 0, 0; the document element's is the whole window, with the canvas of the page.
+/// Where `element` is the document itself it is the page with all that is in it, in the viewport's coordinates, for who keeps that while the page goes on. False where the element has no box.
 pub inline fn elementList(browser: *BrowserPlatform, document: LayoutNode, element: LayoutNode, to: *display_list.Builder) Error!bool {
     comptime gate(.layout, "elementList");
     return impl.elementList(browser, document, element, to);
