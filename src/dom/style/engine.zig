@@ -7989,7 +7989,7 @@ noinline fn highlightStyle(res: *Resolution, of: Originating, kept: ?*const elem
     var count: usize = 1;
     while (true) : (count += 1) {
         const parent = highlightParent(at.node);
-        const above = if (parent) |up| currentPseudo(res, up.element, up.state, p, &.of(&up.state.cached.?), animation_reader) else null;
+        const above = if (parent) |up| keptHighlight(res, up, p, animation_reader) else null;
         const serial = if (parent == null) element_style.PseudoCached.nobody else if (above) |one| one.cached.serial else 0;
         if (its == null or its.?.above != serial) stale = count;
         at = parent orelse break;
@@ -8014,6 +8014,17 @@ noinline fn highlightStyle(res: *Resolution, of: Originating, kept: ?*const elem
         if (there.items.len == 0) return cached;
         inherited = cached;
     }
+}
+
+/// What `of` keeps of the highlight `p`, when it is current as far as `of` says. (`currentPseudo` for each element above one whose highlight is read.)
+fn keptHighlight(res: *const Resolution, of: Originating, p: []const u8, animation_reader: *const animations.effect_stack.Reader) ?*const element_style.PseudoCached {
+    const own = &of.state.cached.?;
+    const kept = for (of.state.pseudo.items) |*one| {
+        if (one.above != 0 and std.mem.eql(u8, one.name, p)) break one;
+    } else return null;
+    const cached = &kept.cached;
+    if (cached.parent_serial != own.serial or cached.@"volatile" or own.@"volatile" or !cached.validFor(res.key, false)) return null;
+    return if (cached.animations == animation_reader.component(of.element, p)) kept else null;
 }
 
 /// An element whose pseudo-element's style is asked for.
@@ -8308,10 +8319,9 @@ fn highlightParent(node: *NodeBase) ?Originating {
         .element => |parent| parent,
         else => return null,
     };
-    const parent = instanceOf(parent_node) orelse return null;
-    const parent_state = element_style.existingOf(parent) orelse return null;
+    const parent_state = element_style.existingOfNode(parent_node) orelse return null;
     if (parent_state.cached == null) return null;
-    return .{ .element = parent, .node = parent_node, .state = parent_state };
+    return .{ .element = instanceOf(parent_node) orelse return null, .node = parent_node, .state = parent_state };
 }
 
 fn hasPseudoElement(element: *runtime.Instance, name: []const u8) bool {
