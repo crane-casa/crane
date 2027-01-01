@@ -4305,6 +4305,50 @@ bool v8_test_Platform_ClockRateAsked() {
     return g_platform.clock_rate_asked.load(std::memory_order_acquire);
 }
 
+/// What keeps all of V8's worker threads busy, as other work of the machine may: v8_test_Platform_OccupyWorkers.
+struct OccupiedWorkers {
+    std::mutex mutex;
+    std::condition_variable moved;
+    int running = 0;
+    bool over = false;
+
+    class Occupies final : public Task {
+     public:
+        explicit Occupies(std::shared_ptr<OccupiedWorkers> all) : all_(std::move(all)) {}
+        void Run() override {
+            std::unique_lock<std::mutex> guard(all_->mutex);
+            all_->running++;
+            all_->moved.notify_all();
+            all_->moved.wait(guard, [this] { return all_->over; });
+            all_->running--;
+            all_->moved.notify_all();
+        }
+     private:
+        std::shared_ptr<OccupiedWorkers> all_;
+    };
+};
+
+/// tests/v8: every worker thread of V8's is busy when this returns, until v8_test_Platform_FreeWorkers of what it
+/// returns, which waits for the last of them. What there is for them meanwhile is done by whoever waits for it.
+std::shared_ptr<OccupiedWorkers>* v8_test_Platform_OccupyWorkers() {
+    auto* all = new std::shared_ptr<OccupiedWorkers>(std::make_shared<OccupiedWorkers>());
+    const int most = g_platform.platform->NumberOfWorkerThreads();
+    for (int i = 0; i < most; i++) g_platform.platform->PostTaskOnWorkerThread(TaskPriority::kUserBlocking, std::make_unique<OccupiedWorkers::Occupies>(*all));
+    std::unique_lock<std::mutex> guard((*all)->mutex);
+    (*all)->moved.wait(guard, [&] { return (*all)->running == most; });
+    return all;
+}
+
+void v8_test_Platform_FreeWorkers(std::shared_ptr<OccupiedWorkers>* all) {
+    {
+        std::unique_lock<std::mutex> guard((*all)->mutex);
+        (*all)->over = true;
+        (*all)->moved.notify_all();
+        (*all)->moved.wait(guard, [&] { return (*all)->running == 0; });
+    }
+    delete all;
+}
+
 /// tests/v8: how much waits for the first of V8's worker threads.
 size_t v8_test_Platform_WaitingForWorkers() {
     std::lock_guard<std::mutex> guard(g_platform.mutex);
