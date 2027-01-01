@@ -10,7 +10,7 @@ const Allocator = std.mem.Allocator;
 pub const padding = 16;
 
 /// `text` with the zeros after it, in memory of its own.
-pub fn padded(gpa: Allocator, text: []const u8) Allocator.Error![]const u8 {
+pub fn padded(gpa: Allocator, text: []const u8) Allocator.Error![]u8 {
     const bytes = try gpa.alloc(u8, text.len + padding);
     @memcpy(bytes[0..text.len], text);
     @memset(bytes[text.len..], 0);

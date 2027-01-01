@@ -10,7 +10,7 @@ const MemberHold = @import("node_holds.zig").MemberHold;
 const TaskHold = @import("node_holds.zig").TaskHold;
 const controls = @import("form_controls.zig");
 const KeptInstance = @import("custom_elements.zig").KeptInstance;
-const Hook = @import("hook.zig").Hook;
+const Known = @import("hook.zig").Known;
 const inspector_probes = @import("inspector_probes.zig");
 
 pub const Mode = enum { auto, hint, manual };
@@ -648,9 +648,9 @@ pub const Access = struct {
     get: *const fn (document: *runtime.Instance, create: bool) anyerror!?*State,
 };
 // process-wide: Document installs one immutable accessor at process startup; each returned State belongs to that Document and its Browser
-var access: Hook(?Access) = .init(null);
+var access: Known(Access) = .init(null);
 
-pub fn install(implementation: Access) void {
+pub fn install(comptime implementation: Access) void {
     access.install(implementation);
 }
 

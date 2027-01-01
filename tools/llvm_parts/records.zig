@@ -162,6 +162,17 @@ pub fn ofConstant(values: []u64, visitor: anytype) !void {
     }
 }
 
+/// Of a constant that is an address in something, the number of that; null for any other.
+pub fn addressIn(values: []const u64) ?u64 {
+    const i: usize = switch (values[0]) {
+        12, 20 => 3,
+        31 => 7,
+        32 => 4,
+        else => return null,
+    };
+    return if (i < values.len) values[i] else null;
+}
+
 /// The same for a function's or a call's attributes: a set for each parameter that has any.
 pub fn ofList(values: []u64, visitor: anytype) !void {
     if (values[0] != 2) return error.UnknownRecord;
@@ -219,6 +230,39 @@ pub fn ofGroup(values: []u64, visitor: anytype) !void {
         if (values[i] == 6) try visitor.one(.type, &values[i + 2]);
         i = next;
     }
+}
+
+/// The same set without what it says of the processor that the program is for: how many numbers are left of it.
+pub fn withoutProcessor(values: []u64) !usize {
+    if (values.len < 3 or values[0] != 3) return error.UnknownRecord;
+    var kept: usize = 3;
+    var i: usize = 3;
+    while (i < values.len) {
+        const next = try nextInGroup(values, i);
+        // `target-cpu`, `target-features` and `tune-cpu`, each with a text as its value.
+        const is = values[i] == 4 and for ([_][]const u8{ "target-", "tune-cpu" }) |name| {
+            if (next - i > name.len and for (name, values[i + 1 ..][0..name.len]) |c, v| {
+                if (c != v) break false;
+            } else true) break true;
+        } else false;
+        if (!is) {
+            @memmove(values[kept..][0 .. next - i], values[i..next]);
+            kept += next - i;
+        }
+        i = next;
+    }
+    return kept;
+}
+
+/// Which argument the set of attributes in `values`, a group's record, is of, from 0, where it says that
+/// the function only reads through that address. Null: it says no such thing.
+pub fn onlyRead(values: []const u64) !?u64 {
+    if (values.len < 3 or values[0] != 3) return error.UnknownRecord;
+    // 0 is what the function returns, and behind all arguments is the function itself.
+    if (values[2] == 0 or values[2] > 64) return null;
+    var i: usize = 3;
+    while (i < values.len) : (i = try nextInGroup(values, i)) if (values[i] == 0 and i + 1 < values.len and values[i + 1] == @backingInt(Mark.readonly)) return values[2] - 1;
+    return null;
 }
 
 pub const metadata_code = struct {
@@ -288,8 +332,78 @@ pub fn ofMetadata(values: []u64, visitor: anytype) !void {
 }
 
 pub const body_code = struct {
+    /// How many blocks it has.
+    pub const blocks = 1;
+    pub const returned = 10;
+    pub const on_stack = 19;
+    /// A place in what an address is of.
+    pub const place_in = 43;
     pub const call = 34;
+    const jump = 11;
+    const chooses = 12;
+    const nowhere = 15;
+    const jumps_by_address = 31;
+    const by_block = 16;
 };
+
+/// Whether a record in a body is the last of its block.
+pub fn isEnd(code: u64) bool {
+    return switch (code) {
+        body_code.returned, body_code.jump, body_code.chooses, body_code.nowhere, body_code.jumps_by_address => true,
+        else => false,
+    };
+}
+
+/// Whether a record in a body may be there only with debug information, which the rest of it says.
+pub fn mayBeOfDebugger(code: u64) bool {
+    return code == body_code.call or code == body_code.jump or code == body_code.by_block;
+}
+
+/// Whether a record in a body always goes to the same block.
+pub fn isJump(values: []const u64) bool {
+    return values[0] == body_code.jump and values.len == 2;
+}
+
+/// Where the last record of a block goes to.
+pub fn goesTo(values: []const u64, gpa: std.mem.Allocator, to: *std.ArrayList(u32)) !void {
+    for (values, 0..) |v, i| if (isBlock(values, i)) try to.append(gpa, std.math.cast(u32, v) orelse return error.Malformed);
+}
+
+/// Whether number `i` of a record in a body, its code first, is that of a block.
+pub fn isBlock(values: []const u64, i: usize) bool {
+    return switch (values[0]) {
+        body_code.jump => i == 1 or i == 2,
+        // After the type and what is asked comes the block for any other, and then one after each constant.
+        body_code.chooses => i >= 3 and i % 2 == 1,
+        body_code.jumps_by_address => i >= 3,
+        body_code.by_block => i >= 3 and i % 2 == 1,
+        else => false,
+    };
+}
+
+/// Whether what a record in a body makes is another value: where it says what comes from each block, and that is one.
+pub fn isAnother(values: []const u64) bool {
+    return values[0] == body_code.by_block and values.len == 4;
+}
+
+/// Which one, when the record's own has the number `next`. It may stand after it.
+pub fn whichOther(values: []const u64, next: u32) !u32 {
+    return signedFrom(next, values[2]);
+}
+
+/// The value that is `far` before the one that is made next; the last bit says that it is behind it.
+pub fn signedFrom(next: u32, far: u64) !u32 {
+    const by = std.math.cast(u32, far >> 1) orelse return error.Malformed;
+    return if (far & 1 == 0) next -% by else next +% by;
+}
+/// The bit of a call's flags that says that the type of what is called stands in it. Before it is the
+/// calling convention, after the bit of a last call.
+pub const call_with_type = 1 << 15;
+
+/// Whether a record in a body loads something, whose address is all that it names; also atomically.
+pub fn isLoad(code: u64) bool {
+    return code == 20 or code == 41;
+}
 
 /// Whether a record in a body only says where in the source it is.
 pub fn isLocation(code: u64) bool {

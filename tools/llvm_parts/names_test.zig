@@ -30,6 +30,11 @@ const Function = struct {
 /// no function's has. What none of them names has a second name that others know, so that the
 /// program uses it, but where it is `left`; and where each is named, the first has one.
 fn programOf(arena: Allocator, functions: []const Function, first_constant: usize) ![]const u8 {
+    return programFor(arena, functions, first_constant, "generic");
+}
+
+/// The same for the machine `processor`.
+fn programFor(arena: Allocator, functions: []const Function, first_constant: usize, processor: []const u8) ![]const u8 {
     var b: Builder = try .init(.{ .allocator = arena, .name = "program", .target = &builtin.target });
     const length = try b.addFunction(try b.fnType(.i32, &.{.ptr}, .normal), try b.strtabString("length"), .default);
     const place = try b.opaqueType(try b.string("lang.SourceLocation"));
@@ -40,6 +45,10 @@ fn programOf(arena: Allocator, functions: []const Function, first_constant: usiz
         index.* = try b.addFunction(try b.fnType(of, &.{of}, .normal), try b.strtabString(f.name), .default);
         index.setLinkage(.internal, &b);
         index.setUnnamedAddr(.unnamed_addr, &b);
+        var own: [3]Builder.Attribute.Index = undefined;
+        for (&own, [_][2][]const u8{ .{ "frame-pointer", "all" }, .{ "target-cpu", processor }, .{ "target-features", processor } }) |*of_index, text|
+            of_index.* = try b.attr(.{ .string = .{ .kind = try b.string(text[0]), .value = try b.string(text[1]) } });
+        index.setAttributes(try b.fnAttrs(&.{try b.attrs(&own)}), &b);
     }
     for (functions, made, 0..) |f, index, i| {
         const of: Builder.Type = if (f.type == .int) .i32 else .i64;
@@ -161,6 +170,16 @@ test "a copy of a function has the number of its code, whatever the compiler cou
     try testing.expectEqual(before.names.len, different.count());
 }
 
+test "a function is called the same whichever processor the program is for" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const functions = [_]Function{ .{ .name = "mem.eql__func_507", .adds = 1 }, .{ .name = "mem.eql__func_912", .adds = 2, .calls = 0 }, .{ .name = "main.f", .calls = 1 } };
+    const first = (try split.split(arena, try programFor(arena, &functions, 1000, "generic"), 1)).names;
+    const second = (try split.split(arena, try programFor(arena, &functions, 1000, "znver5"), 1)).names;
+    for (first, second) |a, b| try testing.expectEqualStrings(a, b);
+}
+
 test "copies of one code are told apart by what they call, and then counted" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -222,6 +241,29 @@ test "copies that nothing tells apart are one, where they are only called" {
     const given: Made = try .of(arena, &functions, 100, 4);
     try testing.expectEqual(1 + functions.len - 2, try given.different(arena));
     try testing.expectEqual(functions.len - 2, given.counts.functions);
+    // The first of two has the name that the one for both has. With debug information they are always two, and a
+    // counted profile that was recorded so is of the program without it as well.
+    functions[12].gives = null;
+    const one: Made = try .of(arena, &functions, 100, 4);
+    for ([_]usize{ 0, 5 }) |copy| try testing.expect(given.has(one.names[1 + copy]));
+}
+
+test "in a release each function is there for itself, with debug information or without" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text = try bitstream.padded(arena, try programOf(arena, &.{
+        .{ .name = "mem.eql__func_1", .adds = 1 },
+        .{ .name = "mem.eql__func_2", .adds = 1 },
+        .{ .name = "main.f", .calls = 0 },
+        .{ .name = "main.g", .calls = 1 },
+    }, 100));
+    for ([_]split.Choice{ .{}, .ofRelease(&.{}, null, null) }, [_]usize{ 3, 4 }) |choice, functions| {
+        const splitter: split.Splitter = try .init(arena, text, 1, choice);
+        var there: usize = 0;
+        for (splitter.bodies.items) |b| there += @intFromBool(b.part == 0);
+        try testing.expectEqual(functions, there);
+    }
 }
 
 test "a text that several functions say is there once" {

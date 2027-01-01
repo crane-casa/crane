@@ -30,6 +30,7 @@ const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
 const Hook = @import("hook.zig").Hook;
+const Known = @import("hook.zig").Known;
 const event_listener_list = @import("event_listener_list.zig");
 const EventTypeKey = event_listener_list.Key;
 
@@ -65,7 +66,7 @@ pub const Implementation = struct {
 };
 
 // process-wide: hook table written once at process start by EventTarget.installHooks (B0); comptime in B9
-var implementation: Hook(?Implementation) = .init(null);
+var implementation: Known(Implementation) = .init(null);
 
 /// What compiling a raw uncompiled handler came to.
 pub const RawCompile = union(enum) {
@@ -111,7 +112,7 @@ pub const RawSource = struct {
 var raw_compiler: Hook(?RawCompiler) = .init(null);
 
 /// Install the owner's steps before any Browser exists.
-pub fn install(steps: Implementation) void {
+pub fn install(comptime steps: Implementation) void {
     implementation.install(steps);
 }
 

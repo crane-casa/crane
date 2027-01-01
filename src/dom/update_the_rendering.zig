@@ -31,6 +31,7 @@ const runtime = @import("runtime");
 const platform = @import("platform");
 const hr_time = @import("hr_time");
 const Hook = @import("hook.zig").Hook;
+const Known = @import("hook.zig").Known;
 
 /// The per-document steps of "update the rendering", numbered as the spec
 /// numbers them. Steps 1-5 (collect the documents, order them, filter the
@@ -230,12 +231,12 @@ const step_count = @typeInfo(Step).@"enum".field_names.len;
 const audits = builtin.mode == .debug;
 
 // process-wide: function pointers the browser layer installs once at process start (crane.Process), the same for every Browser and thread
-var loop: Hook(?Loop) = .init(null);
+var loop: Known(Loop) = .init(null);
 // process-wide: function pointers each step's owner installs once at process start (crane.Process); a frame's state is its event loop's and its documents', never this table's
 var steps: Hook([24]?DocumentStep) = .init(@splat(null));
 
 /// Called by the browser layer, once, at process start (process_start.zig).
-pub fn installLoop(impl: Loop) void {
+pub fn installLoop(comptime impl: Loop) void {
     loop.install(impl);
 }
 
