@@ -22,6 +22,8 @@ pub const Check = struct {
     apart: bool = false,
     /// Once a day, on the commit that a nightly would be made from; nothing waits for it.
     daily: bool = false,
+    /// Twice a day: on main's newest commit at noon, and on the night's. A nightly waits for it as for the others.
+    twice: bool = false,
     minutes: u32,
 
     pub const When = union(enum) {
@@ -266,4 +268,20 @@ test "a check is asked where it has something to do" {
     const web: Check = .{ .name = "w", .program = "web", .minutes = 1 };
     try testing.expectEqualStrings("run 1 against 0", (try commandOf(arena, &web, &.{.{ .name = "web", .command = "run {commit} against {base}" }}, none)).?);
     try testing.expectError(error.NoSuchProgram, commandOf(arena, &web, &.{}, none));
+}
+
+test "eight checks that took nothing out for four days run twice a day; who builds from source, and the tests, run for each landing" {
+    const twice = [_][]const u8{ "release-mac", "test262", "browser-mac", "repeated-mac", "runner-mac", "links-mac", "threads-mac", "tests-arm" };
+    var n: usize = 0;
+    for (table) |c| {
+        const is_one = for (twice) |name| {
+            if (std.mem.eql(u8, name, c.name)) break true;
+        } else false;
+        try testing.expectEqual(is_one, c.twice);
+        if (!c.twice) continue;
+        n += 1;
+        // Who takes his time is not waited for by the others (behind.zig `pick`).
+        try testing.expect(c.stands == .behind and !c.daily and !c.apart and c.within == 12);
+    }
+    try testing.expectEqual(twice.len, n);
 }
