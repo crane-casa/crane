@@ -683,6 +683,27 @@ test "a filter of colours alone, and the shadow of one, leave what they are of a
     try testing.expectEqual(2, read.countOf("/Subtype/Image"));
 }
 
+test "what is black in a group, or on a tile, says so: where it is drawn another colour may hold" {
+    const allocator = testing.allocator;
+    var b: dl.Builder = .init(allocator);
+    defer b.deinit();
+    try b.add(.fill_rect, .{ .rect = .of(0, 0, 10, 10), .paint = .of(.hex(0xcc0000)) });
+    try b.add(.layer, .{ .bounds = .of(0, 0, 100, 40), .opacity = 0.5 });
+    try b.add(.fill_rect, .{ .rect = .of(0, 0, 100, 40), .paint = .of(.black) });
+    try b.pop();
+    const bytes = try onePage(&b, 100, 100);
+    defer allocator.free(bytes);
+    var read: Read = try .of(allocator, bytes);
+    defer read.deinit();
+    var forms: usize = 0;
+    for (read.objects) |*object| if (object.has("/Subtype/Form")) {
+        forms += 1;
+        const stream = object.stream.?;
+        try testing.expect(std.mem.find(u8, stream[0..std.mem.find(u8, stream, "f\n").?], "0 g\n") != null);
+    };
+    try testing.expectEqual(1, forms);
+}
+
 test "what is behind a pane of glass is a picture as large as that, and what is on it is not" {
     const allocator = testing.allocator;
     var b: dl.Builder = .init(allocator);

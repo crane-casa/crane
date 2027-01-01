@@ -852,6 +852,7 @@ INCLUDE = [
     ('storage/',                   'the Storage standard: navigator.storage'),
     # In since January 2027 (GitHub #273).
     ('fs/',                        "the File System standard: the site's own files"),
+    ('entries-api/',               'File and Directory Entries API: files and directories that are dropped or chosen'),
     ('file-system-access/sandboxed_FileSystemDirectoryHandle-move.https.any.js', "the site's own files: a directory that moves"),
     ('file-system-access/getDirectory.https.any.js', "the site's own files: the root"),
     ('file-system-access/opaque-origin.https.window.js', "the site's own files: a page of no site"),
@@ -1998,7 +1999,6 @@ OUT_FOLDERS = {
     'webtransport': '0.5: WebTransport',
     'worklets': "0.5: the worklets come with Web Audio; the paint and the layout worklet are nobody's",
     # All three browsers have them, and no working group has published the standard yet: the user's word.
-    'entries-api': 'webkitGetAsEntry(), webkitdirectory',
     'media-playback-quality': 'getVideoPlaybackQuality(); one file',
     'scroll-to-text-fragment': 'text fragments: #:~:text=',
     'storage-access-api': 'document.requestStorageAccess()',
