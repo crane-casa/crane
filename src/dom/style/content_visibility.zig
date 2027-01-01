@@ -91,9 +91,11 @@ pub fn isInIrrelevant(element: *runtime.Instance) bool {
 
 /// Whether `element` is in the contents of something that skips them now, a closed details too (HTML 15.5.4), by the styles that were made last: none is made for the question. `by`: also one that skips them
 /// until somebody looks there (`auto`), or `hidden` alone.
-pub fn isInSkipped(element: *runtime.Instance, comptime by: enum { any, hidden }) bool {
+pub fn isInSkipped(element: *runtime.Instance, comptime by: By) bool {
     return isInSkippedOf(element, by, null);
 }
+
+const By = enum { any, hidden };
 
 /// What was found of the elements around the last one that was asked for, for who asks of many that stand beside each other, as the rows of a list do, and lets no script run and
 /// changes nothing in between: nothing of these skips what is in it, nor what is around them.
@@ -111,7 +113,7 @@ pub const Around = struct {
     }
 };
 
-fn isInSkippedOf(element: *runtime.Instance, comptime by: anytype, row: ?*Around) bool {
+fn isInSkippedOf(element: *runtime.Instance, comptime by: By, row: ?*Around) bool {
     const engine = @import("engine.zig");
     const instance_bridge = @import("../instance_bridge.zig");
     const details_contents = @import("../details_contents.zig");

@@ -242,7 +242,7 @@ pub fn noteWaits(animation: *model.Animation, at: ?timing_mod.Computed, row: *Ar
     const state = animation.css orelse return false;
     // (One that a script has in hand may run some when it is told of.)
     if (!animation.is_unseen) row.forget();
-    state.waits = waitsToBeSeen(animation, at, row);
+    state.waits = waitsToBeSeen(animation, at, if (animation.is_unseen) row else null);
     return state.waits;
 }
 
