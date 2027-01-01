@@ -21,7 +21,7 @@ const Allocator = std.mem.Allocator;
 const Contexts = page_contexts.Contexts;
 const Look = page_contexts.Look;
 
-pub const Error = Allocator.Error || platform.Error || error{ NoRoom, TooLarge };
+pub const Error = Allocator.Error || platform.Error || error{ NoRoom, TooLarge, BadList };
 
 /// What somebody asks to print on, in px. The page's own rules have a say in it: its margins are taken before these, as Chrome 160 and Firefox 161 do.
 pub const Paper = struct {

@@ -168,6 +168,7 @@ const Picked = struct {
     relative_path: []u8,
     size: u64,
     modified_ns: i64,
+    is_empty_directory: bool,
 
     fn copy(allocator: std.mem.Allocator, value: *const platform.PickedFile) error{OutOfMemory}!Picked {
         const name = try allocator.dupe(u8, value.name.slice());
@@ -175,7 +176,7 @@ const Picked = struct {
         const mime_type = try allocator.dupe(u8, value.mime_type.slice());
         errdefer allocator.free(mime_type);
         const relative_path = try allocator.dupe(u8, value.relative_path.slice());
-        return .{ .token = value.token, .name = name, .mime_type = mime_type, .relative_path = relative_path, .size = value.size, .modified_ns = value.last_modified.ns_since_epoch };
+        return .{ .token = value.token, .name = name, .mime_type = mime_type, .relative_path = relative_path, .size = value.size, .modified_ns = value.last_modified.ns_since_epoch, .is_empty_directory = value.is_empty_directory };
     }
 
     fn deinit(self: *Picked, allocator: std.mem.Allocator) void {
@@ -473,6 +474,55 @@ fn readMissing(_: *anyopaque, _: u64, _: u32, _: std.mem.Allocator) blob_bytes.F
 
 fn releaseMissing(_: *anyopaque) void {}
 
+/// What is in a directory that was given by its path: a file, or an empty directory.
+pub const Member = struct {
+    /// Below the directory, '/'-separated. OWNED.
+    path: []const u8,
+    /// A reference. Null: an empty directory.
+    data: ?*blob_bytes.BlobData,
+    modified_ms: i64,
+};
+
+/// Backing of the File that stands for a directory ("a zero-length File": File and Directory Entries API 6), with all that is in it. What reads
+/// the File itself fails.
+const DirectoryBacking = struct {
+    allocator: std.mem.Allocator,
+    members: []Member,
+
+    const ops: blob_bytes.FileSourceOps = .{ .read = &read, .release = &release };
+
+    fn read(_: *anyopaque, _: u64, _: u32, _: std.mem.Allocator) blob_bytes.FileReadError![]u8 {
+        return error.NotReadableError;
+    }
+
+    fn release(ctx: *anyopaque) void {
+        const self: *DirectoryBacking = @ptrCast(@alignCast(ctx));
+        freeMembers(self.allocator, self.members);
+        self.allocator.destroy(self);
+    }
+
+    fn freeMembers(allocator: std.mem.Allocator, members: []Member) void {
+        for (members) |member| {
+            allocator.free(member.path);
+            if (member.data) |data| data.deinit();
+        }
+        allocator.free(members);
+    }
+};
+
+/// What is in the directory that the File of `data` stands for. BORROWED, as long as `data` is there. Null: it is a file's.
+pub fn membersOf(data: *const blob_bytes.BlobData) ?[]const Member {
+    const parts = switch (data.storage) {
+        .parts => |parts| parts.items,
+        .memory => return null,
+    };
+    if (parts.len != 1 or parts[0] != .file) return null;
+    const backing = parts[0].file.backing;
+    if (backing.ops != &DirectoryBacking.ops) return null;
+    const directory: *const DirectoryBacking = @ptrCast(@alignCast(backing.ctx));
+    return directory.members;
+}
+
 // ---------------------------------------------------------------------------
 // The Files
 // ---------------------------------------------------------------------------
@@ -484,6 +534,19 @@ fn releaseMissing(_: *anyopaque) void {}
 /// (`setFilesFromPaths`); the File and its BlobData are `allocator`'s, the
 /// realm's.
 fn fileOfPicked(realm: runtime.Context, allocator: std.mem.Allocator, sources: std.mem.Allocator, browser: *platform.BrowserPlatform, picked: *const Picked) !*runtime.Instance {
+    const blob_data = try dataOfPicked(allocator, sources, browser, picked);
+    errdefer blob_data.deinit();
+    return blob_bytes.createFileFromData(
+        realm,
+        blob_data,
+        picked.name,
+        @divFloor(picked.modified_ns, std.time.ns_per_ms),
+        picked.relative_path,
+    );
+}
+
+/// `fileOfPicked`'s data, which takes the token whatever happens.
+fn dataOfPicked(allocator: std.mem.Allocator, sources: std.mem.Allocator, browser: *platform.BrowserPlatform, picked: *const Picked) !*blob_bytes.BlobData {
     var token_owned = true;
     errdefer if (token_owned) platform.releasePickedFile(browser, picked.token);
 
@@ -502,24 +565,55 @@ fn fileOfPicked(realm: runtime.Context, allocator: std.mem.Allocator, sources: s
     defer backing.release();
 
     const mime_type = if (picked.mime_type.len != 0) picked.mime_type else wellKnownTypeForName(picked.name);
-    const blob_data = try blob_bytes.BlobData.initFile(allocator, backing, mime_type);
-    errdefer blob_data.deinit();
+    return blob_bytes.BlobData.initFile(allocator, backing, mime_type);
+}
 
-    return blob_bytes.createFileFromData(
-        realm,
-        blob_data,
-        picked.name,
-        @divFloor(picked.modified_ns, std.time.ns_per_ms),
-        picked.relative_path,
-    );
+/// The File that stands for the directory of the host's that `found`, taken, is in. A member that cannot be had is an error of all.
+fn fileOfDirectory(realm: runtime.Context, allocator: std.mem.Allocator, sources: std.mem.Allocator, browser: *platform.BrowserPlatform, name: []const u8, found: []Picked) !*runtime.Instance {
+    var files = found;
+    defer freePickedList(allocator, &files);
+    var taken: usize = 0;
+    errdefer for (files[taken..]) |*left| if (!left.is_empty_directory) platform.releasePickedFile(browser, left.token);
+    const backing = backing: {
+        const members = try sources.alloc(Member, files.len);
+        var made: usize = 0;
+        errdefer {
+            for (members[0..made]) |member| {
+                sources.free(member.path);
+                if (member.data) |data| data.deinit();
+            }
+            sources.free(members);
+        }
+        for (files, members) |*picked, *member| {
+            const data = if (picked.is_empty_directory) null else data: {
+                taken += 1;
+                break :data try dataOfPicked(sources, sources, browser, picked);
+            };
+            errdefer if (data) |its| its.deinit();
+            if (picked.is_empty_directory) taken += 1;
+            // Behind the directory's own name.
+            const path = picked.relative_path[(std.mem.findScalar(u8, picked.relative_path, '/') orelse 0)..];
+            member.* = .{ .path = try sources.dupe(u8, std.mem.trimStart(u8, path, "/")), .data = data, .modified_ms = @divFloor(picked.modified_ns, std.time.ns_per_ms) };
+            made += 1;
+        }
+        const directory = try sources.create(DirectoryBacking);
+        errdefer sources.destroy(directory);
+        directory.* = .{ .allocator = sources, .members = members };
+        break :backing try blob_bytes.FileBacking.init(sources, directory, &DirectoryBacking.ops, 0, 0);
+    };
+    defer backing.release();
+    const blob_data = try blob_bytes.BlobData.initFile(allocator, backing, "");
+    errdefer blob_data.deinit();
+    return blob_bytes.createFileFromData(realm, blob_data, name, null, "");
 }
 
 /// The File for the host's `path`: a lazy file-backed File for the platform's
-/// picked file, or - a path that names none - a 0-byte File whose read fails
+/// picked file, one that stands for a directory and what is in it, or - a path that names none - a 0-byte File whose read fails
 /// with `NotFoundError` (Blink's File::CreateForUserProvidedFile).
 fn fileOfPath(realm: runtime.Context, allocator: std.mem.Allocator, sources: std.mem.Allocator, browser: *platform.BrowserPlatform, path: []const u8) !*runtime.Instance {
     var picked = (try userFile(allocator, browser, path)) orelse {
-        const name = std.fs.path.basename(path);
+        const name = std.fs.path.basename(std.mem.trimEnd(u8, path, "/"));
+        if (try userDirectory(allocator, browser, path)) |found| return fileOfDirectory(realm, allocator, sources, browser, name, found);
         const backing = try blob_bytes.FileBacking.init(sources, @constCast(&missing_sentinel), &missing_file_ops, 0, 0);
         defer backing.release();
         const blob_data = try blob_bytes.BlobData.initFile(allocator, backing, wellKnownTypeForName(name));
@@ -596,8 +690,13 @@ pub fn setFilesFromPaths(input: *runtime.Instance, paths: []const []const u8) !v
             var files = found;
             defer freePickedList(allocator, &files);
             var consumed: usize = 0;
-            errdefer for (files[consumed..]) |*remaining| platform.releasePickedFile(browser, remaining.token);
+            errdefer for (files[consumed..]) |*remaining| if (!remaining.is_empty_directory) platform.releasePickedFile(browser, remaining.token);
             for (files) |*picked| {
+                // The selection has files alone.
+                if (picked.is_empty_directory) {
+                    consumed += 1;
+                    continue;
+                }
                 // `fileOfPicked` always consumes (takes or releases) `picked.token`.
                 consumed += 1;
                 try appendFile(list, try fileOfPicked(realm, allocator, sources, browser, picked));

@@ -844,6 +844,7 @@ pub const Layout = struct {
         doc.tree.anchors.scroll = doc.scroll;
         doc.tree.anchors.positions = &doc.positions;
         doc.tree.anchors.document = document;
+        doc.tree.anchors.source = src;
         if (doc.tree.has_columns) columns.gather(&doc.tree);
         // One pass, one extent of reads (protocol 6.9 LayoutSource.beginPass;
         // GitHub #586): the incremental layout, its Debug verification's
@@ -1132,6 +1133,11 @@ pub const Layout = struct {
         // first); a read of this whole layout ran out of memory, so it is not
         // the document's layout and proves nothing about the incremental one.
         if (ranOutOfMemory(src, document)) return;
+        // (Who is seen is said behind this: `stick`.)
+        var frame = doc.frame;
+        frame.scroll = doc.tree.anchors.scroll;
+        frame.positions = doc.tree.anchors.positions;
+        for ([_]*box_tree.Tree{ &doc.tree, &whole.tree }) |tree| anchors.noteSight(tree, frame);
         self.verifications += 1;
         if (doc.tree.strayPlace()) |name| std.debug.panic("html_layout: the place of a box that is gone is kept in {s}", .{name});
         // (Such a box would be taken for one that somebody lays out: by the next pass, for the positioned boxes and for what is around it.)
@@ -1177,7 +1183,7 @@ pub const Layout = struct {
         try own.tree.anchors.rememberAs(&doc.tree.anchors, self.allocator);
     }
 
-    fn boxOf(self: *Layout, document: LayoutNode, node: LayoutNode) ?struct { *DocumentLayout, box_tree.Index } {
+    fn boxOf(self: *Layout, document: LayoutNode, node: LayoutNode) callconv(hot) ?struct { *DocumentLayout, box_tree.Index } {
         const doc = self.ensure(document) orelse return null;
         return .{ doc, doc.tree.of(node) orelse return self.skippedBoxOf(document, doc, node) };
     }
@@ -1743,12 +1749,8 @@ pub const Layout = struct {
     /// position and the elements' - clamped again to this layout, as a layout
     /// that shrank the scrolling area moves the position back (Blink's
     /// PaintLayerScrollableArea::ClampScrollOffsetAfterOverflowChange).
-    fn frameOf(self: *Layout, document: LayoutNode, doc: *DocumentLayout) fragments.Frame {
-        if (doc.moves.stale) {
-            @branchHint(.cold);
-            doc.moves.clear();
-            doc.tree.outdateOverflow();
-        }
+    fn frameOf(self: *Layout, document: LayoutNode, doc: *DocumentLayout) callconv(hot) fragments.Frame {
+        if (doc.moves.stale) forgetMoves(doc);
         var frame = doc.frame;
         // The clamp reads the scrolling area - the root's scrollable overflow,
         // a walk of its changed boxes after any write - so it runs at most once
@@ -1764,9 +1766,17 @@ pub const Layout = struct {
         return frame;
     }
 
+    noinline fn forgetMoves(doc: *DocumentLayout) void {
+        @branchHint(.cold);
+        doc.moves.clear();
+        doc.tree.outdateOverflow();
+    }
+
     noinline fn stick(self: *Layout, doc: *DocumentLayout, frame: fragments.Frame) void {
         doc.stuck_at = .{ doc.epoch, doc.scrolls };
         sticky.stick(&doc.tree, frame, self.allocator) catch {};
+        // (An anchor that sticks is seen where it sticks.)
+        if (doc.tree.anchors.anchored.count() != 0) anchors.noteSight(&doc.tree, frame);
         // (Elsewhere what is at a point is asked as it sticks: hit_map.zig `Plane.stuck_by`.)
         if (doc.tree.has_turned) doc.tree.forgetPlaces(self.allocator);
     }

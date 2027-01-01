@@ -866,6 +866,30 @@ pub fn compose(allocator: Allocator, grammar: Grammar, operation: ComposeOperati
     return result;
 }
 
+/// A computed length or percentage that a mix is made of (`mix`). BORROWED.
+pub const Term = union(enum) { number: Numeric, expression: *const Expression };
+
+/// `a` * `ka` + `b` * `kb` of two computed <length-percentage>s, computed itself: with what only a layout knows in them, anchor() and anchor-size(), each of which keeps the
+/// name that it asks for in the tree where that was said (CSS Anchor Positioning 1 3.2; GitHub #2407). No text says that, so none is parsed for it. OWNED.
+pub fn mix(allocator: Allocator, a: Term, ka: f64, b: Term, kb: f64) Allocator.Error!*Expression {
+    const grammar: Grammar = .{ .kind = .length_percentage, .anchor_position = true, .anchor_size = true };
+    const result = try Expression.create(allocator, grammar, 2 * Expression.usual_nodes);
+    errdefer result.unref();
+    var builder = Builder{ .allocator = result.arena.allocator(), .hint = grammar.percentHint() };
+    var terms: [2]*Node = undefined;
+    for ([_]Term{ a, b }, [_]f64{ ka, kb }, &terms) |term, by, *to| {
+        const one = switch (term) {
+            .number => |number| try builder.numeric(number),
+            .expression => |expression| try builder.copy(expression.root),
+        };
+        to.* = try builder.uncheckedOperation(.product, &.{ one, try builder.numeric(.{ .value = by, .unit = .number }) }, one.typ);
+    }
+    result.typ = Type.add(terms[0].typ, terms[1].typ) catch terms[0].typ;
+    result.computed = true;
+    result.root = try builder.simplify(try builder.uncheckedOperation(.sum, &terms, result.typ));
+    return result;
+}
+
 pub const Parsed = struct { expression: *Expression, consumed: usize };
 
 pub fn isFunction(token: tokens.Token) bool {
@@ -1647,7 +1671,10 @@ const Builder = struct {
         node.* = .{ .tag = old.tag, .typ = old.typ, .anchor = old.anchor, .function_kind = old.function_kind, .rounding = old.rounding, .no_clamp = old.no_clamp, .symbol = old.symbol, .children = try self.allocator.alloc(*Node, old.children.len) };
         if (old.tag == .anchor and old.anchor.name.len > 0) {
             node.anchor.name = try self.allocator.dupe(u8, old.anchor.name);
-            if (self.context) |context| node.anchor.tree = context.tree_scope;
+            // (A computed one that is computed again, as what an animation makes is, keeps its own.)
+            if (self.context) |context| if (old.anchor.tree == 0) {
+                node.anchor.tree = context.tree_scope;
+            };
         }
         if (old.tag == .random) {
             const data = try self.allocator.create(Random);

@@ -738,7 +738,7 @@ pub const Navigator = struct {
         // [SameObject] - Return cached instance
         if (kept_clipboard(state)) |cached| return cached;
         const value = try NavigatorImpl.get_clipboard(instance);
-        try @import("dom").same_object_cache.made(instance, value, "clipboard", .impl_keeps);
+        try @import("dom").same_object_cache.made(instance, value, "clipboard", .per_miss);
         state.own.cached_clipboard = value;
         state.own.cached_clipboard_generation = runtime.SlabAllocator.generationOf(value);
         return value;

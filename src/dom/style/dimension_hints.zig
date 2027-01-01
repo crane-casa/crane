@@ -451,6 +451,9 @@ fn build(b: *Builder, local: []const u8, a: Attributes) Allocator.Error!void {
         try b.pixelLength(a.get(.cellspacing), &.{"border-spacing"});
         try b.dimensionProperty(a.get(.height), &.{"height"});
         try b.nonzeroDimensionProperty(a.get(.width), &.{"width"});
+        // "table[rules=none i], ... { border-style: hidden; }", which those for
+        // `border` and for `frame` follow.
+        var line: ?[]const u8 = if (isOneOf(a.get(.rules), &rules_values)) "hidden" else null;
         // 15.3.8: border maps to the pixel length properties of the border
         // widths, 1px when present but not a non-negative integer.
         if (a.get(.border)) |input| {
@@ -458,8 +461,9 @@ fn build(b: *Builder, local: []const u8, a: Attributes) Allocator.Error!void {
             for (border_widths) |property| try b.px(property, @floatFromInt(value));
             // "table[border] { border-style: outset; } /* only if border is
             // not equivalent to zero */", which the rules for `frame` follow.
-            if (value != 0 and !isOneOf(a.get(.frame), &frame_values)) for (border_styles) |property| try b.set(property, "outset");
+            if (value != 0) line = "outset";
         }
+        if (line) |own| if (!isOneOf(a.get(.frame), &frame_values)) for (border_styles) |property| try b.set(property, own);
         try b.legacyColor(a.get(.bgcolor), &.{"background-color"});
         try b.legacyColor(a.get(.bordercolor), &border_colors);
     } else if (eql(local, "col") or eql(local, "colgroup")) {

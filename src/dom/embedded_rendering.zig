@@ -8,10 +8,15 @@
 //! layout source asks here. An embed element is a replaced element whatever
 //! it represents (the same section), so it needs no answer.
 //!
-//! lint-impls: hook for HTMLObjectElement
+//! And what an object or an embed inside an object does when that object is
+//! known to show its nested content (`nestedContentShown`; GitHub #2493).
+//!
+//! lint-impls: hook for HTMLObjectElement, HTMLEmbedElement
 
 const runtime = @import("runtime");
 const Hook = @import("hook.zig").Hook;
+const NodeBase = @import("node_base.zig").NodeBase;
+const element_data = @import("element_data.zig");
 
 /// What HTMLObjectElement's impl supplies.
 pub const Implementation = struct {
@@ -29,6 +34,40 @@ var implementation: Hook(?Implementation) = .init(null);
 /// Called by HTMLObjectElement's installHooks, once, at process start.
 pub fn install(impl: Implementation) void {
     implementation.install(impl);
+}
+
+/// What an element that waits for an object around it does once that shows what is in it.
+const Nested = struct {
+    object: ?*const fn (object: *runtime.Instance) void = null,
+    embed: ?*const fn (embed: *runtime.Instance) void = null,
+};
+
+// process-wide: hook table written once at process start by HTMLObjectElement.installHooks and HTMLEmbedElement.installHooks; what each element waits for is its own state
+var nested: Hook(Nested) = .init(.{});
+
+/// HTMLObjectElement's installHooks, and HTMLEmbedElement's.
+pub fn installNested(comptime which: enum { object, embed }, steps: *const fn (element: *runtime.Instance) void) void {
+    nested.installField(@tagName(which), steps);
+}
+
+/// `object` shows its nested content from now on: the objects and the embeds in that are told.
+pub fn nestedContentShown(object: *NodeBase) void {
+    var at = object.firstChild();
+    while (at) |node| {
+        // (It tells nobody but the element, which queues a task.)
+        if (element_data.ofNode(node)) |data| {
+            const steps = if (data.name.is(.html, "object")) nested.read().object else if (data.name.is(.html, "embed")) nested.read().embed else null;
+            if (steps) |run| run(node.instance());
+        }
+        at = node.firstChild() orelse next: {
+            var above = node;
+            while (true) {
+                if (above == object) break :next null;
+                if (above.next_sibling) |sibling| break :next sibling;
+                above = above.parent_node orelse break :next null;
+            }
+        };
+    }
 }
 
 /// Whether `object` lays out as an ordinary element - its children, the

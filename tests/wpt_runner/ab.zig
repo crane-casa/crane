@@ -986,13 +986,19 @@ pub fn storeClass(arena: Allocator, runners: u32, places: ?u32) ![]const u8 {
 // ---------------------------------------------------------------------------
 // Places at the test server (server_share.zig; GitHub #1580, [ruling cmds1-31]).
 
-/// Whether `runner` takes `--server-places=N`: a runner says what it supports
-/// when it is asked, and one from before there was a number runs as with 0.
-fn takesPlaces(arena: Allocator, io: Io, runner: []const u8) bool {
-    const r = std.process.run(arena, io, .{ .argv = &.{ runner, "--capabilities" } }) catch return false;
-    for ([_][]const u8{ r.stdout, r.stderr }) |text| if (std.mem.indexOf(u8, text, "server-places") != null) return true;
-    return false;
+/// What `runner` says when it is asked what it supports: of the options here, `server-places` (one from before there was a number runs
+/// as with 0) and `first-page`.
+fn capabilitiesOf(arena: Allocator, io: Io, runner: []const u8) Allocator.Error![]const u8 {
+    const r = std.process.run(arena, io, .{ .argv = &.{ runner, "--capabilities" } }) catch return "";
+    return std.mem.concat(arena, u8, &.{ r.stdout, r.stderr });
 }
+
+/// The page that each new browser opens before files that are asked again (GitHub #2552). Ten upstream files measure letters of the web
+/// font Ahem and do not wait for it, so the first of them that a browser opens fails, in Chrome 160, Firefox 162 and Safari 27.3 as in
+/// Crane (#2256, #2326). A file that is asked again is soon that first one, and a loss by chance would come again each time. This page,
+/// an upstream test, waits for the font, and every later page has it. The comparison itself opens no such page: its numbers are
+/// published, and what they say is what a browser gives.
+const first_page = "css/css-text/white-space/trailing-space-before-br-001.html";
 
 /// How many places the run that wrote `records` had.
 fn placesOf(records: []const journal.Record) u32 {
@@ -1498,6 +1504,9 @@ const Window = struct {
     /// runners that take the number (server_share.zig).
     places: u32 = 0,
     take_places: []const []const u8 = &.{},
+    /// What a run that asks files again is given beside its list: the page that each new browser opens first (`first_page`), when both
+    /// sides' runners take one.
+    again: []const []const u8 = &.{},
 
     fn nowS(w: *const Window) i64 {
         return @intCast(@divFloor(Io.Clock.real.now(w.io).nanoseconds, std.time.ns_per_s));
@@ -1794,8 +1803,10 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
     // other, or each of them waits longer for it on that side: a generation
     // had what its run says, and a runner from before there was a number has
     // as many as there are.
-    const tip_takes = takesPlaces(arena, io, tip.runner);
-    const base_takes = if (base) |b| takesPlaces(arena, io, b.runner) else false;
+    const tip_says = try capabilitiesOf(arena, io, tip.runner);
+    const base_says = if (base) |b| try capabilitiesOf(arena, io, b.runner) else "";
+    const tip_takes = std.mem.indexOf(u8, tip_says, "server-places") != null;
+    const base_takes = std.mem.indexOf(u8, base_says, "server-places") != null;
     const old = !tip_takes or (generation == null and !base_takes);
     w.places = if (old) 0 else if (generation) |g| placesOf(try w.readRecords(g)) else opts.server_places;
     var takers: std.ArrayList([]const u8) = .empty;
@@ -1807,6 +1818,9 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
         if (w.places > 0) try std.fmt.allocPrint(arena, "{d}", .{w.places}) else "as many as there are",
         if (old) ", for a runner from before there was a number" else if (generation != null) ", as in the generation's run" else "",
     });
+    const first_on_both = std.mem.indexOf(u8, tip_says, "first-page") != null and (base == null or std.mem.indexOf(u8, base_says, "first-page") != null);
+    if (first_on_both) w.again = &.{"--first=" ++ first_page};
+    w.say("check: files that are asked again come {s}", .{if (first_on_both) "behind a page with the tests' font in each new browser (" ++ first_page ++ ")" else "alone: a runner from before there was a first page"});
 
     // The tree, the wrapper.
     w.wpt_root = opts.wpt_root orelse if (opts.base_generation) |g| try std.fs.path.join(arena, &.{ g, "tests", "wpt" }) else return input(&w, "--wpt-root=<the WPT tree the runs serve> (the mirror's tests/wpt)", .{});
@@ -1970,7 +1984,7 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                             var pair: [2]RerunSide = undefined;
                             for ([_]bool{ false, true }) |is_tip| {
                                 const name = try std.fmt.allocPrint(arena, "rerun{d}-{s}", .{ i, if (is_tip) "tip" else "base" });
-                                const rr = try w.sweep(name, if (is_tip) tip.runner else base.?.runner, pre, opts.runners, &.{});
+                                const rr = try w.sweep(name, if (is_tip) tip.runner else base.?.runner, pre, opts.runners, w.again);
                                 const rows = try w.readRecords(rr.dir);
                                 const ee = try w.endLine(name, rr.rc, rows, pre);
                                 if (!ee.complete) return ended(&w, .incomplete);
@@ -2060,7 +2074,7 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                     var i: u32 = 1;
                     while (i <= opts.reruns) : (i += 1) {
                         const name = try std.fmt.allocPrint(arena, "bug-rerun{d}-tip", .{i});
-                        const rr = try w.sweep(name, tip.bug_runner, again, opts.runners, &.{});
+                        const rr = try w.sweep(name, tip.bug_runner, again, opts.runners, w.again);
                         const rows = try w.readRecords(rr.dir);
                         const ee = try w.endLine(name, rr.rc, rows, again);
                         if (!ee.complete) return ended(&w, .incomplete);
@@ -2094,7 +2108,7 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                             pair[k] = .{ .records = rows[k], .run = &ab_base_run };
                             continue;
                         };
-                        const r = try w.sweep(name, runner, changed, opts.runners, &.{});
+                        const r = try w.sweep(name, runner, changed, opts.runners, w.again);
                         rows[k] = try w.readRecords(r.dir);
                         const e = try w.endLine(name, r.rc, rows[k], changed);
                         if (!e.complete) return ended(&w, .incomplete);
@@ -3130,7 +3144,8 @@ const FakeSides = struct {
     root: []const u8,
 
     const list = "dom/a.html\n" ++ timers_dir ++ "/b.html\n";
-    const now = "shared-queue server-places";
+    const now = "shared-queue server-places first-page";
+    const without_first = "shared-queue server-places";
     const before = "shared-queue";
 
     fn init(a: Allocator, dir: Io.Dir) !FakeSides {
@@ -3144,7 +3159,7 @@ const FakeSides = struct {
 
     /// A frozen dir named `name`. Its runner answers `--capabilities` with `capabilities`, and refuses `--server-places` when they do not
     /// name it, as a runner refuses every option that it does not know. It passes `passed` subtests of each listed file, and a line of
-    /// <name>/given says for each of its runs how many places it was given.
+    /// <name>/given says for each of its runs how many places it was given, one of <name>/first which page it was to open before all others.
     fn freeze(f: FakeSides, name: []const u8, commit: []const u8, capabilities: []const u8, passed: u32) ![]const u8 {
         const io = testing.io;
         const dir = try std.fs.path.join(f.a, &.{ f.root, name });
@@ -3153,13 +3168,15 @@ const FakeSides = struct {
         try d.writeFile(io, .{ .sub_path = "wpt_runner", .flags = .{ .permissions = .executable_file }, .data = try std.fmt.allocPrint(f.a,
             \\#!/bin/sh
             \\if [ "$1" = --capabilities ]; then echo "wpt_runner capabilities: {s}" >&2; exit 0; fi
-            \\places=; for x in "$@"; do case "$x" in --output=*) out=${{x#--output=}} ;; --from-file=*) list=${{x#--from-file=}} ;; --server-places=*) places=${{x#--server-places=}} ;; esac; done
+            \\places=; first=; for x in "$@"; do case "$x" in --first=*) first=${{x#--first=}} ;; --output=*) out=${{x#--output=}} ;; --from-file=*) list=${{x#--from-file=}} ;; --server-places=*) places=${{x#--server-places=}} ;; esac; done
             \\echo "${{places:-not}} given" >> "{s}/given"
+            \\echo "${{first:-none}}" >> "{s}/first"
             \\case "{s}" in *server-places*) ;; *) [ -z "$places" ] || exit 2 ;; esac
+            \\case "{s}" in *first-page*) ;; *) [ -z "$first" ] || exit 2 ;; esac
             \\mkdir -p "$out"; i=0
             \\while read -r p; do echo "{{\"index\":$i,\"path\":\"$p\",\"context\":\"\",\"status\":\"OK\",\"passed\":{d}}}" >> "$out/journal.jsonl"; i=$((i+1)); done < "$list"
             \\
-        , .{ capabilities, dir, capabilities, passed }) });
+        , .{ capabilities, dir, dir, capabilities, capabilities, passed }) });
         var hex: [64]u8 = undefined;
         try common.sha256File(io, try std.fs.path.join(f.a, &.{ dir, "wpt_runner" }), &hex);
         try d.writeFile(io, .{ .sub_path = "SHA256SUMS", .data = try std.fmt.allocPrint(f.a, "{s}  wpt_runner\n", .{&hex}) });
@@ -3175,7 +3192,11 @@ const FakeSides = struct {
     }
 
     fn given(f: FakeSides, dir: []const u8) ![]const u8 {
-        return Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(f.a, &.{ dir, "given" }), f.a, .limited(1 << 20));
+        return f.told(dir, "given");
+    }
+
+    fn told(f: FakeSides, dir: []const u8, name: []const u8) ![]const u8 {
+        return Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(f.a, &.{ dir, name }), f.a, .limited(1 << 20));
     }
 };
 
@@ -3201,6 +3222,26 @@ test "both sides of an A/B have as many files at once that send by the test serv
         // The comparison, the changed files' re-run and the timers: three runs of a side.
         try testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ case.base_given, case.base_given, case.base_given }), try sides.given(base));
         try testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ case.tip_given, case.tip_given, case.tip_given }), try sides.given(tip));
+    }
+}
+
+test "files that are asked again come behind a page with the tests' font on both sides, or on neither when one runner cannot (GitHub #2552)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const page = "css/css-text/white-space/trailing-space-before-br-001.html";
+    for ([_][]const u8{ FakeSides.now, FakeSides.without_first }, [_][]const u8{ page, "none" }) |base_takes, again| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const sides: FakeSides = try .init(a, tmp.dir);
+        const base = try sides.freeze("base", "0aa42fcdc", base_takes, 1);
+        const tip = try sides.freeze("tip", "97ab1aaf2", FakeSides.now, 2);
+        var o = try sides.options(tip, "out");
+        o.base = base;
+        o.base_commit = "0aa42fcdc";
+        try testing.expectEqual(Exit.clean, try run(a, testing.io, o));
+        // The comparison is the run that is published: the tests alone. Then the changed files' re-run, and the timers.
+        for ([_][]const u8{ base, tip }) |side| try testing.expectEqualStrings(try std.fmt.allocPrint(a, "none\n{s}\nnone\n", .{again}), try sides.told(side, "first"));
     }
 }
 

@@ -2684,10 +2684,18 @@ pub fn get_webkitdirectory(instance: *runtime.Instance) anyerror!bool {
     return reflection.get(bool, instance, .{ .name = "webkitdirectory" });
 }
 
-/// Getter for webkitEntries
+/// Getter for webkitEntries (File and Directory Entries API 5). Its text has null where the attribute does not apply; its type has no null, and
+/// Chrome, Firefox and Safari give an empty array.
 pub fn get_webkitEntries(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    const engine = @import("engine");
+    const realm = instance.ctx;
+    const files = (try get_files(instance)) orelse return (try engine.createFrozenArray(realm, &.{})).take();
+    const entries = try @import("fs").entries.ofFiles(realm, files);
+    defer realm.allocator.free(entries);
+    const values = try realm.allocator.alloc(runtime.JSValue, entries.len);
+    defer realm.allocator.free(values);
+    for (entries, values) |entry, *value| value.* = .fromInstance(entry);
+    return (try engine.createFrozenArray(realm, values)).take();
 }
 
 /// Setter for colorSpace
@@ -2938,13 +2946,14 @@ pub fn set_selectionDirection(instance: *runtime.Instance, value: ?runtime.DOMSt
 /// Operation: select - "1. If this element is an input element, and either
 /// select() does not apply to this element or the corresponding control has
 /// no selectable text, return. 2. Set the selection range with 0 and
-/// infinity."
+/// infinity." It gives the element the focus before that, and scrolls nothing (docs/deviations.md; GitHub #2590).
 pub fn call_select(instance: *runtime.Instance) anyerror!void {
     const input_type = typeOf(instance);
     if (!input_type.selectApplies()) return;
     // Only the text-entry states have text to select here: the others are
     // pickers with no text of their own.
     if (!input_type.selectionApplies() and input_type != .email and input_type != .number) return;
+    @import("html").focus.focusMethod(instance, null, true);
     setSelectionRange(instance, 0, std.math.maxInt(u32), null);
 }
 

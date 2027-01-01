@@ -1377,7 +1377,9 @@ fn updateTheRendering(frames: *Frames) void {
     // 10. Evaluate media queries and report changes (CSSOM View 4.2).
     for (documents.items) |document| {
         if (dispatchState(frames, &token) == null) break;
-        if (document.current()) dom_mod.style.reportMediaQueryChanges(document.document);
+        if (!document.current()) continue;
+        dom_mod.environment_images.update(document.document);
+        dom_mod.style.reportMediaQueryChanges(document.document);
     }
     // 11. Update animations and send events (Web Animations 4.4), passing
     // in frameTimestamp, for each document in turn: its timelines, pending

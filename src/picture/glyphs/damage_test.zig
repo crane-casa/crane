@@ -47,6 +47,7 @@ pub fn ask(allocator: std.mem.Allocator, data: []const u8, rand: std.Random, let
             var owned = to.finish(.{ .x = 100, .y = 100 }) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.TooLarge => return,
+                error.BadList => return error.BadList,
             };
             owned.deinit();
         }

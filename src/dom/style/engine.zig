@@ -2619,6 +2619,14 @@ pub const StyleEngine = struct {
         return areaHasFocus(self, focused, &stamp.key) == stamp.focus_matches;
     }
 
+    /// Whether a sheet of `document`'s own tree may have an @view-transition rule (SheetRecord.mayAskForTransition).
+    fn mayAskForTransition(self: *const StyleEngine, document: *runtime.Instance) bool {
+        for (self.owners.items) |owner| if (owner.root.node_type == NodeBase.DOCUMENT_NODE and owner.record.mayAskForTransition()) return true;
+        const adopted = hooks.adoptedSheetsOf(document) orelse return false;
+        for (adopted.records.items) |record| if (record.mayAskForTransition()) return true;
+        return false;
+    }
+
     /// The active sheets, rebuilt first if anything they depend on moved.
     pub fn ensureActive(self: *StyleEngine, document: *runtime.Instance) Error!*Active {
         if (builtin.mode == .debug) if (self.rare) |rare| {
@@ -5091,6 +5099,12 @@ pub const TreeStyleReader = struct {
     /// recalculation that the first one to resolve a style begins, one for all
     /// of them, which the pass ends (GitHub #847).
     recalculation: ?*?script_timing.StyleWork = null,
+    /// The style recalculation of the styles that a walk makes one after another (`walkStyle`, `walkChild`): begun at the first, and ended where
+    /// the walk comes to a style that stands, or with the scope. Each was one by itself, whose two reads of the clock and what goes with them
+    /// were 15 % of an `innerText` that makes every style of a page (GitHub #2528). What the walk does between two of them is counted with them.
+    series: ?script_timing.StyleWork = null,
+    /// The read is of an element of such a walk whose style is not there.
+    in_series: bool = false,
     /// What it reads is gone by to count: the texts, which note what a layout's pass had made so (`GeneratedText.gone_by`).
     counts: ?*generated_text.GeneratedText = null,
     /// The reads that found the prepared inputs moved and prepared again
@@ -5110,6 +5124,7 @@ pub const TreeStyleReader = struct {
     }
 
     pub fn deinit(self: *TreeStyleReader) void {
+        self.endSeries();
         self.filter.deinit();
         self.lineage.deinit(self.allocator);
         invariant.assert(!self.lists_out, @src());
@@ -5241,6 +5256,7 @@ pub const TreeStyleReader = struct {
     /// another style or leaves another lineage (`checkReaderHit`).
     pub fn walkStyle(self: *TreeStyleReader, element: *runtime.Instance) Error!?*const ComputedStyle {
         if (self.directHit(element)) |hit| {
+            self.endSeries();
             if (builtin.mode != .debug) {
                 try hit.commit(self);
                 return hit.entry.style;
@@ -5257,7 +5273,20 @@ pub const TreeStyleReader = struct {
         // counts (rare: the full read's answer is the pointer read's, only
         // slower - the pointer read is its shortcut, checked equal in Debug
         // builds by checkReaderHit).
+        return self.readInSeries(element);
+    }
+
+    /// The full read of an element of a walk, whose pointer read failed: what it makes is of the walk's series.
+    fn readInSeries(self: *TreeStyleReader, element: *runtime.Instance) Error!?*const ComputedStyle {
+        self.in_series = true;
+        defer self.in_series = false;
         return sizedStyle(element, null, &self.filter, self, readStyle(element, null, &self.filter, self, true));
+    }
+
+    fn endSeries(self: *TreeStyleReader) callconv(hot) void {
+        if (self.series == null) return;
+        script_timing.endStyleOrLayoutWork(self.series);
+        self.series = null;
     }
 
     /// The style of the pseudo-element `name` (none of a select's picker, nor a highlight) of `element`, whose own the reader was asked for
@@ -5304,6 +5333,7 @@ pub const TreeStyleReader = struct {
     pub fn walkChild(self: *TreeStyleReader, element: *runtime.Instance, node: *NodeBase, parent: *NodeBase, k: usize) Error!?*const ComputedStyle {
         switch (self.directChildRead(element, node, parent, k)) {
             .hit => |hit| {
+                self.endSeries();
                 if (builtin.mode != .debug) {
                     try hit.commit(self);
                     return hit.entry.style;
@@ -5319,7 +5349,7 @@ pub const TreeStyleReader = struct {
             // pointer read would make the same check and fail it again (three
             // checks an element of a restyle walk). The full read, without
             // them.
-            .missed => return sizedStyle(element, null, &self.filter, self, readStyle(element, null, &self.filter, self, true)),
+            .missed => return self.readInSeries(element),
             .unchecked => return self.walkStyle(element),
         }
     }
@@ -5529,6 +5559,7 @@ pub const ReadScope = struct {
 
     pub fn close(self: ReadScope) void {
         if (self.rare) |rare| {
+            if (rare.tree_reader) |r| r.endSeries();
             rare.tree_reads -= 1;
             if (rare.tree_reads == 0) rare.tree_reader = null;
             rare.has_cache.close();
@@ -6603,9 +6634,9 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
 }
 
 /// A read of `document` makes a style: a style recalculation of its begins, unless one did (Long Animation Frames 3.2.3). `own`: the read's.
-fn beginForced(document: *runtime.Instance, reader: ?*const TreeStyleReader, own: *?script_timing.StyleWork) void {
+fn beginForced(document: *runtime.Instance, reader: ?*TreeStyleReader, own: *?script_timing.StyleWork) void {
     if (if (reader) |r| r.in_update else false) return;
-    const begun = (if (reader) |r| r.recalculation else null) orelse own;
+    const begun = if (reader) |r| (r.recalculation orelse if (r.in_series) &r.series else own) else own;
     if (begun.* != null) return;
     begun.* = script_timing.beginForcedStyleRecalculation(document);
     if (builtin.mode == .debug) if (begun.* != null) if (hooks.engineOf(document)) |engine| if (engine.rare) |rare| {
@@ -6852,27 +6883,27 @@ const Known = struct {
         if (builtin.mode == .debug) engine.rare.?.known_restyles += 1;
     }
 
-    /// For the element `node` that an update is at. Null: it is to be made the full way.
-    fn of(reader: *TreeStyleReader, node: *NodeBase, element: *runtime.Instance) Error!?Known {
-        const state = element_style.existingOfNode(node) orelse return null;
-        if (!isCandidate(state)) return null;
-        const parent = node.parent_node orelse return null;
+    /// For the element `node` that an update is at. Whether `known` is it now: else it is to be made the full way. (In its place, and not handed
+    /// back: of 250 elements that a class restyles each has one.)
+    fn of(reader: *TreeStyleReader, node: *NodeBase, element: *runtime.Instance, state: *ElementStyle, known: *Known) Error!bool {
+        if (!isCandidate(state)) return false;
+        const parent = node.parent_node orelse return false;
         // The first that the update comes to: the styles above it are read as for one that is made the full way.
         if (reader.lineage.items.len == 0) {
-            const engine = hooks.engineOf(node.documentInstance() orelse return null) orelse return null;
-            const rare = engine.rare orelse return null;
+            const engine = hooks.engineOf(node.documentInstance() orelse return false) orelse return false;
+            const rare = engine.rare orelse return false;
             if (rare.restyles.used == 0) {
                 _ = rare.restyles.tries();
-                return null;
+                return false;
             }
-            if (!rare.restyles.serves() or parent.node_type != NodeBase.ELEMENT_NODE) return null;
-            _ = resolvedStyleWith(instanceOf(parent) orelse return null, null, null, reader) catch return null;
+            if (!rare.restyles.serves() or parent.node_type != NodeBase.ELEMENT_NODE) return false;
+            _ = resolvedStyleWith(instanceOf(parent) orelse return false, null, null, reader) catch return false;
         }
-        const prepared: *const Prepared = if (reader.prepared) |*p| p else return null;
-        const rare = mayServe(reader, prepared) orelse return null;
-        const k = try reach(reader, prepared, &rare.paths, &rare.mentions.?, parent) orelse return null;
+        const prepared: *const Prepared = if (reader.prepared) |*p| p else return false;
+        const rare = mayServe(reader, prepared) orelse return false;
+        const k = try reach(reader, prepared, &rare.paths, &rare.mentions.?, parent) orelse return false;
         try learnPaths(reader, prepared, rare);
-        return ask(reader, prepared, rare, node, element, k);
+        return ask(reader, prepared, rare, node, element, state, k, known);
     }
 
     /// A read of a script's or a layout's, of an element whose flat parent the reader has: the style, where it is known. `asked`: it was looked for.
@@ -6884,7 +6915,8 @@ const Known = struct {
         // (The length set directly, as in `readStyleIn`.)
         reader.lineage.items.len = k + 1;
         asked.* = true;
-        const known = try below(reader, prepared, node, element) orelse return null;
+        var known: Known = undefined;
+        if (!try below(reader, prepared, node, element, &known)) return null;
         beginForced(prepared.document, reader, forced);
         try known.takeByRead(reader, prepared, node, element);
         try known.goOn(reader, node);
@@ -6894,7 +6926,8 @@ const Known = struct {
     /// An element that such a read comes by, or whose pseudo-element it is of. Whether it took a known style; `place` is where it is then. Debug builds
     /// hand out what is known, to be compared.
     noinline fn takeOnTheWay(reader: *TreeStyleReader, prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance, forced: *?script_timing.StyleWork, place: *Place, out: if (builtin.mode == .debug) *?Known else void) Error!bool {
-        const known = try below(reader, prepared, node, element) orelse return false;
+        var known: Known = undefined;
+        if (!try below(reader, prepared, node, element, &known)) return false;
         if (builtin.mode == .debug) {
             toCompare(&known.outcome);
             out.* = known;
@@ -6920,25 +6953,26 @@ const Known = struct {
         toCompare(outcome);
         if (!isTaken(prepared.engine)) return null;
         beginForced(prepared.document, reader, forced);
-        try takePseudo(outcome, prepared, node, element, state, part, if (res.in_layout) .layout else .script);
+        takePseudo(outcome, prepared, node, element, state, part, if (res.in_layout) .layout else .script);
         if (res.counts) |counts| if (prepared.isLaidOut() and !outcome.layout_same) try counts.wentBy(element, false);
         return state.pseudoCached(@tagName(part)).?.cached.style;
     }
 
     /// For any other read, whose reader goes down to the element: its flat parent is the last of the lineage.
-    fn below(reader: *TreeStyleReader, prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance) Error!?Known {
+    fn below(reader: *TreeStyleReader, prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance, known: *Known) Error!bool {
         noteAsked(prepared.engine);
         const rare = mayServe(reader, prepared) orelse {
             // (Nothing was ever written down: it says as much of the page as one that was not found.)
             if (prepared.engine.rare) |rare| if (rare.restyles.used == 0) {
                 _ = rare.restyles.tries();
             };
-            return null;
+            return false;
         };
-        const above = if (reader.lineage.getLastOrNull()) |*last| last.node else return null;
-        if (node.parent_node != above) return null;
+        const above = if (reader.lineage.getLastOrNull()) |*last| last.node else return false;
+        if (node.parent_node != above) return false;
         try learnPaths(reader, prepared, rare);
-        return ask(reader, prepared, rare, node, element, reader.lineage.items.len - 1);
+        const state = element_style.existingOfNode(node) orelse return false;
+        return ask(reader, prepared, rare, node, element, state, reader.lineage.items.len - 1, known);
     }
 
     /// Whether the element that `state` is of had a style that says all of it: nothing that is its own alone is in it.
@@ -6976,32 +7010,34 @@ const Known = struct {
         reader.restyles_entered = true;
     }
 
-    fn ask(reader: *TreeStyleReader, prepared: *const Prepared, rare: *StyleEngine.Rare, node: *NodeBase, element: *runtime.Instance, k: usize) Error!?Known {
+    fn ask(reader: *TreeStyleReader, prepared: *const Prepared, rare: *StyleEngine.Rare, node: *NodeBase, element: *runtime.Instance, state: *ElementStyle, k: usize, known: *Known) Error!bool {
         const engine = prepared.engine;
-        const state = element_style.existingOfNode(node) orelse return null;
         const cached = &state.cached.?;
-        if (hasOwnPlace(prepared, node, element) or hasFocus(engine, prepared.focused_element, &prepared.key, element, node)) return null;
+        if (hasOwnPlace(prepared, node, element) or hasFocus(engine, prepared.focused_element, &prepared.key, element, node)) return false;
         // (One that a script has begun since says so itself.)
-        if (preparedComponent(prepared, element) != 0) return null;
+        if (preparedComponent(prepared, element) != 0) return false;
         const above = &reader.lineage.items[k];
-        if (!isPlainAbove(above)) return null;
-        if (cached.validFor(prepared.key, false) and cached.parent_serial == above.parent_serial) return null;
-        if (!rare.restyles.tries()) return null;
+        if (!isPlainAbove(above)) return false;
+        if (cached.validFor(prepared.key, false) and cached.parent_serial == above.parent_serial) return false;
+        if (!rare.restyles.tries()) return false;
         // What its rules say.
-        const data = element_data.ofNode(node) orelse return null;
+        const data = element_data.ofNode(node) orelse return false;
         const path = try rare.paths.knownPath(engine.allocator, above.path, data, &rare.mentions.?, prepared.active.quirks);
-        const answers = rare.paths.answersOf(path) orelse return null;
+        const answers = rare.paths.answersOf(path) orelse return false;
         reader.found = .{ .node = node, .place = .{ .path = path, .root = above.root } };
-        if (answers.hints.any() and !isWithoutHints(answers.hints, data)) return null;
+        if (answers.hints.any() and !isWithoutHints(answers.hints, data)) return false;
         enter(reader, prepared, rare);
-        var known: Known = .{ .outcome = undefined, .state = state, .k = k, .place = .{ .path = path, .root = above.root }, .reads = .{} };
+        known.reads = .{};
         const said = askAgain(reader, prepared.document, &answers, above.root.?, node, &known.reads, if (builtin.mode == .debug) null else rare.has_cache.forRead(prepared.dom_version, prepared.key.generation));
-        if (said.unfit or known.reads.@"volatile") return null;
-        const found = rare.restyles.look(&.{ .path = path, .generated = cached.generated, .answers = said.bits, .parent = above.parent_style.?, .last = cached.style }) orelse return null;
+        if (said.unfit or known.reads.@"volatile") return false;
+        const found = rare.restyles.look(&.{ .path = path, .generated = cached.generated, .answers = said.bits, .parent = above.parent_style.?, .last = cached.style }) orelse return false;
         // One that may keep its serial tells what is below it more than the outcome has.
-        if (keepsSerial(cached, &prepared.key, above.parent_serial) and (cached.child_explicit_inheritance or found.customs_moved)) return null;
+        if (keepsSerial(cached, &prepared.key, above.parent_serial) and (cached.child_explicit_inheritance or found.customs_moved)) return false;
         known.outcome = found.*;
-        return known;
+        known.state = state;
+        known.k = k;
+        known.place = .{ .path = path, .root = above.root };
+        return true;
     }
 
     /// The paths of those of the reader's lineage that have none yet, which are the last of it.
@@ -7158,21 +7194,20 @@ const Known = struct {
     }
 
     /// The same for the pseudo-element `part` of an element that `path` is of, whose own style is current.
-    fn ofPseudo(prepared: *const Prepared, element: *runtime.Instance, state: *ElementStyle, part: restyle_memo.Key.Part, path: match_sharing.Path) ?restyle_memo.Outcome {
+    fn ofPseudo(prepared: *const Prepared, element: *runtime.Instance, state: *ElementStyle, part: restyle_memo.Key.Part, path: match_sharing.Path) callconv(hot) ?restyle_memo.Outcome {
         const rare = prepared.engine.rare.?;
         const own = &state.cached.?;
-        const cached = &(state.pseudoCached(@tagName(part)) orelse return null).cached;
+        const cached = &(state.partCached(part) orelse return null).cached;
         if (!isStill(state, cached) or preparedComponentOf(prepared, element, @tagName(part)) != 0) return null;
         const found = rare.restyles.find(&.{ .path = path, .part = part, .parent = own.style, .last = cached.style, .was_rendered = cached.rendered }) orelse return null;
         return found.*;
     }
 
-    fn takePseudo(outcome: *const restyle_memo.Outcome, prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance, state: *ElementStyle, part: restyle_memo.Key.Part, by: By) Error!void {
+    fn takePseudo(outcome: *const restyle_memo.Outcome, prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance, state: *ElementStyle, part: restyle_memo.Key.Part, by: By) callconv(hot) void {
         const engine = prepared.engine;
-        const name = @tagName(part);
         noteKnown(engine);
         const own = &state.cached.?;
-        const before = state.pseudoCached(name).?.cached;
+        const before = state.partCached(part).?.cached;
         const event = styleChangeEvent(prepared.engine, &before, prepared.key, false, own.base_serial, false);
         const serial: u32 = nextStyleSerial(prepared.registry, prepared.document);
         if (outcome.parent_non_inherited) own.child_explicit_inheritance = true;
@@ -7180,7 +7215,7 @@ const Known = struct {
         if (laid_out and !outcome.layout_same) noteCounted(engine, node, before.style, outcome.style, false);
         const layout_was = state.layout;
         outcome.style.retain();
-        try state.setPseudoCached(name, .{
+        state.replacePart(part, .{
             .style = outcome.style,
             .key = prepared.key,
             .@"volatile" = false,
@@ -7190,7 +7225,7 @@ const Known = struct {
             .parent_base_serial = own.base_serial,
             .rendered = outcome.rendered,
         });
-        if (outcome.layout_same) state.layout.restorePseudo(name, layout_was) else if (laid_out and by != .layout) @import("../layout_source.zig").changed(element, .style);
+        if (outcome.layout_same) state.layout.setPart(part, layout_was.partChanged(part)) else if (laid_out and by != .layout) @import("../layout_source.zig").changed(element, .style);
         if (laid_out and before.rendered != .no and outcome.rendered == .no) state.layout.own = true;
         if (outcome.is_moved) @import("../layout_source.zig").changed(element, .transform);
         if (engine.resourceState()) |resources| resources.styleMade(element, true, before.style, outcome.style, before.rendered != outcome.rendered, false, false);
@@ -12982,7 +13017,8 @@ const UpdateWalk = struct {
         // found it hidden since the last update, so what it has cached does not
         // say that what is below it was noted.
         var noted = false;
-        if (element_style.existingOfNode(node)) |state| {
+        const existing = element_style.existingOfNode(node);
+        if (existing) |state| {
             noted = state.walk.below_hidden and if (state.cached) |*cached| cached.rendered == .no else false;
             state.walk = state.walk.updated();
         }
@@ -12990,17 +13026,18 @@ const UpdateWalk = struct {
         defer if (self.reader) |reader| {
             reader.at = null;
         };
-        const known: ?Known = if (self.reader) |reader| try Known.of(reader, node, element) else null;
-        if (known) |*it| Known.toCompare(&it.outcome);
-        defer if (known) |*it| Known.compared(&it.outcome);
-        if (known) |*it| if (Known.isTaken(self.reader.?.prepared.?.engine)) {
+        var known: Known = undefined;
+        const is_known = if (self.reader) |reader| (if (existing) |state| try Known.of(reader, node, element, state, &known) else false) else false;
+        if (is_known) Known.toCompare(&known.outcome);
+        defer if (is_known) Known.compared(&known.outcome);
+        if (is_known and Known.isTaken(self.reader.?.prepared.?.engine)) {
             const reader = self.reader.?;
-            it.take(reader, &reader.prepared.?, node, element, .update);
-            try it.goOn(reader, node);
+            known.take(reader, &reader.prepared.?, node, element, .update);
+            try known.goOn(reader, node);
             if (self.generated == null) self.generated = generatedPseudoRules(node);
-            try self.updateKnownPseudos(node, element, it);
+            try self.updateKnownPseudos(node, element, &known);
             return .{};
-        };
+        }
         const style = resolvedStyleWith(element, null, self.filter, self.reader) catch |err| return if (err == error.Unsized) err else .{};
         if (style == null) {
             leaveFlatTree(node);
@@ -13009,10 +13046,10 @@ const UpdateWalk = struct {
         if (self.generated == null) self.generated = generatedPseudoRules(node);
         const state = element_style.existingOfNode(node) orelse return .{};
         const cached = if (state.cached) |*cached| cached.* else return .{};
-        if (builtin.mode == .debug) if (known) |*it| {
-            checkKnown(self.reader.?.prepared.?.engine, &it.outcome, &cached, "an element");
+        if (builtin.mode == .debug and is_known) {
+            checkKnown(self.reader.?.prepared.?.engine, &known.outcome, &cached, "an element");
             Known.noteKnown(self.reader.?.prepared.?.engine);
-        };
+        }
         // What its pseudo-elements' styles hang on is known as far as its own does.
         if (self.reader) |reader| reader.of_pseudos = if (reader.lineage.getLastOrNull()) |last| (if (last.node == node and isPlainAbove(&last)) .{ .path = last.path, .root = last.root } else .nowhere) else .nowhere;
         if (self.reader) |reader| if (reader.of_pseudos.path == match_sharing.untracked) {
@@ -13078,19 +13115,18 @@ const UpdateWalk = struct {
         const state = known.state;
         const reader = self.reader.?;
         reader.of_pseudos = known.place;
-        for (state.pseudo.items) |*p| if (!isGeneratedPseudo(p.name)) return self.updatePseudos(node, element, state);
+        for (state.pseudo.items) |*p| if (p.part == null) return self.updatePseudos(node, element, state);
         const own = &state.cached.?;
         if (own.generated == element_style.Generated{}) return;
         const list_item = own.style.display().list_item;
         for ([_]restyle_memo.Key.Part{ .marker, .before, .after }, [_]bool{ own.generated.marker, own.generated.before, own.generated.after }) |part, is_there| {
-            const name = @tagName(part);
             if (!is_there) continue;
-            if (state.pseudoCached(name) == null and (!self.generated.? or part == .marker and !list_item)) continue;
+            if (state.partCached(part) == null and (!self.generated.? or part == .marker and !list_item)) continue;
             if (Known.ofPseudo(&reader.prepared.?, element, state, part, known.place.path)) |outcome| {
-                try Known.takePseudo(&outcome, &reader.prepared.?, node, element, state, part, .update);
+                Known.takePseudo(&outcome, &reader.prepared.?, node, element, state, part, .update);
                 continue;
             }
-            _ = resolvedStyleWith(element, name, self.filter, reader) catch |err| {
+            _ = resolvedStyleWith(element, @tagName(part), self.filter, reader) catch |err| {
                 if (err == error.Unsized) return err;
             };
         }
@@ -13351,6 +13387,24 @@ pub fn setViewTransitionSheet(document: *runtime.Instance, text: ?[]const u8) Er
     // Its rules have animations, which begin with no read.
     if (made != null) engine.noteAnimationDeclaration(document);
     engine.moveGeneration(.view_transition);
+}
+
+/// The @view-transition rule of `document` that counts (View Transitions 2 12.3): the last one whose conditions hold, of the strongest cascade layer. Not a shadow tree's. BORROWED, until script runs.
+pub fn viewTransitionRule(document: *runtime.Instance) Error!?*const css.view_transition_rule.Data {
+    const engine = hooks.engineOf(document) orelse return null;
+    // (To build the sheets asks for the size of the window, a frame's of the boxes around it: not for a page that has no such rule.)
+    if (!engine.mayAskForTransition(document)) return null;
+    const active = try engine.ensureActive(document);
+    var best: ?*const css.view_transition_rule.Data = null;
+    var best_layer: u16 = 0;
+    for (active.sheets.items) |*s| for (s.contents.view_transition_rules.items) |entry| {
+        if (!s.contents.conditionHolds(entry.condition, &active.media)) continue;
+        const layer: u16 = if (entry.layer) |l| s.layer_order[l] else s.import_layer orelse css.cascade.unlayered;
+        if (best != null and layer < best_layer) continue;
+        best = entry.rule.data.view_transition;
+        best_layer = layer;
+    };
+    return best;
 }
 
 /// Whether `document`'s style engine matches Fullscreen 5.2's user-agent

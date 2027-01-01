@@ -182,6 +182,9 @@ test "a field hears select before selectionchange, for a script's selection as f
                 try hand.page.settle();
                 try hand.expect("select " ++ field ++ "; selectionchange " ++ field, "order.join('; ')");
             }
+            // (select() has given the text area the focus.)
+            try hand.page.run("one.focus()");
+            try hand.page.settle();
             try hand.page.run("order.length = 0");
             try hand.tab();
             try hand.expect("two; select two; selectionchange two", "document.activeElement.id + '; ' + order.join('; ')");

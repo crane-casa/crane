@@ -2173,7 +2173,9 @@ pub const BoxFlags = packed struct(u32) {
     /// Positioning 1 3.3; GitHub #1749).
     goes_across: bool = false,
     goes_down: bool = false,
-    _: u26 = 0,
+    /// Nobody sees it, for what its `position-visibility` says of its anchor or of its room, or that of a box that it is in (6.6; GitHub #2408).
+    out_of_sight: bool = false,
+    _: u25 = 0,
 };
 
 /// Which boxes a hit test finds (`hitTest`): those a pointer finds, or also
@@ -2905,6 +2907,19 @@ pub const LayoutAnchors = extern struct {
     option_count: u32 = 0,
     /// `position-try-order` (6.2).
     order: Order = .normal,
+    /// `position-visibility` (6.6); `always` is none of the three.
+    sight: Sight = .{},
+
+    /// When nobody sees the box, nor what is in it.
+    pub const Sight = packed struct(u8) {
+        /// Where it asks for its default anchor, and there is none.
+        anchor_valid: bool = false,
+        /// Where its default anchor is not seen itself, or is cut off as a whole by what is between it and the box's containing block.
+        anchor_visible: bool = true,
+        /// Where it has no room, its fallbacks neither.
+        no_overflow: bool = false,
+        _: u5 = 0,
+    };
 
     pub const Name = extern struct { name: u64 = 0, tree: u64 = 0 };
 
@@ -4828,6 +4843,9 @@ pub const PickedFile = extern struct {
     /// directory's own name first ("photos/2026/a.jpg") - File's
     /// webkitRelativePath. Empty for a file chosen on its own.
     relative_path: Str = .{},
+    /// Of a chosen directory (`userDirectory`): a directory in it that has
+    /// nothing in it, which no file would tell of. It has no token.
+    is_empty_directory: bool = false,
 };
 
 /// The files chosen; none: canceled. BORROWED for `deliver`.
@@ -4887,7 +4905,9 @@ pub inline fn userFile(browser: *BrowserPlatform, path: Str, reply: Reply(Picked
 /// The files of a directory the HOST chose by its path (a remote end's
 /// DOM.setFileInputFiles on an input with webkitdirectory: Blink's
 /// FileInputType::SetFilesFromDirectory): every regular file under it, at
-/// any depth, each with its own token and its `relative_path`. Dropped when
+/// any depth, each with its own token and its `relative_path`, and every
+/// directory that is empty (`PickedFile.is_empty_directory`; File and Directory
+/// Entries API: a page goes through a directory that is dropped). Dropped when
 /// `path` (BORROWED for the call) names no directory the platform can list.
 pub inline fn userDirectory(browser: *BrowserPlatform, path: Str, reply: Reply(PickedFiles)) void {
     comptime gate(.file_picker, "userDirectory");

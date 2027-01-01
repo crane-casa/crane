@@ -85,6 +85,8 @@ pub const LinkOptions = struct {
     nonce: []const u8 = "",
     integrity: []const u8 = "",
     fetch_priority: fetch.internal.request.Priority = .auto,
+    /// Of a style sheet: it is the link's first, so what the document has of it will do.
+    sheet_may_be_at_hand: bool = false,
 };
 
 /// Imports deeper than this are not fetched.
@@ -235,6 +237,8 @@ const Sheet = struct {
     fetch: ?*AsyncFetch = null,
     /// Of a preload of a script: what its document keeps the response in for the script's element, a reference.
     script_entry: ?*fetch.internal.document_resources.Entry = null,
+    /// Of a link's own style sheet: what its document keeps the response in for the next link, a reference.
+    sheet_entry: ?*fetch.internal.document_resources.Entry = null,
 
     fn client(self: *Sheet) AsyncFetch.Client {
         return .{ .context = self, .done = fetchDone, .alive = fetchAlive, .gone = fetchGone };
@@ -725,6 +729,7 @@ fn startLinkFetch(element: *runtime.Instance, kind: Kind, options: LinkOptions, 
     };
     defer element.ctx.allocator.free(url);
     startFetch(load, url, null, options, destination);
+    if (kind == .stylesheet and options.sheet_may_be_at_hand and options.integrity.len == 0) takeAtHand(load);
     drainStatic(load);
     if (load.in_flight == 0 and !load.event_queued) complete(load);
     return name;
@@ -1050,6 +1055,7 @@ fn release(load: *Load, ending: Ending) void {
         load.allocator.free(sheet.url);
         if (sheet.location) |l| load.allocator.free(l);
         if (sheet.script_entry) |entry| entry.release();
+        if (sheet.sheet_entry) |entry| entry.release();
         load.allocator.destroy(sheet);
     }
     load.sheets.deinit(load.allocator);
@@ -1230,6 +1236,7 @@ fn startFetchOrFail(load: *Load, url: []const u8, parent: ?*Sheet, import_index:
     // Prefetch step 5. Fetch consumes this for CSP's union check.
     // It is distinct from Resource Timing's initiatorType.
     if (load.kind == .prefetch) request.initiator = .prefetch;
+    if (load.kind == .stylesheet and parent == null and options.integrity.len == 0) request.link_sheet = if (options.sheet_may_be_at_hand) .at_hand else .kept;
     // HTML "preload": the response goes into the document's map of
     // preloaded resources (steps 6-7 and 11-12: dom.document_resources), for
     // a later fetch of the same preload key to consume (Fetch step 11).
@@ -1271,6 +1278,9 @@ fn startFetchOrFail(load: *Load, url: []const u8, parent: ?*Sheet, import_index:
     if (load.kind == .preload and destination == .script) if (started.job.document_registration) |entry| {
         sheet.script_entry = entry.retain();
     };
+    if (load.kind == .stylesheet and parent == null) if (started.job.documentEntry()) |entry| {
+        sheet.sheet_entry = entry.retain();
+    };
     load.in_flight += 1;
 }
 
@@ -1308,6 +1318,18 @@ fn fetchDone(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.alg
     processResponse(sheet, outcome);
     drainStatic(load);
     if (load.in_flight == 0 and !load.event_queued) complete(load);
+}
+
+/// The sheet of a link that is there already is the link's before the call that put it in the page returns: the document has it, since it loads still or another
+/// link uses it (dom.document_resources), or the HTTP cache has it and it is fresh. A component with a link in its shadow tree is never seen
+/// without its style then. `load` comes in its task, and the sheets that it imports as they ever did (GitHub #2542; docs/deviations.md).
+fn takeAtHand(load: *Load) void {
+    if (load.sheets.items.len == 0) return;
+    const sheet = load.sheets.items[0];
+    const outcome = (sheet.fetch orelse return).takeOutcomeAtHand() orelse return;
+    sheet.fetch = null;
+    load.in_flight -= 1;
+    processResponse(sheet, outcome);
 }
 
 /// Static data (fetch's AsyncFetch.takeStaticOutcome): a fetch of `load`
@@ -1400,13 +1422,16 @@ fn processResponse(sheet: *Sheet, outcome: fetch.algorithms.FetchError!fetch.alg
     // and the Content-Type metadata of the external resource is not a
     // supported style sheet type, the user agent must instead assume it to
     // be text/css." An import: "If parentStylesheet is in quirks mode and
-    // response is CORS-same-origin, let content type be "text/css"." No
+    // response is CORS-same-origin, let content type be "text/css"" - which
+    // is asked as the link is, by the origin: a data: URL has one of its own,
+    // and another site's leave to read a text makes it no style sheet
+    // (html/links/stylesheet/quirk-origin-check*.html). No
     // Content-Type, or one that does not parse, is the stylesheet link
     // type's default type, text/css (4.2.4.2).
     const cors_same_origin = response.response_type != .@"opaque" and response.response_type != .opaqueredirect;
     var mime = fetch.internal.mime.extractMimeType(load.allocator, &response.header_list) catch return fail(load);
     defer if (mime) |*m| m.deinit();
-    if (!(load.quirks and cors_same_origin)) {
+    if (!(load.quirks and isOfDocument(load, response.url() orelse sheet.url))) {
         if (mime) |m| {
             const essence = fetch.internal.mime.essenceBytes(load.allocator, m) catch return fail(load);
             defer load.allocator.free(essence);
@@ -1442,6 +1467,13 @@ fn processResponse(sheet: *Sheet, outcome: fetch.algorithms.FetchError!fetch.alg
     sheet.referrer_policy = fetch.internal.policy_container.parseReferrerPolicyHeader(policy_header);
     deliver(load, sheet, decoded.text, location);
     fetchImports(load, sheet, decoded.text, location);
+}
+
+/// Whether `url` has the same origin as the load's document.
+fn isOfDocument(load: *const Load, url: []const u8) bool {
+    if (!load.documentIsLive()) return false;
+    const origin = (dom.document_origin.shareable(load.document) catch null) orelse return false;
+    return fetch.internal.origins.sameOrigin(load.allocator, origin.serialized orelse return false, url) catch false;
 }
 
 /// HTML stylesheet and CSSOM 6.3.4 environment-encoding steps 1–2, and
@@ -1499,7 +1531,7 @@ fn deliver(load: *Load, sheet: *Sheet, text: []const u8, location: []const u8) v
     // An inserted @import's sheets are delivered into the sheet the rule was
     // inserted into, which the load holds - whether or not it is still the
     // element's.
-    const arrived: dom.style.hooks.Arrived = .{ .text = text, .url = location, .origin_clean = sheet.origin_clean, .encoding = sheet.encoding, .referrer_policy = sheet.referrer_policy };
+    const arrived: dom.style.hooks.Arrived = .{ .text = text, .url = location, .origin_clean = sheet.origin_clean, .encoding = sheet.encoding, .referrer_policy = sheet.referrer_policy, .resource = sheet.sheet_entry };
     if (load.import_root) |root| return dom.style.deliverImport(load.element, root, path[0..n], &arrived);
     dom.style.deliverSheet(load.element, path[0..n], &arrived);
 }

@@ -275,6 +275,10 @@ test "a document's implementation whose first wrap failed is freed with its docu
     try expectFailedFirstReadFreed("globalThis.fx = new Document(); 'made'", "implementation");
 }
 
+test "the declarations of a custom function whose first wrap failed are freed with their sheet (GitHub #2514)" {
+    try expectFailedFirstReadFreed("{ const d = new Document().implementation.createHTMLDocument('t'), s = d.createElement('style'); s.textContent = '@function --f() { --x: 1px; result: var(--x); }'; d.head.appendChild(s); globalThis.fx = s.sheet.cssRules[0].cssRules[0]; } 'made'", "style");
+}
+
 // ============================================================================
 // Owners that cannot be made and dropped: their realm's end
 // ============================================================================
@@ -297,7 +301,7 @@ test "a Window's, its navigator's, performance's and screen's [SameObject] child
     {
         const page = try Page.open(&leaked_heap_blocks);
         defer page.close();
-        inline for (.{ "window.screen", "window.cookieStore", "window.external" }) |member| {
+        inline for (.{ "window.screen", "window.cookieStore", "window.external", "window.visualViewport" }) |member| {
             try page.expectUnderFailure(failedMemberRead(member), "done");
         }
         // Their owners, with memory: the next reads are their children's.
@@ -306,6 +310,7 @@ test "a Window's, its navigator's, performance's and screen's [SameObject] child
             "navigator.geolocation",   "navigator.credentials",  "navigator.permissions",    "navigator.plugins",
             "navigator.mimeTypes",     "navigator.storage",      "navigator.userActivation", "navigator.keyboard",
             "navigator.serviceWorker", "performance.navigation", "performance.timing",       "screen.orientation",
+            "navigator.clipboard",
         }) |member| {
             try page.expectUnderFailure(failedMemberRead(member), "done");
         }

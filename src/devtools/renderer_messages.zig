@@ -181,8 +181,8 @@ pub const Restored = struct { history: joint_history.Description, current: joint
 /// What the browser says about a page's tabs and sessions.
 pub const ToPage = union(enum) {
     /// Make tab `tab` - the browser has named it already - and go to `url`. `restores`: it stands
-    /// in for one whose process ended, with the history that the browser held of it. `window`: its bounds.
-    create_tab: struct { tab: TabId, url: []const u8, background: bool, hold: bool, window: ?browser.viewport.WindowChange = null, restores: ?Restored = null },
+    /// in for one whose process ended, with the history that the browser held of it. `has_session_storage`: that one has left some, and it is asked for. `window`: its bounds.
+    create_tab: struct { tab: TabId, url: []const u8, background: bool, hold: bool, window: ?browser.viewport.WindowChange = null, restores: ?Restored = null, has_session_storage: bool = false },
     close_tab: struct { tab: TabId, prompt_unload: bool, at: enum(u8) { in_order, task_boundary, session_message } },
     /// The tab closes once its script has ended: what that may stand in ends
     /// (browser_side.TabClosesTask).

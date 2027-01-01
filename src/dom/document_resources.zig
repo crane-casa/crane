@@ -12,7 +12,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const fetch = @import("fetch");
 const fetch_resources = fetch.internal.document_resources;
-const Entry = fetch_resources.Entry;
+pub const Entry = fetch_resources.Entry;
 const InternalRequest = fetch.internal.InternalRequest;
 
 /// One document's resources. Its entries are shared with the fetches that
@@ -48,15 +48,33 @@ pub const DocumentResources = struct {
 
     /// The document has completely loaded: a loaded resource that is in
     /// serves no later fetch (`consume`), so it goes now; one still being
-    /// fetched may still serve one (Chrome's IsLoading()). The preload map
+    /// fetched may still serve one (Chrome's IsLoading()), and so may a style
+    /// sheet that a link uses, up to `kept_sheet_bytes` each and
+    /// `kept_sheets_bytes` together, the last ones first. The preload map
     /// is HTML's, kept until a preload is consumed or the document goes.
     pub fn pruneLoaded(self: *DocumentResources) void {
-        var i: usize = 0;
-        while (i < self.loaded.items.len) {
-            if (self.loaded.items[i].entry.state == .pending) {
-                i += 1;
+        var room = kept_sheets_bytes;
+        var i = self.loaded.items.len;
+        while (i > 0) {
+            i -= 1;
+            const entry = self.loaded.items[i].entry;
+            if (entry.state == .pending) continue;
+            const bytes = entry.bytes();
+            if (entry.users != 0 and entry.reusable() and bytes <= @min(room, kept_sheet_bytes)) {
+                room -= bytes;
                 continue;
             }
+            var item = self.loaded.orderedRemove(i);
+            item.deinit(self.allocator);
+        }
+    }
+
+    /// What is in goes, whoever uses it: the document is kept for going back.
+    pub fn dropLoaded(self: *DocumentResources) void {
+        var i = self.loaded.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (self.loaded.items[i].entry.state == .pending) continue;
             var item = self.loaded.orderedRemove(i);
             item.deinit(self.allocator);
         }
@@ -201,7 +219,7 @@ pub const DocumentResources = struct {
         // it: fetched (it stays in the map either way).
         if (!can_wait and item.entry.state == .pending) return null;
         // While the document loads - or the resource is still on its way.
-        if (load_complete and item.entry.state != .pending) {
+        if (load_complete and item.entry.state != .pending and !isAtHand(item.entry, request)) {
             self.pruneLoaded();
             return null;
         }
@@ -218,6 +236,7 @@ pub const DocumentResources = struct {
         if (request.link_preload or request.speculative_preload) {
             const entry = Entry.create(self.allocator, true) catch return null;
             entry.speculative = request.speculative_preload;
+            entry.clearings = clearingsOf(request);
             const item = Item.make(self.allocator, request, entry) catch {
                 entry.release();
                 return null;
@@ -229,10 +248,12 @@ pub const DocumentResources = struct {
             };
             return entry.retain();
         }
-        if (!kept(request) or load_complete) return null;
-        // One entry per key: a later fetch reused the first one's.
-        if (find(self.loaded.items, request) != null) return null;
+        if (!kept(request) or (load_complete and request.link_sheet == .no)) return null;
+        // One entry per key: a later fetch reused the first one's. (Once it has loaded, one that went past it: what it brings is newer.)
+        if (!load_complete and find(self.loaded.items, request) != null) return null;
         const entry = Entry.create(self.allocator, false) catch return null;
+        entry.clearings = clearingsOf(request);
+        if (load_complete) entry.at_most = kept_sheet_bytes;
         const item = Item.make(self.allocator, request, entry) catch {
             entry.release();
             return null;
@@ -257,6 +278,43 @@ pub const DocumentResources = struct {
         try self.loaded.append(self.allocator, item);
     }
 };
+
+/// How much of its style sheets' text a document that has loaded keeps for the links to come: of one, and of all.
+pub const kept_sheet_bytes: usize = 64 * 1024;
+pub const kept_sheets_bytes: usize = 256 * 1024;
+
+/// Whether the style sheet `entry` answers `request` once the document has loaded: another link uses it, and nobody has cleared the site's caches since.
+fn isAtHand(entry: *const Entry, request: *const InternalRequest) bool {
+    return request.link_sheet == .at_hand and entry.users != 0 and entry.clearings == clearingsOf(request);
+}
+
+fn clearingsOf(request: *const InternalRequest) u32 {
+    return if (request.network) |context| context.preflight_cache.clearings.load(.acquire) else 0;
+}
+
+/// A link has the style sheet of `entry` now: what `document` keeps past its load stays within its bounds.
+pub fn sheetCame(document: *runtime.Instance, entry: *Entry) void {
+    entry.users += 1;
+    pruneIfLoaded(document);
+}
+
+/// A link has it no longer. `document`: null where that has gone.
+pub fn sheetWent(document: ?*runtime.Instance, entry: *Entry) void {
+    entry.users -= 1;
+    if (entry.users == 0) if (document) |it| pruneIfLoaded(it);
+}
+
+fn pruneIfLoaded(document: *runtime.Instance) void {
+    const resources = of(document) orelse return;
+    if (@import("document_lifecycle.zig").isCompletelyLoaded(document)) resources.pruneLoaded();
+}
+
+/// bfcache's store step: a page that is kept keeps no list. (Window's hooks install it.)
+pub fn storeInCache(environment: runtime.Context) void {
+    const global = @import("global_settings.zig").liveGlobalOf(environment) orelse return;
+    const document = (@import("interfaces").Window.get_document(global) catch null) orelse return;
+    if (of(document)) |resources| resources.dropLoaded();
+}
 
 /// Whether `request` may reuse a resource of its document: one of an
 /// element's or a style sheet's - not a fetch() or an XMLHttpRequest, whose
@@ -393,7 +451,7 @@ fn registerThrough(context: *anyopaque, request: *const InternalRequest) ?*Entry
     const document: *runtime.Instance = @ptrCast(@alignCast(context));
     const load_complete = @import("document_lifecycle.zig").isCompletelyLoaded(document);
     // Nothing to keep: no map is made for it.
-    if (!request.link_preload and !request.speculative_preload and (!kept(request) or load_complete)) return null;
+    if (!request.link_preload and !request.speculative_preload and (!kept(request) or (load_complete and request.link_sheet == .no))) return null;
     const self = ensure(document) orelse return null;
     return self.register(request, load_complete);
 }
@@ -648,6 +706,42 @@ test "a completely loaded document lets go of the loaded resources that are in, 
     // The pending one still serves a fetch.
     const reused = resources.consume(pending_request, true, true).?;
     reused.release();
+}
+
+test "a loaded document keeps the style sheet that a link uses, for the next link, within its bounds" {
+    var resources = DocumentResources.init(testing.allocator);
+    defer resources.deinit();
+    const request = try testRequest("https://a.test/kit.css", .style);
+    defer request.deinit();
+    request.link_sheet = .at_hand;
+    const entry = resources.register(request, true).?;
+    defer entry.release();
+    entry.fulfill(try fetch.internal.InternalResponse.init(testing.allocator));
+    // Nobody uses it yet.
+    try testing.expect(resources.consume(request, true, true) == null);
+    const used = resources.register(request, true).?;
+    defer used.release();
+    used.fulfill(try fetch.internal.InternalResponse.init(testing.allocator));
+    used.users = 1;
+    resources.pruneLoaded();
+    resources.consume(request, true, true).?.release();
+    // A link whose address is set again fetches, and what comes takes the place of it.
+    request.link_sheet = .kept;
+    try testing.expect(resources.consume(request, true, true) == null);
+    resources.pruneLoaded();
+    try testing.expectEqual(@as(usize, 1), resources.loaded.items.len);
+    // An @import's.
+    request.link_sheet = .no;
+    try testing.expect(resources.consume(request, true, true) == null);
+    try testing.expect(resources.register(request, true) == null);
+    // The caches were cleared.
+    request.link_sheet = .at_hand;
+    used.clearings = 1;
+    try testing.expect(resources.consume(request, true, true) == null);
+    used.clearings = 0;
+    resources.consume(request, true, true).?.release();
+    resources.dropLoaded();
+    try testing.expectEqual(@as(usize, 0), resources.loaded.items.len);
 }
 
 test "a speculative fetch's entry is consumed by the element's fetch like a preload, and the end of parsing drops one no element consumed" {
