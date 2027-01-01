@@ -294,6 +294,22 @@ test "the borders of a table that collapse are on each sheet once, where the las
     }
 }
 
+test "what is in a drawing that is a size container has its size from that one on paper, and not from what the window has (GitHub #2487)" {
+    var printed: Printed = try .init("<svg t=s width=100 height=50 style=\"display:block\"><div t=f><div t=d style=\"height:10px\"></div></div></svg>", "");
+    defer printed.deinit();
+    const tree = &printed.page.tree;
+    tree.draws = true;
+    tree.at(printed.page.node("s")).style.size_container = true;
+    tree.at(printed.page.node("s")).style.size_containment = .inline_size;
+    tree.at(printed.page.node("f")).foreign = .{ .width = 80, .height = 30, .matrix = .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = 0, .f = 0 } };
+    tree.at(printed.page.node("d")).of_container = 50;
+    var buffer: [4096]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    try printed.say(&out, sheet);
+    // (The drawing is its contents, and a box too.)
+    try testing.expectEqualStrings("s=0:0,0,100,50 s=0:0,0,100,50 f=0:0,0,80,30 d=0:0,0,50,10 1", out.buffered());
+}
+
 test "the header of a table is on each sheet that the table goes on on" {
     const style = "style=\"padding:0;height:30px\"";
     const table = "<table t=t style=\"border-spacing:0;width:100px\"><thead t=h><tr><td style=\"padding:0;height:20px\"></td></tr></thead><tbody>" ++
