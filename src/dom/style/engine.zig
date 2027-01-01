@@ -1351,6 +1351,14 @@ pub const StyleEngine = struct {
         return self.active != null;
     }
 
+    /// Whether `document`, whose engine this is, has no style sheet but the browser's own, and no style of it was read: what is hidden in it its markup says
+    /// (dom.paint_timing).
+    pub fn isUnstyled(self: *const StyleEngine, document: *runtime.Instance) bool {
+        if (self.active != null or self.owners.items.len != 0) return false;
+        if (self.rare) |rare| if (rare.adopting.count() != 0 or rare.inspector_sheet != null) return false;
+        return if (hooks.adoptedSheetsOf(document)) |adopted| adopted.records.items.len == 0 else true;
+    }
+
     /// Whether the document was in quirks mode at its last read of a style.
     pub fn inQuirksMode(self: *const StyleEngine) callconv(hot) bool {
         return if (self.active) |*active| active.quirks else false;

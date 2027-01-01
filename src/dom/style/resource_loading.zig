@@ -471,6 +471,7 @@ pub const Entry = struct {
         if (self.size != null) {
             self.encoded = available_images.encodedOf(result.response, runtime.allocatorOf(document));
             self.tellLayout(document);
+            @import("../paint_timing.zig").pictureCame(document);
         }
     }
 

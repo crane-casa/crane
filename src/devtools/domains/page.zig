@@ -1505,6 +1505,14 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
             if (s.enabled and navigable == session.tab) session.emit(P.loadEventFired, .{ .timestamp = frames.monotonicSeconds() });
             if (s.lifecycle_events) emitLifecycle(session, bc, "load");
         },
+        // (PaintTiming::SetFirstPaintPresentation and its like for the content.)
+        .painted => |painted| if (s.lifecycle_events) {
+            const bc = frames.navigable(session, navigable) orelse return;
+            emitLifecycleAt(session, bc, switch (painted.what) {
+                .first => "firstPaint",
+                .contentful => "firstContentfulPaint",
+            }, painted.at_ns);
+        },
         // The engine's detector (LocalFrame::NetworkBecameAlmostIdle /
         // NetworkBecameIdle -> InspectorPageAgent::LifecycleEvent), stamped
         // with when the quiet began.

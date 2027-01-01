@@ -4142,6 +4142,8 @@ pub const Set = struct {
             }
             self.queueEvent(.loading);
         }
+        // The texts that waited for it are seen.
+        if (face.status == .loaded) if (self.liveDocument()) |document| @import("../paint_timing.zig").mayShow(document);
         // The next family of the texts that chose it, or the next face of its own, may have been asked for by nobody.
         if (face.status == .failure or face.status == .loaded and face.lacks()) {
             self.othersMayBeNeeded(face);
