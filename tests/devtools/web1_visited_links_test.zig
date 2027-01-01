@@ -28,7 +28,7 @@ const rows = [_]Row{
     .{ .markup = "<a ", .color = "0000ff" },
     // The transparency is that of an unvisited link.
     .{ .markup = "<a href=\"\" class=only ", .color = "ffffff" },
-    .{ .markup = "<a href=\"\" class=half ", .color = "80ff80" },
+    .{ .markup = "<a href=\"\" class=half ", .color = "7fff7f" },
     // A color alone is another: the link stays where it is.
     .{ .markup = "<a href=\"\" class=wide ", .color = "00ff00" },
     .{ .markup = "<a href=\"\" class=order ", .color = "00ff00" },
