@@ -96,6 +96,7 @@ pub const obtainLocalStorageShelf = standard.obtainLocalStorageShelf;
 pub const obtainStorageBottleMap = standard.obtainStorageBottleMap;
 pub const obtainLocalStorageBottleMap = standard.obtainLocalStorageBottleMap;
 pub const obtainSessionStorageBottleMap = standard.obtainSessionStorageBottleMap;
+pub const cloneSessionStorage = standard.cloneSessionStorage;
 pub const getStorageEstimate = standard.getStorageEstimate;
 pub const getBucketFileSystem = standard.getBucketFileSystem;
 /// The user agent's storage shed and bucket file systems: one per Browser, a
@@ -112,6 +113,11 @@ pub const initTraversableStorageShed = standard.initTraversableStorageShed;
 /// The localStorage of a page's process and what the browser's has for it (GitHub #691).
 pub const LocalStorageChannel = @import("away.zig").LocalStorageChannel;
 pub const LocalStorageRelay = @import("away.zig").LocalStorageRelay;
+/// A tab's session storage, which outlives its page's process (GitHub #2558).
+pub const session_away = @import("session_away.zig");
+pub const SessionAreas = session_away.SessionAreas;
+pub const SessionStorageChannel = session_away.SessionStorageChannel;
+pub const SessionStorageRelay = session_away.SessionStorageRelay;
 
 /// A Browser's profile directory, as its local storage persists there
 /// (the user's ruling D6, 2026-11-21).

@@ -44,16 +44,16 @@ fn unlock(mutex: *std.Io.Mutex) void {
     std.Io.Threaded.mutexUnlock(mutex);
 }
 
-const Key = struct {
+pub const Key = struct {
     origin: []const u8,
     top_level_site: []const u8,
     has_cross_site_ancestor: bool,
 
-    fn of(key: StorageKey) Key {
+    pub fn of(key: StorageKey) Key {
         return .{ .origin = key.origin, .top_level_site = key.top_level_site, .has_cross_site_ancestor = key.has_cross_site_ancestor };
     }
 
-    fn storageKey(self: Key) StorageKey {
+    pub fn storageKey(self: Key) StorageKey {
         return .initBorrowed(self.origin, self.top_level_site, self.has_cross_site_ancestor);
     }
 };
@@ -79,7 +79,7 @@ const Loaded = union(enum) {
     refused,
 };
 
-const Entry = struct { name: []const u8, value: []const u8 };
+pub const Entry = struct { name: []const u8, value: []const u8 };
 
 const FromBrowser = union(enum) {
     changed: struct { key: Key, op: Op, old_value: ?[]const u8 },

@@ -200,6 +200,7 @@ pub const BrowserDomain = struct {
 };
 
 const viewport = @import("browser").viewport;
+const SessionAreas = @import("storage").SessionAreas;
 
 /// The window of a tab that is made in `context` with no word about it: as large as a client has made
 /// one of the context's last, or else as the browser's first (`--viewport`; GitHub #1539). Null: the
@@ -521,7 +522,7 @@ pub const TargetDomain = struct {
             inline else => |its| @field(viewport.WindowState, @tagName(its)),
         };
         const tab = host_bridge.reserveTabId();
-        CreateTabTask.post(server, context, url, params.background orelse false, server.wouldWait(context), tab, if (std.meta.eql(window, .{})) null else window, null, .kept) catch |err| switch (err) {
+        CreateTabTask.post(server, context, url, params.background orelse false, server.wouldWait(context), tab, if (std.meta.eql(window, .{})) null else window, null, .kept, null) catch |err| switch (err) {
             error.OutOfMemory => return err,
             error.BrowserGone => return session.fail("Failed to open a new tab"),
         };
@@ -761,9 +762,9 @@ pub const RuntimeDomain = struct {
 // ============================================================================
 
 /// Devtools thread: post the making of tab `tab` (its id reserved, or a
-/// crashed tab's own: GH #420) to `context`'s Browser, as createTarget does.
-pub fn makeTab(server: *Server, context: *targets.Context, url: ?[]const u8, background: bool, hold: bool, tab: host_bridge.TabId, window: ?viewport.WindowChange) error{ OutOfMemory, BrowserGone }!void {
-    return CreateTabTask.post(server, context, url orelse "about:blank", background, hold, tab, window, null, .kept);
+/// crashed tab's own: GH #420) to `context`'s Browser, as createTarget does. `session_storage`: as `reviveTab`'s.
+pub fn makeTab(server: *Server, context: *targets.Context, url: ?[]const u8, background: bool, hold: bool, tab: host_bridge.TabId, window: ?viewport.WindowChange, session_storage: ?*SessionAreas) error{ OutOfMemory, BrowserGone }!void {
+    return CreateTabTask.post(server, context, url orelse "about:blank", background, hold, tab, window, null, .kept, session_storage);
 }
 
 /// `makeTab` for a crashed tab revived with its saved session history
@@ -771,9 +772,9 @@ pub fn makeTab(server: *Server, context: *targets.Context, url: ?[]const u8, bac
 /// restored in place of the tab's initial entry, its current entry as
 /// `current` says (Browser.CreateTabOptions.restore); the tab waits for
 /// what revives it - the reload (browser_side.ReviveReloadTask), or the
-/// queued navigation or traversal.
-pub fn reviveTab(server: *Server, context: *targets.Context, history: host_bridge.Browser.SavedHistory, current: host_bridge.Browser.RestoreCurrent, tab: host_bridge.TabId, window: ?viewport.WindowChange) error{ OutOfMemory, BrowserGone }!void {
-    return CreateTabTask.post(server, context, "about:blank", false, false, tab, window, history, current);
+/// queued navigation or traversal. `session_storage` (OWNED, taken too) is what the tab had.
+pub fn reviveTab(server: *Server, context: *targets.Context, history: host_bridge.Browser.SavedHistory, current: host_bridge.Browser.RestoreCurrent, tab: host_bridge.TabId, window: ?viewport.WindowChange, session_storage: ?*SessionAreas) error{ OutOfMemory, BrowserGone }!void {
+    return CreateTabTask.post(server, context, "about:blank", false, false, tab, window, history, current, session_storage);
 }
 
 const CreateTabTask = struct {
@@ -789,15 +790,25 @@ const CreateTabTask = struct {
     /// entry keeps (`reviveTab`).
     history: ?host_bridge.Browser.SavedHistory,
     current: host_bridge.Browser.RestoreCurrent,
+    /// What such a tab has in its session storage. OWNED.
+    session_storage: ?*SessionAreas,
 
-    fn post(server: *Server, context: *targets.Context, url: []const u8, background: bool, hold: bool, tab: host_bridge.TabId, window: ?viewport.WindowChange, history: ?host_bridge.Browser.SavedHistory, current: host_bridge.Browser.RestoreCurrent) error{ OutOfMemory, BrowserGone }!void {
+    fn post(server: *Server, context: *targets.Context, url: []const u8, background: bool, hold: bool, tab: host_bridge.TabId, window: ?viewport.WindowChange, history: ?host_bridge.Browser.SavedHistory, current: host_bridge.Browser.RestoreCurrent, session_storage: ?*SessionAreas) error{ OutOfMemory, BrowserGone }!void {
         const side = context.side;
         var owned_history = history;
+        var areas = session_storage;
         if (side.remote) |remote| {
             defer if (owned_history) |*h| h.deinit(side.allocator);
+            errdefer if (areas) |its| its.destroy();
             var arena_state: std.heap.ArenaAllocator = .init(side.allocator);
             defer arena_state.deinit();
+            // First, for its page may ask for them as soon as it is told of the tab.
+            if (areas) |its| {
+                try remote.relays.session_storage.give(tab, its);
+                areas = null;
+            }
             return remote.makeTab(.{
+                .has_session_storage = session_storage != null,
                 .tab = tab,
                 .url = url,
                 .background = background,
@@ -808,14 +819,16 @@ const CreateTabTask = struct {
         }
         const task = side.allocator.create(CreateTabTask) catch |err| {
             if (owned_history) |*h| h.deinit(side.allocator);
+            if (areas) |its| its.destroy();
             return err;
         };
         const copy = side.allocator.dupe(u8, url) catch |err| {
             side.allocator.destroy(task);
             if (owned_history) |*h| h.deinit(side.allocator);
+            if (areas) |its| its.destroy();
             return err;
         };
-        task.* = .{ .server = server, .side = side.retain(), .url = copy, .background = background, .hold = hold, .tab = tab, .window = window, .history = owned_history, .current = current };
+        task.* = .{ .server = server, .side = side.retain(), .url = copy, .background = background, .hold = hold, .tab = tab, .window = window, .history = owned_history, .current = current, .session_storage = areas };
         // Refused, the post has run `drop` - the task freed, the side let
         // go - already: nothing more to undo here. (An errdefer freed the
         // task a second time: createTarget in a context whose one renderer
@@ -837,7 +850,7 @@ const CreateTabTask = struct {
         // one.
         const restore: ?*const host_bridge.Browser.SavedHistory = if (task.history) |*h| h else null;
         if (side.uninstalled) {
-            _ = host_bridge.createTab(b, .{ .url = task.url, .background = task.background, .reserved_id = task.tab, .window = task.window, .restore = restore, .restore_current = task.current, .transition = .auto_toplevel }) catch {};
+            _ = host_bridge.createTab(b, .{ .url = task.url, .background = task.background, .reserved_id = task.tab, .window = task.window, .restore = restore, .restore_current = task.current, .session_storage = if (task.session_storage) |areas| .{ .areas = areas } else .none, .transition = .auto_toplevel }) catch {};
             return;
         }
         // Its first navigation is an auto_toplevel step, as Chrome's
@@ -845,7 +858,7 @@ const CreateTabTask = struct {
         // target (NavigateParams(..., ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
         // chrome/browser/devtools/chrome_devtools_manager_delegate.cc,
         // Chromium 5a8465c2f0d8): Chrome 160 lists it so (GH #450).
-        const result = host_bridge.createTab(b, .{ .url = task.url, .background = task.background, .hold_first_navigation = task.hold, .reserved_id = task.tab, .window = task.window, .restore = restore, .restore_current = task.current, .transition = .auto_toplevel });
+        const result = host_bridge.createTab(b, .{ .url = task.url, .background = task.background, .hold_first_navigation = task.hold, .reserved_id = task.tab, .window = task.window, .restore = restore, .restore_current = task.current, .session_storage = if (task.session_storage) |areas| .{ .areas = areas } else .none, .transition = .auto_toplevel });
         // The tab's host event (tab_created) reached the devtools thread's
         // inbox inside createTab: what follows goes after it.
         _ = task.server.postTask(CreatedTab, .{ .side = side, .tab = task.tab, .made = result catch null });
@@ -863,6 +876,7 @@ const CreateTabTask = struct {
         const allocator = task.side.allocator;
         allocator.free(task.url);
         if (task.history) |*h| h.deinit(allocator);
+        if (task.session_storage) |areas| areas.destroy();
         allocator.destroy(task);
     }
 };

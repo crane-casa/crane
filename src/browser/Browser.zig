@@ -932,7 +932,10 @@ pub const Browser = struct {
         // In a page's process it is the browser's process that tells of them.
         if (config.profile != null or config.away != null) {
             const user_agent_storage = try scope.of(@import("storage").UserAgentStorage);
-            if (config.away) |away| away.local_storage.serve(user_agent_storage);
+            if (config.away) |away| {
+                away.local_storage.serve(user_agent_storage);
+                user_agent_storage.session_away = away.session_storage;
+            }
             if (user_agent_storage.shared) (try scope.of(@import("dom").storage_events.Relay)).hearIn(user_agent_storage, scope, event_loop.taskSink());
         }
         if (config.away) |away| {
@@ -2193,6 +2196,12 @@ pub const Browser = struct {
         return history.save(allocator);
     }
 
+    /// The session storage of traversable `id`, its frames' of other sites too, in `allocator` and OWNED. Null: it has none.
+    pub fn saveSessionStorage(self: *Browser, id: u64, allocator: std.mem.Allocator) !?*@import("storage").SessionAreas {
+        const tab = (self.openTraversable(id) orelse return null).tabScope() orelse return null;
+        return .ofShed(allocator, tab.get(.session_storage, @import("storage").StorageShed) orelse return null);
+    }
+
     /// Traversable `id`'s session history as it is, BORROWED; null where there is no such tab, or no
     /// memory. (One that has gone nowhere yet gets its own now: the page that it shows is an entry.)
     pub fn sessionHistory(self: *Browser, id: u64) ?*html_mod.navigation.joint_history.JointHistory {
@@ -2397,6 +2406,14 @@ pub const Browser = struct {
         /// `afresh` for the tab the host reloads next (Page.reload of a
         /// crashed tab).
         restore_current: RestoreCurrent = .kept,
+        /// The session storage that such a tab had (GitHub #2558).
+        session_storage: union(enum) {
+            none,
+            /// The browser's process has it, and is asked for each area (StorageShed.asks).
+            away,
+            /// BORROWED for the call.
+            areas: *const @import("storage").SessionAreas,
+        } = .none,
         /// The page transition the browser records for its first
         /// navigation's history step: CDP Target.createTarget's
         /// auto_toplevel (Chrome's ChromeDevToolsManagerDelegate::
@@ -2466,6 +2483,12 @@ pub const Browser = struct {
         const id = bc.id;
         self.tabs.appendAssumeCapacity(ctx);
         if (options.window) |window| @import("viewport.zig").openWindow(bc, window);
+        if (options.session_storage != .none) if (bc.tabScope()) |tab| if (@import("dom").browser_state.sessionStorageShedIn(tab, self.scope)) |shed| switch (options.session_storage) {
+            .none => unreachable,
+            .away => shed.asks = true,
+            // (No memory: what there is of it.)
+            .areas => |areas| areas.fill(shed) catch {},
+        };
         // The tab that was active loses the system focus to it (as a
         // browser window's tab strip moves it), its pages hearing so.
         if (foreground and self.narrowsFocus()) if (self.activeTab()) |previous| if (previous != id) {

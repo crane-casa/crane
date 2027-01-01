@@ -175,6 +175,8 @@ pub const CreateTabOptions = struct {
     /// Browser.CreateTabOptions.restore). Borrowed.
     restore: ?*const Browser.SavedHistory = null,
     restore_current: Browser.RestoreCurrent = .kept,
+    /// What such a tab had in its session storage (Browser.CreateTabOptions.session_storage).
+    session_storage: @FieldType(Browser.CreateTabOptions, "session_storage") = .none,
     /// The page transition its first navigation's history step takes
     /// (Browser.CreateTabOptions.transition): auto_toplevel for
     /// Target.createTarget.
@@ -188,7 +190,7 @@ const viewport = @import("browser").viewport;
 /// Browser thread. A host-opened tab in a new browsing context group.
 pub fn createTab(b: *Browser, options: CreateTabOptions) !TabId {
     if (comptime @hasDecl(Browser, "createTab")) {
-        return b.createTab(.{ .url = options.url, .background = options.background, .hold_first_navigation = options.hold_first_navigation, .reserved_id = options.reserved_id, .restore = options.restore, .restore_current = options.restore_current, .transition = options.transition, .window = options.window });
+        return b.createTab(.{ .url = options.url, .background = options.background, .hold_first_navigation = options.hold_first_navigation, .reserved_id = options.reserved_id, .restore = options.restore, .restore_current = options.restore_current, .session_storage = options.session_storage, .transition = options.transition, .window = options.window });
     }
     return error.HostApiMissing;
 }

@@ -392,6 +392,8 @@ pub const RemoteRenderer = struct {
     /// Each of its tabs, from its `tab_created` on, and what its process said of it since: for the next page of it, and
     /// for a client that asks for the tab's history (`navigationHistory`). Under `lines_lock`.
     held: std.AutoArrayHashMapUnmanaged(TabId, held_tab.Held) = .empty,
+    /// What its tabs had in their session storage, as it has gone. OWNED, each. The channel's thread's.
+    left: std.AutoArrayHashMapUnmanaged(u64, *@import("storage").SessionAreas) = .empty,
     /// The cookies of the requests that clients hold.
     told_cookies: @import("paused_cookies.zig").Told = .{},
     /// The links that wait for the news of a page that has just come (`holdForWorkers`), each with a
@@ -496,6 +498,12 @@ pub const RemoteRenderer = struct {
             defer unlock(&self.lines_lock);
             self.answers = false;
         }
+        // What its tabs had in their session storage is theirs yet: `makeKeep`.
+        self.left = self.relays.session_storage.takeAll();
+        defer {
+            for (self.left.values()) |areas| areas.destroy();
+            self.left.clearAndFree(self.allocator);
+        }
         self.relays.destroy();
         _ = self.goOn();
         self.committing.clearAndFree(self.allocator);
@@ -560,7 +568,7 @@ pub const RemoteRenderer = struct {
                 saved.deinit(self.allocator);
                 continue;
             };
-            const one: CrashKeep.Tab = .{ .tab = tab, .entries = listed.entries, .current = listed.current, .window = held.window, .history = saved };
+            const one: CrashKeep.Tab = .{ .tab = tab, .entries = listed.entries, .current = listed.current, .window = held.window, .history = saved, .session_storage = if (self.left.fetchSwapRemove(tab)) |its| its.value else null };
             keep.tabs.append(self.allocator, one) catch CrashKeep.freeTab(self.allocator, one);
         }
         var each = self.lines.iterator();
@@ -823,6 +831,7 @@ pub const RemoteRenderer = struct {
         self.is_home = gone.is_home;
         std.mem.swap(?u64, &self.home_to_be, &gone.home_to_be);
         if (gone.waiters) |waiters| self.waiters = waiters;
+        self.relays.session_storage.takeOver(gone.relays.session_storage);
         // (One that takes none of it goes too, and is heard of.)
         for (said.items) |bytes| {
             told.appendAssumeCapacity(bytes);
@@ -1103,6 +1112,7 @@ pub const RemoteRenderer = struct {
                         gone.deinit(self.allocator);
                     }
                 }
+                self.relays.session_storage.forget(tab);
                 self.post(.{ .tab_destroyed = .{ .tab = tab } });
             },
             .kept => |k| {

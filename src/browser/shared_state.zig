@@ -19,6 +19,7 @@ pub const WorkerProcesses = @import("html").worker_processes.WorkerProcesses;
 pub const Away = struct {
     cookies: *@import("cookiestore").CookieChannel,
     local_storage: *@import("storage").LocalStorageChannel,
+    session_storage: *@import("storage").SessionStorageChannel,
     permissions: *@import("permissions").PermissionChannel,
     broadcast_channels: *@import("dom").broadcast_away.BroadcastLink,
     web_locks: *@import("html").web_locks.LockChannel,
@@ -57,6 +58,7 @@ pub const Away = struct {
 pub const Relays = struct {
     cookies: *@import("cookiestore").CookieRelay,
     local_storage: *@import("storage").LocalStorageRelay,
+    session_storage: *@import("storage").SessionStorageRelay,
     permissions: *@import("permissions").PermissionRelay,
     broadcast_channels: *@import("dom").broadcast_away.BroadcastRelay,
     web_locks: *@import("html").web_locks.LockRelay,
