@@ -487,6 +487,15 @@ pub fn quickBuild(shipped: RunnerModes) RunnerModes {
     return modes;
 }
 
+/// What a build is made for when nobody names a target or a processor. A
+/// quick build: this system, and the processor of what ships (the oldest of
+/// its kind: tools/release/targets.zig). It counts for the release, and it is
+/// the same program on every machine, so that one takes the objects that
+/// another made (GitHub #2201). Any other build: this machine.
+pub fn defaultTarget(quick: bool) std.Target.Query {
+    return if (quick) .{ .cpu_model = .baseline } else .{};
+}
+
 /// `-Dwpt-runner-release` and `-Dwpt-runner-release-fast`: the release build
 /// they name, or none. Both at once name two builds, which build.zig refuses
 /// rather than choosing one.
@@ -597,8 +606,8 @@ pub const counted_profile_name = "counted profile";
 /// Whether a target query takes its CPU from the build host: no `-Dcpu`, and
 /// no `-Dtarget` naming an architecture - Zig then detects the host's CPU
 /// (std.zig.system.resolveTargetQuery: `.native`, or `.determined_by_arch_os`
-/// with no architecture). `zig build` with neither option is native: build.zig's
-/// `standardTargetOptions(.{})` has no default (lane perf2b, 2026-11-06).
+/// with no architecture). `zig build` with neither option is native
+/// (lane perf2b, 2026-11-06), but for a quick build (`defaultTarget`).
 pub fn cpuIsNative(query: std.Target.Query) bool {
     return switch (query.cpu_model) {
         .native => true,
@@ -811,9 +820,8 @@ test "a release build's modes, as a pin's build identity names them" {
 }
 
 test "a build with neither -Dcpu nor -Dtarget takes its build host's CPU" {
-    // Pins the DEFAULT: build.zig's standardTargetOptions(.{}) has no default
-    // target, so a bare `zig build` is tuned to whichever pool host built it.
-    try testing.expect(cpuIsNative(.{}));
+    // Pins the DEFAULT: such a build is tuned to whichever pool host built it.
+    try testing.expect(cpuIsNative(defaultTarget(false)));
     try testing.expect(cpuIsNative(try std.Target.Query.parse(.{ .cpu_features = "native" })));
     // -Dcpu=apple_m1 (the published rounds' fixed target) is not native.
     try testing.expect(!cpuIsNative(try std.Target.Query.parse(.{ .arch_os_abi = "aarch64-macos", .cpu_features = "apple_m1" })));

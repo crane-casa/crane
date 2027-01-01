@@ -4039,7 +4039,13 @@ fn crashReportModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
 }
 
 pub fn build(b: *std.Build) void {
-    const target = b.standardTargetOptions(.{});
+    // Before the target, which follows it (build_mode.zig `defaultTarget`).
+    const quick_release = b.option(
+        bool,
+        "quick-release",
+        "Build crane-release, wpt-runner and crane-webdriver-release QUICKLY, for an answer and never to ship: the release's own source, modes and checks, but LLVM optimizes the program in many parts, each by itself, and keeps the object of each, so that after a change only the parts with the change are made again: a tenth of the work of a release. It runs a quarter more instructions than the release, and has no counted profile and no debug information. Without -Dcpu it is made for the processor of what ships, on every machine. The programs are in zig-out/quick/, each says what it is (crane.modes, the web tests' journal), and everything that publishes, times or proves refuses it (docs/building.md, \"A quick build\")",
+    ) orelse b.option(bool, "counting-console", "The name that -Dquick-release had until January 2027") orelse false;
+    const target = b.standardTargetOptions(.{ .default_target = runner_build_mode.defaultTarget(quick_release) });
     const optimize = b.standardOptimizeOption(.{});
 
     // The build's JavaScript engine: -Dengine, and with it every option the
@@ -7115,11 +7121,6 @@ pub fn build(b: *std.Build) void {
     // directory of its own, zig-out/quick/, never where the release crane
     // goes, and its compile has a name of its own, so that what a build host
     // learned of the release build's memory stays the release build's.
-    const quick_release = b.option(
-        bool,
-        "quick-release",
-        "Build crane-release, wpt-runner and crane-webdriver-release QUICKLY, for an answer and never to ship: the release's own source, modes and checks, but LLVM optimizes the program in many parts, each by itself, and keeps the object of each, so that after a change only the parts with the change are made again: a tenth of the work of a release. It runs a quarter more instructions than the release, and has no counted profile and no debug information. The programs are in zig-out/quick/, each says what it is (crane.modes, the web tests' journal), and everything that publishes, times or proves refuses it (docs/building.md, \"A quick build\")",
-    ) orelse b.option(bool, "counting-console", "The name that -Dquick-release had until January 2027") orelse false;
     releases.kept_parts = b.option(u32, "quick-parts", "In how many parts LLVM gets such a program (default 128; 1: in one)") orelse 128;
     releases.kept = if (b.option([]const u8, "kept-objects", "Where the objects of a program in parts are kept, a quick build's and a Debug one's, for every tree of this machine (default: in this tree's own cache)")) |path| .{ .cwd_relative = path } else null;
     const crane_release_modes = if (quick_release) runner_build_mode.quickBuild(production_build.modes) else production_build.modes;
