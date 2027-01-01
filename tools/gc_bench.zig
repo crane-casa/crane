@@ -70,7 +70,7 @@ const options = @import("gc_bench_options.zig");
 pub const debug = struct {
     pub const handleSegfault = crash_handler.BoundedStdHandler(fatal_deadline_s).handleSegfault;
 };
-pub const panic = std.debug.FullPanic(crash_handler.BoundedStdHandler(fatal_deadline_s).call);
+pub const panic = std.debug.FullPanic(crash_handler.BoundedStdHandler(fatal_deadline_s).panic);
 const crash_handler = @import("crash_handler");
 /// Seconds a crash's banner and stack trace may take.
 const fatal_deadline_s = 15;

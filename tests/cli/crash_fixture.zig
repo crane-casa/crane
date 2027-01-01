@@ -12,7 +12,7 @@ pub const build_info: crash_handler.BuildInfo = .{
     .git_sha = "deadbeef0",
 };
 
-pub const panic = crash_handler.PanicHandler(build_info);
+pub const panic = crash_handler.PanicHandler(.{ .crane = build_info });
 
 pub const debug = struct {
     pub const handleSegfault = segfaultHandler;
@@ -332,9 +332,9 @@ fn panicOnNetworkThread() void {
 }
 
 /// The pool tools' panic: their `pub const panic` is
-/// FullPanic(BoundedStdHandler(n).call).
+/// FullPanic(BoundedStdHandler(n).panic).
 noinline fn triggerToolPanic() noreturn {
-    crash_handler.BoundedStdHandler(2).call("intentional tool panic", null);
+    crash_handler.BoundedStdHandler(2).panic("intentional tool panic", null);
 }
 
 noinline fn triggerNullRead() noreturn {
@@ -467,9 +467,9 @@ pub fn main(init: std.process.Init) !void {
         cliPanicAtShortDeadline();
     } else if (std.mem.eql(u8, args[1], "tool-panic-stalled-report")) {
         // The pool tools' panic (their `pub const panic` is
-        // FullPanic(BoundedStdHandler(n).call)), called as FullPanic calls it.
+        // FullPanic(BoundedStdHandler(n).panic)), called as FullPanic calls it.
         stall = .report;
-        crash_handler.BoundedStdHandler(2).call("intentional tool panic", null);
+        crash_handler.BoundedStdHandler(2).panic("intentional tool panic", null);
     }
 }
 
@@ -482,5 +482,5 @@ fn cliPanicAtShortDeadline() noreturn {
         info.fatal_deadline_s = 1;
         break :info info;
     };
-    crash_handler.PanicHandler(short_deadline).call("intentional crash fixture panic", null);
+    crash_handler.PanicHandler(.{ .crane = short_deadline }).call("intentional crash fixture panic", null);
 }

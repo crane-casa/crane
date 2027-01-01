@@ -171,7 +171,7 @@ LLVM works in one thread in the second and the third step. On Linux it begins wi
 
 The linker can do the third and the fourth as one step, and did: it held the whole program beside what its eight threads needed. The parts are those that it would make ([`tools/llvm_parts/cut.zig`](../tools/llvm_parts/cut.zig)), and LLVM is told the same of each, so nothing about the program changes. A test makes a small program both ways and compares the two files (`tests/release/counted_profile_test.zig`): it fails when a new version of LLVM divides a program in another way or has a new word for something. A program for macOS is divided by the places of its functions, so that they stand in the program as before; the linker made it in one part, because Mach-O objects cannot say all that the parts have to know of each other, and the tool says it for them.
 
-The library (`crane-lib-release`) and a counting console have no third and no fourth step: LLVM makes their machine code in the second.
+The library (`crane-lib-release`) has no third and no fourth step: LLVM makes its machine code in the second. A counting console ("A build of kept parts", below) has none either.
 
 In billion instructions and GB for each process, with a counted profile that fits 97 percent of the counts, December 31, 2026. A release in one part is main's of that day, whose profile fitted 87 percent, so it is a little larger than it had to be:
 
@@ -238,7 +238,7 @@ zig build crane -j2                  # the CLI at -Doptimize (zig-out/bin/crane)
 zig build crane-release -j2          # the release CLI: ReleaseSafe, debug information kept (and crane.dSYM on macOS)
 zig build crane-release crane-smoke -j2  # and starts it as its users do: a page, evaluations as Puppeteer and an MCP client send them, Ctrl-C; one line, crane-smoke: PASS or FAIL
 zig build crane-release -j2 -Dcounted-profile=none  # without the count of how often each block of Crane runs: either side of a comparison of two builds (docs/releasing.md, "The counted profile")
-zig build crane-release -j2 -Dcounting-console  # zig-out/counting/crane, to count a change of your own with: never a release (docs/performance.md, "Counting a change of your own")
+zig build crane-release -j2 -Dcounting-console  # zig-out/counting/crane, whose parts are kept from build to build: for answers, never a release ("A build of kept parts", below)
 zig build build-cost -j2 -- --build=crane -- zig build crane -j2  # what a build held in memory at one moment, and the work it took ("What a step may hold", above)
 zig build check-release-linkage -j2  # the release CLI loads only the system's libraries (with -Dtarget=<arch>-linux-gnu.2.31: and needs no newer glibc)
 zig build crane-release -j2 -Dstrip-programs  # without debug information, for a machine that only runs it ("A crash of a stripped program", below)

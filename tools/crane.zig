@@ -50,6 +50,7 @@ pub const std_options: std.Options = .{
     // A trace in a build without debug information too (-Dstrip-programs), where
     // std's default is none: its addresses are read with a build that has it.
     .allow_stack_tracing = true,
+    .logFn = @import("log_function").logFn,
 };
 
 const cli_log = std.log.scoped(.crane);
@@ -65,7 +66,7 @@ pub const build_info: crash_handler.BuildInfo = .{
     .git_sha = crane_options.git_sha,
 };
 
-pub const panic = crash_handler.PanicHandler(build_info);
+pub const panic = crash_handler.PanicHandler(.{ .crane = build_info });
 
 pub const debug = struct {
     pub const handleSegfault = crash_handler.handleSegfault;

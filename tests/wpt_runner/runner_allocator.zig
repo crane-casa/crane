@@ -181,9 +181,12 @@ pub fn tracesNote(mode: std.builtin.OptimizeMode, want_traces: bool) ?[]const u8
 /// line itself; the runner's log function feeds it (`noteLog`).
 var reports: std.atomic.Value(usize) = .init(0);
 
-/// Called by the runner's `std_options.logFn` for every message it logs.
-pub fn noteLog(comptime level: std.log.Level, comptime scope: @TypeOf(.enum_literal)) void {
-    if (level == .err and scope == .DebugAllocator) _ = reports.fetchAdd(1, .monotonic);
+/// What Zig's DebugAllocator logs its reports under.
+pub const debug_allocator_scope = "DebugAllocator";
+
+/// Called by the runner for every message it logs (main.zig, `beforeLogLine`).
+pub fn noteLog(level: std.log.Level, scope: []const u8) void {
+    if (level == .err and std.mem.eql(u8, scope, debug_allocator_scope)) _ = reports.fetchAdd(1, .monotonic);
 }
 
 pub fn reportCount() usize {

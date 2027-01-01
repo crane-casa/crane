@@ -3977,6 +3977,19 @@ fn landerModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     return module;
 }
 
+/// What gives a program's errors their values, by a list (src/base/error_order.zig): the type of its `main`'s argument.
+fn errorOrder(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.builtin.OptimizeMode) std.Build.Module.Import {
+    return .{ .name = "error_order", .module = b.createModule(.{ .root_source_file = b.path("src/base/error_order.zig"), .target = target, .optimize = mode }) };
+}
+
+/// A program's log function (src/base/log_function.zig). `shared`: the one that is the same in every program, for those
+/// whose kept parts others take; else std's own, but for a program that listens to its lines.
+fn logFunction(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.builtin.OptimizeMode, shared: bool) std.Build.Module.Import {
+    const options = b.addOptions();
+    options.addOption(bool, "shared", shared);
+    return .{ .name = "log_function", .module = b.createModule(.{ .root_source_file = b.path("src/base/log_function.zig"), .target = target, .optimize = mode, .imports = &.{.{ .name = "options", .module = options.createModule() }} }) };
+}
+
 /// tools/browser_cli.zig - the crane CLI's command line, first window,
 /// Browser configuration and stdio MCP server - as a module of one graph.
 /// One per graph: a test executable that joins several directories' tests
@@ -3985,11 +3998,6 @@ fn landerModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
 /// program's own crash_handler module: one file is one module per compile.
 /// tools/crane_channel.zig (std only): the release channel's names, for the
 /// CLI, the release tool and their tests.
-/// What gives a program's errors their values, by a list (src/base/error_order.zig): the type of its `main`'s argument.
-fn errorOrder(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.builtin.OptimizeMode) std.Build.Module.Import {
-    return .{ .name = "error_order", .module = b.createModule(.{ .root_source_file = b.path("src/base/error_order.zig"), .target = target, .optimize = mode }) };
-}
-
 fn craneChannelModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: ?std.builtin.OptimizeMode) *std.Build.Module {
     return b.createModule(.{
         .root_source_file = b.path("tools/crane_channel.zig"),
@@ -6758,6 +6766,8 @@ pub fn build(b: *std.Build) void {
     // Add all imports to crane-webdriver executable
     const crane_webdriver_imports = [_]std.Build.Module.Import{
         errorOrder(b, target, optimize),
+        logFunction(b, target, optimize, false),
+        .{ .name = "crash_handler", .module = b.createModule(.{ .root_source_file = b.path("tools/crash_handler.zig"), .target = target, .optimize = optimize }) },
         .{ .name = "runtime", .module = runtime_mod },
         .{ .name = "interfaces", .module = interfaces_mod },
         .{ .name = "namespaces", .module = namespaces_mod },
@@ -7041,6 +7051,7 @@ pub fn build(b: *std.Build) void {
     });
     const crane_cli_imports = [_]std.Build.Module.Import{
         errorOrder(b, target, optimize),
+        logFunction(b, target, optimize, false),
         .{ .name = "engine", .module = crane_graph.engine },
         .{ .name = "browser", .module = crane_graph.browser },
         .{ .name = "console", .module = crane_graph.console },
@@ -7134,6 +7145,7 @@ pub fn build(b: *std.Build) void {
             .strip = crane_release_modes.counting_console or strip_programs,
             .imports = &.{
                 errorOrder(b, target, crane_release_modes.crane_modules),
+                logFunction(b, target, crane_release_modes.crane_modules, counting_console),
                 .{ .name = "engine", .module = production_graph.engine },
                 .{ .name = "browser", .module = production_graph.browser },
                 .{ .name = "console", .module = production_graph.console },
@@ -7167,7 +7179,9 @@ pub fn build(b: *std.Build) void {
             .sanitize_c = crane_release_modes.sanitize_c,
             .strip = crane_release_modes.counting_console or strip_programs,
             .imports = &.{
-                errorOrder(b, target, production_build.modes.crane_modules),
+                errorOrder(b, target, crane_release_modes.crane_modules),
+                logFunction(b, target, crane_release_modes.crane_modules, counting_console),
+                .{ .name = "crash_handler", .module = b.createModule(.{ .root_source_file = b.path("tools/crash_handler.zig"), .target = target, .optimize = crane_release_modes.root }) },
                 .{ .name = "runtime", .module = production_graph.runtime },
                 .{ .name = "interfaces", .module = production_graph.interfaces },
                 .{ .name = "namespaces", .module = production_graph.namespaces },
@@ -11497,6 +11511,7 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
         .{ .name = "namespaces", .module = graph.namespaces },
         .{ .name = "fetch", .module = graph.fetch },
         errorOrder(b, ctx.target, config.modes.crane_modules),
+        logFunction(b, ctx.target, config.modes.crane_modules, true),
         // Platform abstraction for timer backend
         .{ .name = "platform", .module = graph.platform },
         // HTML event loop and timer manager (core module without interfaces)
