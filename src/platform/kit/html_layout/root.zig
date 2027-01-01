@@ -1170,7 +1170,7 @@ pub const Layout = struct {
         try own.tree.anchors.rememberAs(&doc.tree.anchors, self.allocator);
     }
 
-    fn boxOf(self: *Layout, document: LayoutNode, node: LayoutNode) ?struct { *DocumentLayout, box_tree.Index } {
+    fn boxOf(self: *Layout, document: LayoutNode, node: LayoutNode) callconv(hot) ?struct { *DocumentLayout, box_tree.Index } {
         const doc = self.ensure(document) orelse return null;
         return .{ doc, doc.tree.of(node) orelse return self.skippedBoxOf(document, doc, node) };
     }
@@ -1728,12 +1728,8 @@ pub const Layout = struct {
     /// position and the elements' - clamped again to this layout, as a layout
     /// that shrank the scrolling area moves the position back (Blink's
     /// PaintLayerScrollableArea::ClampScrollOffsetAfterOverflowChange).
-    fn frameOf(self: *Layout, document: LayoutNode, doc: *DocumentLayout) fragments.Frame {
-        if (doc.moves.stale) {
-            @branchHint(.cold);
-            doc.moves.clear();
-            doc.tree.outdateOverflow();
-        }
+    fn frameOf(self: *Layout, document: LayoutNode, doc: *DocumentLayout) callconv(hot) fragments.Frame {
+        if (doc.moves.stale) forgetMoves(doc);
         var frame = doc.frame;
         // The clamp reads the scrolling area - the root's scrollable overflow,
         // a walk of its changed boxes after any write - so it runs at most once
@@ -1747,6 +1743,12 @@ pub const Layout = struct {
         if (elements and doc.positions.count() != 0) frame.positions = &doc.positions;
         if (doc.tree.isStuck() and (doc.stuck_at[0] != doc.epoch or doc.stuck_at[1] != doc.scrolls)) self.stick(doc, frame);
         return frame;
+    }
+
+    noinline fn forgetMoves(doc: *DocumentLayout) void {
+        @branchHint(.cold);
+        doc.moves.clear();
+        doc.tree.outdateOverflow();
     }
 
     noinline fn stick(self: *Layout, doc: *DocumentLayout, frame: fragments.Frame) void {

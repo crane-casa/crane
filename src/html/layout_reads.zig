@@ -464,7 +464,7 @@ fn laidOut(node: *runtime.Instance, comptime asks: Asks) ?LaidOut {
 
 const LaidOut = struct { *platform.BrowserPlatform, *runtime.Instance };
 
-fn laidOutNode(base: *const dom.NodeBase, comptime asks: Asks) ?LaidOut {
+fn laidOutNode(base: *const dom.NodeBase, comptime asks: Asks) callconv(hot) ?LaidOut {
     // The node's own state, not its getters (isConnected, ownerDocument): a
     // read pays these on every call (GitHub #547). A Document has no owner
     // document: it is laid out by no read of its own.
