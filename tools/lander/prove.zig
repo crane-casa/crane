@@ -28,8 +28,9 @@
 //! hands in documents and the lists of the web tests' runs without a job of their own: they
 //! land with the next round, and begin none.
 //!
-//! Where the change reaches web tests (tools/merge_gate_ab_dirs.txt), --web= says which of them ran beside
-//! main and what they said, or why none did: the whole comparison runs only when it has landed.
+//! Where the change reaches web tests (tools/merge_gate_ab_dirs.txt), the plan of them stands at the start, and --web= says
+//! which folders ran beside main and what they said. Fewer than the plan, or none, need --web-less=<why>, which whoever reads the
+//! round hears with it: the whole comparison runs only when it has landed.
 //!
 //! It is a ticket and no proof: the round before a landing checks everything again.
 //!
@@ -336,9 +337,41 @@ fn touchedAt(r: *const Run, base: []const u8, commit: []const u8, files: []const
     return try reaches.touched(r.arena, r.git, base, commit, files);
 }
 
-/// What the files of a change below src/ reach of the web tests, by the map that main has
-/// (tools/merge_gate_ab_dirs.txt), in the words of a proposal, or null when that is nothing.
-fn webReached(r: *const Run, base: []const u8, paths: []const []const u8) !?[]const u8 {
+/// What a change has to run of the web tests beside main, by the map that main has (tools/merge_gate_ab_dirs.txt).
+const WebPlan = struct {
+    /// Its folders, or nothing: then it is every fourth file of the list alone, or all of it.
+    dirs: []const []const u8,
+    is_whole: bool,
+    /// The first file that asks for it.
+    path: []const u8,
+    others: usize,
+
+    fn reach(self: *const WebPlan, arena: Allocator) ![]const u8 {
+        if (self.is_whole) return "the whole list";
+        if (self.dirs.len == 0) return "every fourth file of the list";
+        return std.fmt.allocPrint(arena, "{s} and every fourth file of the list", .{try std.mem.join(arena, ", ", self.dirs)});
+    }
+
+    /// What of it `said` does not name: empty where it has all. A folder is named by itself or by one that it is in, and not by one in it:
+    /// on January 1, 2027 a change of src/dom/style named a list of files of its own, and two others of css ended the checking build (GitHub #2634).
+    fn lacking(self: *const WebPlan, arena: Allocator, said: []const u8) ![]const u8 {
+        if (self.is_whole) return if (std.ascii.findIgnoreCase(said, "whole list") != null or std.ascii.findIgnoreCase(said, "whole worklist") != null) "" else "the whole list";
+        if (self.dirs.len == 0) return if (said.len == 0) "every fourth file of the list" else "";
+        if (std.ascii.findIgnoreCase(said, "whole list") != null or std.ascii.findIgnoreCase(said, "whole worklist") != null) return "";
+        var out: std.ArrayList([]const u8) = .empty;
+        for (self.dirs) |dir| {
+            var words = std.mem.tokenizeAny(u8, said, " \t\r\n,;:()`'\"");
+            while (words.next()) |word| {
+                const named = std.mem.trimEnd(u8, word, "/.");
+                if (named.len > 0 and std.mem.startsWith(u8, dir, named) and (dir.len == named.len or dir[named.len] == '/')) break;
+            } else try out.append(arena, dir);
+        }
+        return std.mem.join(arena, ", ", out.items);
+    }
+};
+
+/// The plan for a change's files below src/, or null where no web test reaches them.
+fn webPlan(r: *const Run, base: []const u8, paths: []const []const u8) !?WebPlan {
     const text = (try r.git.run(r.arena, &.{ "show", try std.fmt.allocPrint(r.arena, "{s}:tools/merge_gate_ab_dirs.txt", .{base}) })) orelse return null;
     var problem: ab_dirs.Problem = undefined;
     const map = try ab_dirs.parseMap(r.arena, text, &problem);
@@ -350,9 +383,7 @@ fn webReached(r: *const Run, base: []const u8, paths: []const []const u8) !?[]co
     const hit = for (plan_.hits) |h| {
         if (if (plan_.wide) h.reach == .wide else if (plan_.dirs.len > 0) h.reach == .dirs else h.reach == .sample) break h.path;
     } else unreachable;
-    const others = if (code.items.len > 1) " and what changed with it" else "";
-    const reach = if (plan_.wide) "reaches the whole list" else if (plan_.dirs.len > 0) try std.fmt.allocPrint(r.arena, "reaches {s}", .{try std.mem.join(r.arena, ", ", plan_.dirs)}) else "reaches no directory of its own, the sample alone";
-    return try std.mem.concat(r.arena, u8, &.{ hit, others, " ", reach });
+    return .{ .dirs = if (plan_.wide) &.{} else plan_.dirs, .is_whole = plan_.wide, .path = hit, .others = code.items.len - 1 };
 }
 
 /// Whether a job that failed says something of the tree: one that a signal or its machine's limit
@@ -531,15 +562,25 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         if (!isMessageOf(branch, text)) return refuse(r, "the message is another change's: this one's begins with \"Merge {s} \": {s}", .{ branch, file });
     }
 
-    if (options.message != null and options.web.len == 0) if (try webReached(r, base, change.paths)) |reached| {
-        return refuse(r, "which web tests ran beside main, and what did they say? {s}: --web='<the directories, and what they said>', or why none ran", .{reached});
-    };
+    // Which web tests the change has to run beside main, before anything else of it begins; whoever hands it in says what they said.
+    var web = options.web;
+    if (try webPlan(r, base, change.paths)) |plan_| {
+        const others = if (plan_.others > 0) try std.fmt.allocPrint(arena, " and {d} more", .{plan_.others}) else "";
+        try r.say("the web tests that this change reaches: {s} ({s}{s})", .{ try plan_.reach(arena), plan_.path, others });
+        try r.say("  merge_gate --ab-plan --tip={s} has the options of wpt_ab for them", .{tip[0..9]});
+        const lacking = try plan_.lacking(arena, options.web);
+        if (options.message != null and lacking.len > 0) {
+            if (options.web_less.len == 0) return refuse(r, "--web names no run of {s}: --web='<the folders that ran beside main, and what they said>', and where fewer ran than the plan has, --web-less='<why>'", .{lacking});
+            web = if (options.web.len > 0) try std.fmt.allocPrint(arena, "{s}; fewer than the plan, without {s}: {s}", .{ options.web, lacking, options.web_less }) else try std.fmt.allocPrint(arena, "none ran, and the plan has {s}: {s}", .{ lacking, options.web_less });
+        }
+    }
 
     if (options.rides) {
         const file = options.message orelse return refuse(r, "--rides hands in: it needs --message=<file>", .{});
         for (change.paths) |p| if (!reaches.isText(p)) return refuse(r, "--rides: {s} is no text that nothing but its round has to look at", .{p});
         var o = options;
         o.no_red = options.no_red orelse "text alone";
+        o.web = web;
         try handIn(r, change_name, branch, tip, file, o, if (try git.isAncestor(arena, base, r.settings.main)) null else base, &.{}, &.{}, &.{}, at orelse Io.Clock.real.now(r.io).toSeconds());
         try r.say("lander: {s} {s} is handed in, and lands with the next round", .{ change_name, tip[0..9] });
         return 0;
@@ -663,7 +704,9 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         return 0;
     };
     const stands_on: ?[]const u8 = if (try git.isAncestor(arena, base, r.settings.main)) null else base;
-    try handIn(r, change_name, branch, tip, file, options, stands_on, asked, turned_names, known.items, at orelse Io.Clock.real.now(r.io).toSeconds());
+    var said = options;
+    said.web = web;
+    try handIn(r, change_name, branch, tip, file, said, stands_on, asked, turned_names, known.items, at orelse Io.Clock.real.now(r.io).toSeconds());
     if (r.settings.drop.len > 0) {
         var places: std.ArrayList([]const u8) = .empty;
         // An earlier call of the same change may have been the one that started them.
