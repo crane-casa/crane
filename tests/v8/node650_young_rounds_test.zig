@@ -530,14 +530,17 @@ fn sleepsFor(delay: ?u64) void {
 }
 
 /// The event loop turns, and waits for as long as the engine says, until the engine has had a young collection. False: it says that it has
-/// nothing to come back for, and the loop sleeps.
+/// nothing to come back for, and the loop sleeps, or nothing but what V8 does by itself after some seconds.
 fn collectsAtRest(page: *Page) !bool {
     const before = collections(page);
     const waiting: give_up.Deadline = .default();
     while (waiting.on("the collection of an agent that rests")) {
         _ = engine.runEngineTasks(page.agent);
         if (collections(page) != before) return true;
-        sleepsFor(engine.nextEngineTaskDelay(page.agent) orelse return false);
+        const delay = engine.nextEngineTaskDelay(page.agent) orelse return false;
+        // (V8 has a task of its own for when some seconds have gone by, its memory reducer's. None of the agent's rests is as long.)
+        if (delay > v8.young_rounds.long_rest_ns) return false;
+        sleepsFor(delay);
     }
     return error.NoCollection;
 }
