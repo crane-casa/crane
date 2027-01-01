@@ -113,22 +113,42 @@ pub const Reveal = struct {
 /// `inline: "start"` shows where the element's lines begin, on a page of the
 /// other direction too (docs/deviations.md).
 pub fn intoView(target: *Instance, along: Align, across: Align, nearest_only: bool, by: dom.window_globals.Scroller, behavior: Behavior) void {
-    var how: Reveal = .{ .x = across, .y = along, .nearest_only = nearest_only, .by = by };
-    if (dom.style.computedStyle(target, null) catch null) |held| {
-        defer held.release();
-        const rtl = held.style.keyword(.direction) == .rtl;
-        switch (held.style.keyword(.writing_mode)) {
-            .vertical_rl, .sideways_rl => how = .{ .x = along.mirrored(), .y = if (rtl) across.mirrored() else across, .nearest_only = nearest_only, .by = by },
-            .vertical_lr => how = .{ .x = along, .y = if (rtl) across.mirrored() else across, .nearest_only = nearest_only, .by = by },
-            .sideways_lr => how = .{ .x = along, .y = if (rtl) across else across.mirrored(), .nearest_only = nearest_only, .by = by },
-            else => if (rtl) {
-                how.x = across.mirrored();
-            },
-        }
-    }
+    var how = alignedAs(target, along, across);
+    how.nearest_only = nearest_only;
+    how.by = by;
     how.is_target = by == .nobody;
     how.behavior = behavior;
     _ = reveal(target, how);
+}
+
+/// `along` the lines' stacking and `across` in them, of `target`'s writing mode, as sides of a page.
+fn alignedAs(target: *Instance, along: Align, across: Align) Reveal {
+    const held = (dom.style.computedStyle(target, null) catch null) orelse return .{ .x = across, .y = along };
+    defer held.release();
+    const rtl = held.style.keyword(.direction) == .rtl;
+    return switch (held.style.keyword(.writing_mode)) {
+        .vertical_rl, .sideways_rl => .{ .x = along.mirrored(), .y = if (rtl) across.mirrored() else across },
+        .vertical_lr => .{ .x = along, .y = if (rtl) across.mirrored() else across },
+        .sideways_lr => .{ .x = along, .y = if (rtl) across else across.mirrored() },
+        else => .{ .x = if (rtl) across.mirrored() else across, .y = along },
+    };
+}
+
+/// The text from (`start`, `start_offset`) to (`end`, `end_offset`) in `element`, which a URL's text directive names, into view: "block" is "center" and "inline" "nearest" (URL Fragment Text
+/// Directives 3.4.1). Of one that is longer than the window the beginning is seen, and not its middle (scroll-to-text-fragment.html, "should scroll the start into view").
+pub fn textIntoView(element: *Instance, start: *Instance, start_offset: u32, end: *Instance, end_offset: u32, behavior: Behavior) void {
+    @import("relevant_contents.zig").reveal(start);
+    const allocator = element.ctx.allocator;
+    const rects = @import("range_rects.zig").of(start, start_offset, end, end_offset, allocator) catch return;
+    defer allocator.free(rects);
+    if (rects.len == 0) return intoView(element, .center, .nearest, false, .nobody, behavior);
+    const bounds = dom.client_rects.boundingRect(rects);
+    var how = alignedAs(element, .center, .nearest);
+    if (documentOf(element)) |document| if (@import("visible_area.zig").viewportOf(document)) |size| {
+        if (if (how.y == .center) bounds.height > size[1] else bounds.width > size[0]) how = alignedAs(element, .start, .nearest);
+    };
+    how.behavior = behavior;
+    _ = goThrough(start, .{ .left = bounds.x, .top = bounds.y, .right = bounds.x + bounds.width, .bottom = bounds.y + bounds.height }, how, .move);
 }
 
 /// scrollIntoViewIfNeeded() (specs/supplementary/scroll-into-view-if-needed.idl; Blink's

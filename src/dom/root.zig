@@ -516,6 +516,7 @@ pub const NewRect = client_rects.NewRect;
 pub const modifier_state = @import("modifier_state.zig");
 pub const target_element = @import("target_element.zig");
 pub const fragment_scroll = @import("fragment_scroll.zig");
+pub const text_directives = @import("text_directives.zig");
 pub const ancestor_revealing = @import("ancestor_revealing.zig");
 pub const shadow_hosts = @import("shadow_hosts.zig");
 pub const declarative_shadow = @import("declarative_shadow.zig");

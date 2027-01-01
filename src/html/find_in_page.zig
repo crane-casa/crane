@@ -56,6 +56,8 @@ const dom = @import("dom");
 const NodeBase = dom.NodeBase;
 const Keyword = dom.style.css.style_values.Keyword;
 
+const unicode_data = @import("url").idna.unicode_data_mod;
+
 const Instance = runtime.Instance;
 const log = std.log.scoped(.find_in_page);
 
@@ -211,6 +213,18 @@ pub const Shown = struct {
         return .{ .chars = collector.chars.items, .pos = collector.pos.items };
     }
 
+    /// Of a whole document, as a text directive is searched for in it (text_fragments.zig; URL Fragment Text Directives 3.6.1).
+    pub fn ofDocument(arena: std.mem.Allocator, document: *Instance) !Shown {
+        const root = dom.instance_bridge.getNodeBase(document) orelse return .{ .chars = &.{}, .pos = &.{} };
+        var collector: Collector = .{ .allocator = arena, .case_sensitive = false, .by = .directive };
+        var styles = dom.style.engine.TreeStyleReader.init(document.ctx.allocator);
+        defer styles.deinit();
+        const scope = styles.open(document);
+        defer scope.close();
+        try collector.collect(root);
+        return .{ .chars = collector.chars.items, .pos = collector.pos.items };
+    }
+
     /// Where a place is in `chars`, and the characters of its paragraph: up to the next end of a
     /// block or forced line break on either side.
     pub const Paragraph = struct { at: usize, span: [2]usize };
@@ -258,11 +272,11 @@ pub const Shown = struct {
 /// A buffer character's source: a span of a text node in UTF-16 code units,
 /// or none for a character that stands for an element (a <br>'s line feed,
 /// a replaced element) or a boundary.
-const Pos = struct { node: ?*NodeBase, start: u32 = 0, end: u32 = 0 };
+pub const Pos = struct { node: ?*NodeBase, start: u32 = 0, end: u32 = 0 };
 
 /// Separates two inline formatting contexts: outside Unicode, so no pattern
 /// character equals it and no match crosses it.
-const block_boundary: u21 = 0x110000;
+pub const block_boundary: u21 = 0x110000;
 /// An ignored element's character constant (Blink's kNonCharacter).
 const non_character: u21 = 0xFFFF;
 const soft_hyphen: u21 = 0x00AD;
@@ -289,6 +303,9 @@ const Frame = struct {
 const Collector = struct {
     allocator: std.mem.Allocator,
     case_sensitive: bool,
+    /// Who reads it: a search for a string, or one for what a text directive names, which goes into the shadow trees and into what is shown only to who looks for something in it
+    /// (`hidden=until-found`, a closed details), and compares letters at the "primary level" (UTS 10).
+    by: enum { search, directive } = .search,
     chars: std.ArrayListUnmanaged(u21) = .empty,
     pos: std.ArrayListUnmanaged(Pos) = .empty,
     /// A collapsible space not yet added: it is added only before more text
@@ -309,6 +326,13 @@ const Collector = struct {
         while (current) |node| {
             const entered = try self.visit(node);
             if (entered) {
+                if (self.shadowOf(node)) |shadow| {
+                    try self.boundary();
+                    if (shadow.firstChild()) |child| {
+                        current = child;
+                        continue;
+                    }
+                }
                 if (node.firstChild()) |child| {
                     current = child;
                     continue;
@@ -327,10 +351,25 @@ const Collector = struct {
                 }
                 const parent = at.parent_node orelse break;
                 if (parent == root and first != root) break;
+                // Behind a shadow tree comes what its host has itself.
+                if (self.by == .directive) if (dom.tree_helpers.hostOfShadowRoot(parent)) |host| {
+                    try self.boundary();
+                    if (host.firstChild()) |child| {
+                        current = child;
+                        break;
+                    }
+                    try self.leave();
+                    at = host;
+                    continue;
+                };
                 try self.leave();
                 at = parent;
             }
         }
+    }
+
+    fn shadowOf(self: *const Collector, node: *NodeBase) ?*NodeBase {
+        return if (self.by == .directive and node.is_shadow_host) dom.tree_helpers.shadowRootForHost(node) else null;
     }
 
     /// Visit `node`; true when it is an element whose children are walked
@@ -373,7 +412,15 @@ const Collector = struct {
         const display = dom.style.rendered_legend.usedDisplay(instance, style);
         if (display.box == .none) return false;
         const is_html = std.mem.eql(u8, namespace, html_namespace);
-        if (is_html) {
+        if (is_html and self.by == .directive) {
+            if (eql(names.local_name, "br")) {
+                // A new line is a space to who quotes what is around it.
+                self.collapsible(.{ .node = null });
+                return false;
+            }
+            // 3.6.1 "search invisible": nothing at all, and what is around it goes on.
+            if (eql(names.local_name, "input") or ignoresContents(instance, names.local_name)) return false;
+        } else if (is_html) {
             // Text controls: their text is in a user-agent shadow tree a
             // Selection cannot hold; they are find boundaries
             // (IsExplicitFindBoundary).
@@ -391,7 +438,7 @@ const Collector = struct {
                 return false;
             }
         }
-        const block = startsBlock(display);
+        const block = if (self.by == .directive) hasBlockLevelDisplay(display) else startsBlock(display);
         if (block) try self.boundary();
         const in_svg_text = (if (parent) |p| p.in_svg_text else false) or
             (is_svg and (eql(names.local_name, "text") or eql(names.local_name, "textPath")));
@@ -403,7 +450,7 @@ const Collector = struct {
         const text_allowed = if (svg_context and !foreign_object) in_svg_text else true;
         try self.frames.append(self.allocator, .{
             .node = node,
-            .renders_text = text_allowed and style.keyword(.visibility) == .visible and !dom.style.engine.isInertByStyle(instance, style),
+            .renders_text = text_allowed and style.keyword(.visibility) == .visible and (self.by == .directive or !dom.style.engine.isInertByStyle(instance, style)),
             .white_space = whiteSpaceOf(style.keyword(.white_space_collapse)),
             .block = block,
             .in_svg = svg_context and !foreign_object,
@@ -411,7 +458,8 @@ const Collector = struct {
         });
         // CSS Contain 2: content-visibility:hidden skips the contents (a
         // display lock find-in-page does not activate).
-        if (dom.style.content_visibility.contentsSkipped(instance, style) or node.firstChild() == null) {
+        const is_skipped = dom.style.content_visibility.contentsSkipped(instance, style) and !(self.by == .directive and is_html and isHiddenUntilFound(instance));
+        if (is_skipped or (node.firstChild() == null and self.shadowOf(node) == null)) {
             try self.leave();
             return false;
         }
@@ -439,6 +487,7 @@ const Collector = struct {
 
     /// A forced line break: a <br>, or a preserved segment break.
     fn forcedBreak(self: *Collector, at: Pos) !void {
+        if (self.by == .directive) return self.collapsible(at);
         self.pending_space = null;
         try self.add('\n', at);
         self.line_start = true;
@@ -473,10 +522,18 @@ const Collector = struct {
             const at: Pos = .{ .node = node, .start = unit, .end = unit + width };
             unit += width;
             if (cp == soft_hyphen) continue;
+            if (self.by == .directive and unicode_data.lookupCombiningClass(cp) != 0) {
+                // It is its letter's.
+                if (self.pos.items.len != 0) {
+                    const last = &self.pos.items[self.pos.items.len - 1];
+                    if (last.node == node and last.end == at.start) last.end = at.end;
+                }
+                continue;
+            }
             const space = cp == ' ' or cp == '\t' or cp == '\n' or cp == '\r' or cp == 0x0C;
             if (!space) {
                 try self.flushSpace();
-                try self.add(foldChar(cp, self.case_sensitive), at);
+                try self.add(if (self.by == .directive) primary(cp) else foldChar(cp, self.case_sensitive), at);
                 self.line_start = false;
                 continue;
             }
@@ -544,6 +601,39 @@ fn startsBlock(display: dom.style.css.style_values.Display) bool {
         },
         .normal => display.outer != .inline_ or (display.inner != .flow and display.inner != .ruby),
     };
+}
+
+/// URL Fragment Text Directives 3.6.1, "has block-level display", and the boxes of a table and the other internal ones with it: two cells are no one text. (An inline-block is in its line.)
+fn hasBlockLevelDisplay(display: dom.style.css.style_values.Display) bool {
+    return switch (display.box) {
+        .normal => display.outer != .inline_,
+        else => startsBlock(display),
+    };
+}
+
+/// The character that stands for `cp` where only the base letters are compared (UTS 10's primary level): in small letters, without what is on it, and every space a space.
+fn primary(cp: u21) u21 {
+    switch (cp) {
+        '\t'...'\r', 0x85, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000 => return ' ',
+        else => {},
+    }
+    var base = cp;
+    while (unicode_data.lookupDecomposition(base)) |parts| {
+        if (parts.len == 0 or parts[0] == base) break;
+        base = parts[0];
+    }
+    return foldChar(base, false);
+}
+
+/// The same of a character of what is searched for; null for one that the text has not, a mark on the letter before it or a hyphen that is not seen.
+pub fn primaryOf(cp: u21) ?u21 {
+    return if (cp == soft_hyphen or unicode_data.lookupCombiningClass(cp) != 0) null else primary(cp);
+}
+
+/// The `hidden` attribute of `element`, an HTML one, "in the Hidden Until Found state".
+fn isHiddenUntilFound(element: *Instance) bool {
+    const data = dom.element_data.of(element) orelse return false;
+    return std.ascii.eqlIgnoreCase(dom.element_data.getAttributeValue(data, "hidden", null), "until-found");
 }
 
 fn whiteSpaceOf(keyword: Keyword) WhiteSpace {
@@ -631,6 +721,13 @@ test "foldChar folds quotes and case" {
     try std.testing.expectEqual(@as(u21, 'a'), foldChar('A', false));
     try std.testing.expectEqual(@as(u21, 'A'), foldChar('A', true));
     try std.testing.expectEqual(@as(u21, 0x00DF), foldChar(0x00DF, false));
+}
+
+test "primary: a letter with a mark is the letter" {
+    try std.testing.expectEqual(@as(u21, 'e'), primary(0xC9));
+    try std.testing.expectEqual(@as(u21, ' '), primary(0xA0));
+    try std.testing.expectEqual(@as(u21, 0x3068), primary(0x3069));
+    try std.testing.expectEqual(@as(u21, '%'), primary('%'));
 }
 
 test "startsBlock: inline flow continues the block" {
