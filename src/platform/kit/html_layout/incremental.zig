@@ -1928,7 +1928,8 @@ const Pass = struct {
         const on_edge = block.endsOnEdge(tree, index);
         tree.get(index).style = new;
         try self.restyledPart(index, old, new);
-        if (tree.get(index).replaced == .select and !style_mod.sameText(old, new)) tree.relabel(index);
+        // (What a text area's lines are made of is more than how wide a text is: white space, hyphens.)
+        if (old.fits_contents or new.fits_contents or tree.get(index).replaced == .select and !style_mod.sameText(old, new)) tree.relabel(index);
         // (What it holds no more has its way further up.)
         if (old.holds != new.holds and tree.ways.passes(index) and tree.get(index).parent != none) tree.tellWay(tree.get(index).parent, index);
         const is_moved = isMovedAlone(old, new);

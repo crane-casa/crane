@@ -1284,6 +1284,8 @@ pub const Tree = struct {
     /// size of its own (replaced.zig) - beside the boxes, which a replaced
     /// one is among few of ([ruling geo2-21]: 8 bytes a box).
     naturals: std.AutoArrayHashMapUnmanaged(Index, platform.NaturalSize) = .empty,
+    /// Of each control that is as large as its text what this came to (fitted.zig).
+    fitted: std.AutoArrayHashMapUnmanaged(Index, @import("fitted.zig").Fitted) = .empty,
     /// How many boxes are selects, whose width is of what is in them: a change
     /// there has no box that says so (incremental.zig `relabels`).
     selects: u32 = 0,
@@ -1359,6 +1361,7 @@ pub const Tree = struct {
     /// Frees the lists (`allocator` made them).
     pub fn deinit(self: *Tree, allocator: Allocator) void {
         self.naturals.deinit(allocator);
+        self.fitted.deinit(allocator);
         self.offsets.deinit(allocator);
         self.content_ends.deinit(allocator);
         self.content_shifts.deinit(allocator);
@@ -1440,6 +1443,7 @@ pub const Tree = struct {
         self.captions.clearRetainingCapacity();
         self.hides_columns = false;
         self.naturals.clearRetainingCapacity();
+        dropping.all(&self.fitted);
         self.selects = 0;
         self.list_boxes = 0;
         self.offsets.clearRetainingCapacity();
@@ -1533,9 +1537,9 @@ pub const Tree = struct {
         for ([_]Index{ self.root, self.viewport_body, if (self.control) |control| control.index else none }) |index| if (index != none and !self.isBox(index)) return "one box";
         for (self.shared.items) |index| if (!self.isBox(index)) return "shared";
         const by_place = .{
-            "line_tops",      "grid_lines",   "columns",     "line_boxes", "pieces",     "line_places", "across",   "answers", "offsets",    "content_ends",
-            "content_shifts", "legend_rooms", "rooms",       "trimmed",    "line_areas", "suppressed",  "naturals", "sticky",  "positioned", "markers",
-            "spans",          "collapsing",   "node_styles", "captions",   "drawings",
+            "line_tops",      "grid_lines",   "columns",    "line_boxes",  "pieces",     "line_places", "across",   "answers", "offsets", "content_ends",
+            "content_shifts", "legend_rooms", "rooms",      "trimmed",     "line_areas", "suppressed",  "naturals", "fitted",  "sticky",  "positioned",
+            "markers",        "spans",        "collapsing", "node_styles", "captions",   "drawings",
         };
         inline for (by_place) |name| for (@field(self, name).keys()) |index| if (!self.isBox(index)) return name;
         var nodes = self.by_node.iterator();
@@ -1921,6 +1925,7 @@ pub const Tree = struct {
     /// The labels of `index`, where it is a select, are to be measured again. (Any other box keeps its natural width: that is its picture's, and
     /// nobody would ask for it again, GitHub #1640.)
     pub fn relabel(self: *Tree, index: Index) void {
+        if (self.fitted.count() != 0) _ = self.fitted.swapRemove(index);
         if (self.get(index).replaced != .select) return;
         if (self.naturals.getPtr(index)) |own| own.has_width = false;
     }
@@ -1930,6 +1935,7 @@ pub const Tree = struct {
         if (box.flags.free) return;
         const is_list = box.html_role == .list_box;
         if (box.replaced != .no or is_list) _ = self.naturals.swapRemove(index);
+        if (self.fitted.count() != 0) _ = self.fitted.swapRemove(index);
         if (box.replaced == .select or is_list) self.selects -= 1;
         if (is_list) self.list_boxes -= 1;
         if (box.flags.offset) _ = self.offsets.swapRemove(index);

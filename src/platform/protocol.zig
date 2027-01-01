@@ -2542,6 +2542,8 @@ pub const LayoutStyle = extern struct {
     /// controls do not have: one with it looks as its other properties say, and
     /// stands on a line as any replaced box does.
     appearance_none: bool = true,
+    /// `field-sizing: content` (CSS Forms 1 7.1): a control is as large as the text that it shows.
+    fits_contents: bool = false,
     /// A box to tick with a ::before or an ::after, which the page draws itself then (`appearance: none`): it is no replaced box, and these are what is in it.
     holds_generated: bool = false,
     /// Which of an inline-level box's baselines it is aligned by (CSS Inline 3
@@ -3603,6 +3605,9 @@ pub const LayoutSource = extern struct {
     /// What a control says that `text` does not have: the hint in an empty field, the option that a drop-down box shows, the date in a field for one. False: nothing. It stands
     /// in the control's line (`textPlace`), in its own letters. Asked as `paint` is. Optional.
     controlLabel: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *ControlLabel) callconv(.c) bool = null,
+    /// The hint that a field or a text area without a text shows (`::placeholder`), as it is shown, and in `out` its style, which stands until the source is asked again: `empty` for none. Asked while such a
+    /// control is laid out that is as large as what it shows (`LayoutStyle.fits_contents`). Optional: no hint.
+    fieldHint: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *LayoutStyle) callconv(.c) Str = null,
     /// The file of a page's font (`LayoutFace.font`), as an OpenType one. It stands as long as the font does. Optional, and null for one that has not been kept: its letters are not drawn.
     fontFile: ?*const fn (context: ?*anyopaque, font: *const anyopaque, out: *FontFile) callconv(.c) bool = null,
 };

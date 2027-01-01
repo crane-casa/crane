@@ -554,6 +554,7 @@ pub const Source = struct {
             .textLook = textLook,
             .caret = caretOf,
             .controlLabel = controlLabel,
+            .fieldHint = fieldHint,
             .markerOf = markerOf,
             .fontFile = fontFile,
             .wordsIn = wordsIn,
@@ -1667,8 +1668,10 @@ pub fn takenChanged(option: *Instance) void {
     const state = element_style.existingOfNode(select) orelse return;
     const cached = if (state.cached) |*cached| cached else return;
     if (cached.style.flags.in_base_appearance) return changed(select.registeredInstance() orelse return, .tree);
-    // (The words of a popup of many choices are of what its box is wide by: `optionLabels`.)
-    if (selector_matching.isPopupOfMany(element_data.ofElement(select))) changed(select.registeredInstance() orelse return, .attribute);
+    // (The words of a popup of many choices, and of a box that is as wide as what it shows, are of what its box is wide by: `optionLabels`.)
+    const data = element_data.ofElement(select);
+    const is_told = if ((Read{ .style = cached.style }).keyword(.field_sizing) == .content) selector_matching.selectKindOf(data) == .drop_down else selector_matching.isPopupOfMany(data);
+    if (is_told) changed(select.registeredInstance() orelse return, .attribute);
 }
 
 /// What the row of an option or of a group shows in a list box (HTML 15.5.16); null for any other node.
@@ -1699,16 +1702,70 @@ fn optionLabels(source: *Source, resolved: Resolved) []const u8 {
     if (!option_list.isSelect(select)) return "";
     dropping.all(&source.scratch);
     labelsRead(select);
-    option_list.writeLabels(select, markOf, source.allocator, &source.scratch) catch {
-        noteOutOfMemory(source);
-        return "";
-    };
-    // (And how many are taken, which the button of a popup of many choices says.)
-    if (selector_matching.isPopupOfMany(element_data.ofElement(select))) option_list.writeCount(select, platform.LayoutLabel.count, source.allocator, &source.scratch) catch {
+    writeOptionLabels(source, resolved.node, select) catch {
         noteOutOfMemory(source);
         return "";
     };
     return source.scratch.items;
+}
+
+/// The labels of `select`, or that of the option which it shows alone, for one that is as wide as this (CSS Forms 1 7.1, `field-sizing: content`).
+fn writeOptionLabels(source: *Source, element: *Instance, select: *NodeBase) std.mem.Allocator.Error!void {
+    if (fitsControls(select.documentBase())) {
+        const held = try source.readStyleOf(element, null);
+        defer if (held) |its| its.release();
+        if (held) |its| if ((Read{ .style = its.style }).keyword(.field_sizing) == .content) {
+            try source.scratch.append(source.allocator, platform.LayoutLabel.option);
+            _ = try control_paint.label(element, source.allocator, &source.scratch);
+            return;
+        };
+    }
+    try option_list.writeLabels(select, markOf, source.allocator, &source.scratch);
+    // (And how many are taken, which the button of a popup of many choices says.)
+    if (selector_matching.isPopupOfMany(element_data.ofElement(select))) try option_list.writeCount(select, platform.LayoutLabel.count, source.allocator, &source.scratch);
+}
+
+/// The hint of a field or a text area without a text (LayoutSource.fieldHint).
+fn fieldHint(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) platform.Str {
+    const source = sourceOf(context);
+    const resolved = source.resolveRead(id) orelse return .empty;
+    const its_kind = control_paint.kindOf(resolved.node) orelse return .empty;
+    if (resolved.pseudo != .none or its_kind != .text and its_kind != .area) return .empty;
+    noteAttributesRead(resolved);
+    dropping.all(&source.scratch);
+    writeHint(source, resolved, out) catch {
+        noteOutOfMemory(source);
+        return .empty;
+    };
+    return .from(source.scratch.items);
+}
+
+fn writeHint(source: *Source, resolved: Resolved, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    if (!try control_paint.label(resolved.node, source.allocator, &source.scratch)) return;
+    const held = (try source.readStyleOf(resolved.node, "placeholder")) orelse return dropping.all(&source.scratch);
+    defer held.release();
+    try labelShown(source.allocator, resolved.node, held.style, &source.scratch);
+    try hintStyle(source, resolved, held.style, @import("zoom.zig").used(resolved.node), out);
+}
+
+fn hintStyle(source: *Source, resolved: Resolved, values: *const ComputedStyle, zoom: f64, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    dropping.all(&source.steps);
+    if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
+    out.* = .{};
+    try fill(values, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, out);
+    if (resolved.nodeBase()) |node| layout_fonts.fill(node, values, out);
+}
+
+/// Whether the layout of `document` has a control that is as large as what it shows (`field-sizing: content`): until it has, no text of one is told to it.
+fn fitsControls(document: ?*NodeBase) bool {
+    const engine = style_hooks.engineOf((document orelse return false).registeredInstance() orelse return false) orelse return false;
+    return if (engine.rare) |rare| rare.fits_controls else false;
+}
+
+/// What control `element` shows is something else: one that is as large as that is laid out anew.
+pub fn shownTextChanged(element: *Instance) void {
+    const document = (bridge.getNodeBase(element) orelse return).documentBase() orelse return;
+    if (fitsControls(document) and refcount.layoutWatched(document.registeredInstance() orelse return)) changedIn(document, element, .attribute);
 }
 
 /// The layout has read what `select` has in it, or an option, for one box: it is told of the next change of each list and text there again (`readNow`), and of
@@ -1836,6 +1893,9 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         noteOutOfMemory(source);
         return false;
     };
+    if (out.fits_contents) if (resolved.nodeBase()) |node| if (documentOf(node)) |document| if (style_hooks.engineOf(document)) |engine| if (engine.ensureRare()) |rare| {
+        rare.fits_controls = true;
+    } else |_| {};
     if (out.emphasis != .none) if (resolved.nodeBase()) |node| {
         if (emphasisIsUnder(held.style, node)) out.emphasis = .under;
     };
@@ -2334,11 +2394,8 @@ fn controlLabel(context: ?*anyopaque, id: LayoutNode, out: *platform.ControlLabe
     if (control_paint.kindOf(resolved.node)) |control| if (control == .text or control == .area) {
         const held = (source.readStyleOf(resolved.node, "placeholder") catch null) orelse return true;
         defer held.release();
-        dropping.all(&source.steps);
-        if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
         out.hint = .{};
-        fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, &out.hint.?) catch return false;
-        if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, &out.hint.?);
+        hintStyle(source, resolved, held.style, zoom, &out.hint.?) catch return false;
     } else if (control == .file) {
         const held = (source.readStyleOf(resolved.node, "file-selector-button") catch null) orelse return true;
         defer held.release();
@@ -3566,7 +3623,7 @@ pub const layout_longhands = [_]Longhand{
     .grid_lanes_direction,    .grid_lanes_pack,           .fit_tolerance,             .column_rule_style,
     .row_rule_style,          .font_synthesis_small_caps, .font_variant_emoji,        .ruby_overhang,
     .overflow_anchor,         .anchor_name,               .anchor_scope,              .position_anchor,
-    .position_area,           .position_try_fallbacks,    .position_try_order,
+    .position_area,           .position_try_fallbacks,    .position_try_order,        .field_sizing,
 } ++ longhands_of_own_fonts ++ snapping_longhands;
 
 /// Where a scroll container comes to rest (`noteSnapped`): it is snapped anew behind a layout, and so a change of one of these asks for one.
@@ -4173,6 +4230,7 @@ fn fillIn(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem
         else => .mixed,
     };
     out.appearance_none = computed.keyword(.appearance) == .none;
+    out.fits_contents = computed.keyword(.field_sizing) == .content;
     out.content_visibility_hidden = computed.keyword(.content_visibility) == .hidden;
     const containment: Containment = .of(computed, out.display);
     out.size_containment = containment.size;

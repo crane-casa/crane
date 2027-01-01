@@ -39,6 +39,7 @@ const scratch_arena = @import("scratch_arena.zig");
 const block = @import("block.zig");
 const turn_mod = @import("turn.zig");
 const turned = @import("turned.zig");
+const fitted = @import("fitted.zig");
 const replaced = @import("replaced.zig");
 const style_mod = @import("style.zig");
 const gaps_mod = @import("gaps.zig");
@@ -1097,6 +1098,7 @@ const Flex = struct {
         // (One that has no size of its own there is no less than that by its ratio.)
         const least = if (cross == null) self.leastBefore(box.style, item) else null;
         if (box.replaced != .no) {
+            if (fitted.isFitted(box)) return self.contentsOfField(box, item, cross);
             const own = try tree.naturalOf(self.ctx.reader, item.box);
             var size = replaced.mainSizeOfItem(box, own, self.width, self.height, item.extra_width, item.extra_height, across, cross orelse if (across or self.width != null) null else item.cross - item.frame_width, self.roomFor(item));
             if (least) |other| size = @max(size, replaced.mainSizeOfItem(box, own, self.width, self.height, item.extra_width, item.extra_height, across, other, self.roomFor(item)));
@@ -1221,6 +1223,22 @@ const Flex = struct {
         return if (size == item.cross) nan else size;
     }
 
+    /// The same of a control that is as large as the text that it shows (fitted.zig): as wide as this at the least, and at the most, and as high as its lines are.
+    noinline fn contentsOfField(self: *Flex, box: *const Box, item: *const Item, cross: ?f64) Allocator.Error!Contents {
+        if (self.axes.across) {
+            const widths = try fitted.widthsOf(self.ctx, item.box);
+            return .{ .least = widths.min, .most = widths.max, .suggested = widths.min };
+        }
+        const natural = if (cross) |width| try fitted.naturalIn(self.ctx, item.box, width) else try fitted.naturalOf(self.ctx, item.box, self.roomFor(item));
+        const height = replaced.mainSizeOfItem(box, natural, self.width, self.height, item.extra_width, item.extra_height, false, cross, self.roomFor(item));
+        return .{ .least = height, .most = height, .suggested = height };
+    }
+
+    /// The natural size of replaced item `item`: that of a control that is as large as its text as it was measured last, which is in the width that it has.
+    fn naturalOf(self: *const Flex, box: *const Box, item: *const Item) ?platform.NaturalSize {
+        return if (fitted.isFitted(box)) fitted.known(self.ctx.tree, item.box) else self.ctx.tree.naturals.get(item.box);
+    }
+
     /// How high an item of a row is of itself, `width` wide, where that holds it (block.zig
     /// `withinHeight`). Null of one that is not held so, or was not measured yet.
     fn ofItself(self: *const Flex, box: *const Box, item: *const Item, width: ?f64) ?f64 {
@@ -1231,7 +1249,7 @@ const Flex = struct {
     fn heightByWidth(self: *const Flex, box: *const Box, item: *const Item, width: ?f64) ?f64 {
         const style = box.style;
         const tree = self.ctx.tree;
-        if (box.replaced != .no) return replaced.mainSizeOfItem(box, tree.naturals.get(item.box), self.width, self.height, item.extra_width, item.extra_height, false, width, self.roomFor(item));
+        if (box.replaced != .no) return replaced.mainSizeOfItem(box, self.naturalOf(box, item), self.width, self.height, item.extra_width, item.extra_height, false, width, self.roomFor(item));
         const main = width orelse return null;
         return block.ratioHeight(style, main, item.extra_width, item.extra_height) orelse tree.itemOf(item.box).?.measured.contents;
     }
@@ -1240,7 +1258,7 @@ const Flex = struct {
     /// may be. A picture's are its own width, by its `height` where it has that.
     fn widthsOf(self: *const Flex, box: *const Box, item: *const Item, height: ?f64) ?block.Intrinsic {
         if (box.replaced == .no or !block.isHeldByContents(box.style)) return item.widths;
-        const width = replaced.sizeOfItem(box, self.ctx.tree.naturals.get(item.box), self.width, self.height, item.extra_width, item.extra_height, null, height, self.roomFor(item))[0];
+        const width = replaced.sizeOfItem(box, self.naturalOf(box, item), self.width, self.height, item.extra_width, item.extra_height, null, height, self.roomFor(item))[0];
         return .{ .min = width, .max = width };
     }
 
