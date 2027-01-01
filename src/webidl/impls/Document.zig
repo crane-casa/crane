@@ -6593,6 +6593,7 @@ fn completeLoading(document: *runtime.Instance) void {
     const load_event_had_engine = load_event_realm.hasEngine();
     const load_event_generation = runtime.SlabAllocator.generationOf(document);
     if (getInternal(document)) |loading| loading.in_load_event = true;
+    const icons_have_worker = @import("html").icon_loading.hasWorker(document);
     @import("dom").svg_load_event.fireAll(document);
     // (Its listeners may have taken the document out of its navigable, as the window's may below.)
     if (!isShownByItsWindow(document)) return endLoadEvent(document, load_event_realm, load_event_had_engine, load_event_generation);
@@ -6674,7 +6675,7 @@ fn completeLoading(document: *runtime.Instance) void {
     // HTML §4.6.8.9: top-level icon selection (or default /favicon.ico for
     // HTTP(S) documents with no <link rel="icon">), after load and pageshow
     // (Chrome 157 LocalFrame::UpdateFaviconURL, Firefox 159, Safari 27.2).
-    if (container == null) @import("html").icon_loading.onDocumentLoaded(document);
+    if (container == null) @import("html").icon_loading.onDocumentLoaded(document, icons_have_worker);
     // A declarative refresh comes due `time` seconds after the completely
     // loaded time. Its wait starts in a task queued behind the container's
     // load event, so a refresh of no time never overtakes that event.
