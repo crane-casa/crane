@@ -185,7 +185,7 @@ test "what is removed goes with all that is in it, if that is asked for, and not
             const of_three = try desk.usage();
             try testing.expectError(error.NotEmpty, files.removeChild(desk.browser, site, &.{}, "b", false));
             const stream = try files.openStream(desk.browser, site, &.{ "b", "c", "d" }, false);
-            try testing.expectError(error.Locked, files.removeChild(desk.browser, site, &.{}, "b", true));
+            for ([_]bool{ true, false }) |recursive| try testing.expectError(error.Locked, files.removeChild(desk.browser, site, &.{}, "b", recursive));
             files.letGo(stream.open);
             try desk.expect(&.{ "b", "c", "d" }, "deep");
             try files.removeChild(desk.browser, site, &.{}, "b", true);

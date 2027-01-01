@@ -27,6 +27,16 @@ pub const Bound = struct {
     limit: u64,
     used: std.atomic.Value(u64) = .init(0),
 
+    /// `limit`, or a quarter of the memory that there is: the machine's, or the container's where that allows less.
+    pub fn init(limit: ?u64) Bound {
+        return .{ .limit = limit orelse @divFloor(memoryThere(), 4) };
+    }
+
+    fn memoryThere() u64 {
+        if (comptime platform.capabilities.page_processes != .unsupported) return platform.pageProcessRoom().memory;
+        return @intFromFloat(platform.deviceMemoryGiB() * (1 << 30));
+    }
+
     fn take(self: *Bound) error{QuotaExceeded}!void {
         if (self.used.fetchAdd(block_size, .monotonic) + block_size <= self.limit) return;
         self.giveBack(1);
@@ -200,7 +210,7 @@ pub const Content = struct {
     }
 
     fn blocksOf(size: u64) u64 {
-        return std.math.divCeil(u64, size, block_size) catch unreachable;
+        return size / block_size + @intFromBool(size % block_size != 0);
     }
 
     /// The list has a place for each block of a content of `size` bytes.

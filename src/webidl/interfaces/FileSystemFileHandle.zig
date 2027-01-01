@@ -251,7 +251,7 @@ pub const FileSystemFileHandle = struct {
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
         .call_createSyncAccessHandle = false, // FileSystemFileHandleImpl.call_createSyncAccessHandle is a NotImplemented stub
-        .call_getFile = false, // FileSystemFileHandleImpl.call_getFile is a NotImplemented stub
-        .call_createWritable = false, // FileSystemFileHandleImpl.call_createWritable is a NotImplemented stub
+        .call_getFile = @hasDecl(FileSystemFileHandleImpl, "call_getFile"),
+        .call_createWritable = @hasDecl(FileSystemFileHandleImpl, "call_createWritable"),
     };
 };

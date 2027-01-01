@@ -138,7 +138,8 @@ pub const FileStore = struct {
     folder: ?[]u8 = null,
     /// What the contents in memory have together. BORROWED; null: `own_bound`.
     bound: ?*Bound = null,
-    own_bound: Bound = .{ .limit = 1 << 30 },
+    /// Under `mutex`, until it has a limit: it is asked for where nothing else bounds the contents.
+    own_bound: Bound = .{ .limit = 0 },
 
     /// Under `queue`: the numbers that the store has given to this Browser, and nobody has.
     next_number: Id = 0,
@@ -244,10 +245,6 @@ pub const FileStore = struct {
             while (try cursor.next(self.allocator)) |row| {
                 defer self.allocator.free(row.value);
                 // (`add` has the key, whatever comes of it.)
-                if (!recursive) {
-                    self.allocator.free(row.key);
-                    return error.NotEmpty;
-                }
                 try gone.add(self.allocator, row.key, Entry.of(row.value) catch .{ .kind = .file, .id = 0 });
             }
         }
@@ -256,6 +253,8 @@ pub const FileStore = struct {
             defer unlock(&self.mutex);
             for (gone.entries.items) |one| if (self.locks.contains(one.entry.id)) return error.Locked;
         }
+        // (Behind the locks: a directory that could not go either way says so, as in Chrome, Firefox and Safari.)
+        if (!recursive and gone.entries.items.len != 1) return error.NotEmpty;
         for (gone.entries.items) |one| try txn.delete(one.row);
         try txn.commit();
         self.letGoOf(site, &gone);
@@ -525,9 +524,15 @@ pub const FileStore = struct {
         return self.quotaUnderLock(site);
     }
 
+    pub fn hasQuotaOfItsOwn(self: *FileStore, site: []const u8) bool {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return self.quotas.contains(site);
+    }
+
     fn quotaUnderLock(self: *FileStore, site: []const u8) u64 {
         const its = self.quotas.get(site) orelse default_quota;
-        return if (self.folder == null) @min(its, self.boundOf().limit) else its;
+        return if (self.folder == null) @min(its, self.boundUnderLock().limit) else its;
     }
 
     /// Storage.overrideQuotaForOrigin: `site` may have `quota` bytes, or again what every site may.
@@ -546,8 +551,11 @@ pub const FileStore = struct {
         slot.value_ptr.* = new;
     }
 
-    fn boundOf(self: *FileStore) *Bound {
-        return self.bound orelse &self.own_bound;
+    /// `mutex` is held.
+    fn boundUnderLock(self: *FileStore) *Bound {
+        if (self.bound) |bound| return bound;
+        if (self.own_bound.limit == 0) self.own_bound.limit = Bound.init(null).limit;
+        return &self.own_bound;
     }
 
     const Share = enum { kept, open };
@@ -685,10 +693,10 @@ pub const FileStore = struct {
                 return Content.onDisk(self.allocator, path, .new) catch |again| return withoutNotFound(again);
             };
         }
-        const content = try Content.inMemory(self.allocator, self.boundOf());
-        errdefer content.release();
         lock(&self.mutex);
         defer unlock(&self.mutex);
+        const content = try Content.inMemory(self.allocator, self.boundUnderLock());
+        errdefer content.release();
         try self.contents.put(self.allocator, id, content);
         return content.retain();
     }

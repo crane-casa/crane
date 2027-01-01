@@ -850,6 +850,10 @@ INCLUDE = [
     ('gpc/',                       'Global Privacy Control: navigator.globalPrivacyControl and Sec-GPC'),
     # In since December 2026 (GitHub #1565, #1618).
     ('storage/',                   'the Storage standard: navigator.storage'),
+    # In since January 2027 (GitHub #273).
+    ('fs/',                        "the File System standard: the site's own files"),
+    ('file-system-access/getDirectory.https.any.js', "the site's own files: the root"),
+    ('file-system-access/opaque-origin.https.window.js', "the site's own files: a page of no site"),
     # Lane clip1 (GitHub #125, [ruling clip1-1], the integrator 2026-12-05): the
     # Clipboard API and events - navigator.clipboard, Clipboard, ClipboardItem
     # and the copy/cut/paste events. A W3C Working Draft all three browsers ship
@@ -1098,6 +1102,15 @@ INCLUDE = [
 # Substring or prefix -> why it is out. Only the two tentative rules below
 # allow an exact-path INCLUDE exception; every other exclusion wins.
 EXCLUDE = [
+    # The site's own files (#273) come in with what they ask for.
+    ('fs/FileSystemBaseHandle-IndexedDB', 'handles that a database keeps: to come with #273'),
+    ('fs/FileSystemBaseHandle-postMessage-', 'handles that are sent: to come with #273'),
+    ('fs/FileSystemFileHandle-create-sync-access-handle.https.window.js', 'the synchronous handle: to come with #273'),
+    ('fs/FileSystemSyncAccessHandle-', 'the synchronous handle: to come with #273'),
+    ('fs/FileSystemFileHandle-move.https.any.js', 'move(), which is in no standard: to come with #273'),
+    ('fs/FileSystemBaseHandle-buckets.https.any.js', 'navigator.storageBuckets: only Chrome has it'),
+    ('fs/FileSystemBaseHandle-getUniqueId.https.any.js', 'getUniqueId(): only Chrome has it'),
+    ('fs/FileSystemBaseHandle-remove.https.any.js', 'remove(): only Chrome has it'),
     # navigator.storage (#1565) is in without the buckets that a page makes beside the default one.
     ('storage/buckets/', 'navigator.storageBuckets: only Chrome has it'),
     # Credential Management 1 (#223, [ruling parse2-120]): the files that pass whole are in.
@@ -1941,7 +1954,6 @@ OUT_FOLDERS = {
     'encoding-detection': 'HTML: the encoding of a page that says none; 70 of the 75 files are tentative',
     'fedcm': 'Federated Credential Management; Chrome alone',
     'focus': 'HTML: the focus across frames',
-    'fs': "the File System standard: the origin's own file system",
     'imagebitmap-renderingcontext': "HTML: a canvas's bitmaprenderer context",
     'inert': 'HTML: the attribute inert',
     'input-events': 'beforeinput and input as a page is edited',
@@ -2063,7 +2075,6 @@ OUT_FOLDERS = {
     'element-timing': 'Element Timing; Chrome alone',
     'eyedropper': 'EyeDropper; Chrome alone',
     'fenced-frame': 'fenced frames, which Chrome has given up',
-    'file-system-access': 'showOpenFilePicker() and its kin; Chrome alone',
     'font-access': 'queryLocalFonts(); Chrome alone',
     'idle-detection': 'IdleDetector; Chrome alone',
     'input-device-capabilities': 'InputDeviceCapabilities; Chrome alone',

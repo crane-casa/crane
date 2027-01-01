@@ -549,7 +549,8 @@ src/console/**	console	console
 src/intl/**	css/css-text,html/dom,editing,selection,console,ecmascript	segmentation, locales
 src/urlpattern/**	urlpattern	URLPattern
 src/xml/**	domparsing,dom/nodes,html/the-xhtml-syntax,xhr,domxpath,html/browsers,editing,svg	XML documents
-src/fs/**	FileAPI,IndexedDB	the file system
+src/fs/**	fs,file-system-access,FileAPI,storage	the file system
+src/storage/files/**	fs,file-system-access,FileAPI,storage,clear-site-data	the file system's files
 src/devtools/**	-	DevTools: no worklist directory
 src/comprehensive_test.zig	none	a test
 #

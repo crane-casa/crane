@@ -97,8 +97,7 @@ pub const obtainStorageBottleMap = standard.obtainStorageBottleMap;
 pub const obtainLocalStorageBottleMap = standard.obtainLocalStorageBottleMap;
 pub const obtainSessionStorageBottleMap = standard.obtainSessionStorageBottleMap;
 pub const getStorageEstimate = standard.getStorageEstimate;
-pub const getBucketFileSystem = standard.getBucketFileSystem;
-/// The user agent's storage shed and bucket file systems: one per Browser, a
+/// The user agent's storage shed: one per Browser, a
 /// supplement of its scope (docs/instances.md).
 pub const UserAgentStorage = standard.UserAgentStorage;
 /// A Browser's cached copies of its Profile's shared localStorage areas

@@ -39,7 +39,6 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
-const fs = @import("fs");
 const infra = @import("infra");
 const platform = @import("platform");
 const profile_mod = @import("profile.zig");
@@ -955,8 +954,6 @@ pub const UserAgentStorage = struct {
     /// key. (Session storage is not the user agent's: each traversable
     /// navigable holds a shed of its own - `initTraversableStorageShed`.)
     shed: StorageShed,
-    /// The bucket file systems (navigator.storage.getDirectory()).
-    buckets: fs.BucketManager,
     /// The Browser's profile directory, when it has one (`attachProfile`):
     /// its localStorage areas are read from it and their changes committed
     /// to it (profile.zig). Null: every area is in memory alone.
@@ -970,7 +967,6 @@ pub const UserAgentStorage = struct {
         return .{
             .allocator = allocator,
             .shed = StorageShed.init(allocator, .local),
-            .buckets = fs.BucketManager.init(allocator),
         };
     }
 
@@ -979,7 +975,6 @@ pub const UserAgentStorage = struct {
     /// Browser flushed - `flushProfile` - while its platform state lived).
     pub fn deinit(self: *UserAgentStorage) void {
         self.shed.deinit();
-        self.buckets.deinit();
         if (self.profile) |profile| profile.destroy();
         self.profile = null;
     }
@@ -1216,17 +1211,6 @@ pub const UserAgentStorage = struct {
         if (origin.len == 0 or std.mem.eql(u8, origin, "null")) return null;
         return try self.shed.obtainShelf(StorageKey.initBorrowed(origin, "", false));
     }
-
-    /// The bucket file system of `origin`'s storage bucket, made on first use.
-    pub fn bucketFileSystem(self: *UserAgentStorage, origin: []const u8) !*fs.BucketFileSystem {
-        // Validate origin (same rules as storage key)
-        if (origin.len == 0 or std.mem.eql(u8, origin, "null")) {
-            return error.SecurityError;
-        }
-        self.lock();
-        defer self.unlock();
-        return self.buckets.getOrCreate(origin);
-    }
 };
 
 /// A traversable navigable's storage shed: session storage. Storage 4.3: "A
@@ -1260,20 +1244,6 @@ pub const UserAgentStorage = struct {
 /// Storage object's proxy map stays valid while its shed lives.
 pub fn initTraversableStorageShed(allocator: std.mem.Allocator) StorageShed {
     return StorageShed.init(allocator, .session);
-}
-
-// ============================================================================
-// Bucket File System Integration (File System Standard)
-// ============================================================================
-
-/// Get the bucket file system for an origin
-/// https://fs.spec.whatwg.org/#dom-storagemanager-getdirectory
-///
-/// This returns the BucketFileSystem associated with the origin's storage
-/// bucket in `user_agent_storage` - its Browser's. Each origin gets its own
-/// isolated file system.
-pub fn getBucketFileSystem(user_agent_storage: *UserAgentStorage, origin: []const u8) !*fs.BucketFileSystem {
-    return user_agent_storage.bucketFileSystem(origin);
 }
 
 // ============================================================================
@@ -1679,10 +1649,4 @@ test "UserAgentStorage - two user agents' sheds share nothing under one storage 
     try std.testing.expect(in_b.get("k") == null);
     const in_a_again = (try obtainLocalStorageBottleMap(&a, example_key, .localStorage)).?;
     try std.testing.expectEqualStrings("a", in_a_again.get("k").?);
-
-    // Their bucket file systems too.
-    const fs_a = try getBucketFileSystem(&a, "https://example.com");
-    try std.testing.expect(fs_a == try getBucketFileSystem(&a, "https://example.com"));
-    try std.testing.expect(fs_a != try getBucketFileSystem(&b, "https://example.com"));
-    try std.testing.expectError(error.SecurityError, getBucketFileSystem(&a, "null"));
 }
