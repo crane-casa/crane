@@ -1092,6 +1092,8 @@ fn sourceMoved(instance: *runtime.Instance) void {
     internal.source_moved = true;
     if (selected.selection != .no_source) return;
     endRequests(instance, internal, .unavailable);
+    // (Step 12.2 has it go in a task, and so `currentSrc` with it. In Chrome 159, Firefox 162 and Safari 27.3 it is gone at once: [ruling web1-15].)
+    internal.current.setUrl(internal.allocator, "");
     naturalSizeChanged(instance);
 }
 
@@ -1630,8 +1632,8 @@ fn applyOutcome(instance: *runtime.Instance, internal: *InternalState, generatio
             // "Change the current request's current URL to" the empty string
             // (step 11) or the selected source (step 13).
             internal.current.setUrl(internal.allocator, n.url);
-            // Step 11: a src attribute or responsive source set.
-            if (n.only_with_src) return attributeValue(instance, "src") != null or attributeValue(instance, "srcset") != null;
+            // Step 11: a src attribute or responsive source set. (An empty srcset is none, and is no error in Chrome 159, Firefox 162 and Safari 27.3; the text has each that is there: [ruling web1-15].)
+            if (n.only_with_src) return attributeValue(instance, "src") != null or (if (attributeValue(instance, "srcset")) |set| set.len != 0 else false);
             return true;
         },
         .cached => |url| {
