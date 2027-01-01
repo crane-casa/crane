@@ -2654,6 +2654,13 @@ const Pass = struct {
             const restricted = self.ctx.restricted;
             if (block.wasPressed(box)) self.ctx.restricted = box.parent;
             defer self.ctx.restricted = restricted;
+            // (The paddings in percent of a table or a fieldset whose lines run in another way than those around it are of what the box around it is in, and not of that one: turned.zig `layout`, which
+            // says so here.)
+            const sides = self.ctx.sides;
+            defer self.ctx.sides = sides;
+            if (box.html_role == .turned and style_mod.hasPercentSides(box.style)) if (tree.itemOf(x)) |item| {
+                self.ctx.sides = .{ .box = x, .of = item.measured.available_width };
+            };
             _ = try block.layoutBlockLevel(&self.ctx, x, available, if (box.flags.mode_shrink) .shrink else .normal);
             // Something in it has a percentage of the height of an item around it, which
             // nothing had until now: what is in that was laid out when it was measured, with
