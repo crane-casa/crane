@@ -7,3 +7,4 @@
 docs/deviations.md merge=union
 docs/lessons/README.md merge=union
 tests/wpt_0_1_worklist.txt merge=union
+tests/platform/protocol_functions.txt merge=union

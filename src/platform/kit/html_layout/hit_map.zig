@@ -419,7 +419,7 @@ const Maker = struct {
         const tree = self.tree;
         const box = tree.get(index);
         var at = flow;
-        const sticks = box.style.position == .sticky or box.out_of_flow.isPositioned() and box.out_of_flow != .absolute;
+        const sticks = box.style.position == .sticky or box.out_of_flow.isPositioned() and (box.out_of_flow != .absolute or self.tree.anchors.anchored.contains(index));
         if (box.flags.offset and !(sticks and self.asksWhatSticks())) {
             const by = tree.offsetOf(index);
             at = .{ .x = at.x + by.x, .y = at.y + by.y };
@@ -461,7 +461,7 @@ const Maker = struct {
 
     /// Whether how far something sticks is asked with each question. (Where a writing mode is turned in another a move is another one in each: the map is made anew then, root.zig `stick`.)
     fn asksWhatSticks(self: *const Maker) bool {
-        return self.tree.sticky.count() != 0 and !self.tree.has_turned;
+        return self.tree.isStuck() and !self.tree.has_turned;
     }
 
     fn planeOf(self: *Maker, index: Index, turn: *const Turn, around: u32, sticks: bool) Allocator.Error!u32 {

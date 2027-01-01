@@ -13,6 +13,7 @@ const LayoutStyle = platform.LayoutStyle;
 const LayoutGrid = platform.LayoutGrid;
 const LayoutTracks = platform.LayoutTracks;
 const LayoutPlacement = platform.LayoutPlacement;
+const LayoutAnchors = platform.LayoutAnchors;
 
 pub const top = 0;
 pub const right = 1;
@@ -194,8 +195,8 @@ pub fn sameStyle(a: *const LayoutStyle, b: *const LayoutStyle) bool {
     }
     if (@reduce(.Or, differ) != 0) return false;
     if (value_masks.len % 2 != 0) if ((x[x.len - 1] ^ y[y.len - 1]) & value_masks[value_masks.len - 1] != 0) return false;
-    if (a.grid != b.grid or a.placement != b.placement) {
-        if (!sameGrid(a.grid, b.grid) or !samePlacement(a.placement, b.placement)) return false;
+    if (a.grid != b.grid or a.placement != b.placement or a.anchors != b.anchors) {
+        if (!sameGrid(a.grid, b.grid) or !samePlacement(a.placement, b.placement) or !sameAnchors(a.anchors, b.anchors)) return false;
     }
     if (a.picture_count != 0 and !samePictures(a, b)) return false;
     if (a.step_count == 0) return true;
@@ -218,6 +219,40 @@ fn sameGrid(one: ?*const LayoutGrid, other: ?*const LayoutGrid) bool {
 fn samePlacement(one: ?*const LayoutPlacement, other: ?*const LayoutPlacement) bool {
     const a = one orelse return other == null;
     return std.meta.eql(a.*, (other orelse return false).*);
+}
+
+pub fn sameAnchors(one: ?*const LayoutAnchors, other: ?*const LayoutAnchors) bool {
+    const a = one orelse return other == null;
+    const b = other orelse return false;
+    return a.default == b.default and std.meta.eql(a.default_name, b.default_name) and sameItems(a.aroundOf(), b.aroundOf()) and std.meta.eql(a.area, b.area) and a.order == b.order and sameItems(a.optionsOf(), b.optionsOf()) and a.implicit.id == b.implicit.id and
+        sameItems(a.namesOf(), b.namesOf()) and sameItems(a.scopesOf(), b.scopesOf()) and sameItems(a.questionsOf(), b.questionsOf());
+}
+
+/// A copy of `anchors`, all of it, for who keeps the style: `freeAnchors` lets it go.
+pub fn copyAnchors(allocator: std.mem.Allocator, anchors: *const LayoutAnchors) std.mem.Allocator.Error!*const LayoutAnchors {
+    const copy = try allocator.create(LayoutAnchors);
+    copy.* = .{ .default = anchors.default, .default_name = anchors.default_name, .implicit = anchors.implicit, .area = anchors.area, .order = anchors.order };
+    errdefer freeAnchors(allocator, copy);
+    if (anchors.name_count != 0) copy.names = (try allocator.dupe(LayoutAnchors.Name, anchors.namesOf())).ptr;
+    copy.name_count = anchors.name_count;
+    if (anchors.scope_count != 0) copy.scopes = (try allocator.dupe(LayoutAnchors.Name, anchors.scopesOf())).ptr;
+    copy.scope_count = anchors.scope_count;
+    if (anchors.question_count != 0) copy.questions = (try allocator.dupe(LayoutAnchors.Question, anchors.questionsOf())).ptr;
+    copy.question_count = anchors.question_count;
+    if (anchors.around_count != 0) copy.around = (try allocator.dupe(LayoutAnchors.Name, anchors.aroundOf())).ptr;
+    copy.around_count = anchors.around_count;
+    if (anchors.option_count != 0) copy.options = (try allocator.dupe(LayoutAnchors.Option, anchors.optionsOf())).ptr;
+    copy.option_count = anchors.option_count;
+    return copy;
+}
+
+pub fn freeAnchors(allocator: std.mem.Allocator, anchors: *const LayoutAnchors) void {
+    if (anchors.name_count != 0) allocator.free(anchors.namesOf());
+    if (anchors.scope_count != 0) allocator.free(anchors.scopesOf());
+    if (anchors.question_count != 0) allocator.free(anchors.questionsOf());
+    if (anchors.around_count != 0) allocator.free(anchors.aroundOf());
+    if (anchors.option_count != 0) allocator.free(anchors.optionsOf());
+    allocator.destroy(anchors);
 }
 
 fn sameItems(a: anytype, b: @TypeOf(a)) bool {
@@ -323,7 +358,7 @@ pub fn hashStyle(style: *const LayoutStyle) u64 {
     }
     if (value_masks.len % 2 != 0) sum +%= numberOf(words[words.len - 1] & value_masks[value_masks.len - 1]);
     const values = numberOf(sum);
-    if (style.step_count == 0 and style.grid == null and style.placement == null and style.picture_count == 0) return values;
+    if (style.step_count == 0 and style.grid == null and style.placement == null and style.anchors == null and style.picture_count == 0) return values;
     var hasher = std.hash.Wyhash.init(values);
     if (style.grid) |grid| {
         std.hash.autoHash(&hasher, .{ grid.area_columns, grid.area_rows, grid.by_columns, grid.dense, grid.lanes, grid.fill_reverse, grid.track_reverse, grid.packs, grid.tolerance.kind, @as(u64, @bitCast(grid.tolerance.px)), @as(u64, @bitCast(grid.tolerance.percent)) });
@@ -340,6 +375,16 @@ pub fn hashStyle(style: *const LayoutStyle) u64 {
     if (style.placement) |placement| for ([_]*const LayoutPlacement.Line{ &placement.row_start, &placement.row_end, &placement.column_start, &placement.column_end }) |line| {
         std.hash.autoHash(&hasher, .{ line.kind, line.count, line.name });
     };
+    if (style.anchors) |anchors| {
+        std.hash.autoHash(&hasher, .{ anchors.default, anchors.default_name.name, anchors.default_name.tree, anchors.implicit.id, anchors.order });
+        hashArea(&hasher, &anchors.area);
+        for (anchors.optionsOf()) |*option| {
+            hashArea(&hasher, &option.area);
+            for (option.tactics[0..option.tactic_count]) |tactic| std.hash.autoHash(&hasher, tactic);
+        }
+        for ([_][]const LayoutAnchors.Name{ anchors.namesOf(), anchors.scopesOf(), anchors.aroundOf() }) |names| for (names) |name| std.hash.autoHash(&hasher, .{ name.name, name.tree });
+        for (anchors.questionsOf()) |*question| std.hash.autoHash(&hasher, .{ question.name.name, question.name.tree, question.what, @as(u64, @bitCast(question.part)) });
+    }
     for (picturesOf(style)) |*picture| {
         const size = &picture.size;
         std.hash.autoHash(&hasher, .{ picture.at, size.has_width, size.has_height, @as(u64, @bitCast(size.width)), @as(u64, @bitCast(size.height)), @as(u64, @bitCast(size.ratio)) });
@@ -350,6 +395,10 @@ pub fn hashStyle(style: *const LayoutStyle) u64 {
         hasher.update(std.mem.asBytes(&step.percent));
     }
     return hasher.final();
+}
+
+fn hashArea(hasher: *std.hash.Wyhash, area: *const LayoutAnchors.Area) void {
+    for ([_]*const LayoutAnchors.Area.Part{ &area.first, &area.second }) |part| std.hash.autoHash(hasher, .{ area.is_said, part.axis, part.low, part.high, part.from });
 }
 
 const ByteRange = struct { start: usize, end: usize };
@@ -401,7 +450,7 @@ fn numberOf(n: u64) u64 {
 
 /// Whether an optional field of a LayoutStyle, the address of something, is a value itself: whoever adds one says it here.
 fn isValue(comptime name: []const u8) bool {
-    for ([_][]const u8{ "steps", "grid", "placement", "pictures" }) |place| if (std.mem.eql(u8, name, place)) return false;
+    for ([_][]const u8{ "steps", "grid", "placement", "anchors", "pictures" }) |place| if (std.mem.eql(u8, name, place)) return false;
     if (std.mem.eql(u8, name, "fonts")) return true;
     @compileError("LayoutStyle." ++ name ++ ": are two styles the same where it is at another place? (style.zig sameStyle, hashStyle)");
 }
@@ -491,10 +540,10 @@ test "each byte of a value tells two styles apart, and gives another hash; a byt
     for (value_ranges) |r| @memset(is_value[r.start..r.end], true);
     var values: usize = 0;
     for (is_value, 0..) |of_value, at| {
-        // (The places of the steps and the pictures are asked with their numbers alone, those of the grid and of the place in one where they are read.)
+        // (The places of the steps and the pictures are asked with their numbers alone, those of the grid, of the place in one and of the anchors where they are read.)
         var other = plain;
         std.mem.asBytes(&other)[at] ^= 0x40;
-        if (at / @sizeOf(usize) == @offsetOf(LayoutStyle, "grid") / @sizeOf(usize) or at / @sizeOf(usize) == @offsetOf(LayoutStyle, "placement") / @sizeOf(usize)) continue;
+        if (at / @sizeOf(usize) == @offsetOf(LayoutStyle, "grid") / @sizeOf(usize) or at / @sizeOf(usize) == @offsetOf(LayoutStyle, "placement") / @sizeOf(usize) or at / @sizeOf(usize) == @offsetOf(LayoutStyle, "anchors") / @sizeOf(usize)) continue;
         if (at / 2 == @offsetOf(LayoutStyle, "step_count") / 2 or at / 2 == @offsetOf(LayoutStyle, "picture_count") / 2) continue;
         errdefer std.debug.print("byte {d}\n", .{at});
         try testing.expectEqual(!of_value, sameStyle(&plain, &other));

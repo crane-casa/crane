@@ -58,6 +58,11 @@ pub const default_viewport: platform.Viewport = .{
 
 pub fn screenInfo(browser: *BrowserPlatform) platform.ScreenInfo {
     _ = browser;
+    return primaryScreen();
+}
+
+/// platform.primaryScreen: there is no machine's to ask.
+pub fn primaryScreen() platform.ScreenInfo {
     return default_screen;
 }
 

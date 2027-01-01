@@ -1,7 +1,7 @@
 //! The press that opens the picker of a select with `appearance: base-select`, and its release (Refs #1030).
 //!
 //! The picker opens with the press (HTML 4.10.7 "open the picker": a mousedown), and an option of it may come under the pointer: where
-//! the page has put the picker over the button, and where a layout has no other place for it. The release there picks nothing, or a
+//! the page has put the picker over the button, as the pages here do. The release there picks nothing, or a
 //! click would open the picker and close it again. A press that goes on to an option and is let go there does pick it.
 //!
 //! HTML does not say when a mouseup is no pick. Blink and Gecko ask how far the pointer has gone from the press that opened the picker:
@@ -23,7 +23,7 @@ const pointer_point = html.pointer_point;
 
 /// is(): whether the picker is open, what is selected, and what the page heard since. middle(): the point in the middle of an element.
 const markup =
-    \\document.head.innerHTML = '<style>* { margin: 0 } select, ::picker(select) { appearance: base-select } select, option { box-sizing: border-box; width: 200px; height: 40px; padding: 5px; border: 1px solid }</style>';
+    \\document.head.innerHTML = '<style>* { margin: 0 } select, ::picker(select) { appearance: base-select } ::picker(select) { ' + (globalThis.over ?? 'position-area: none; position-anchor: auto; position-try-fallbacks: none; top: anchor(top); left: anchor(left)') + ' } select, option { box-sizing: border-box; width: 200px; height: 40px; padding: 5px; border: 1px solid }</style>';
     \\document.body.innerHTML = '<select id=s><option id=one>one</option><option id=two>two</option><option id=three>three</option></select>';
     \\globalThis.heard = []; for (const type of ['input', 'change']) s.addEventListener(type, () => heard.push(type));
     \\globalThis.is = () => (s.matches(':open') ? 'open, ' : 'closed, ') + s.value + ', ' + (heard.splice(0).join(' ') || 'nothing');
@@ -156,4 +156,37 @@ fn drags() !void {
 test "a press on a select that goes on to an option of its picker picks that one" {
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
     try helpers.onFreshThread(drags);
+}
+
+/// Where the picker is that a press on the select has opened, `above` px down the page of 768.
+fn places() !void {
+    var hand: Hand = .{ .page = try helpers.Page.open() };
+    defer hand.page.close();
+    defer user_input.pointerGone(&hand.mouse);
+    try hand.page.run("globalThis.over = '';" ++ markup ++
+        \\s.style.width = '300px'; s.style.position = 'relative'; s.style.left = '30px';
+        \\globalThis.lies = () => { const r = three.getBoundingClientRect(), b = s.getBoundingClientRect(), under = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return (r.x - b.x) + ' ' + (r.y - b.y) + ' ' + under.id; };
+    );
+    // Beside its border it begins where the select does, right below it. (Chrome 159; Safari 27.3 leaves 4 px between them; Firefox 162 has no such picker.)
+    try hand.move(try hand.middle("s"));
+    hand.down();
+    hand.up();
+    try hand.expect("lies()", "1 121 three");
+    // An element that is in it takes a click at its middle.
+    try hand.move(try hand.middle("three"));
+    try hand.expectOver("three");
+    hand.down();
+    hand.up();
+    try hand.expectIs("closed, three, input change");
+    // At the end of the window there is more room above it (`position-try-order: most-block-size`).
+    try hand.page.run("s.style.top = (innerHeight - 60) + 'px'");
+    try hand.move(try hand.middle("s"));
+    hand.down();
+    hand.up();
+    try hand.expect("lies()", "1 -41 three");
+}
+
+test "the picker of a select is right below it, or above it where there is more room, and what is at the middle of an option is that (GitHub #643)" {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try helpers.onFreshThread(places);
 }

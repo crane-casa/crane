@@ -167,11 +167,18 @@ pub fn seedOf(failure: Failure) ?[]const u8 {
     return null;
 }
 
+/// The runs of a repeated test behind `words`, which say that none of them passed.
+fn failedRuns(line: []const u8, words: []const u8) ?usize {
+    const at = (std.mem.find(u8, line, words) orelse return null) + words.len;
+    const end = std.mem.findNonePos(u8, line, at, "0123456789") orelse line.len;
+    return std.fmt.parseInt(usize, line[at..end], 10) catch null;
+}
+
 /// Whether the launcher ran a test again alone and it never passed: "(first run: fail, ...; alone: fail fail)",
 /// or, of one that it repeated, "batched 0/10 in one process, alone 0/5".
 pub fn failedEachTime(failure: Failure) bool {
     for (failure.lines) |line| {
-        if (std.mem.find(u8, line, "VERIFY FAIL ") != null and std.mem.find(u8, line, ": batched 0/") != null and std.mem.find(u8, line, ", alone 0/") != null) return true;
+        if (std.mem.find(u8, line, "VERIFY FAIL ") != null) return (failedRuns(line, ": batched 0/") orelse continue) + (failedRuns(line, ", alone 0/") orelse continue) >= 3;
         const at = (std.mem.find(u8, line, "; alone: ") orelse continue) + "; alone: ".len;
         var n: usize = 0;
         var words = std.mem.tokenizeScalar(u8, line[at .. std.mem.findAnyPos(u8, line, at, ";)") orelse line.len], ' ');
@@ -749,6 +756,10 @@ test "a job that ended without a word of its build shows its last lines, and a g
     try expectNames(&.{"fetch/a.any.js"}, web[0].names);
     try expectNames(&.{ "fetch/a.any.js OK 244 -> OK 242", "fetch/a.any.js the two builds differed once: x" }, web[0].lines);
     try testing.expectEqual(null, seedOf(.{ .kind = .@"test", .step = "", .lines = &.{"VERIFY FAIL a_test.test.one: batched 9/10"} }));
+    // A test that ran once has not failed each time.
+    for ([_]struct { []const u8, bool }{ .{ "batched 0/10 in one process, alone 0/5", true }, .{ "batched 0/2 in one process, alone 0/1", true }, .{ "batched 0/10 in one process, alone 4/5", false }, .{ "batched 0/1 in one process, alone 0/0", false }, .{ "batched 0/1 in one process, alone 0/1", false } }) |said| {
+        try testing.expectEqual(said[1], failedEachTime(.{ .kind = .@"test", .step = "", .lines = &.{try std.fmt.allocPrint(arena, "VERIFY FAIL a_test.test.one: {s}", .{said[0]})} }));
+    }
     // Cut off: nobody knows how it ended.
     try testing.expectEqual(1, (try failures(arena, "half\n", null)).len);
 }

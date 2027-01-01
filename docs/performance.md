@@ -505,8 +505,8 @@ touched: both its sides run the harness of one tree.
 | `parser.inner-html-large` | a 300 KB document body through `innerHTML` | |
 | `parser.dom-parser` | the same document through `DOMParser` | |
 | `parser.document-write` | the same document in 400 `document.write` calls into a document a script opened | |
-| `json.parse`, `json.stringify` | a 1 MB document of 5,000 records | |
-| `json.stringify-cut`, `json.stringify-parsed` | 5,000 records of 250 kinds, ten names each: with texts that a script cut out of a longer one, which V8 writes in its general way, and the same records out of `JSON.parse`, which it writes in its quick one (workloads/json-records.html). `json.stringify` has one kind of records and jumps by 5 percent when two of its ten names come to one place in V8's table of names, whatever a change was about (GitHub #2058); it goes when /performance/ has had a round with these two | |
+| `json.parse` | a 1 MB document of 5,000 records | |
+| `json.stringify-cut`, `json.stringify-parsed` | 5,000 records of 250 kinds, ten names each: with texts that a script cut out of a longer one, which V8 writes in its general way, and the same records out of `JSON.parse`, which it writes in its quick one (workloads/json-records.html). (Until January 2027 `json.stringify` wrote one kind of records. It jumped by 5 percent when two of its ten names came to one place in V8's table of names, whatever a change was about: GitHub #2058) | |
 | `fetch.data-url-text` | `fetch('data:...')` and `text()` | fetch-text |
 | `fetch.response-text` | `new Response('x').text()` | response-text |
 | `fetch.loopback-small` | 1 KB from the benchmark server on loopback | |

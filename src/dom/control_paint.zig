@@ -187,14 +187,7 @@ pub fn label(element: *Instance, allocator: Allocator, out: *std.ArrayList(u8)) 
         },
         .select => {
             if (isListBox(element)) return false;
-            const index = (form_controls.selectedIndex(element) catch return false) orelse return false;
-            const node = bridge.getNodeBase(element) orelse return false;
-            var options: option_list.Options = .of(node);
-            var at: usize = 0;
-            while (options.next()) |option| : (at += 1) if (at == index) {
-                try option_list.writeLabel(option, .option, allocator, out);
-                break;
-            };
+            try option_list.writeTaken(bridge.getNodeBase(element) orelse return false, allocator, out);
         },
         .file => {
             const files = (interfaces.HTMLInputElement.get_files(element) catch null) orelse return true;
