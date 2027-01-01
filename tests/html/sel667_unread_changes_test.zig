@@ -16,6 +16,7 @@ const testing = std.testing;
 const browser_mod = @import("browser");
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
+const rules_in_one_read = @import("rules_in_one_read.zig");
 
 const Rare = dom.style.engine.StyleEngine.Rare;
 
@@ -125,14 +126,14 @@ const random_page =
     \\  const compound = () => ['.' + name(), '#' + name(), `[data-${name().toLowerCase()}]`, `[data-k=${name()}]`, '.' + name() + ':not(.' + name() + ')', 'b:empty', ':is(.' + name() + ', #' + name() + ')'][next(7)];
     \\  const selector = () => { let s = compound(); for (let i = next(3); i > 0; i--) s += [' ', ' > ', ' + ', ' ~ '][next(4)] + compound(); return s; };
     \\  const selectors = Array.from({ length: 14 }, selector), sheet = document.createElement('style'), root = document.createElement('main');
-    \\  sheet.textContent = selectors.map((s, k) => `${s} { --r${k}: on }`).join('\n');
+    \\  sheet.textContent = selectors.map((s, k) => `${s} { --r${k}: ${k} }`).join('\n') + allRules(14);
     \\  const dress = (e) => { switch (next(7)) {
     \\    case 0: e.classList.toggle(name()); break; case 1: e.classList.toggle(name()); break; case 2: e.className = name() + ' ' + name(); break;
     \\    case 3: e.id = next(3) ? name() : ''; break; case 4: e.setAttribute('data-' + name(), next(3)); break; case 5: e.dataset.k = name(); break; case 6: e.setAttribute('aria-label', next(4)); break; } };
     \\  const make = () => { const e = document.createElement(['b', 'p', 'i'][next(3)]); for (let i = next(3); i > 0; i--) dress(e); if (next(2)) e.append(document.createElement('b')); if (next(2)) e.append('text'); return e; };
     \\  const all = [root]; for (let i = 0; i < 24; i++) { const e = make(); all[next(all.length)].append(e); all.push(e); }
     \\  document.body.replaceChildren(sheet, root); let loose = make();
-    \\  const wrong = (e, when) => { const style = getComputedStyle(e); for (let k = 0; k < selectors.length; k++) { const wanted = e.matches(selectors[k]); if ((style.getPropertyValue('--r' + k) === 'on') !== wanted) return `${when}: ${selectors[k]} is not ${wanted} of ${e.outerHTML.slice(0, 90)}`; } return ''; };
+    \\  const wrong = (e, when) => { const has = rulesOf(getComputedStyle(e)); for (let k = 0; k < selectors.length; k++) { const wanted = e.matches(selectors[k]); if (has.has(k) !== wanted) return `${when}: ${selectors[k]} is not ${wanted} of ${e.outerHTML.slice(0, 90)}`; } return ''; };
     \\  const last = () => all[next(all.length)]; let read = last();
     \\  for (let step = 0; step < 140; step++) {
     \\    const e = next(3) ? last() : read, text = [...e.childNodes].find((n) => n.nodeType === 3);
@@ -150,14 +151,14 @@ const random_page =
     \\  }
     \\  return '';
     \\};
-    \\for (let k = 0; k < 14; k++) CSS.registerProperty({ name: '--r' + k, syntax: '*', inherits: false });
+    \\tellRules(14);
     \\globalThis.pages = () => { for (let seed = 1; seed <= 25; seed++) { const bad = random(seed * 7919); if (bad) return document.compatMode + ', page ' + seed + ', ' + bad; } return ''; };
 ;
 
 fn randomChanges() !void {
     const page = try helpers.Page.open();
     defer page.close();
-    try page.run(random_page);
+    try page.run(rules_in_one_read.script ++ "\n" ++ random_page);
     try check(page, "return pages() || 'ok';");
 }
 
@@ -172,7 +173,7 @@ fn randomChangesInQuirks() !void {
     try browser.navigate("about:blank", .window);
     const context = browser.current_context orelse return error.NoPage;
     try context.loadHTML("<html><body></body></html>", .{ .base_url = "about:blank" });
-    try page.run(random_page);
+    try page.run(rules_in_one_read.script ++ "\n" ++ random_page);
     try check(page, "if (document.compatMode !== 'BackCompat') return 'no quirks'; return pages() || 'ok';");
 }
 

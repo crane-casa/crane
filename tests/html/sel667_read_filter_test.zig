@@ -14,6 +14,7 @@ const builtin = @import("builtin");
 const testing = std.testing;
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
+const rules_in_one_read = @import("rules_in_one_read.zig");
 
 fn rejections(page: helpers.Page) !usize {
     if (comptime builtin.mode != .debug) return error.SkipZigTest;
@@ -118,15 +119,15 @@ const random_page =
     \\  const compound = () => ['.' + names[next(6)], '.' + names[next(6)], '#' + names[next(6)], tags[next(4)], tags[next(4)] + '.' + names[next(6)], '.' + names[next(6)] + '.' + names[next(6)]][next(6)];
     \\  const selectors = Array.from({ length: 60 }, () => { let s = compound(); for (let i = 1 + next(3); i > 0; i--) s += [' ', ' ', ' > ', ' + ', ' ~ '][next(5)] + compound(); return s; });
     \\  const sheet = document.createElement('style'), root = document.createElement('main');
-    \\  sheet.textContent = selectors.map((s, k) => `${s} { --r${k}: on } ${s}::before { content: "x"; --r${k}: on }`).join('\n');
+    \\  sheet.textContent = selectors.map((s, k) => `${s} { --r${k}: ${k} } ${s}::before { content: "x"; --r${k}: ${k} }`).join('\n') + allRules(60);
     \\  const all = [root]; const dress = (e) => { e.className = Array.from({ length: next(3) }, () => names[next(6)]).join(' '); if (next(4)) e.removeAttribute('id'); else e.id = names[next(6)]; };
     \\  for (let i = 0; i < 45; i++) { const e = document.createElement(tags[next(4)]); dress(e); all[Math.max(0, all.length - 1 - next(6))].append(e); all.push(e); }
     \\  document.body.replaceChildren(sheet, root);
     \\  const wrong = (e, when) => {
-    \\    const style = getComputedStyle(e), before = getComputedStyle(e, '::before');
+    \\    const has = rulesOf(getComputedStyle(e)), before = rulesOf(getComputedStyle(e, '::before'));
     \\    for (let k = 0; k < selectors.length; k++) { const wanted = e.matches(selectors[k]);
-    \\      if ((style.getPropertyValue('--r' + k) === 'on') !== wanted) return `${when}: ${selectors[k]} is not ${wanted}`;
-    \\      if ((before.getPropertyValue('--r' + k) === 'on') !== wanted) return `${when}: ${selectors[k]}::before is not ${wanted}`; }
+    \\      if (has.has(k) !== wanted) return `${when}: ${selectors[k]} is not ${wanted}`;
+    \\      if (before.has(k) !== wanted) return `${when}: ${selectors[k]}::before is not ${wanted}`; }
     \\    return '';
     \\  };
     \\  for (let step = 0; step < 60; step++) {
@@ -137,13 +138,13 @@ const random_page =
     \\  document.documentElement.removeAttribute('class');
     \\  return '';
     \\};
-    \\for (let k = 0; k < 60; k++) CSS.registerProperty({ name: '--r' + k, syntax: '*', inherits: false });
+    \\tellRules(60);
 ;
 
 fn randomReads() !void {
     const page = try helpers.Page.open();
     defer page.close();
-    try page.run(random_page);
+    try page.run(rules_in_one_read.script ++ "\n" ++ random_page);
     try check(page, "for (let seed = 1; seed <= 24; seed++) { const bad = random(seed * 7919); if (bad) return 'page ' + seed + ', ' + bad; }");
 }
 

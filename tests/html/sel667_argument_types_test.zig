@@ -11,6 +11,7 @@ const builtin = @import("builtin");
 const testing = std.testing;
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
+const rules_in_one_read = @import("rules_in_one_read.zig");
 
 fn candidates(page: helpers.Page) !usize {
     if (comptime builtin.mode != .debug) return error.SkipZigTest;
@@ -61,23 +62,23 @@ const random_page =
     \\  const list = (depth) => `:${next(2) ? 'is' : 'where'}(${Array.from({ length: 1 + next(4) }, () => argument(depth)).join(', ')})`;
     \\  const selectors = Array.from({ length: 50 }, () => { let s = list(0); if (!next(3)) s += '.' + names[next(3)]; if (!next(4)) s += ':not(:first-child)'; if (!next(4)) s += list(1); if (next(2)) s = '.' + names[next(3)] + [' ', ' > '][next(2)] + s; return s; });
     \\  const sheet = document.createElement('style');
-    \\  sheet.textContent = '@namespace svg url(http://www.w3.org/2000/svg);\n' + selectors.map((s, k) => `${s} { --r${k}: on } ${s}::before { content: "x"; --r${k}: on }`).join('\n');
+    \\  sheet.textContent = '@namespace svg url(http://www.w3.org/2000/svg);\n' + selectors.map((s, k) => `${s} { --r${k}: ${k} } ${s}::before { content: "x"; --r${k}: ${k} }`).join('\n') + allRules(50).replace('*, *::before', '*|*, *|*::before');
     \\  const root = document.createElement('main'), all = [root], make = { g: 1, linearGradient: 1 };
     \\  for (let i = 0; i < 40; i++) { const t = ['i', 'b', 'u', 'p', 'q', 'em', 'g', 'linearGradient', 'span'][next(9)]; const e = make[t] ? document.createElementNS('http://www.w3.org/2000/svg', t) : document.createElement(t); if (next(2)) e.setAttribute('class', names[next(3)]); all[Math.max(0, all.length - 1 - next(5))].append(e); all.push(e); }
     \\  document.body.replaceChildren(sheet, root);
     \\  // matches() knows no prefix: the page's own names in their place.
     \\  const asked = selectors.map((s) => s.replaceAll('svg|g', 'g:not(i)'));
-    \\  for (const e of all) { const style = getComputedStyle(e), before = getComputedStyle(e, '::before');
-    \\    for (let k = 0; k < 50; k++) { const wanted = e.matches(asked[k]); for (const [what, s] of [['', style], ['::before', before]]) if ((s.getPropertyValue('--r' + k) === 'on') !== wanted) return `${selectors[k]}${what} on <${e.localName} class="${e.getAttribute('class')}"> is not ${wanted}`; } }
+    \\  for (const e of all) { const has = rulesOf(getComputedStyle(e)), before = rulesOf(getComputedStyle(e, '::before'));
+    \\    for (let k = 0; k < 50; k++) { const wanted = e.matches(asked[k]); for (const [what, s] of [['', has], ['::before', before]]) if (s.has(k) !== wanted) return `${selectors[k]}${what} on <${e.localName} class="${e.getAttribute('class')}"> is not ${wanted}`; } }
     \\  return '';
     \\};
-    \\for (let k = 0; k < 50; k++) CSS.registerProperty({ name: '--r' + k, syntax: '*', inherits: false });
+    \\tellRules(50);
 ;
 
 fn randomLists() !void {
     const page = try helpers.Page.open();
     defer page.close();
-    try page.run(random_page);
+    try page.run(rules_in_one_read.script ++ "\n" ++ random_page);
     try check(page, "for (let seed = 1; seed <= 24; seed++) { const bad = random(seed * 7919); if (bad) return 'page ' + seed + ', ' + bad; }");
 }
 
