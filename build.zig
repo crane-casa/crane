@@ -5244,6 +5244,7 @@ pub fn build(b: *std.Build) void {
                     // Those of the fonts that Crane draws with, which are beside them.
                     options.addOptionPath("fonts_license", b.path("src/picture/glyphs/faces/OFL.txt"));
                     options.addOptionPath("symbol_fonts_license", b.path("src/picture/glyphs/faces/DEJAVU-LICENSE.txt"));
+                    options.addOptionPath("math_font_license", b.path("src/picture/glyphs/faces/STIX-OFL.txt"));
                     options.addOptionPath("host_runtime", hostRuntime(b, target));
                     options.addOptionPath("counted_profile_tool", counted_profile_tool.getEmittedBin());
                     options.addOptionPath("llvm_parts_tool", llvm_parts_exe.getEmittedBin());

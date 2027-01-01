@@ -3408,7 +3408,8 @@ fn isLineBreakingObject(element: *Instance, role: Role) bool {
         const display = computed.style.display();
         switch (display.box) {
             .internal => return true,
-            .normal => if (display.outer == .block or display.inner != .flow or display.list_item) return true,
+            // (The parts of a formula stand beside one another, as the letters of a word do.)
+            .normal => if (display.inner != .math and (display.outer == .block or display.inner != .flow or display.list_item)) return true,
             .contents, .none => {},
         }
     }

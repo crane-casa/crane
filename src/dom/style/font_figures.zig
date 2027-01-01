@@ -53,7 +53,8 @@ pub fn of(engine: *engine_mod.StyleEngine, document: *Instance, font: View, metr
     const figures = figuresIn(engine, document, font);
     const figure = figures.get(metric) orelse return null;
     // CSS Fonts 5 3.4: "u = ( m / m′ ) s".
-    const adjust = font.adjust orelse return figure;
+    // (Of one that is no length but a part of another font size nothing is adjusted.)
+    const adjust = (if (metric == .script_scale or metric == .script_script_scale) null else font.adjust) orelse return figure;
     const own = figures.get(adjust.metric) orelse return figure;
     return if (own > 0) figure * adjust.to / own else figure;
 }
@@ -225,6 +226,8 @@ fn figuresOf(metrics: platform.FontMetrics, scale: f64) Figures {
     figures.set(.ch_width, scale * (metrics.zero_advance.ratio(em) orelse 0.5));
     figures.set(.ic_width, scale * (metrics.ideographic_advance.ratio(em) orelse 1));
     figures.set(.ch_height, scale * (metrics.zero_vertical_advance.ratio(em) orelse 1));
+    figures.set(.script_scale, metrics.script_scale);
+    figures.set(.script_script_scale, metrics.script_script_scale);
     figures.set(.ic_height, scale * (metrics.ideographic_vertical_advance.ratio(em) orelse 1));
     return figures;
 }

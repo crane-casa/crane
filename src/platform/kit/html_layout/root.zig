@@ -780,6 +780,7 @@ pub const Layout = struct {
                 return null;
             };
             doc.* = .init(self.allocator);
+            doc.tree.font_files = &self.font_files;
             entry.value_ptr.* = doc;
         }
         self.last_document = document.id;
@@ -854,6 +855,7 @@ pub const Layout = struct {
         defer {
             forgetReports(doc);
             dropping.all(&doc.tree.unsaid);
+            if (doc.tree.formulas) |formulas| formulas.endPass(self.allocator);
             _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
             doc.contexts.trim(8 * 1024);
         }
@@ -1128,6 +1130,7 @@ pub const Layout = struct {
         var whole: DocumentLayout = .init(self.allocator);
         defer whole.deinit(self.allocator);
         whole.tree.lays_out_skipped = doc.tree.lays_out_skipped;
+        whole.tree.font_files = doc.tree.font_files;
         whole.tree.anchors.rememberAs(&doc.tree.anchors, self.allocator) catch return;
         hearTooHigh(self.allocator, &whole, doc) catch return;
         whole.moves.in_pass = true;
@@ -1532,6 +1535,7 @@ pub const Layout = struct {
         defer allocator.destroy(doc);
         doc.* = .init(allocator);
         defer doc.deinit(allocator);
+        doc.tree.font_files = &self.font_files;
         doc.tree.sheets = &its;
         // (Nobody is to lay out the same document meanwhile: `ensure`.)
         seen.in_pass = true;
@@ -2214,6 +2218,10 @@ test {
     _ = @import("frames.zig");
     _ = @import("foreign.zig");
     _ = @import("ratio_test.zig");
+    _ = @import("math_test.zig");
+    _ = @import("math_parts.zig");
+    _ = @import("operators.zig");
+    _ = @import("math_letters.zig");
     _ = @import("justify_test.zig");
     _ = @import("turn.zig");
     _ = @import("alternative_test.zig");

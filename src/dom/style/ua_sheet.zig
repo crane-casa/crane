@@ -1,6 +1,6 @@
 //! The user agent style sheet: HTML's chapter 15 "Rendering" CSS
 //! (html.css) followed by SVG 2 §6.8's user agent rules as the browsers
-//! apply them (svg.css), its presentational hints (html-hints.css, entering the
+//! apply them (svg.css) and MathML Core's (mathml.css), its presentational hints (html-hints.css, entering the
 //! cascade at the author presentational hint origin with zero specificity,
 //! Cascade 5 6.5) and its quirks-mode rules (html-quirks.css).
 //!
@@ -41,6 +41,8 @@ pub const html_css = @embedFile("html.css");
 /// SVG 2 §6.8's user agent style sheet, as the browsers apply it (svg.css
 /// says which rules and why).
 pub const svg_css = @embedFile("svg.css");
+/// MathML Core's, Appendix A.
+pub const mathml_css = @embedFile("mathml.css");
 pub const hints_css = @embedFile("html-hints.css");
 pub const quirks_css = @embedFile("html-quirks.css");
 pub const fullscreen_css = @embedFile("fullscreen.css");
@@ -173,7 +175,7 @@ pub fn buildWith(a: std.mem.Allocator) std.mem.Allocator.Error!Sheets {
     return sheets;
 }
 
-/// The UA rules: html.css, then SVG 2's svg.css, as one rule set in that
+/// The UA rules: html.css, then SVG 2's svg.css and MathML Core's mathml.css, as one rule set in that
 /// order of appearance (Blink and WebKit add their svg.css after html.css).
 /// Each text is a sheet of its own for its @namespace rules - a sheet's
 /// namespace prefixes and default namespace are its own (CSS Namespaces 3
@@ -185,7 +187,7 @@ fn parseRules(a: std.mem.Allocator) std.mem.Allocator.Error!*Contents {
         for (tree.items) |r| r.unref();
         tree.deinit(a);
     };
-    for ([_][]const u8{ html_css, svg_css }) |text| {
+    for ([_][]const u8{ html_css, svg_css, mathml_css }) |text| {
         var part: std.ArrayList(*sheet.Rule) = .empty;
         defer {
             for (part.items) |r| r.unref();

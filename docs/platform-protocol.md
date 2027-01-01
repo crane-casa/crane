@@ -689,6 +689,16 @@ until the next read of the source, whichever that is, so a renderer that goes on
 freed by the renderer. In Blink a LayoutText keeps the transformed text and an OffsetMapping back to the DOM, in WebKit a
 RenderText keeps both texts (`originalText`), and Gecko's nsTransformedTextRun maps while the text is shaped.
 
+**Formulas** (GitHub #2435). The `display` of MathML's elements has an inner type of its own (MathML Core 4.1): `math` for one
+that puts its children where its name says, and `math_text` for a token, whose contents are laid out as those of any block and
+which is as high as its letters. What an element says beside its style - which one it is, what its attributes `lspace`,
+`minsize`, `linethickness` and their like ask for, in px already - is the answer of the optional `LayoutSource.math`, a typed
+record (`LayoutMath`): asked when the element's box is made, and again when its style or an attribute of it is reported. False
+means that the element says nothing, and a source that has no such function says nothing of any: the element is an `mrow` then,
+whose children stand in a row. `LayoutStyle.math_compact` and `math_cramped` are `math-style` and `math-shift`, and `FontMetrics`
+has how much smaller a script is in a font (`script_scale`, `script_script_scale`), which the cascade asks. A renderer that knows
+nothing of formulas takes both inner types for `flow_root`.
+
 **How letters are shown** (GitHub #717, #1431). Three fields of a style say what no letter of a text is changed by. `letters`
 has how they stand on lines that go down (`text-orientation`): along these, or upright, each or those of the scripts that are
 written so; what is on such a line is aligned by its middle. `combines` says that a text is one upright letter there

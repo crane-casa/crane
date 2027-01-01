@@ -680,6 +680,7 @@ pub const Source = struct {
             .fieldHint = fieldHint,
             .markerOf = markerOf,
             .fontFile = fontFile,
+            .math = mathOf,
             .pageName = pageNameOf,
             .wordsIn = wordsIn,
         };
@@ -2290,6 +2291,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         .embed => if (representsNothing(resolved.node)) {
             out.display.box = .none;
         },
+        .math => asMath(resolved.node, out),
     }
     if (out.display.box == .contents and hasNoContents(resolved.node)) out.display.box = .none;
     if ((own == .img or own == .input) and showsItsText(resolved.node)) asItsText(resolved.node, out);
@@ -2886,6 +2888,7 @@ const OwnBox = enum {
     embed,
     /// The root of a drawing that an object or an embed element shows.
     embedded_drawing,
+    math,
 
     fn of(element: *Instance) OwnBox {
         const data = element_data.of(element) orelse return .its_styles;
@@ -2899,6 +2902,7 @@ const OwnBox = enum {
                 else => .its_styles,
             },
             .svg => if (name_of_it.is(.svg, "foreignObject")) .foreign else if (name_of_it.is(.svg, "svg") and isEmbeddedRoot(bridge.getNodeBase(element) orelse return .its_styles)) .embedded_drawing else .its_styles,
+            .mathml => .math,
             else => .its_styles,
         };
     }
@@ -2907,7 +2911,7 @@ const OwnBox = enum {
     fn isAnother(self: OwnBox, element: *Instance, computed: *const ComputedStyle) bool {
         return switch (self) {
             .its_styles => false,
-            .foreign, .fieldset, .list_box, .embedded_drawing => true,
+            .foreign, .fieldset, .list_box, .embedded_drawing, .math => true,
             .button => isPartOfTable(displayOf(computed.display())),
             // (A file's is as large as its button, whose style is no part of its own: GitHub #2414.)
             .input => isPartOfTable(displayOf(computed.display())) or isFile(element) or showsItsText(element),
@@ -2937,6 +2941,108 @@ fn asListBox(out: *LayoutStyle) void {
     out.column_height = std.math.nan(f64);
     out.line_clamp = 0;
 }
+
+/// `out`, the style of an element of MathML's, as its box has it: a token holds lines and no parts of a formula, and the cell of an `mtable` such parts.
+fn asMath(element: *Instance, out: *LayoutStyle) void {
+    const name_of_it = (element_data.of(element) orelse return).name;
+    const display = &out.display;
+    switch (display.box) {
+        .normal => if (display.inner == .math and mathKindOf(name_of_it.local_name).isToken()) {
+            display.inner = .math_text;
+        },
+        // (3.5.3: "The <mtd> element generates an anonymous <mrow> box.")
+        .internal => if (display.internal == .table_cell and std.mem.eql(u8, name_of_it.local_name, "mtd")) {
+            display.inner = .math;
+        },
+        .none, .contents => {},
+    }
+    // 2.2.2: "white-space is treated as nowrap on all MathML elements." (That is of the layout of a formula: one that the page has made a box of another kind breaks its lines as that does, as in
+    // Chrome 159 and in WPT mathml/relations/css-styling/display-2.html. Safari 27.3 breaks none in it.)
+    if (display.inner.isInFormula()) out.text_wrap_mode = .nowrap;
+}
+
+/// How the element of MathML that is called `local` is laid out.
+fn mathKindOf(local: []const u8) platform.LayoutMath.Kind {
+    const kinds = std.StaticStringMap(platform.LayoutMath.Kind).initComptime(.{
+        .{ "math", .math },              .{ "mpadded", .padded }, .{ "mspace", .space },          .{ "mtext", .text },
+        .{ "mi", .token },               .{ "mn", .token },       .{ "ms", .token },              .{ "annotation", .token },
+        .{ "annotation-xml", .token },   .{ "mo", .operator },    .{ "mfrac", .fraction },        .{ "msqrt", .square_root },
+        .{ "mroot", .root },             .{ "msub", .sub },       .{ "msup", .super },            .{ "msubsup", .sub_super },
+        .{ "munder", .under },           .{ "mover", .over },     .{ "munderover", .under_over }, .{ "mmultiscripts", .multiscripts },
+        .{ "mprescripts", .prescripts }, .{ "mtd", .cell },       .{ "mtable", .table },
+    });
+    return kinds.get(local) orelse .row;
+}
+
+/// Protocol 6.9 LayoutSource.math.
+fn mathOf(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutMath) callconv(.c) bool {
+    const resolved = sourceOf(context).resolveRead(id) orelse return false;
+    if (resolved.pseudo != .none) return false;
+    const data = element_data.of(resolved.node) orelse return false;
+    if (data.name.namespace != .mathml) return false;
+    noteAttributesRead(resolved);
+    out.* = .{ .kind = mathKindOf(data.name.local_name) };
+    const asked: MathAttributes = .{ .element = resolved.node };
+    switch (out.kind) {
+        .operator => {
+            out.form = asked.form();
+            inline for (.{ "stretchy", "symmetric", "largeop", "movablelimits" }) |name_of_it| @field(out, name_of_it) = asked.said(name_of_it);
+            out.lspace = asked.length("lspace", .with_percentages);
+            out.rspace = asked.length("rspace", .with_percentages);
+            out.min_size = asked.length("minsize", .with_percentages);
+            out.max_size = asked.length("maxsize", .with_percentages);
+        },
+        .padded => {
+            out.lspace = asked.length("lspace", .without);
+            out.voffset = asked.length("voffset", .without);
+            out.height = asked.length("height", .without);
+            out.depth = asked.length("depth", .without);
+        },
+        .space => out.height = asked.length("height", .without),
+        .fraction => out.line_thickness = asked.length("linethickness", .with_percentages),
+        // (3.4.2: "If these attributes are absent or invalid, they are treated as equal to false.")
+        .under => out.accent_under = asked.said("accentunder") == .yes,
+        .over => out.accent = asked.said("accent") == .yes,
+        .under_over => {
+            out.accent_under = asked.said("accentunder") == .yes;
+            out.accent = asked.said("accent") == .yes;
+        },
+        else => {},
+    }
+    return true;
+}
+
+/// The attributes of a formula's element that no property has.
+const MathAttributes = struct {
+    element: *Instance,
+
+    fn value(self: MathAttributes, name_of_it: []const u8) ?[]const u8 {
+        return a11y.attribute(self.element, name_of_it);
+    }
+
+    /// MathML Core 2.1.2, a "boolean": "an ASCII case-insensitive match to true or false".
+    fn said(self: MathAttributes, name_of_it: []const u8) platform.LayoutMath.Said {
+        const own = self.value(name_of_it) orelse return .unsaid;
+        return if (std.ascii.eqlIgnoreCase(own, "true")) .yes else if (std.ascii.eqlIgnoreCase(own, "false")) .no else .unsaid;
+    }
+
+    fn form(self: MathAttributes) platform.LayoutMath.Form {
+        const own = self.value("form") orelse return .unsaid;
+        inline for (.{ .infix, .prefix, .postfix }) |one| if (std.ascii.eqlIgnoreCase(own, @tagName(one))) return one;
+        return .unsaid;
+    }
+
+    /// A <length-percentage> in px, or that percentage. (TODO: a calculation is none here.)
+    fn length(self: MathAttributes, name_of_it: []const u8, percentages: enum { with_percentages, without }) LayoutLength {
+        const parsed = svg_values.parseLength(self.value(name_of_it) orelse return .{}) orelse return .{};
+        switch (parsed.unit) {
+            .percentage => return if (percentages == .with_percentages) .percentage(bounded(parsed.value)) else .{},
+            // (A length without a unit is 0 or none: CSS Values 4 6.)
+            .number => return if (parsed.value == 0) .fixed(0) else .{},
+            else => return .fixed(bounded(svg_lengths.toUserUnits64(parsed, .{ .element = self.element }) * @import("zoom.zig").used(self.element))),
+        }
+    }
+};
 
 /// HTML 15.3.12: the `display` of a fieldset acts as `inline-block` where it is an inline one, and as `flow-root` else, a part of a table and a list item too, which has no
 /// marker so; what is in it is in a flex or a grid container where it says so (the "anonymous fieldset content box").
@@ -3970,7 +4076,7 @@ pub const layout_longhands = [_]Longhand{
     .row_rule_style,          .font_synthesis_small_caps, .font_variant_emoji,        .ruby_overhang,
     .overflow_anchor,         .anchor_name,               .anchor_scope,              .position_anchor,
     .position_area,           .position_try_fallbacks,    .position_try_order,        .field_sizing,
-    .initial_letter,          .position_visibility,
+    .math_style,              .math_shift,                .initial_letter,            .position_visibility,
 } ++ longhands_of_own_fonts ++ snapping_longhands;
 
 /// Where a scroll container comes to rest (`noteSnapped`): it is snapped anew behind a layout, and so a change of one of these asks for one.
@@ -4380,7 +4486,7 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
     if (adjust == .font_size_adjust) if (adjust.font_size_adjust.aspect) |aspect| if (aspect == .number) {
         out.font_size_adjust = aspect.number;
         out.font_size_adjust_by = switch (adjust.font_size_adjust.metric) {
-            .ch_height => invariant.fail(@src(), "no style says how high a zero is"),
+            .ch_height, .script_scale, .script_script_scale => invariant.fail(@src(), "no style says how high a zero is, nor how large a script"),
             inline else => |metric| @field(platform.LayoutFontMeasure, @tagName(metric)),
         };
     };
@@ -4396,7 +4502,7 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
     out.letter_spacing = spacingOf(computed.get(.letter_spacing), out.font_size);
     out.word_spacing = spacingOf(computed.get(.word_spacing), out.font_size);
     const transform = computed.textTransform();
-    out.text_transform = if (transform.full_width or transform.full_size_kana) .other else switch (transform.case) {
+    out.text_transform = if (transform.full_width or transform.full_size_kana or transform.math_auto) .other else switch (transform.case) {
         .uppercase => .uppercase,
         .lowercase => .lowercase,
         .capitalize => .capitalize,
@@ -4616,6 +4722,8 @@ fn fillIn(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem
 /// `fill` of the inherited longhands that few styles say anything of: a style without a group of its own of them has the initial values of all, which are `LayoutStyle`'s.
 noinline fn fillRareInherited(computed: RareRead(true), calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
     out.pointer_events_none = computed.keyword(.pointer_events) == .none;
+    out.math_compact = computed.keyword(.math_style) == .compact;
+    out.math_cramped = computed.keyword(.math_shift) == .compact;
     out.pictures_as_stored = computed.keyword(.image_orientation) == .none;
     out.text_align_last = switch (computed.keyword(.text_align_last)) {
         .start => .start,
@@ -5756,5 +5864,15 @@ test "every longhand the layout reads is compared at a resolution: a change of a
         defer other.release();
         try other.set(l, otherValue(base.get(l)));
         try std.testing.expect(!layoutValuesDiffer(base, other));
+    }
+}
+
+test "a layout reads no group of values for what formulas alone have: each that it reads is a word in the key of every element's style" {
+    const own = [_]Longhand{ .math_style, .math_shift };
+    for (own) |longhand| {
+        const group = css.computed_style.groups.location[@backingInt(longhand)].group;
+        try std.testing.expect(for (layout_longhands) |other| {
+            if (std.mem.indexOfScalar(Longhand, &own, other) == null and css.computed_style.groups.location[@backingInt(other)].group == group) break true;
+        } else false);
     }
 }

@@ -94,6 +94,8 @@ pub const Checked = struct {
     glyf: ?[]const u8 = null,
     /// Checked by who reads it (`baseline`).
     base: ?[]const u8 = null,
+    /// Read as far as `scriptScales` goes, and by who lays out a formula (picture/glyphs/math.zig).
+    math: ?[]const u8 = null,
     /// `FontMetrics.has_colours`.
     has_colours: bool = false,
     outlines: Outlines,
@@ -125,6 +127,7 @@ pub fn check(allocator: std.mem.Allocator, face: sfnt.Face) Error!Checked {
         .name = name,
         .cmap = cmap,
         .base = face.find(tag("BASE")),
+        .math = face.find(tag("MATH")),
         .has_colours = face.find(tag("CBDT")) != null or face.find(tag("sbix")) != null or face.find(tag("COLR")) != null,
         .outlines = .truetype,
     };
@@ -628,6 +631,19 @@ fn checkFormat14(data: []const u8) Error!void {
             }
         }
     }
+}
+
+/// How large the scripts of a formula are in a font, and the scripts of those, beside its letters: MATH's MathConstants, which begins with the two as
+/// percentages. Null for one that is 0 or that the table does not say.
+pub fn scriptScales(math: []const u8) [2]?f32 {
+    var out: [2]?f32 = @splat(null);
+    const constants: usize = bytes.u16At(math, 4) catch return out;
+    if (constants == 0) return out;
+    for (&out, 0..) |*scale, i| {
+        const percent: i16 = @bitCast(bytes.u16At(math, constants + 2 * i) catch return out);
+        if (percent > 0) scale.* = @as(f32, @floatFromInt(percent)) / 100;
+    }
+    return out;
 }
 
 /// How high over the alphabetic baseline a font has another one for horizontal text, in its units ('hang', 'ideo': OpenType's baseline tags): of its default

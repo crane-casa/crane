@@ -85,6 +85,11 @@ pub fn metrics(face: tables.Checked) Error!platform.FontMetrics {
         if (tables.baseline(base, "math")) |y| m.mathematical_baseline = .of(@floatFromInt(y));
         if (tables.baseline(base, "romn")) |y| m.alphabetic_baseline = .of(@floatFromInt(y));
     }
+    if (face.math) |math| {
+        const script, const script_script = tables.scriptScales(math);
+        if (script) |percent| m.script_scale = percent;
+        if (script_script) |percent| m.script_script_scale = percent;
+    }
     return m;
 }
 
