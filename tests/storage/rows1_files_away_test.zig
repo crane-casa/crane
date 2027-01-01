@@ -288,3 +288,43 @@ test "each answer of a process is that of the one who was asked for first, and i
     // An answer to nothing is nothing.
     store.contentionAnswered(open, true);
 }
+
+test "who waits for a file hears the answer of the page that has it, also where that page has let the file go before it answers" {
+    var home: Home = undefined;
+    try home.start();
+    defer home.stop();
+    const store = &home.files;
+    const Page_ = struct {
+        fn contend(_: *anyopaque, _: u64) files.store.Contention {
+            return .asked;
+        }
+        fn gone(_: *anyopaque) void {}
+    };
+    const Wants = struct {
+        waiter: files.store.Waiter = .{ .ready = ready },
+        heard: ?bool = null,
+
+        fn ready(waiter: *files.store.Waiter, is_free: bool) void {
+            const self: *@This() = @fieldParentPtr("waiter", waiter);
+            self.heard = is_free;
+        }
+    };
+    try store.getChild(home.browser, site, &.{}, "a", .file, true);
+    var nobody: u8 = 0;
+    // The page is given up: its worker ends, and lets the file go, before the word of it comes. Or it is shown, and its script closes the file.
+    for ([_]bool{ true, false }) |is_given_up| for ([_]bool{ false, true }) |has_written| {
+        var asking: files.store.Asking = .{ .holder = .{ .context = &nobody, .contend = Page_.contend, .deinit = Page_.gone } };
+        defer asking.deinit(testing.allocator);
+        const open = (try store.openHandle(home.browser, site, &.{"a"}, &asking)).open;
+        if (has_written) try store.write(open, 0, "text");
+        try testing.expectError(error.Locked, store.openHandle(home.browser, site, &.{"a"}, &asking));
+        var wants: Wants = .{};
+        try testing.expectEqual(.asked, store.makeWay(asking.in_way.items, &wants.waiter));
+        store.letGo(open);
+        try testing.expectEqual(null, wants.heard);
+        store.contentionAnswered(open, is_given_up);
+        try testing.expectEqual(is_given_up, wants.heard);
+        // And the file is free.
+        store.letGo((try store.openHandle(home.browser, site, &.{"a"}, null)).open);
+    };
+}
