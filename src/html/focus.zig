@@ -27,6 +27,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const engine = @import("engine");
 const interfaces = @import("interfaces");
 const dictionaries = @import("dictionaries");
 const webidl = @import("webidl");
@@ -714,6 +715,10 @@ const Chain = struct {
         return if (self.len == 0) null else self.items[self.len - 1];
     }
 
+    fn holds(self: *const Chain, object: *Instance) bool {
+        return std.mem.indexOfScalar(*Instance, self.items[0..self.len], object) != null;
+    }
+
     fn isLive(self: *const Chain, index: usize) bool {
         return runtime.SlabAllocator.generationOf(self.items[index]) == self.generations[index];
     }
@@ -1164,7 +1169,7 @@ fn takeFocus(new_focus_target_in: *Instance, fallback_target: ?*Instance, trigge
     // Step 3: a navigable container focuses its content navigable's document.
     var resolved = target;
     if (isElement(target) and isNavigableContainer(target)) {
-        if (contentDocumentOf(target)) |document| resolved = document;
+        if (contentDocumentOf(target)) |document| resolved = areaIn(document);
     }
     // Step 4: "If new focus target is a focusable area and its DOM anchor is
     // inert, then return."
@@ -1186,6 +1191,14 @@ fn takeFocus(new_focus_target_in: *Instance, fallback_target: ?*Instance, trigge
     // A frame of another origin may move the page around it for its user alone.
     const reveal: ?scrolling.Reveal = if (in_view and isElement(resolved)) .{ .x = .if_needed, .y = .if_needed, .enough_across = 0, .across_origins = trigger == .keyboard, .behavior = .auto } else null;
     focusUpdateSteps(old_chain, new_chain, resolved, trigger, hasSystemFocus(document), reveal);
+}
+
+/// What gets the focus where `document`, a navigable's, does: the element in it that has the focus keeps it, and else its viewport does. (By HTML the
+/// viewport takes it from that: who calls window.focus() so that the page has the focus, would take it out of the field that its user is in. Chrome 159,
+/// Firefox 161 and Safari 27.3 leave it there: docs/deviations.md.)
+pub fn areaIn(document: *Instance) *Instance {
+    const area = designatedAreaOf(document) orelse return document;
+    return if (isNavigableContainer(area) or !isFocusableArea(area)) document else area;
 }
 
 /// HTML "unfocusing steps" for `old_focus_target`.
@@ -1379,27 +1392,35 @@ pub fn focusCrossed(document: *Instance) void {
     dom.update_the_rendering.stateChanged(document);
 }
 
-/// HTML "allow focus steps". The focus-without-user-activation feature's
-/// default allowlist is 'self' (HTML 2.2), inherited through every ancestor.
-/// A cross-origin document can instead use its own transient activation.
-/// Follow the newer spec; Blink's Element::EnqueueAutofocus also rejects a
-/// cross-origin ancestor. Declared policies await the Document/iframe policy
-/// implementation (PERMISSIONS POLICY, rows 70/79; row111 Q3).
+/// HTML "allow focus steps", for what a script asks of `document`: whether it may move the focus there.
+///
+/// The default allowlist of "focus-without-user-activation" is 'self' (HTML 2.2), as in Safari: a frame of another site takes the focus from nobody
+/// who types, where the page has not given it leave (Chrome 159 and Firefox 161 let it).
+///
+/// Two departures, as in Chrome 160 (docs/deviations.md): it is the document that asks whose leave counts, and not `document`; and one that the focus is in
+/// already, for its user or for the page that called focus() at its frame, moves it there as it likes.
 pub fn allowFocusSteps(document: *Instance) bool {
-    // Step 1: the effective default policy, with no declared policy yet.
-    const allowed = ancestors: {
-        var current = document;
-        while (containerOf(current)) |container| {
-            const parent = nodeDocument(container) orelse break :ancestors false;
-            if (!@import("autofocus.zig").sameOrigin(document, parent)) break :ancestors false;
-            current = parent;
-        }
-        break :ancestors true;
-    };
-    if (allowed) return true;
-    // Steps 2–3: activation is observed, not consumed.
-    const window = windowOf(document) orelse return false;
-    return @import("user_activation.zig").hasTransientActivation(window);
+    const asker = askerOf() orelse document;
+    // Step 1: "If target is allowed to use the "focus-without-user-activation" feature, then return true."
+    if (dom.policy_containers.allowedToUseWith(asker, .focus_without_user_activation, .{ .report = false }) catch false) return true;
+    // Step 2: "If target's relevant global object has transient activation, then return true." It is observed, not consumed.
+    if (windowOf(asker)) |window| if (@import("user_activation.zig").hasTransientActivation(window)) return true;
+    if (holdsFocus(asker)) return true;
+    // Step 3. (The use that the policy has refused is reported.)
+    return dom.policy_containers.allowedToUse(asker, .focus_without_user_activation) catch false;
+}
+
+/// The document whose script runs; null where none does.
+fn askerOf() ?*Instance {
+    const realm = engine.incumbentRealm() orelse return null;
+    const window = dom.global_settings.liveGlobalOf(realm) orelse return null;
+    if (window.stateAs(interfaces.Window.State) == null) return null;
+    return interfaces.Window.get_document(window) catch null;
+}
+
+/// Whether the focus is in `document`, or in a frame that is in it.
+fn holdsFocus(document: *Instance) bool {
+    return focusChain(designatedFocusedArea(document)).holds(document);
 }
 
 /// The HTMLOrSVGElement blur() method steps (6.6.6): "The user agent should
@@ -1868,18 +1889,19 @@ pub fn willEditByUser(element: *Instance) void {
 }
 
 /// Take `element`'s pending edit: whether the user changed its value (it
-/// now differs from what it was when the edit began).
-fn takePendingEdit(element: *Instance) bool {
-    const table = pendingEditsOf(element) orelse return false;
+/// now differs from what it was when the edit began), or it is again what it
+/// was. Null: there is none.
+fn takePendingEdit(element: *Instance) ?enum { changed, as_before } {
+    const table = pendingEditsOf(element) orelse return null;
     const generation = runtime.SlabAllocator.generationOf(element);
     for (table.items[0..table.count], 0..) |edit, index| {
         if (edit.element != @as(*anyopaque, element) or edit.generation != generation) continue;
         std.mem.copyForwards(PendingEdits.Edit, table.items[index .. table.count - 1], table.items[index + 1 .. table.count]);
         table.count -= 1;
-        const now = valueHash(element) orelse return false;
-        return now != edit.original_hash;
+        const now = valueHash(element) orelse return null;
+        return if (now != edit.original_hash) .changed else .as_before;
     }
-    return false;
+    return null;
 }
 
 /// Focus update steps step 2.1 for `entry`: "If entry is an input element,
@@ -1897,9 +1919,13 @@ pub fn commitUserEdit(entry: *Instance) void {
     if (!form_associated.isInput(entry) and !form_associated.isTextArea(entry)) return;
     // A date and time control has said its changes, but for what is typed into its part still.
     if (@import("forms/date_parts.zig").leave(entry)) return;
-    if (!takePendingEdit(entry)) return;
-    // HTML focus update step 2.1: commit user validity before change.
+    const edit = takePendingEdit(entry) orelse return;
+    // HTML focus update step 2.1: commit user validity before change. For a
+    // field that has its old value again too, which the text leaves out: one
+    // that was filled in and emptied is where its user should hear that it is
+    // needed (Chrome, Firefox and Safari; docs/deviations.md, GitHub #1726).
     dom.form_controls.setUserValidity(entry, true) catch {};
+    if (edit == .as_before) return;
     form_associated.fireSimpleEvent(entry, "change", .{ .bubbles = true }) catch {};
 }
 

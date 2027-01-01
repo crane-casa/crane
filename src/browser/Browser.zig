@@ -168,6 +168,12 @@ pub const BrowserConfig = struct {
     /// does as it ends. Then the tab goes without the rest of that. Half a second in Chrome too (render_frame_host_impl.cc kUnloadTimeout), a
     /// twentieth in WebKit (WebPageProxy.cpp tryCloseTimeoutDelay).
     close_wait_ms: u32 = 500,
+    /// How long a page's script may keep a tab from a navigation that the browser starts - the address bar (`BrowserHost.navigate`), the reload
+    /// and back/forward buttons (`reload`, `traverseHistory`), the console's `.open`: then it is stopped, if it is the tab's and never another's, and the
+    /// navigation goes on (GH #130, #220; GitHub #2559). The command goes between tasks (TaskSink.postUrgent), so it waits for the task that runs now and no other.
+    /// Chrome 160, Firefox 162 and Safari 27.3 have no end for a page of the same site: they wait for as long as its script takes, in a process or for a tab that
+    /// is its alone. Here every tab of a Browser shares its thread. DevTools' navigations have the same time (devtools `Options.busy_ms`).
+    busy_ms: u32 = 8_000,
     /// Initial URL to navigate to (optional)
     initial_url: ?[]const u8 = null,
     /// Enable debug logging
@@ -291,6 +297,10 @@ pub const BrowserConfig = struct {
     /// (a display list, and the PDF file made of it), before the page is called too
     /// large: for a host with little memory. Null, the default: 1 GB.
     picture_memory_limit: ?usize = null,
+    /// How many bytes a print of a page may have of a disk where it is written into a file
+    /// as it is made (`crane --print-to-pdf`, Page.printToPDF as a stream), before the page
+    /// is called too long. Null, the default: 1 GB.
+    print_file_limit: ?u64 = null,
     /// Whether the Browser's window agent has the engine's half from the start, and
     /// not from what first asks for it (engine.AgentOptions.waits). For a process that
     /// is copied for each page, whose copies are to have it.
@@ -786,6 +796,7 @@ pub const Browser = struct {
         // agent's is given below.
         if (config.js_memory_limit) |bytes| (try scope.of(@import("html").worker_host.AgentMemoryLimit)).bytes = bytes;
         if (config.picture_memory_limit) |bytes| (try scope.of(@import("html").page_picture.MemoryLimit)).bytes = bytes;
+        if (config.print_file_limit) |bytes| (try scope.of(@import("html").page_picture.MemoryLimit)).of_file = bytes;
         // The loop's cross-thread sink, made before the agent so the agent is
         // made with it (GH #469): a task the engine posts for the agent from
         // another thread - the collection a memory-pressure notice asks for

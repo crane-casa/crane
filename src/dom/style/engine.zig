@@ -2619,6 +2619,14 @@ pub const StyleEngine = struct {
         return areaHasFocus(self, focused, &stamp.key) == stamp.focus_matches;
     }
 
+    /// Whether a sheet of `document`'s own tree may have an @view-transition rule (SheetRecord.mayAskForTransition).
+    fn mayAskForTransition(self: *const StyleEngine, document: *runtime.Instance) bool {
+        for (self.owners.items) |owner| if (owner.root.node_type == NodeBase.DOCUMENT_NODE and owner.record.mayAskForTransition()) return true;
+        const adopted = hooks.adoptedSheetsOf(document) orelse return false;
+        for (adopted.records.items) |record| if (record.mayAskForTransition()) return true;
+        return false;
+    }
+
     /// The active sheets, rebuilt first if anything they depend on moved.
     pub fn ensureActive(self: *StyleEngine, document: *runtime.Instance) Error!*Active {
         if (builtin.mode == .debug) if (self.rare) |rare| {
@@ -6611,10 +6619,10 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     if (!hasPseudoElement(element, p)) return null;
     var known: ?restyle_memo.Outcome = null;
     defer if (known) |*outcome| Known.compared(outcome);
-    if (reader) |r| if (!res.in_walk) if (restyle_memo.Key.Part.of(p)) |part| if (state.pseudoCached(p) != null and currentPseudoStyle(&res, element, state, p, &animation_reader) == null) {
+    if (reader) |r| if (!res.in_walk) if (restyle_memo.Key.Part.of(p)) |part| if (state.pseudoCached(p) != null and currentPseudoStyle(&res, element, state, p, &.of(&state.cached.?), &animation_reader) == null) {
         if (try Known.readPseudo(&res, r, prepared, node, element, state, part, &forced, &known)) |style| return style;
     };
-    if (reader) |r| if (isGeneratedPseudo(p) and currentPseudoStyle(&res, element, state, p, &animation_reader) == null) {
+    if (reader) |r| if (isGeneratedPseudo(p) and currentPseudoStyle(&res, element, state, p, &.of(&state.cached.?), &animation_reader) == null) {
         res.element_path = try Known.pathForRules(r, prepared, node);
     };
     const cached = try pseudoStyle(&res, element, node, state, p, &animation_reader, &generation);
@@ -7939,8 +7947,17 @@ fn isQueryContainer(style: *const ComputedStyle) bool {
 /// stale. A pseudo-element's style inherits from its originating element's
 /// (`state.cached`, already current). H-R3-ENGINE-KEY.
 fn pseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, p: []const u8, animation_reader: *animations.effect_stack.Reader, generation: *?u64) ResolveError!*const element_style.Cached {
-    if (currentPseudoStyle(res, element, state, p, animation_reader)) |cached| return cached;
-    if (!isHighlightPseudo(p)) return resolvePseudoStyle(res, element, node, state, p, null, animation_reader, generation);
+    if (view_transition_tree.around(p)) |outer| {
+        // CSS View Transitions 1 3.2: one that is in another "inherits from" that, as an element from the one around it.
+        const name = try outer.allocName(res.allocator);
+        defer res.allocator.free(name);
+        const around: Around = .of(try pseudoStyle(res, element, node, state, name, animation_reader, generation));
+        if (currentPseudoStyle(res, element, state, p, &around, animation_reader)) |cached| return cached;
+        return resolvePseudoStyle(res, element, node, state, p, &around, null, animation_reader, generation);
+    }
+    const own: Around = .of(&state.cached.?);
+    if (currentPseudoStyle(res, element, state, p, &own, animation_reader)) |cached| return cached;
+    if (!isHighlightPseudo(p)) return resolvePseudoStyle(res, element, node, state, p, &own, null, animation_reader, generation);
     (try res.engine.ensureRare()).highlights_read = true;
     // CSS Pseudo 4 §3.5: a highlight pseudo-element inherits from the same
     // highlight of its originating element's parent element: resolved first,
@@ -7952,7 +7969,7 @@ fn pseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, st
     try stale.append(res.allocator, .{ .element = element, .node = node, .state = state });
     var inherited: ?*const ComputedStyle = null;
     while (highlightParent(stale.items[stale.items.len - 1].node)) |parent| {
-        if (currentPseudoStyle(res, parent.element, parent.state, p, animation_reader)) |cached| {
+        if (currentPseudoStyle(res, parent.element, parent.state, p, &.of(&parent.state.cached.?), animation_reader)) |cached| {
             inherited = cached.style;
             break;
         }
@@ -7960,7 +7977,7 @@ fn pseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, st
     }
     while (true) {
         const at = stale.pop().?;
-        const cached = try resolvePseudoStyle(res, at.element, at.node, at.state, p, inherited, animation_reader, generation);
+        const cached = try resolvePseudoStyle(res, at.element, at.node, at.state, p, &.of(&at.state.cached.?), inherited, animation_reader, generation);
         if (stale.items.len == 0) return cached;
         inherited = cached.style;
     }
@@ -7969,18 +7986,30 @@ fn pseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, st
 /// An element whose pseudo-element's style is asked for.
 const Originating = struct { element: *runtime.Instance, node: *NodeBase, state: *ElementStyle };
 
+/// What a pseudo-element inherits from: its originating element, or for one in the tree of a view transition the pseudo-element around it. A copy, since the list that the second one is in may grow.
+const Around = struct {
+    style: *const ComputedStyle,
+    base: ?*const ComputedStyle,
+    serial: u32,
+    base_serial: u32,
+    rendered: element_style.Rendered,
+    @"volatile": bool,
+
+    fn of(cached: *const element_style.Cached) Around {
+        return .{ .style = cached.style, .base = cached.base, .serial = cached.serial, .base_serial = cached.base_serial, .rendered = cached.rendered, .@"volatile" = cached.@"volatile" };
+    }
+};
+
 /// The cached style of `element`'s pseudo-element `p`, when it is current.
-fn currentPseudoStyle(res: *Resolution, element: *runtime.Instance, state: *ElementStyle, p: []const u8, animation_reader: *animations.effect_stack.Reader) ?*const element_style.Cached {
-    const own = &state.cached.?;
+fn currentPseudoStyle(res: *Resolution, element: *runtime.Instance, state: *ElementStyle, p: []const u8, own: *const Around, animation_reader: *animations.effect_stack.Reader) ?*const element_style.Cached {
     const cached = &(state.pseudoCached(p) orelse return null).cached;
     if (cached.@"volatile" or own.@"volatile" or !cached.validFor(res.key, false)) return null;
     return if (cached.animations == animation_reader.component(element, p) and cached.parent_serial == own.serial) cached else null;
 }
 
-/// `pseudoStyle`, resolved again. `highlight_parent`: what a highlight
+/// `pseudoStyle`, resolved again. `own`: what it inherits from, but for a highlight. `highlight_parent`: what a highlight
 /// pseudo-element inherits from (null: the root's, or no highlight).
-fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, p: []const u8, highlight_parent: ?*const ComputedStyle, animation_reader: *animations.effect_stack.Reader, generation: *?u64) ResolveError!*const element_style.Cached {
-    const own = &state.cached.?;
+fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, p: []const u8, own: *const Around, highlight_parent: ?*const ComputedStyle, animation_reader: *animations.effect_stack.Reader, generation: *?u64) ResolveError!*const element_style.Cached {
     const pseudo_animated = animation_reader.component(element, p);
     var reads: selector_matching.StateReads = .{};
     res.highlight = isHighlightPseudo(p);
@@ -8037,7 +8066,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     const layout_was = state.layout;
     if (laid_out and !layout_same) noteCounted(res.engine, node, if (had) |prev| prev.style else null, resolved.style, false);
     if (res.engine.resourceState()) |resources| resources.styleMade(element, true, if (had) |prev| prev.style else null, resolved.style, if (had) |prev| prev.rendered != resolved.rendered else true, false, false);
-    if (res.pseudo_path != match_sharing.unknown) if (state.pseudoCached(p)) |old| keepPseudoOutcome(res, p, state, own, &old.cached, &resolved, &reads, event != null, layout_same, is_moved);
+    if (res.pseudo_path != match_sharing.unknown) if (state.pseudoCached(p)) |old| keepPseudoOutcome(res, p, state, &state.cached.?, &old.cached, &resolved, &reads, event != null, layout_same, is_moved);
     try state.setPseudoCached(p, .{
         .style = resolved.style,
         .base = resolved.base,
@@ -8051,11 +8080,11 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
         .parent_base_serial = own.base_serial,
         .rendered = resolved.rendered,
     });
-    if (layout_same) state.layout.restorePseudo(p, layout_was) else if (laid_out and !res.in_layout) @import("../layout_source.zig").changed(element, .style);
+    if (layout_same) state.layout.restorePseudo(p, layout_was) else if (laid_out and !res.in_layout) @import("../layout_source.zig").pseudoChanged(element, p, .style);
     // (One that went is no child of the element's when the layout reads those, which it may do for another reason: that is the element's to say, `LayoutRead.listed`.)
     if (laid_out and had != null and had.?.rendered != .no and resolved.rendered == .no) state.layout.own = true;
     if (laid_out and !layout_same and had != null) if (res.counts) |counts| try counts.wentBy(element, false);
-    if (is_moved) @import("../layout_source.zig").changed(element, .transform);
+    if (is_moved) @import("../layout_source.zig").pseudoChanged(element, p, .transform);
     return &state.pseudoCached(p).?.cached;
 }
 
@@ -8209,7 +8238,7 @@ fn styleWith(element: *runtime.Instance, pseudo: ?[]const u8, parent: *const Com
     const made = try css.cascade.cascade(ctx, res.matched.items);
     defer made.release();
     // What runs on the element runs there too.
-    if (animationComponent(&res, element, pseudo) != 0) if (try resolveAnimated(&res, element, animations.effect_stack.effectsOf(element) orelse &.{}, pseudo, ctx, made)) |moved| {
+    if (animationComponent(&res, element, pseudo) != 0) if (try resolveAnimated(&res, element, animations.effect_stack.effectsOf(element, pseudo) orelse &.{}, pseudo, ctx, made)) |moved| {
         defer moved.release();
         return held_style.hold(element.ctx, moved);
     };
@@ -8682,7 +8711,7 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     if (effects and base.custom_reads != .all) (try ComputedStyle.writable(&base)).custom_reads = .all;
     // H-R3-ENGINE-RESOLVE.
     if (effects) {
-        const stack = animations.effect_stack.effectsOf(element) orelse &.{};
+        const stack = animations.effect_stack.effectsOf(element, pseudo) orelse &.{};
         const animated = animations.effect_stack.animated(stack, pseudo);
         if (try resolveAnimated(res, element, stack, pseudo, ctx, base)) |style| {
             // A keyframe's length: the effects stand as they are.
@@ -8727,7 +8756,7 @@ fn shownByEffects(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
     if (builtin.mode == .debug) if (res.engine.rare) |rare| {
         rare.displays_moved += 1;
     };
-    const style = (try resolveAnimated(res, element, animations.effect_stack.effectsOf(element) orelse &.{}, pseudo, ctx, base)) orelse return false;
+    const style = (try resolveAnimated(res, element, animations.effect_stack.effectsOf(element, pseudo) orelse &.{}, pseudo, ctx, base)) orelse return false;
     defer style.destroy();
     if (res.unsized) return error.Unsized;
     return style.display().box != .none;
@@ -10008,7 +10037,7 @@ fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, o
     if (cached.generated.before) out.before = pseudoGenerates(element, "before", true, reader, failed);
     if (cached.generated.after) out.after = pseudoGenerates(element, "after", true, reader, failed);
     if (display.list_item and (outside_markers or generated_text.isInside(style) or mayMoveLine(element, style, &cached)) and !@import("rendered_legend.zig").isFieldset(element)) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
-    // (A document element has none while it is fullscreen, as it stays where it is: what it has to be behind is all that there is. So in Chrome 159.)
+    // (A document element has none while it is fullscreen, as it stays where it is: what it has to be behind is all that there is. So in Chrome 159; Firefox 162 and Safari 27.3 were not asked.)
     if (inTopLayerOf(element) and style.keyword(.overlay) == .auto and !@import("../layout_source.zig").isDocumentElement(element)) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
     if (style.flags.in_base_appearance) partsOfSelect(element, reader, failed, &out);
     return out;
@@ -13367,7 +13396,7 @@ pub fn ensureViewTransitionState(document: *runtime.Instance) Error!?*@import(".
 }
 
 /// Replace `document`'s dynamic view transition style sheet's rules with
-/// `text` (null: no rules). Every cached style is recomputed against it.
+/// `text` (null: no rules). Its rules are for the pseudo-elements of the document element alone, so the styles of those are made again, and no other.
 pub fn setViewTransitionSheet(document: *runtime.Instance, text: ?[]const u8) Error!void {
     const engine = hooks.engineOf(document) orelse return;
     // No rules to clear without a rare record: none is made for it.
@@ -13378,7 +13407,27 @@ pub fn setViewTransitionSheet(document: *runtime.Instance, text: ?[]const u8) Er
     rare.view_transition_sheet = made;
     // Its rules have animations, which begin with no read.
     if (made != null) engine.noteAnimationDeclaration(document);
-    engine.moveGeneration(.view_transition);
+    const root = (interfaces.Document.get_documentElement(document) catch null) orelse return;
+    hintsChanged(root);
+    @import("../layout_source.zig").changed(root, .style);
+}
+
+/// The @view-transition rule of `document` that counts (View Transitions 2 12.3): the last one whose conditions hold, of the strongest cascade layer. Not a shadow tree's. BORROWED, until script runs.
+pub fn viewTransitionRule(document: *runtime.Instance) Error!?*const css.view_transition_rule.Data {
+    const engine = hooks.engineOf(document) orelse return null;
+    // (To build the sheets asks for the size of the window, a frame's of the boxes around it: not for a page that has no such rule.)
+    if (!engine.mayAskForTransition(document)) return null;
+    const active = try engine.ensureActive(document);
+    var best: ?*const css.view_transition_rule.Data = null;
+    var best_layer: u16 = 0;
+    for (active.sheets.items) |*s| for (s.contents.view_transition_rules.items) |entry| {
+        if (!s.contents.conditionHolds(entry.condition, &active.media)) continue;
+        const layer: u16 = if (entry.layer) |l| s.layer_order[l] else s.import_layer orelse css.cascade.unlayered;
+        if (best != null and layer < best_layer) continue;
+        best = entry.rule.data.view_transition;
+        best_layer = layer;
+    };
+    return best;
 }
 
 /// Whether `document`'s style engine matches Fullscreen 5.2's user-agent

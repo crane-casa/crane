@@ -799,7 +799,7 @@ const CreateTabTask = struct {
         var areas = session_storage;
         if (side.remote) |remote| {
             defer if (owned_history) |*h| h.deinit(side.allocator);
-            errdefer if (areas) |its| its.destroy();
+            errdefer if (areas) |its| its.release();
             var arena_state: std.heap.ArenaAllocator = .init(side.allocator);
             defer arena_state.deinit();
             if (areas) |its| {
@@ -818,13 +818,13 @@ const CreateTabTask = struct {
         }
         const task = side.allocator.create(CreateTabTask) catch |err| {
             if (owned_history) |*h| h.deinit(side.allocator);
-            if (areas) |its| its.destroy();
+            if (areas) |its| its.release();
             return err;
         };
         const copy = side.allocator.dupe(u8, url) catch |err| {
             side.allocator.destroy(task);
             if (owned_history) |*h| h.deinit(side.allocator);
-            if (areas) |its| its.destroy();
+            if (areas) |its| its.release();
             return err;
         };
         task.* = .{ .server = server, .side = side.retain(), .url = copy, .background = background, .hold = hold, .tab = tab, .window = window, .history = owned_history, .current = current, .session_storage = areas };
@@ -875,7 +875,7 @@ const CreateTabTask = struct {
         const allocator = task.side.allocator;
         allocator.free(task.url);
         if (task.history) |*h| h.deinit(allocator);
-        if (task.session_storage) |areas| areas.destroy();
+        if (task.session_storage) |areas| areas.release();
         allocator.destroy(task);
     }
 };

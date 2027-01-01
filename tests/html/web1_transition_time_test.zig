@@ -63,7 +63,8 @@ fn holds() !void {
     );
     try page.settle();
     try expect(page, "called html,answered,ready", "said.slice(0, 3).join()");
-    try expect(page, "animated,frame div", "said.slice(3).sort().join() + ' ' + document.elementFromPoint(150, 30).localName");
+    // (What is over the page then are the boxes of the transition, which are the document element's: GitHub #2506.)
+    try expect(page, "animated,frame html", "said.slice(3).sort().join() + ' ' + document.elementFromPoint(150, 30).localName");
     // One that is skipped lets the page go on at once.
     try page.run("said.length = 0; go(() => new Promise(() => {})); setTimeout(() => { said.push('skipped'); one.skipTransition(); requestAnimationFrame(() => said.push('frame')); }, 100);");
     try page.settle();

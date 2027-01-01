@@ -79,9 +79,7 @@ pub fn paint(self: *Player, of: *const dl.Pattern, alpha: f64, is: Box, mask: ?d
     try body.add("/Matrix[");
     try content.outer.multiply(matrix).write(body);
     try body.add("]");
-    try tile.resources(body);
-    const ref = try doc.file.reserve();
-    try doc.file.stream(ref, body.bytes.items, tile.text.bytes.items, .text);
+    const ref = try doc.drawing(&tile, .{ 0, 0 });
     try content.save();
     try doc.setState(content, alpha, .Normal, mask);
     try content.text.add("/Pattern cs ");

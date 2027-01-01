@@ -785,6 +785,27 @@ pub const SheetRecord = struct {
         self.compiled = null;
     }
 
+    /// Whether a rule of it, or of one that it imports, may be an @view-transition rule. Asked of each page that is left, so nothing is parsed or compiled for it: "no" is certain, and of a text that
+    /// nobody has read it is enough that the name is not in it, nor an escape that could spell it.
+    pub fn mayAskForTransition(self: *const SheetRecord) bool {
+        for (self.import_slots.items) |slot| if (slot) |rule| if (rule.data.import.child) |child| if (child.mayAskForTransition()) return true;
+        const read = if (self.same) |same| same.read else self;
+        if (self.isIndexed()) return read.compiled.?.view_transition_rules.items.len != 0;
+        if (read.rules) |list| return for (list.items) |rule| {
+            if (holdsTransitionRule(rule)) break true;
+        } else false;
+        const text = read.text orelse return false;
+        return std.mem.indexOfScalar(u8, text, '\\') != null or std.ascii.findIgnoreCase(text, "@view-transition") != null;
+    }
+
+    fn holdsTransitionRule(rule: *Rule) bool {
+        if (rule.data == .view_transition) return true;
+        const children = rule.children() orelse return false;
+        return for (children.items) |child| {
+            if (holdsTransitionRule(child)) break true;
+        } else false;
+    }
+
     /// The sheet's rules, compiled for matching (and parsed first, if they
     /// are not yet), made again when the rules have changed.
     pub fn contentsOf(self: *SheetRecord, options: css.properties.ParseOptions) Allocator.Error!*Contents {
@@ -1088,6 +1109,8 @@ pub const Contents = struct {
     counter_style_rules: std.ArrayList(KeyframesRuleData) = .empty,
     /// Its @position-try rules (CSS Anchor Positioning 1 6.4), found by name as those are.
     position_try_rules: std.ArrayList(KeyframesRuleData) = .empty,
+    /// Its @view-transition rules (View Transitions 2 8.3).
+    view_transition_rules: std.ArrayList(KeyframesRuleData) = .empty,
     /// CSS Mixins 1 §2.1: the @function rules, in order of appearance, and
     /// their bodies' declaration runs.
     function_rules: std.ArrayList(FunctionRuleData) = .empty,
@@ -1164,6 +1187,10 @@ pub const Contents = struct {
         pseudo: std.ArrayList(u32) = .empty,
         /// Those of them for the marker of a ::before or of an ::after (`styledPseudoElementOf`), which a request for one reads alone.
         nested: std.ArrayList(u32) = .empty,
+        /// Those of them for the pseudo-elements of a view transition (CSS View Transitions 1 3.2), which a request for one reads alone: the ones that say one name by that, and the others. The sheet that a
+        /// transition of fifty names makes has three hundred, and one pseudo-element in two hundred takes each.
+        transition: std.ArrayList(u32) = .empty,
+        transition_named: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
         /// Rules whose subject compound has ::slotted() (CSS Scoping 3.2.2),
         /// matched against the elements assigned to the sheet's slots.
         slotted: std.ArrayList(u32) = .empty,
@@ -1277,6 +1304,12 @@ pub const Contents = struct {
             self.universal.deinit(allocator);
             self.pseudo.deinit(allocator);
             self.nested.deinit(allocator);
+            self.transition.deinit(allocator);
+            {
+                var it = self.transition_named.valueIterator();
+                while (it.next()) |list| list.deinit(allocator);
+                self.transition_named.deinit(allocator);
+            }
             self.slotted.deinit(allocator);
             self.part.deinit(allocator);
             self.autofill.deinit(allocator);
@@ -1409,6 +1442,7 @@ pub const Contents = struct {
         self.keyframes_rules.deinit(a);
         self.counter_style_rules.deinit(a);
         self.position_try_rules.deinit(a);
+        self.view_transition_rules.deinit(a);
         self.function_rules.deinit(a);
         self.function_bodies.deinit(a);
         self.rules.deinit(a);
@@ -1711,6 +1745,14 @@ pub const Contents = struct {
         const by_name = self.findsByName(element, quirks);
         if (pseudo) |name| {
             if (isGenerated(name)) return self.buckets.generated.collect(element, by_name, out, allocator);
+            if (std.ascii.startsWithIgnoreCase(name, transition_prefix)) {
+                try out.appendSlice(allocator, self.buckets.transition.items);
+                if (self.buckets.transition_named.count() == 0) return;
+                const open = std.mem.indexOfScalar(u8, name, '(') orelse return;
+                if (name[name.len - 1] != ')') return;
+                if (self.buckets.transition_named.getPtr(name[open + 1 .. name.len - 1])) |list| try out.appendSlice(allocator, list.items);
+                return;
+            }
             return out.appendSlice(allocator, self.pseudoRules(name));
         }
         try out.appendSlice(allocator, self.buckets.universal.items);
@@ -1738,6 +1780,9 @@ pub const Contents = struct {
         try element.collectAttributes(&self.buckets.attribute, &self.buckets.filters.attribute, out, allocator);
     }
 };
+
+/// What the names of all pseudo-elements of a view transition begin with.
+const transition_prefix = "view-transition";
 
 /// The bucket lists an element's candidates are read from in place (lane
 /// sel667, GitHub #667, [ruling sel667-3] B3c; Blink's ElementRuleCollector::
@@ -2095,9 +2140,12 @@ const Compiler = struct {
                 self.contents.other_global_rules = true;
                 try self.contents.counter_style_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition, .layer = layer });
             },
-            // View Transitions 2 §8.3: read for cross-document transitions,
-            // which no navigation here starts; it styles nothing.
-            .view_transition => self.contents.other_global_rules = true,
+            // View Transitions 2 §8.3: asked as the document is left and as it is
+            // shown (dom.view_transitions); it styles nothing.
+            .view_transition => {
+                self.contents.other_global_rules = true;
+                try self.contents.view_transition_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition, .layer = layer });
+            },
             // Anchor Position 1 §6.5 applies these only while trying a
             // geometry-dependent fallback; they are not author rules
             // (engine.zig `fallbackStyle`).
@@ -2296,6 +2344,16 @@ const Filing = struct {
         }
     };
 
+    /// Rule `index`, whose subject `compound` has a pseudo-element of a view transition, under the name that it says.
+    fn fileOfTransition(a: Allocator, b: *Contents.Buckets, compound: *const selector.CompoundSelector, index: u32) Allocator.Error!void {
+        for (compound.simple_selectors) |*simple| if (simple.* == .PseudoElement) if (simple.PseudoElement.name_argument) |name| {
+            const entry = try b.transition_named.getOrPut(a, name);
+            if (!entry.found_existing) entry.value_ptr.* = .empty;
+            return entry.value_ptr.append(a, index);
+        };
+        return b.transition.append(a, index);
+    }
+
     /// File rule `index` under its subject compound's most selective simple
     /// selector: dedicated pseudo-class buckets (:autofill, :focus/:focus-visible,
     /// :root) first (at most one element per document matches them, matching
@@ -2311,6 +2369,7 @@ const Filing = struct {
             if (std.mem.eql(u8, name, "part")) return b.part.append(a, index);
             try b.pseudo.append(a, index);
             if (isNested(rule.pseudo.?)) try b.nested.append(a, index);
+            if (std.mem.startsWith(u8, name, transition_prefix)) return fileOfTransition(a, b, &complex.compound, index);
             if (!isGenerated(name)) return;
             // The subject compound's most selective key, in the element
             // rules' order: ID, class, attribute name, type.
@@ -2874,6 +2933,32 @@ fn styledPseudoElementOf(compound: *const selector.CompoundSelector) ?[]const u8
 // ============================================================================
 
 const testing = std.testing;
+
+test "a request for a pseudo-element of a view transition reads the rules of its own name and those of any (GitHub #2506)" {
+    const contents = try Contents.parse(testing.allocator,
+        \\::view-transition { color: red }
+        \\::view-transition-group(a) { color: red }
+        \\:root::view-transition-old(b) { color: red }
+        \\::view-transition-new(*) { color: red }
+        \\::view-transition-group(.c) { color: red }
+        \\::view-transition-group(a.c) { color: red }
+        \\::before { color: red }
+    , .{});
+    defer contents.destroy();
+    const keys: ElementKeys = .{ .id = "", .class_name = "", .local_name_lower = "html", .attribute_names = &.{} };
+    for ([_]struct { []const u8, []const u32 }{
+        .{ "view-transition", &.{ 0, 3, 4 } },
+        .{ "view-transition-group(a)", &.{ 0, 3, 4, 1, 5 } },
+        .{ "VIEW-TRANSITION-OLD(b)", &.{ 0, 3, 4, 2 } },
+        .{ "view-transition-new(B)", &.{ 0, 3, 4 } },
+        .{ "view-transition-new()", &.{ 0, 3, 4 } },
+    }) |asked| {
+        var out: std.ArrayList(u32) = .empty;
+        defer out.deinit(testing.allocator);
+        try contents.collectCandidates(&keys, asked[0], false, &out, testing.allocator);
+        try testing.expectEqualSlices(u32, asked[1], out.items);
+    }
+}
 
 test "compiling: rules bucketed by their subject, invalid selectors dropped, conditions kept" {
     const contents = try Contents.parse(testing.allocator,

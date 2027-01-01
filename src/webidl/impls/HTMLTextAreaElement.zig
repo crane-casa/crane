@@ -657,8 +657,10 @@ pub fn set_selectionDirection(instance: *runtime.Instance, value: runtime.DOMStr
     try setSelectionRange(instance, current.start, current.end, value.asSlice());
 }
 
-/// Operation: select - "Set the selection range with 0 and infinity."
+/// Operation: select - "Set the selection range with 0 and infinity." It gives the element the focus before that, and scrolls
+/// nothing (docs/deviations.md; GitHub #2590).
 pub fn call_select(instance: *runtime.Instance) anyerror!void {
+    @import("html").focus.focusMethod(instance, null, true);
     try setSelectionRange(instance, 0, std.math.maxInt(u32), null);
 }
 

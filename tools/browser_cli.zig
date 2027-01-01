@@ -95,6 +95,8 @@ pub const Options = struct {
     max_download_bytes: u64 = 1 << 30,
     /// BrowserConfig.picture_memory_limit, for a program that has this one in it: no switch says it.
     picture_memory_limit: ?usize = null,
+    /// BrowserConfig.print_file_limit, in the same way.
+    print_file_limit: ?u64 = null,
     /// chrome-devtools-mcp's `--isolated`: a profile-less in-memory Browser.
     isolated: bool = false,
     /// chrome-devtools-mcp's `--viewport=<WxH>`: the browser's window's size, which each tab has that a
@@ -1832,6 +1834,7 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
         .address_space_overrides = options.address_space_overrides,
         .host_resolver_rules = options.host_resolver_rules,
         .picture_memory_limit = options.picture_memory_limit,
+        .print_file_limit = options.print_file_limit,
     };
     if (comptime @hasField(BrowserConfig, "profile_dir")) config.profile_dir = if (options.isolated) null else options.user_data_dir;
     if (options.disable_back_forward_cache) config.back_forward_cache_size = 0;
@@ -2140,6 +2143,41 @@ const DumpRun = struct {
     }
 };
 
+/// Traversable `tab` of `browser` on paper, into the file `path`.
+fn printInto(allocator: std.mem.Allocator, path: []const u8, browser: *browser_mod.Browser, tab: u64, request: browser_mod.page_print.Request) !void {
+    var into: IntoFile = undefined;
+    try into.begin(allocator, path);
+    defer into.end();
+    try browser_mod.page_print.write(browser, tab, allocator, request, &into.file.into.writer, .{});
+    try into.file.keep(path);
+}
+
+/// A file that is written piece by piece, and of which nothing is left where a signal ends the program before it is whole: that ends it at once, as it does without this.
+pub const IntoFile = struct {
+    file: *browser_mod.new_file.NewFile,
+    signals: orderly_end.OrderlyEnd,
+
+    /// (It stays where it is until `end`.)
+    pub fn begin(self: *IntoFile, allocator: std.mem.Allocator, path: []const u8) !void {
+        self.* = .{ .file = try .beside(allocator, path), .signals = .{} };
+        errdefer self.file.end();
+        try self.signals.begin();
+        self.signals.onSignal(.{ .context = self, .run = asked });
+    }
+
+    pub fn end(self: *IntoFile) void {
+        self.signals.forget();
+        self.signals.deinit();
+        self.file.end();
+    }
+
+    fn asked(context: ?*anyopaque) void {
+        const self: *IntoFile = @ptrCast(@alignCast(context.?));
+        self.file.abandon();
+        self.signals.endBySignal();
+    }
+};
+
 /// `--html-dump` (and `--dump-dom`): each URL - none: the first window's
 /// about:blank - loads in a tab of its own through the browser UI's
 /// navigation (#465 "Several URLs in one run, each loaded in its own tab"):
@@ -2296,7 +2334,7 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
             const request: browser_mod.page_print.Request = .{ .has_backgrounds = true, .is_of_page = true, .margins_have = if (options.pdf_margins) .{} else null };
             if (!crashed) browser_mod.page_print.settle(browser, tab, &request) catch {};
             if (!crashed) browser_mod.page_picture.settle(browser, tab) catch {};
-            browser_mod.page_print.writeTraversable(browser, tab, path, allocator, request) catch |err| {
+            printInto(allocator, path, browser, tab, request) catch |err| {
                 try err_out.print("{s}: --print-to-pdf={s}: {s}\n", .{ program, path, if (err == error.TooLarge) browser_mod.page_print.too_long else @errorName(err) });
                 code = 1;
             };

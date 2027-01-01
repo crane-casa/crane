@@ -440,6 +440,7 @@ pub fn installHooks() void {
     // cache stores it (dom.deferred_fetches).
     @import("dom").unloading_cleanup.install(&@import("dom").deferred_fetches.terminate);
     @import("dom").bfcache.installStoreStep(&@import("dom").deferred_fetches.storeInCache);
+    @import("dom").bfcache.installStoreStep(&@import("dom").document_resources.storeInCache);
     // Other types reach a window's container through this hook.
     @import("dom").navigable_container.install(.{ .of = &containerOf });
     // A frame's host binds the Window to the global its realm made here.
@@ -3932,8 +3933,9 @@ pub fn call_focus(instance: *runtime.Instance) anyerror!void {
     // false, then return."
     if (!focus.allowFocusSteps(document)) return;
     // 4. "Run the focusing steps with current": a navigable's focus target
-    // is its active document (the focusing steps' step 2).
-    focus.focusingSteps(document, null, .other);
+    // is its active document (the focusing steps' step 2), or what has the
+    // focus in it.
+    focus.focusingSteps(focus.areaIn(document), null, .other);
     // 5. A top-level traversable's notification to the user: Crane draws
     // nothing.
 }
@@ -4899,6 +4901,8 @@ fn popupByName(window: *runtime.Instance, name: []const u8) ?NamedPopup {
 /// observer (dom.auxiliary_navigables.create). Null when none can be made.
 fn newTopLevelTraversable(window: *runtime.Instance, target: []const u8, opening: @import("dom").auxiliary_navigables.Opening, is_popup: bool, current_window: *runtime.Instance, first_url: []const u8) error{OutOfMemory}!?struct { integration: *html_core.IFrameIntegration, window: *runtime.Instance } {
     const internal = getInternal(window) orelse return null;
+    // Nobody sees the page any more, and nobody would see that one.
+    if (window.ctx.browserScope()) |scope| if (scope.unseen.load(.acquire)) return null;
     const allocator = internal.allocator;
     const auxiliary_navigables = @import("dom").auxiliary_navigables;
     const noopener = opening != .opener;
@@ -5451,6 +5455,7 @@ pub fn held_call_getComputedStyle(instance: *runtime.Instance, elt: *runtime.Ins
 /// ident list is the universal selector atom is kPseudoIdInvalid).
 fn pseudoElementName(allocator: std.mem.Allocator, text: []const u8, buffer: []u8) ?[]const u8 {
     const selector = @import("selector");
+    if (endsWithSpace(text)) return null;
     var list = selector.parse(allocator, text) catch return null;
     defer list.deinit();
     if (list.selectors.len != 1) return null;
@@ -5479,6 +5484,27 @@ fn pseudoElementName(allocator: std.mem.Allocator, text: []const u8, buffer: []u
     @memcpy(buffer[found.len + 1 ..][0..argument.len], argument);
     buffer[total - 1] = ')';
     return buffer[0..total];
+}
+
+/// Whether `text` has a space behind its last token, which no <pseudo-element-selector> ends with (and a selector may): "::before " names nothing, in Chrome 160, Firefox 162 and Safari 27.3
+/// too (WPT css/cssom/getComputedStyle-pseudo.html). One that ends an escape is a part of it.
+fn endsWithSpace(text: []const u8) bool {
+    if (!std.ascii.isWhitespace(text[text.len - 1])) return false;
+    var tokens = @import("css").tokenizer.Tokenizer.init(text);
+    // (Within an argument that the end of the text closes a space is one of that: "::highlight( name ".)
+    var depth: usize = 0;
+    var is_space = false;
+    while (true) {
+        const token = tokens.next();
+        switch (token.token_type) {
+            .eof => return is_space and depth == 0,
+            // (A function's own parenthesis is a token behind its name.)
+            .left_paren => depth += 1,
+            .right_paren => depth -|= 1,
+            else => {},
+        }
+        is_space = token.token_type == .whitespace;
+    }
 }
 
 /// Fetch §5.6, fetchLater() method steps.

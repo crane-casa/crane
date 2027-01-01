@@ -6,8 +6,8 @@
 //! (`DocumentState`, kept in its style engine beside the dynamic view
 //! transition style sheet the transition writes).
 //!
-//! A capture measures each box as the renderer has it: how large it is, and the matrix that brings it to where it is seen (`Box`). Its picture is view_transition_pictures.zig's, and there is none
-//! yet; the pseudo-elements have styles and animations and no boxes (GitHub #2506, which asks what it needs of `Shown` and `isCaptured`). The rules that the transition generates (setup transition pseudo-elements, update pseudo-element styles)
+//! A capture measures each box as the renderer has it: how large it is, and the matrix that brings it to where it is seen (`Box`). Its picture is view_transition_pictures.zig's.
+//! The pseudo-elements have boxes (dom.layout_source `TransitionPart`), which the painter shows those pictures in (dom.box_paint `Captured`). The rules that the transition generates (setup transition pseudo-elements, update pseudo-element styles)
 //! are a style sheet of the document (dom.style.engine matches it for them), which getComputedStyle() and the animations read. Without a renderer every box is 0x0 at the snapshot containing
 //! block's origin, and the document element's is that block, the viewport.
 //!
@@ -66,16 +66,23 @@ pub const DocumentState = struct {
     rendering_suppression: bool = false,
     /// "show view transition tree".
     show_tree: bool = false,
+    /// How many trees were shown until now: a box of one is none of the next.
+    trees: u8 = 0,
+    /// The layout has been told that the styles of all its boxes may be others since it began to read them last (dom.layout_source `TransitionBoxes`).
+    styles_told: bool = false,
     /// "update callback queue": each traced from the document in a slot of
     /// its own (`queueSlot`).
     queue: std.ArrayList(QueueEntry) = .empty,
     next_queue_id: u64 = 0,
+    /// "inbound view transition params": what the page before this one looked like (Level 2 12.1.1), until the document is revealed. OWNED.
+    inbound: ?*Params = null,
 
     pub const QueueEntry = struct { transition: Link, id: u64 };
 
     pub fn deinit(self: *DocumentState, allocator: Allocator) void {
         // The edges die with the document's wrapper; nothing else is held.
         self.queue.deinit(allocator);
+        if (self.inbound) |params| params.destroy();
         self.* = .{};
     }
 };
@@ -195,6 +202,8 @@ pub const Captured = struct {
     has_old_image: bool = false,
     /// What the element looked like, or null where no picture can be taken of it: the pseudo-element is there then too, and shows nothing.
     old_picture: ?pictures.Picture = null,
+    /// Whether the element was the document's, whose picture is the page's: what is in the window, and the canvas under it.
+    old_is_root: bool = false,
     /// "old width", "old height" and "old transform".
     old_box: Box = .{},
     /// The same of the new element as it is now: written anew at each frame, by `updatePseudoElementStyles`, and never by who lays the page out.
@@ -215,6 +224,19 @@ pub const Captured = struct {
         for (self.old_values) |value| if (value) |v| allocator.free(v);
         freeClasses(allocator, self.classes);
         self.* = undefined;
+    }
+
+    /// What the next page gets of it: all but the new element, which there is none of. The picture goes over and is not copied.
+    fn handOver(self: *Captured, allocator: Allocator) Allocator.Error!Captured {
+        var copy: Captured = .{ .name = try allocator.dupe(u8, self.name), .has_old_image = self.has_old_image, .old_is_root = self.old_is_root, .old_box = self.old_box };
+        errdefer copy.deinit(allocator);
+        for (&copy.old_values, self.old_values) |*to, from| if (from) |value| {
+            to.* = try allocator.dupe(u8, value);
+        };
+        copy.classes = try copyNames(allocator, self.classes);
+        copy.old_picture = self.old_picture;
+        self.old_picture = null;
+        return copy;
     }
 
     /// Its new element, as long as that is there: what `::view-transition-new()` shows, live.
@@ -246,6 +268,54 @@ fn freeClasses(allocator: Allocator, classes: [][]u8) void {
     if (classes.len != 0) allocator.free(classes);
 }
 
+/// OWNED by the caller.
+fn copyNames(allocator: Allocator, names: []const []const u8) Allocator.Error![][]u8 {
+    if (names.len == 0) return &.{};
+    const copies = try allocator.alloc([]u8, names.len);
+    var made: usize = 0;
+    errdefer {
+        for (copies[0..made]) |copy| allocator.free(copy);
+        allocator.free(copies);
+    }
+    for (names) |name| {
+        copies[made] = try allocator.dupe(u8, name);
+        made += 1;
+    }
+    return copies;
+}
+
+/// Level 2 12.1.4 "view transition params": what the page that is left looked like, for the one that comes. Nothing in it is of the old page's realm (GitHub #2505).
+pub const Params = struct {
+    allocator: Allocator,
+    named: std.ArrayList(Captured) = .empty,
+    size: [2]f64,
+    /// When the navigation began to wait for it: a page that is revealed `update_timeout_ms` later does without.
+    began: u64,
+
+    pub fn destroy(self: *Params) void {
+        for (self.named.items) |*captured| captured.deinit(self.allocator);
+        self.named.deinit(self.allocator);
+        self.allocator.destroy(self);
+    }
+
+    fn isLate(began: u64) bool {
+        return now() -| began > update_timeout_ms * std.time.ns_per_ms;
+    }
+
+    fn now() u64 {
+        return @import("platform").monotonicNow().ns;
+    }
+};
+
+/// "outbound post-capture steps": the navigation that waits until the page it leaves is captured. `go` is called once, whatever becomes of the transition: with what was captured, which is its to
+/// destroy, or null. It runs in the middle of a frame, and leaves the navigation itself for a task.
+pub const Outbound = struct {
+    context: *anyopaque,
+    go: *const fn (context: *anyopaque, params: ?*Params) void,
+    /// The params' own.
+    allocator: Allocator,
+};
+
 pub const Transition = struct {
     allocator: Allocator,
     /// The ViewTransition object.
@@ -267,6 +337,11 @@ pub const Transition = struct {
     /// §7.5 step 8 waits on the update callback done promise; it had not
     /// settled when the transition was skipped.
     finish_after_update: bool = false,
+    /// The navigation that waits for its capture, and when it began to: a transition to another page, in the old one.
+    outbound: ?Outbound = null,
+    outbound_began: u64 = 0,
+    /// It is one, whether that navigation waits still or not: this document's own frames do nothing more for it.
+    is_outbound: bool = false,
     /// What ends the wait for the update callback (§7.4 step 9), while that goes on.
     timeout: ?*Timeout = null,
     /// The rules of the dynamic style sheet as they were written last. Owned.
@@ -297,6 +372,7 @@ pub const Transition = struct {
     /// With its owner, whatever became of the owner's realm: the edges it has go by name (engine.forgetTracedChild).
     pub fn deinit(self: *Transition) void {
         self.endTimeout();
+        self.proceed(null);
         if (self.rules) |rules| self.allocator.free(rules);
         self.rules = null;
         self.update_callback_done.deinit(self.owner);
@@ -319,6 +395,13 @@ pub const Transition = struct {
             captured.deinit(self.allocator);
         }
         self.named.clearRetainingCapacity();
+    }
+
+    /// The navigation that waited goes on, with `params`.
+    fn proceed(self: *Transition, params: ?*Params) void {
+        const outbound = self.outbound orelse return;
+        self.outbound = null;
+        outbound.go(outbound.context, params);
     }
 
     fn endTimeout(self: *Transition) void {
@@ -485,8 +568,9 @@ pub fn performPendingTransitionOperations(document: *runtime.Instance, frame: up
     };
     const transition = transitionOf(instance) orelse return;
     switch (transition.phase) {
-        // 1.1
-        .pending_capture => setup(transition) catch {},
+        // (Level 2 12.5.1.5.)
+        .pending_capture => if (transition.is_outbound) captureOutbound(transition, document) else setup(transition) catch {},
+        // 1.1 above.
         // 1.2
         .animating => handleTransitionFrame(transition) catch {},
         else => {},
@@ -552,7 +636,9 @@ const Task = struct {
             // §7.6 (`pageVisibilityChanged`).
             .page_hidden => skipWithException(transition, "InvalidStateError", "The document became hidden.") catch {},
             // §7.4 steps 9.2.1 and 9.2.2. (Its callback may have answered since: it is no wait any more.)
-            .timed_out => if (transition.phase == .update_callback_called and transition.update_callback_done.status == .pending) skipWithException(transition, "TimeoutError", "The update callback took too long.") catch {},
+            .timed_out => if (transition.outbound != null) {
+                skipWithException(transition, "TimeoutError", "The page was not captured in time.") catch {};
+            } else if (transition.phase == .update_callback_called and transition.update_callback_done.status == .pending) skipWithException(transition, "TimeoutError", "The update callback took too long.") catch {},
         }
     }
 
@@ -620,9 +706,25 @@ pub const Box = struct {
             const seen = layout_reads.mapRect(element, .{ .x = at[0], .y = at[1], .width = 0, .height = 0 }, .out_of) orelse return box;
             corner.* = .{ seen.x, seen.y };
         }
-        const seen = quad(corners, across, down) orelse return box;
+        const from = cornerOfAll(element);
+        const seen = product(quad(corners, across, down) orelse return box, translation(from[0], from[1]));
         box.matrix = product(product(translation(-box.width / 2, -box.height / 2), seen), translation(box.width / 2, box.height / 2));
         return box;
+    }
+
+    /// Where the rectangle around all pieces of `element` begins, which is its size, from the corner of the first one: an inline box that goes on on another line, or has a block in it, begins farther to
+    /// the left there.
+    fn cornerOfAll(element: *runtime.Instance) [2]f64 {
+        const layout_reads = @import("html").layout_reads;
+        const allocator = element.ctx.allocator;
+        const rects = layout_reads.clientRects(element, allocator) catch return .{ 0, 0 };
+        defer allocator.free(rects);
+        var out: [2]f64 = .{ 0, 0 };
+        if (rects.len > 1) for (rects) |rect| {
+            const own = layout_reads.mapRect(element, rect, .into) orelse continue;
+            out = .{ @min(out[0], own.x), @min(out[1], own.y) };
+        };
+        return out;
     }
 
     /// The one that brings 0, 0 and `across`, 0 and 0, `down` and the corner opposite to `corners`.
@@ -790,13 +892,14 @@ fn namedElements(arena: Allocator, document: *runtime.Instance) !?[]Named {
     var found: std.ArrayList(Named) = .empty;
     var walk = ElementWalk.init(document) orelse return &.{};
     while (walk.next()) |element| {
-        // 7.1-7.2: no renderer skips contents or fragments a box.
         // 7.3-7.4: "If transitionName is none, or element is not rendered,
         // then continue."
         const style_hold = (try style_engine.computedStyle(element, null)) orelse continue;
         defer style_hold.release();
         const name = try transitionNameOf(arena, element, style_hold.style) orelse continue;
         if (!try style_engine.isBeingRendered(element)) continue;
+        // 7.1, 7.2: "If any flat tree ancestor of this element skips its contents, then continue. If element has more than one box fragment, then continue."
+        if (!pictures.isWhole(document, element)) continue;
         // 7.5 "If usedTransitionNames contains transitionName, then ...
         // return failure."
         for (found.items) |one| if (std.mem.eql(u8, one.name, name)) return null;
@@ -830,12 +933,14 @@ fn captureOldState(transition: *Transition, document: *runtime.Instance) !?[]con
         errdefer capture.deinit(allocator);
         // 7.3-7.6: the snapshot containing block for the document element,
         // else the element's border box.
-        capture.old_box = .of(element, root != null and root.? == element, document);
+        capture.old_is_root = root != null and root.? == element;
+        capture.old_box = .of(element, capture.old_is_root, document);
         // 8.7-8.12
         for (captured_properties, 0..) |longhand, i| capture.old_values[i] = try serializeComputed(allocator, style, longhand);
         capture.classes = try classesOf(allocator, style);
         // 8.3 "capturing the image". (One that is too large is no picture to go on with: [ruling web1-16].)
-        capture.old_picture = pictures.Picture.take(allocator, element) catch |err| switch (err) {
+        // What a navigation waits for goes with that, and is from its memory.
+        capture.old_picture = pictures.Picture.take(if (transition.outbound) |its| its.allocator else allocator, element) catch |err| switch (err) {
             error.TooLarge => {
                 capture.deinit(allocator);
                 return "What an element with a view-transition-name shows is too large to be kept.";
@@ -913,9 +1018,129 @@ fn activate(transition: *Transition) !void {
     }
     // 8.
     transition.phase = .animating;
+    if (stateOf(document)) |state| state.trees +%= 1;
+    treeMoved(document);
     // 9. "Resolve transition's ready promise."
     transition.ready.resolve(transition.owner, .undefined);
     update_the_rendering.requestFrame(document);
+}
+
+// ============================================================================
+// Level 2 §12.5: from one page to the next
+// ============================================================================
+
+/// 12.3 "resolve @view-transition rule": the types of `document`'s rule, or null for "skip transition". BORROWED, until script runs.
+fn ruleOf(document: *runtime.Instance) ?[]const []const u8 {
+    // 1.
+    if ((interfaces.Document.get_visibilityState(document) catch ._hidden_) != ._visible_) return null;
+    // 2-5.
+    const rule = (style_engine.viewTransitionRule(document) catch null) orelse return null;
+    if (rule.navigation != .auto) return null;
+    // 6-8.
+    return rule.typeList();
+}
+
+/// "can initiate outbound view transition" of `document`, which has been revealed. (Asked when it is wanted: a navigation ends in the thread of the page that it leaves.)
+pub fn canStartOutbound(document: *runtime.Instance) bool {
+    return ruleOf(document) != null;
+}
+
+/// A new ViewTransition that is `document`'s active one, with `types`, which are copied.
+fn newActive(document: *runtime.Instance, types: []const []const u8) !*Transition {
+    const state = (try style_engine.ensureViewTransitionState(document)) orelse return error.InvalidStateError;
+    const copies = try copyNames(document.ctx.allocator, types);
+    const instance = interfaces.ViewTransition.init(document.ctx.allocator, document.ctx) catch |err| {
+        freeClasses(document.ctx.allocator, copies);
+        return err;
+    };
+    const transition = transitionOf(instance) orelse {
+        freeClasses(document.ctx.allocator, copies);
+        return error.InvalidStateError;
+    };
+    transition.active_types = copies;
+    transition.document = Link.to(document);
+    setActive(document, state, instance);
+    stateMoved(document);
+    return transition;
+}
+
+/// 12.5.1.2 "setup cross-document view-transition" in `document`, which a navigation is about to replace: its new ViewTransition, which `pageswap` is fired with, or null where there is none; only
+/// then is `outbound` not called. The document is captured at its next frame.
+pub fn startOutbound(document: *runtime.Instance, outbound: Outbound) ?*runtime.Instance {
+    // 2-4.
+    if (ruleOf(document) == null) return null;
+    // 5. "If oldDocument's active view transition is not null, then skip [it] with an "AbortError" DOMException".
+    if (activeOf(document)) |previous| if (transitionOf(previous)) |transition| skipWithException(transition, "AbortError", "The page is left.") catch {};
+    // 6, 7 and 9.
+    const transition = newActive(document, ruleOf(document) orelse return null) catch return null;
+    // 8.
+    transition.is_outbound = true;
+    transition.outbound = outbound;
+    transition.outbound_began = Params.now();
+    // (One that gets no frame.)
+    Timeout.start(transition);
+    update_the_rendering.requestFrame(document);
+    // 11.
+    return transition.owner;
+}
+
+/// 12.5.1.5: `document`, which a navigation waits for, is captured, and the navigation goes on. What the page does from then on is in no picture, and its ViewTransition is skipped as the page is hidden.
+fn captureOutbound(transition: *Transition, document: *runtime.Instance) void {
+    const outbound = transition.outbound orelse return;
+    transition.endTimeout();
+    // 2-6. (The page stands still for no longer than this takes.)
+    transition.proceed(captureFor(transition, document, outbound.allocator) catch null);
+}
+
+fn captureFor(transition: *Transition, document: *runtime.Instance, allocator: Allocator) !?*Params {
+    if (Params.isLate(transition.outbound_began) or try captureOldState(transition, document) != null) return null;
+    const params = try allocator.create(Params);
+    params.* = .{ .allocator = allocator, .size = transition.initial_size orelse .{ 0, 0 }, .began = transition.outbound_began };
+    errdefer params.destroy();
+    try params.named.ensureTotalCapacityPrecise(allocator, transition.named.items.len);
+    for (transition.named.items) |*captured| params.named.appendAssumeCapacity(try captured.handOver(allocator));
+    transition.clearNamed();
+    return params;
+}
+
+/// `document`, just made or about to be shown again, comes after a page that looked like `params`, which are its from here on.
+pub fn setInbound(document: *runtime.Instance, params: *Params) void {
+    const state = (style_engine.ensureViewTransitionState(document) catch null) orelse return params.destroy();
+    if (state.inbound) |old| old.destroy();
+    state.inbound = params;
+}
+
+/// 12.5.2 "resolve inbound cross-document view-transition" for `document`, which is being revealed: its ViewTransition, for `pagereveal`, or null.
+pub fn resolveInbound(document: *runtime.Instance) !?*runtime.Instance {
+    const state = stateOf(document) orelse return null;
+    // 4-6.
+    const params = state.inbound orelse return null;
+    state.inbound = null;
+    defer params.destroy();
+    if (Params.isLate(params.began)) return null;
+    // 7.
+    if (activeOf(document) != null) return null;
+    // 8-11 and 14.
+    const transition = try newActive(document, ruleOf(document) orelse return null);
+    errdefer clear(transition, document);
+    transition.initial_size = params.size;
+    try transition.named.ensureTotalCapacityPrecise(transition.allocator, params.named.items.len);
+    for (params.named.items) |*captured| transition.named.appendAssumeCapacity(try captured.handOver(transition.allocator));
+    // 12.
+    transition.update_callback_done.resolve(transition.owner, .undefined);
+    // 13.
+    transition.phase = .update_callback_called;
+    return transition.owner;
+}
+
+/// HTML "reveal" step 5: `instance`, which `resolveInbound` made, is activated, and what its promises are waited for with runs before the frame goes on.
+pub fn activateInbound(instance: *runtime.Instance) void {
+    engine.runTaskInRealm(instance.ctx, struct {
+        fn steps(data: ?*anyopaque) void {
+            const transition = transitionOf(@ptrCast(@alignCast(data.?))) orelse return;
+            activate(transition) catch {};
+        }
+    }.steps, instance) catch {};
 }
 
 // ============================================================================
@@ -954,9 +1179,8 @@ fn updatePseudoElementStyles(transition: *Transition, document: *runtime.Instanc
         defer for (owned_values) |value| if (value) |v| allocator.free(v);
         var values: [captured_properties.len][]const u8 = undefined;
         if (new_element) |element| {
-            // 3.1 "Return failure if ... capturedElement's new element is
-            // not rendered."
-            if (!try style_engine.isBeingRendered(element)) return false;
+            // 3.1 "Return failure if ... capturedElement's new element has a flat tree ancestor that skips its contents", "is not rendered" or "has more than one box fragment".
+            if (!try style_engine.isBeingRendered(element) or !pictures.isWhole(document, element)) return false;
             const style_hold = (try style_engine.computedStyle(element, null)) orelse return false;
             defer style_hold.release();
             const style = style_hold.style;
@@ -1201,6 +1425,8 @@ pub fn skip(transition: *Transition, reason: runtime.JSValue) !void {
     };
     // 6.
     transition.phase = .done;
+    // (Level 2 12.5.1.4.)
+    transition.proceed(null);
     // 7. "Reject transition's ready promise with reason."
     transition.ready.reject(owner, reason);
     // 8. "Resolve transition's finished promise with the result of reacting
@@ -1228,9 +1454,14 @@ pub fn skip(transition: *Transition, reason: runtime.JSValue) !void {
 /// with the transition that it was left with. So the state is asked here, and the
 /// task skips the transition that it was queued for.
 pub fn pageVisibilityChanged(document: *runtime.Instance) void {
+    if ((interfaces.Document.get_visibilityState(document) catch ._hidden_) == ._visible_) return;
+    // What the page before it looked like is for one that is seen at once (Level 2 12.3, asked as it is revealed): one that was hidden meanwhile does without.
+    if (stateOf(document)) |state| if (state.inbound) |params| {
+        state.inbound = null;
+        params.destroy();
+    };
     const transition = transitionOf(activeOf(document) orelse return) orelse return;
     if (transition.phase == .done) return;
-    if ((interfaces.Document.get_visibilityState(document) catch ._hidden_) == ._visible_) return;
     queueTask(transition, .page_hidden) catch {};
 }
 
@@ -1285,6 +1516,7 @@ pub fn documentDestroyed(document: *runtime.Instance) void {
     const transition = transitionOf(instance) orelse return setActive(document, state, null);
     transition.phase = .done;
     transition.endTimeout();
+    transition.proceed(null);
     state.rendering_suppression = false;
     // (No style of a document that goes hears of it.)
     setActive(document, state, null);
@@ -1346,6 +1578,12 @@ fn hasActiveAnimations(document: *runtime.Instance) bool {
     return false;
 }
 
+/// The layout of `document` hears that the pseudo-elements of a transition have come, or have gone: they are the last in the document element.
+fn treeMoved(document: *runtime.Instance) void {
+    const root = (interfaces.Document.get_documentElement(document) catch null) orelse return;
+    @import("layout_source.zig").changed(root, .tree);
+}
+
 /// §7.10 "clear view transition".
 fn clear(transition: *Transition, document: *runtime.Instance) void {
     const state = stateOf(document) orelse return;
@@ -1358,6 +1596,7 @@ fn clear(transition: *Transition, document: *runtime.Instance) void {
     // transition" (painting only); its edge goes.
     // 4. "Set document's show view transition tree to false."
     state.show_tree = false;
+    treeMoved(document);
     // 5. Remove the transition's rules from the dynamic sheet: it holds
     // this transition's only.
     style_engine.setViewTransitionSheet(document, null) catch {};
@@ -1388,15 +1627,39 @@ fn shownTransition(document: *runtime.Instance) ?*Transition {
 /// The transition that `document` shows, or null where the tree does not show. Each change of what it answers comes with a new dynamic style sheet (style_engine.setViewTransitionSheet), which has every
 /// style of the document made again: nobody is told apart from that.
 pub fn shown(document: *runtime.Instance) ?Shown {
-    return .{ .transition = shownTransition(document) orelse return null };
+    return .{ .transition = shownTransition(document) orelse return null, .state = stateOf(document).? };
 }
 
 pub const Shown = struct {
     transition: *const Transition,
+    state: *DocumentState,
+
+    /// A number that this tree has, and not the one before it.
+    pub fn serial(self: Shown) u8 {
+        return self.state.trees;
+    }
 
     /// The captured elements, in the order of their groups in the tree: the last one is painted above the others. BORROWED until script runs.
     pub fn captured(self: Shown) []const Captured {
         return self.transition.named.items;
+    }
+
+    /// Whether the layout is to be told now that the styles of all boxes may be others: it has not been since it read them.
+    pub fn tellsStyles(self: Shown) bool {
+        defer self.state.styles_told = true;
+        return !self.state.styles_told;
+    }
+
+    /// The layout reads them from here on.
+    pub fn read(self: Shown) void {
+        self.state.styles_told = false;
+    }
+
+    /// Which of the captured elements, and which part of it, the pseudo-element is that is called `name` (without "::"); null for any other.
+    pub fn placeOf(self: Shown, name: []const u8) ?struct { usize, Part } {
+        const named = splitNamed(name) orelse return null;
+        for (self.captured(), 0..) |*one, index| if (std.mem.eql(u8, one.name, named.argument)) return if (one.has(named.part)) .{ index, named.part } else null;
+        return null;
     }
 
     /// The size of the snapshot containing block, which `::view-transition` fills: the window, its scroll bars in it, and it does not change as long as the transition goes on.
@@ -1405,18 +1668,40 @@ pub const Shown = struct {
     }
 };
 
-/// Whether `element` is "captured in a view transition" now: what there is of it is painted into its picture, and not where it stands, nor hit there. So it is for the new elements of a transition that
-/// shows, and, while the pictures of the old state are taken, for each that one is taken of.
+/// The elements of `document` that are "captured in a view transition" now: what there is of one is painted into its picture, and not where it stands, nor hit there. So it is for the new elements of a
+/// transition that shows, and, while the pictures of the old state are taken, for each that one is taken of. Null where there is neither.
+pub fn capturedIn(document: *runtime.Instance) ?CapturedElements {
+    const transition = transitionOf(activeOf(document) orelse return null) orelse return null;
+    const tree = shownTransition(document);
+    if (tree == null and transition.capturing.len == 0) return null;
+    return .{ .capturing = transition.capturing, .shown = if (tree) |its| its.named.items else &.{} };
+}
+
 pub fn isCaptured(document: *runtime.Instance, element: *runtime.Instance) bool {
-    const transition = transitionOf(activeOf(document) orelse return false) orelse return false;
-    for (transition.capturing) |one| if (one.element == element) return true;
-    const tree = shown(document) orelse return false;
-    for (tree.captured()) |*captured| if (captured.newElement() == element) return true;
+    var all = capturedIn(document) orelse return false;
+    while (all.next()) |one| if (one == element) return true;
     return false;
 }
 
+pub const CapturedElements = struct {
+    capturing: []const Named,
+    shown: []const Captured,
+
+    pub fn next(self: *CapturedElements) ?*runtime.Instance {
+        if (self.capturing.len != 0) {
+            defer self.capturing = self.capturing[1..];
+            return self.capturing[0].element;
+        }
+        while (self.shown.len != 0) {
+            defer self.shown = self.shown[1..];
+            if (self.shown[0].newElement()) |element| return element;
+        }
+        return null;
+    }
+};
+
 /// The parts of the tree for one captured element (§3.2), from the outside in.
-pub const Part = enum {
+pub const Part = enum(u3) {
     group,
     image_pair,
     old,
@@ -1427,7 +1712,7 @@ pub const Part = enum {
         return std.fmt.allocPrint(allocator, "{s}{s})", .{ self.prefix(), name });
     }
 
-    fn prefix(self: Part) []const u8 {
+    pub fn prefix(self: Part) []const u8 {
         return switch (self) {
             .group => "view-transition-group(",
             .image_pair => "view-transition-image-pair(",
@@ -1468,6 +1753,27 @@ pub fn originatesPseudoElement(element: *runtime.Instance, name: []const u8) boo
     const captured = transition.find(named.argument) orelse return false;
     return captured.has(named.part);
 }
+
+/// The pseudo-element that the one with the bare name `name` is in (§3.2), which has the same argument; null for ::view-transition, which is in the document element, and for any other pseudo-element.
+pub fn around(name: []const u8) ?Around {
+    const named = splitNamed(name) orelse return null;
+    return .{ .part = switch (named.part) {
+        .group => null,
+        .image_pair => .group,
+        .old, .new => .image_pair,
+    }, .argument = named.argument };
+}
+
+pub const Around = struct {
+    /// Null for ::view-transition itself.
+    part: ?Part,
+    argument: []const u8,
+
+    /// Its bare name. OWNED by the caller.
+    pub fn allocName(self: Around, allocator: Allocator) Allocator.Error![]u8 {
+        return if (self.part) |part| part.pseudoElement(allocator, self.argument) else allocator.dupe(u8, "view-transition");
+    }
+};
 
 /// Whether `name` (bare) is a view transition pseudo-element's.
 pub fn isViewTransitionPseudoElement(name: []const u8) bool {

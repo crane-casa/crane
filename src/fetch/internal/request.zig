@@ -597,6 +597,16 @@ pub const RequestBody = union(enum) {
 // Internal Request Struct
 // =============================================================================
 
+/// What a document that has loaded does with the style sheet of a link.
+pub const LinkSheet = enum {
+    /// It is none of a link's, or one that it does not keep.
+    no,
+    /// It is fetched, and the document keeps what comes.
+    kept,
+    /// The same, and where another link uses it, it is at hand.
+    at_hand,
+};
+
 /// Internal request representation per Fetch spec.
 ///
 /// This is the internal representation used by fetch algorithms.
@@ -867,6 +877,10 @@ pub const InternalRequest = struct {
     /// whose response the document keeps in its map of preloaded resources
     /// for a later fetch to consume.
     link_preload: bool = false,
+
+    /// A link element's own style sheet, which its document keeps past its load as long as a link uses it
+    /// (dom.document_resources; GitHub #2542).
+    link_sheet: LinkSheet = .no,
 
     /// HTML 4.6.8.9 icon fetch (a `<link rel="icon">` or default `/favicon.ico`):
     /// destination stays `"image"` for Accept/Sec-Fetch-Dest/CSP img-src, while
@@ -1531,6 +1545,7 @@ pub const InternalRequest = struct {
             .service_worker = self.service_worker,
             .document_resources = self.document_resources,
             .link_preload = self.link_preload,
+            .link_sheet = self.link_sheet,
             .is_favicon = self.is_favicon,
             .is_devtools_load = self.is_devtools_load,
             .is_event_source = self.is_event_source,

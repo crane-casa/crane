@@ -34,7 +34,9 @@ fn next(two: *ends.Two, way: Way) !void {
         .left => {
             try two.mine.begin("const ask = new XMLHttpRequest(); ask.open('GET', '/began', false); ask.send(); for (let i = 0; ; i++) new Array(100).fill(0)");
             if (!two.site.awaitAsked("/began")) return error.TheScriptNeverBegan;
+            two.hurry();
             try two.mine.navigate("/echo");
+            two.rest();
         },
     }
     try two.untilGone(process);
