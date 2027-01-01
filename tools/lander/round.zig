@@ -399,7 +399,7 @@ const Judging = struct {
             self.stuck = try std.fmt.allocPrint(arena, "{s} fails at {s} too, which main has: {s}", .{ if (f.kind == .@"test") f.names[0] else check.name, main, log });
             return;
         }
-        const name, const command = try self.otherSeed(group);
+        const name, const command = try self.otherSeed(check, group);
         const done = (try self.result(name, self.round.head(), check, command)) orelse return;
         for (group) |f| switch (try answerOfFile(arena, done, f)) {
             .passes => try self.notes.append(arena, .{ .kind = .of_main, .check = check.name, .failure = f, .log = log, .there = before.path }),
@@ -409,7 +409,7 @@ const Judging = struct {
     }
 
     /// The job that runs the files of some tests with another seed, and its name.
-    fn otherSeed(self: *Judging, group: []const Failure) !struct { []const u8, []const u8 } {
+    fn otherSeed(self: *Judging, check: *const Check, group: []const Failure) !struct { []const u8, []const u8 } {
         const arena = self.d.arena;
         var names: std.ArrayList([]const u8) = .empty;
         var patterns: std.array_hash_map.String(void) = .empty;
@@ -420,10 +420,11 @@ const Judging = struct {
             try patterns.put(arena, if (title) |i| try std.fmt.allocPrint(arena, "{s}*", .{name[0 .. i + ".test.".len]}) else name, {});
         }
         var out: std.ArrayList(u8) = .empty;
-        try out.print(arena, "zig build {s}", .{try stepOf(arena, try self.specs(), blame_.suiteOf(group[0].step))});
+        const form = try formOf(arena, check.command);
+        try out.print(arena, "zig build {s}{s}", .{ try stepOf(arena, try self.specs(), blame_.suiteOf(group[0].step)), form });
         for (patterns.keys()) |pattern| try appendFilter(arena, &out, pattern);
         try out.appendSlice(arena, " -Dlaunch-seed=random -j4 --summary line");
-        const id = @as(u32, @truncate(std.hash.Wyhash.hash(0, try std.mem.join(arena, ",", names.items))));
+        const id = @as(u32, @truncate(std.hash.Wyhash.hash(0, try std.mem.concat(arena, u8, &.{ try std.mem.join(arena, ",", names.items), form }))));
         return .{ try std.fmt.allocPrint(arena, "other-{x:0>8}", .{id}), out.items };
     }
 
@@ -518,9 +519,11 @@ const Judging = struct {
         var names: std.ArrayList([]const u8) = .empty;
         for (group) |f| if (f.names.len > 0) try names.append(arena, f.names[0]);
         const all = try std.mem.join(arena, ",", names.items);
-        const id = @as(u32, @truncate(std.hash.Wyhash.hash(0, all)));
+        const form = try formOf(arena, check.command);
+        // What an ordinary build said of the same test is no answer for one with the thread checker.
+        const id = @as(u32, @truncate(std.hash.Wyhash.hash(0, if (group[0].kind == .@"test") try std.mem.concat(arena, u8, &.{ all, form }) else all)));
         return switch (group[0].kind) {
-            .@"test" => .{ try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{id}), try aloneCommand(arena, try self.specs(), blame_.suiteOf(group[0].step), names.items, results.seedOf(group[0]) orelse "random", try self.limitOf(check, group)) },
+            .@"test" => .{ try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{id}), try aloneCommand(arena, try self.specs(), blame_.suiteOf(group[0].step), form, names.items, results.seedOf(group[0]) orelse "random", try self.limitOf(check, group)) },
             else => |kind| .{
                 if (kind == .web or kind == .row) try std.fmt.allocPrint(arena, "again-{s}-{x:0>8}", .{ check.name, id }) else try std.fmt.allocPrint(arena, "again-{s}", .{check.name}),
                 (try checks_.retryOf(arena, check, self.d.settings.programs, .{ .paths = &.{}, .tests = &.{}, .commit = "{commit}", .base = self.round.main, .item = all })) orelse "",
@@ -605,9 +608,9 @@ fn together(arena: Allocator, group: []const Failure) !Failure {
 /// they failed with: a random test that fails for its seed fails again. Each run has another
 /// limit, for the build answers from its cache what it has run in the same words before.
 /// With a `limit` of its own a single test that fails once has failed: the others would wait as long for nothing.
-fn aloneCommand(arena: Allocator, specs: []const []const u8, suite: []const u8, names: []const []const u8, seed: []const u8, limit: ?u64) ![]const u8 {
+fn aloneCommand(arena: Allocator, specs: []const []const u8, suite: []const u8, form: []const u8, names: []const []const u8, seed: []const u8, limit: ?u64) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    try out.print(arena, "end=0; for i in 1 2 3; do zig build {s}", .{try stepOf(arena, specs, suite)});
+    try out.print(arena, "end=0; for i in 1 2 3; do zig build {s}{s}", .{ try stepOf(arena, specs, suite), form });
     for (names) |name| try appendFilter(arena, &out, name);
     try out.print(arena, " -Dlaunch-batch=1 -Dlaunch-seed={s} -Dlaunch-timeout=$(({d} + ($(date +%s) * 3 + i) % {d})) -j4 --summary line || {s}; done; exit $end", .{
         seed,
@@ -615,6 +618,17 @@ fn aloneCommand(arena: Allocator, specs: []const []const u8, suite: []const u8, 
         @as(u64, if (limit == null) every_limit else 60),
         if (limit != null and names.len == 1) "{ end=1; break; }" else "end=1",
     });
+    return out.items;
+}
+
+/// The switches of a check's command that make other programs of the same tests: the thread checker, and a
+/// part that the platform is without. A question has them too. On December 31, 2026 a test that had failed under the
+/// thread checker was asked for in ordinary builds of four commits; it passed in each, as it had to, and the
+/// newest landing would have been taken out for it.
+fn formOf(arena: Allocator, command: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var words = std.mem.tokenizeScalar(u8, command, ' ');
+    while (words.next()) |w| for ([_][]const u8{ "-Dsanitize-", "-Dplatform-" }) |start| if (std.mem.startsWith(u8, w, start)) try out.print(arena, " {s}", .{w});
     return out.items;
 }
 
@@ -1160,7 +1174,7 @@ test "a question asks the step of the build that has the suite, and the build kn
         .{ "tools-lander", "do zig build test-tools -Dtest-filter=" },
         .{ "wpt_runner-ab", "do zig build test-tools -Dtest-filter=" },
     }) |c| {
-        const command = try aloneCommand(arena, specs, c[0], &.{"x_test.test.y"}, "0x1", null);
+        const command = try aloneCommand(arena, specs, c[0], "", &.{"x_test.test.y"}, "0x1", null);
         if (std.mem.find(u8, command, c[1]) != null) continue;
         std.debug.print("{s}: {s}\n", .{ c[0], command });
         return error.OtherStep;
