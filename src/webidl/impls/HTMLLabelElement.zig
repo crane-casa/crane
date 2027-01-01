@@ -75,8 +75,9 @@ pub fn get_control(instance: *runtime.Instance) anyerror!?*runtime.Instance {
 // Activation behaviour
 // ============================================================================
 
+/// A label without a control does nothing with a click, and what is around it has it: a button whose text is in a label (WPT html/semantics/popovers/label-in-invoker.html).
 fn hasActivationBehavior(target: *runtime.Instance) bool {
-    return target.stateAs(State) != null;
+    return target.stateAs(State) != null and form_associated.labeledControl(target) != null;
 }
 
 /// Whether `node` is interactive content: a (with href), audio and video
