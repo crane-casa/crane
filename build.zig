@@ -288,18 +288,20 @@ fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step,
     }
 }
 
-/// Has the lints run beside one another. A run that has more than its output for a result holds the build's own output
-/// for as long as it takes, and each other such run waits: the lints were one after another, two minutes of each proof
-/// of a change (GitHub #2035). So each is run by tools/quietly.zig, which says what one said if it fails. The run of a
-/// lint by its own name, which may write (`-- --update`), is another step and stays as it is; one that takes the words of
-/// the command line and is under `lints` all the same fails it.
-fn lintsSideBySide(b: *std.Build, lints: *std.Build.Step, quietly: *std.Build.Step.Compile) void {
-    const under = stepsUnder(b.allocator, lints);
+/// Has the checks under `top`, the lints and the build's checks of itself, run beside one another. A run that has more
+/// than its output for a result holds the build's own output for as long as it takes, and each other such run waits: the
+/// lints were one after another, two minutes of each proof of a change (GitHub #2035), and so were fourteen checks of
+/// `test`, while every test that had ended waited for the same output (GitHub #2627). So each is run by
+/// tools/quietly.zig, which says what one said if it fails. The run of a lint by its own name, which may write
+/// (`-- --update`), is another step and stays as it is; one that takes the words of the command line and is under `top`
+/// all the same fails it.
+fn checksSideBySide(b: *std.Build, top: *std.Build.Step, quietly: *std.Build.Step.Compile) void {
+    const under = stepsUnder(b.allocator, top);
     var steps = under.keyIterator();
     while (steps.next()) |step| {
         const run = step.*.cast(std.Build.Step.Run) orelse continue;
         if (!run.has_side_effects or run.stdio != .infer_from_args or run.captured_stdout != null or run.captured_stderr != null) continue;
-        for (run.argv.items) |arg| if (arg == .passthru) lints.dependOn(&b.addFail(b.fmt("build.zig: `lints` has a step that takes the words of the command line, and could write: {s}. Give `lints` a run of its own", .{run.step.name})).step);
+        for (run.argv.items) |arg| if (arg == .passthru) top.dependOn(&b.addFail(b.fmt("build.zig: `{s}` has a step that takes the words of the command line, and could write: {s}. Give `{s}` a run of its own", .{ top.name, run.step.name, top.name })).step);
         run.addArtifactArg(quietly);
         run.argv.insert(b.allocator, 0, run.argv.pop().?) catch @panic("OOM");
         run.expectExitCode(0);
@@ -8815,7 +8817,7 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
     }) }), "tools-lint_steps", null).step);
 
-    // tools/quietly.zig: runs each lint of `lints` (lintsSideBySide), std-only.
+    // tools/quietly.zig: runs each check of `lints` and of `test` (checksSideBySide), std-only.
     const quietly_module = b.createModule(.{ .root_source_file = b.path("tools/quietly.zig"), .target = b.graph.host, .optimize = .Debug });
     const quietly = b.addExecutable(.{ .name = "quietly", .root_module = quietly_module });
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = quietly_module }), "tools-quietly", null).step);
@@ -11222,9 +11224,9 @@ pub fn build(b: *std.Build) void {
         for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, &module_graph, launch, step);
     }
 
-    lintsSideBySide(b, lints_step, quietly);
+    for ([_]*std.Build.Step{ lints_step, test_step }) |top| checksSideBySide(b, top, quietly);
 
-    nothingHoldsTheOutput(b, &.{ launch.step, launch.verify.step, lints_step }, configure_environment_step);
+    nothingHoldsTheOutput(b, &.{ launch.step, launch.verify.step, test_step, lints_step }, configure_environment_step);
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
