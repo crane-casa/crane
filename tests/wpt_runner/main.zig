@@ -126,6 +126,11 @@
 //! - `--queue=path --runner=N --spawn=K` - Claim each file from the
 //!   supervisor's shared queue as runner N's child K (work_queue.Claimer)
 
+comptime {
+    // Before all else: these errors have their values by the list's order.
+    _ = @import("error_order").names;
+}
+
 const std = @import("std");
 const builtin = @import("builtin");
 const build_mode = @import("build_mode.zig");

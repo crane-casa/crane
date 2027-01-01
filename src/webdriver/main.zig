@@ -24,6 +24,11 @@
 //! ./wpt run crane /url/url-constructor.html
 //! ```
 
+comptime {
+    // Before all else: these errors have their values by the list's order.
+    _ = @import("error_order").names;
+}
+
 const std = @import("std");
 const builtin = @import("builtin");
 

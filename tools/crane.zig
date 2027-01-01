@@ -24,6 +24,11 @@
 //! - `--mcp`: Chrome DevTools MCP over stdin/stdout (no banner/logs on stdout).
 //! - `--remote-debugging-pipe`: CDP over inherited descriptors 3 (in) and 4 (out).
 
+comptime {
+    // Before all else: these errors have their values by the list's order.
+    _ = @import("error_order").names;
+}
+
 const std = @import("std");
 const builtin = @import("builtin");
 const engine = @import("engine");
