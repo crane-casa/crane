@@ -194,7 +194,6 @@ pub const table = [_]Row{
     .{ "images.load-jpeg", "Loading a JPEG" },
     .{ "images.load-png", "Loading a PNG" },
     .{ "json.parse", "JSON.parse() of 1 MB" },
-    .{ "json.stringify", "JSON.stringify() of 1 MB" },
     .{ "json.stringify-cut", "JSON.stringify() of 1 MB, its texts cut out of a longer one" },
     .{ "json.stringify-parsed", "JSON.stringify() of 1 MB that came out of JSON.parse()" },
     .{ "layout.point-end", "elementFromPoint() at the end of a page of 3,000 elements" },
