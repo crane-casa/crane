@@ -442,7 +442,7 @@ test "a pending animation's ready promise, resolved in the rendering update, ope
 test "a nested entry point keeps the pseudo-task's script initiated: the pseudo-task ends with its outermost script" {
     const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
     defer browser.deinit();
-    try loadPage(browser, "<div id=target></div>");
+    try loadPage(browser, "<div id=target>A text</div>");
     const document = try platformObject(browser, "document");
     const before = dom.frame_timing.completedFrames(document).len;
 

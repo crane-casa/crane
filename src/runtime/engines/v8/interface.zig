@@ -3395,6 +3395,15 @@ pub fn V8Interface(comptime Interface: type) type {
             }
         }
 
+        /// The methods of an asynchronously iterable declaration (WebIDL
+        /// 3.7.10), the one that %Symbol.asyncIterator% is first.
+        const async_iteration_methods: []const []const u8 = if (!@hasDecl(Meta, "async_iterable")) &.{} else if (@as(?[]const u8, Meta.async_iterable.key_type) != null) &.{ "entries", "keys", "values" } else &.{"values"};
+
+        fn isAsyncIterationMethod(comptime method_name: []const u8) bool {
+            for (async_iteration_methods) |one| if (std.mem.eql(u8, one, method_name)) return true;
+            return false;
+        }
+
         /// Define the method an iterable, setlike, maplike or async iterable
         /// declaration's iteration starts at on `proto`: `member`'s function,
         /// one object under its own name (CreateDataPropertyOrThrow) and under
@@ -3477,14 +3486,16 @@ pub fn V8Interface(comptime Interface: type) type {
             // WebIDL 3.7.11: a maplike declaration's members.
             if (has_maplike) defineMaplikeMembers(isolate, context, proto);
 
-            // WebIDL 3.7.10: a value asynchronously iterable declaration's
-            // method, one function object named "values", is both
-            // %Symbol.asyncIterator% and values.
-            if (@hasDecl(Meta, "async_iterable")) {
+            // WebIDL 3.7.10: an asynchronously iterable declaration's first
+            // method, one function object, is both %Symbol.asyncIterator% and
+            // itself: entries of a pair's, values of a value's. A pair's has
+            // keys and values besides.
+            if (async_iteration_methods.len != 0) {
                 if (v8.v8_Symbol_GetAsyncIterator(isolate)) |symbol| {
                     defer v8.v8_Symbol_Dispose(symbol);
-                    defineIterationStart(isolate, context, proto, symbol, v8.MemberFunction.of(.{ .kind = .operation, .name = "values", .callback = asyncIteratorCallback }));
+                    defineIterationStart(isolate, context, proto, symbol, v8.MemberFunction.of(.{ .kind = .operation, .name = async_iteration_methods[0], .callback = asyncIteratorCallback(async_iteration_methods[0]) }));
                 }
+                inline for (async_iteration_methods[1..]) |method| defineIterationMethod(context, proto, method, asyncIteratorCallback(method), 0);
             }
 
             // NOTE: toString() for stringifiers is handled by Meta.methods
@@ -4278,15 +4289,14 @@ pub fn V8Interface(comptime Interface: type) type {
                 const zig_name: []const u8 = method[1];
                 const arity: c_int = if (method.len >= 3) method[2] else 0;
 
-                // Skip "values" for async iterable interfaces - it's registered separately
-                // with the asyncIteratorCallback which properly wraps async iterators
-                const is_async_iterable_values = comptime (@hasDecl(Meta, "async_iterable") and
-                    std.mem.eql(u8, method_name, "values"));
+                // An asynchronously iterable declaration's methods are not
+                // operations: `setUpPrototype` defines them.
+                const is_async_iteration = comptime isAsyncIterationMethod(method_name);
 
                 // If we have own_methods, check membership; otherwise register all.
                 // A [Global] interface's are the global object's own instead
                 // (members_on_global_object).
-                const should_register = comptime (!members_on_global_object and !is_async_iterable_values and
+                const should_register = comptime (!members_on_global_object and !is_async_iteration and
                     (own_method_names.len == 0 or own_method_set.has(method_name)));
 
                 if (should_register) {
@@ -9015,151 +9025,155 @@ pub fn V8Interface(comptime Interface: type) type {
             try Interface.setCssPropertyAttribute(instance, index, zig_value);
         }
 
-        /// Async iterator callback for Symbol.asyncIterator
+        /// Async iterator callback for Symbol.asyncIterator and `method`, which the impl has as `call_<method>`.
         ///
         /// This is called when JavaScript code calls stream[Symbol.asyncIterator]()
         /// or for-await-of loops. It creates a Zig async iterator and wraps it
         /// in a V8 object with next() and return() methods.
-        fn asyncIteratorCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            const isolate = info.getIsolate();
+        fn asyncIteratorCallback(comptime method: []const u8) v8.FunctionCallback {
+            return struct {
+                fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    const isolate = info.getIsolate();
 
-            // Get 'this' object (the instance)
-            const this_obj = info.getThis();
-            defer v8.v8_Object_Dispose(this_obj);
+                    // Get 'this' object (the instance)
+                    const this_obj = info.getThis();
+                    defer v8.v8_Object_Dispose(this_obj);
 
-            const instance = getInstance(runtime.Instance, this_obj) orelse {
-                conv.throwError(isolate, "Invalid instance for async iterator");
-                return;
-            };
-
-            // Call interface's call_values() method to get the Zig iterator
-            // The return type is runtime.JSValue which wraps the iterator pointer
-            if (comptime exposes(Interface, "call_values")) {
-                // Determine signature of call_values at comptime
-                const call_values_fn = @TypeOf(Interface.call_values);
-                const fn_info = @typeInfo(call_values_fn).@"fn";
-                const return_type_info = @typeInfo(fn_info.return_type.?);
-                const ReturnPayload = return_type_info.error_union.payload;
-
-                // Call call_values() based on argument count and handle return type appropriately
-                if (zig017ParamsOf(fn_info).len == 1) {
-                    // call_values(instance) - no options
-                    const result = Interface.call_values(instance) catch |err| {
-                        // Throw appropriate error type based on Zig error
-                        switch (err) {
-                            error.TypeError => conv.throwTypeError(isolate, "Cannot get async iterator on locked stream"),
-                            else => {
-                                const err_name = @errorName(err);
-                                conv.throwError(isolate, err_name);
-                            },
-                        }
+                    const instance = getInstance(runtime.Instance, this_obj) orelse {
+                        conv.throwError(isolate, "Invalid instance for async iterator");
                         return;
                     };
 
-                    // Handle both JSValue and *const anyopaque return types
-                    const raw_ptr: *const anyopaque = if (ReturnPayload == runtime.JSValue)
-                        result.toAnyopaque() orelse {
-                            conv.throwError(isolate, "Failed to get async iterator");
-                            return;
-                        }
-                    else
-                        result;
+                    // Call interface's call_values() method to get the Zig iterator
+                    // The return type is runtime.JSValue which wraps the iterator pointer
+                    if (comptime exposes(Interface, "call_" ++ method)) {
+                        // Determine signature of call_values at comptime
+                        const call_values_fn = @TypeOf(@field(Interface, "call_" ++ method));
+                        const fn_info = @typeInfo(call_values_fn).@"fn";
+                        const return_type_info = @typeInfo(fn_info.return_type.?);
+                        const ReturnPayload = return_type_info.error_union.payload;
 
-                    const v8_object: *v8.Object = @ptrCast(@alignCast(@constCast(raw_ptr)));
-                    info.setReturnValue(@ptrCast(v8_object));
-                    // setReturnValue reads the handle into a Local; the
-                    // impl handed the iterator over (an owned Global, as
-                    // every value an impl returns is the binding's). Kept,
-                    // it was a strong root: the iterator, its reader and
-                    // its stream lived to the agent's end - one per
-                    // `for await` (instances B2's measurement).
-                    if (ReturnPayload == runtime.JSValue) {
-                        if (result == .handle) v8.v8_Global_Dispose(@ptrCast(v8_object));
-                    }
-                } else if (zig017ParamsOf(fn_info).len == 2) {
-                    // call_values(instance, options) - has options
-                    // Parse options from JavaScript argument
-                    const OptionsType = @import("dictionaries").ReadableStreamIteratorOptions;
-                    var options: OptionsType = .{};
-
-                    // Check if options argument was passed (arg 0)
-                    const argc = info.length();
-                    if (argc > 0) {
-                        const options_v8 = info.get(0);
-                        // Owned (info.get allocates a Global), and read only
-                        // in this block: options_obj below is this same handle,
-                        // cast, and only Get reads through it.
-                        defer v8.v8_Value_Dispose(options_v8);
-                        // Only parse if it's an object (not undefined/null)
-                        if (!v8.v8_Value_IsNullOrUndefined(options_v8) and v8.v8_Value_IsObject(options_v8)) {
-                            const options_obj: *v8.Object = @ptrCast(options_v8);
-                            // Each owned, and used only to read one boolean
-                            // member: the context (a fresh Global of the
-                            // stream's realm per call), the key and the value
-                            // Get returns. Kept, they were three Globals per
-                            // `stream.values({...})` call, the first pinning
-                            // the realm.
-                            const ctx = v8.v8_Isolate_GetCurrentContext(isolate) orelse {
-                                conv.throwError(isolate, "No context available");
+                        // Call call_values() based on argument count and handle return type appropriately
+                        if (zig017ParamsOf(fn_info).len == 1) {
+                            // call_values(instance) - no options
+                            const result = @field(Interface, "call_" ++ method)(instance) catch |err| {
+                                // Throw appropriate error type based on Zig error
+                                switch (err) {
+                                    error.TypeError => conv.throwTypeError(isolate, "This object cannot be iterated now"),
+                                    else => {
+                                        const err_name = @errorName(err);
+                                        conv.throwError(isolate, err_name);
+                                    },
+                                }
                                 return;
                             };
-                            defer v8.v8_Context_Dispose(ctx);
 
-                            // Get preventCancel property
-                            const key = v8.v8_String_NewFromUtf8(isolate, "preventCancel", 13) orelse {
-                                conv.throwError(isolate, "Failed to create property key");
-                                return;
-                            };
-                            defer v8.v8_String_Dispose(key);
+                            // Handle both JSValue and *const anyopaque return types
+                            const raw_ptr: *const anyopaque = if (ReturnPayload == runtime.JSValue)
+                                result.toAnyopaque() orelse {
+                                    conv.throwError(isolate, "Failed to get async iterator");
+                                    return;
+                                }
+                            else
+                                result;
 
-                            if (v8.v8_Object_Get(options_obj, ctx, @ptrCast(key))) |prevent_cancel_val| {
-                                defer v8.v8_Value_Dispose(prevent_cancel_val);
-                                if (!v8.v8_Value_IsNullOrUndefined(prevent_cancel_val)) {
-                                    options.preventCancel = v8.v8_Value_BooleanValue(prevent_cancel_val, isolate);
+                            const v8_object: *v8.Object = @ptrCast(@alignCast(@constCast(raw_ptr)));
+                            info.setReturnValue(@ptrCast(v8_object));
+                            // setReturnValue reads the handle into a Local; the
+                            // impl handed the iterator over (an owned Global, as
+                            // every value an impl returns is the binding's). Kept,
+                            // it was a strong root: the iterator, its reader and
+                            // its stream lived to the agent's end - one per
+                            // `for await` (instances B2's measurement).
+                            if (ReturnPayload == runtime.JSValue) {
+                                if (result == .handle) v8.v8_Global_Dispose(@ptrCast(v8_object));
+                            }
+                        } else if (zig017ParamsOf(fn_info).len == 2) {
+                            // call_values(instance, options) - has options
+                            // Parse options from JavaScript argument
+                            const OptionsType = @import("dictionaries").ReadableStreamIteratorOptions;
+                            var options: OptionsType = .{};
+
+                            // Check if options argument was passed (arg 0)
+                            const argc = info.length();
+                            if (argc > 0) {
+                                const options_v8 = info.get(0);
+                                // Owned (info.get allocates a Global), and read only
+                                // in this block: options_obj below is this same handle,
+                                // cast, and only Get reads through it.
+                                defer v8.v8_Value_Dispose(options_v8);
+                                // Only parse if it's an object (not undefined/null)
+                                if (!v8.v8_Value_IsNullOrUndefined(options_v8) and v8.v8_Value_IsObject(options_v8)) {
+                                    const options_obj: *v8.Object = @ptrCast(options_v8);
+                                    // Each owned, and used only to read one boolean
+                                    // member: the context (a fresh Global of the
+                                    // stream's realm per call), the key and the value
+                                    // Get returns. Kept, they were three Globals per
+                                    // `stream.values({...})` call, the first pinning
+                                    // the realm.
+                                    const ctx = v8.v8_Isolate_GetCurrentContext(isolate) orelse {
+                                        conv.throwError(isolate, "No context available");
+                                        return;
+                                    };
+                                    defer v8.v8_Context_Dispose(ctx);
+
+                                    // Get preventCancel property
+                                    const key = v8.v8_String_NewFromUtf8(isolate, "preventCancel", 13) orelse {
+                                        conv.throwError(isolate, "Failed to create property key");
+                                        return;
+                                    };
+                                    defer v8.v8_String_Dispose(key);
+
+                                    if (v8.v8_Object_Get(options_obj, ctx, @ptrCast(key))) |prevent_cancel_val| {
+                                        defer v8.v8_Value_Dispose(prevent_cancel_val);
+                                        if (!v8.v8_Value_IsNullOrUndefined(prevent_cancel_val)) {
+                                            options.preventCancel = v8.v8_Value_BooleanValue(prevent_cancel_val, isolate);
+                                        }
+                                    }
                                 }
                             }
+
+                            const opt_options = webidl.Opt(OptionsType).passed(options);
+                            const result = @field(Interface, "call_" ++ method)(instance, opt_options) catch |err| {
+                                // Throw appropriate error type based on Zig error
+                                switch (err) {
+                                    error.TypeError => conv.throwTypeError(isolate, "This object cannot be iterated now"),
+                                    else => {
+                                        const err_name = @errorName(err);
+                                        conv.throwError(isolate, err_name);
+                                    },
+                                }
+                                return;
+                            };
+
+                            // Handle both JSValue and *const anyopaque return types
+                            const raw_ptr: *const anyopaque = if (ReturnPayload == runtime.JSValue)
+                                result.toAnyopaque() orelse {
+                                    conv.throwError(isolate, "Failed to get async iterator");
+                                    return;
+                                }
+                            else
+                                result;
+
+                            const v8_object: *v8.Object = @ptrCast(@alignCast(@constCast(raw_ptr)));
+                            info.setReturnValue(@ptrCast(v8_object));
+                            // setReturnValue reads the handle into a Local; the
+                            // impl handed the iterator over (an owned Global, as
+                            // every value an impl returns is the binding's). Kept,
+                            // it was a strong root: the iterator, its reader and
+                            // its stream lived to the agent's end - one per
+                            // `for await` (instances B2's measurement).
+                            if (ReturnPayload == runtime.JSValue) {
+                                if (result == .handle) v8.v8_Global_Dispose(@ptrCast(v8_object));
+                            }
+                        } else {
+                            @compileError("Unexpected call_values signature");
                         }
+                    } else {
+                        conv.throwError(isolate, "Interface does not support async iteration");
                     }
-
-                    const opt_options = webidl.Opt(OptionsType).passed(options);
-                    const result = Interface.call_values(instance, opt_options) catch |err| {
-                        // Throw appropriate error type based on Zig error
-                        switch (err) {
-                            error.TypeError => conv.throwTypeError(isolate, "Cannot get async iterator on locked stream"),
-                            else => {
-                                const err_name = @errorName(err);
-                                conv.throwError(isolate, err_name);
-                            },
-                        }
-                        return;
-                    };
-
-                    // Handle both JSValue and *const anyopaque return types
-                    const raw_ptr: *const anyopaque = if (ReturnPayload == runtime.JSValue)
-                        result.toAnyopaque() orelse {
-                            conv.throwError(isolate, "Failed to get async iterator");
-                            return;
-                        }
-                    else
-                        result;
-
-                    const v8_object: *v8.Object = @ptrCast(@alignCast(@constCast(raw_ptr)));
-                    info.setReturnValue(@ptrCast(v8_object));
-                    // setReturnValue reads the handle into a Local; the
-                    // impl handed the iterator over (an owned Global, as
-                    // every value an impl returns is the binding's). Kept,
-                    // it was a strong root: the iterator, its reader and
-                    // its stream lived to the agent's end - one per
-                    // `for await` (instances B2's measurement).
-                    if (ReturnPayload == runtime.JSValue) {
-                        if (result == .handle) v8.v8_Global_Dispose(@ptrCast(v8_object));
-                    }
-                } else {
-                    @compileError("Unexpected call_values signature");
                 }
-            } else {
-                conv.throwError(isolate, "Interface does not support async iteration");
-            }
+            }.callback;
         }
 
         /// Real setter callback generator (uses FunctionCallback signature)

@@ -69,6 +69,9 @@ const Box = struct { x: f64, y: f64, width: f64, height: f64 };
 /// Waits for what still moves in the page and ends within a second. An agent's picture comes right after its click, a few milliseconds later: a menu would be at the beginning of its
 /// way, and the agent would see that nothing has changed. (chrome-devtools-mcp's calls take the time that this waits.) What goes on for longer is seen as it stands.
 fn settle(ctx: *Context, page: *Page) !void {
+    // (A smooth scroll is no animation that a script could find.)
+    var scrolled = try ctx.session.client.call("Crane._craneSettle", "{\"scrolls\":true}", page.session_id, session_mod.command_timeout_ms);
+    scrolled.deinit();
     const source =
         \\(() => {
         \\  const rest = (a) => (a.playbackRate > 0 ? a.effect?.getComputedTiming().endTime - a.currentTime : a.currentTime) / Math.abs(a.playbackRate);

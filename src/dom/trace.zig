@@ -33,6 +33,7 @@ pub const LoadMoment = enum(u8) {
 };
 
 const InFrame = struct { frame: u64 };
+const InNavigation = struct { frame: u64, navigation: u64 };
 const OfTimer = struct { frame: u64, timer: u64 };
 const OfCallback = struct { frame: u64, id: u32 };
 const OfSource = struct { url: []const u8, line: i64, column: i64 };
@@ -82,6 +83,11 @@ pub const Event = union(enum) {
     screenshot: struct { number: u32, file: []const u8 },
     navigation_start: struct { frame: u64, navigation: u64, url: []const u8, is_main: bool },
     load_moment: struct { frame: u64, what: LoadMoment },
+    /// Something of the page was first seen, and something of its content (dom.paint_timing).
+    first_paint: InNavigation,
+    first_contentful_paint: InNavigation,
+    /// ... and a larger part of it than each before. `node`: as a client's DOM commands call the element.
+    largest_contentful_paint: struct { frame: u64, navigation: u64, is_main: bool, node: i64, name: []const u8, size: u32, index: u32, is_picture: bool },
     frame_started_loading: InFrame,
     /// `page`: the frame that is the page's own.
     commit_load: struct { frame: u64, page: u64, name: []const u8, url: []const u8 },

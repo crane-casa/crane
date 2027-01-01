@@ -543,7 +543,10 @@ pub const NodeBase = extern struct {
         /// ... and whether a table did (HTMLTableElement's insertion steps): a document in quirks mode gives its tables the color of the body from then on (dom.style.engine `settleTableColor`).
         table_seen: bool = false,
 
-        _unused: u8 = 0,
+        /// A navigation canceled what the document loads while its rendering waited for that, and the render-blocking set no longer says for what (dom.document_rendering.leave). Not carried on adopt.
+        left_blocked: bool = false,
+
+        _unused: u7 = 0,
 
         /// The generic steps' eight facts, as one number (dom.node_steps' `Facts`).
         pub const StepFacts = u8;

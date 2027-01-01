@@ -66,12 +66,10 @@ pub const Sheets = struct {
     /// The layout begins again.
     pub fn begin(self: *Sheets) void {
         self.container, self.page = .{ box_tree.none, box_tree.none };
-        self.count = 1;
         dropping.all(&self.all);
         dropping.all(&self.names);
         dropping.all(&self.begins);
-        dropping.all(&self.tall);
-        for (self.headers.values()) |*all| dropping.all(all);
+        self.fill();
     }
 
     pub fn width(self: *const Sheets) f64 {
@@ -171,6 +169,37 @@ pub const Sheets = struct {
     /// What is printed on of sheet `n`, as the lines of the page have it.
     pub fn areaOf(self: *const Sheets, n: u32) Rect {
         return .{ .y = @as(f64, @floatFromInt(n)) * self.step(), .width = self.width(), .height = self.heightOf(n) };
+    }
+
+    /// The outermost box that is on several sheets as it is, parted by none, and that box `index` is, or that holds it.
+    pub fn tallAround(self: *const Sheets, tree: *const Tree, index: Index) ?Tall {
+        if (self.tall.count() == 0) return null;
+        var out: ?Tall = null;
+        var at = index;
+        while (at != box_tree.none) : (at = tree.containingBlock(at)) if (self.tall.get(at)) |own| {
+            out = own;
+        };
+        return out;
+    }
+
+    /// `rect` of box `index`, where it is on the sheets, as far down the page as it is there: below all that the sheets before have room for.
+    pub fn downPage(self: *const Sheets, tree: *const Tree, index: Index, rect: Rect) Rect {
+        // (Nothing is between two sheets in what goes on from one to the next as it is.)
+        if (self.tallAround(tree, index)) |tall| return .{ .x = rect.x, .y = rect.y + self.heightBefore(tall.first) - self.areaOf(tall.first).y, .width = rect.width, .height = rect.height };
+        const from = self.downTo(rect.y);
+        return .{ .x = rect.x, .y = from, .width = rect.width, .height = self.downTo(rect.y + rect.height) - from };
+    }
+
+    fn downTo(self: *const Sheets, y: f64) f64 {
+        const n: u32 = @intFromFloat(std.math.clamp(@floor(y / self.step()), 0, @as(f64, @floatFromInt(self.count - 1))));
+        return self.heightBefore(n) + y - @as(f64, @floatFromInt(n)) * self.step();
+    }
+
+    /// They are filled, for the first time or once more (root.zig `placeByAnchors`).
+    pub fn fill(self: *Sheets) void {
+        self.count = 1;
+        dropping.all(&self.tall);
+        for (self.headers.values()) |*all| dropping.all(all);
     }
 
     /// `rect` of the page's lines as it lies in the list.
@@ -300,6 +329,12 @@ pub const Copies = struct {
     /// Number `n` of box `box`: how far it is from where the layout has it, and what is seen of that; null: all of it.
     pub const One = struct { box: Index, n: u32, by: platform.Point = .{}, area: ?Rect = null, in_pieces: bool = false };
 
+    /// What is in the top layer is held by nothing around it, and moved by nothing (paint.zig `under`). (A text has the style of its element.)
+    fn isOnTop(tree: *const Tree, index: Index) bool {
+        const box = tree.get(index);
+        return box.style.top_layer and box.kind != .text;
+    }
+
     /// "Such effects are applied per fragment: for example, rotation applied to a fragmented box will calculate a rotation origin for each fragment and independently rotate that fragment around its
     /// origin" (CSS Fragmentation 3 5.5): the outermost such box that box `index` is in, or is.
     fn movedInPieces(self: Copies, index: Index) ?Many {
@@ -308,10 +343,11 @@ pub const Copies = struct {
         var out: ?Many = null;
         var at = index;
         while (at != box_tree.none) : (at = tree.get(at).parent) {
-            if (!tree.get(at).isTransformed()) continue;
-            const pieces = tree.piecesOf(at) orelse continue;
             // APPROXIMATION: one in more than 256 columns or on more sheets is moved as one.
-            if (pieces.len > 1 and pieces.len <= 256) out = .{ .box = at, .count = @intCast(pieces.len), .in_pieces = true };
+            if (tree.get(at).isTransformed()) if (tree.piecesOf(at)) |pieces| if (pieces.len > 1 and pieces.len <= 256) {
+                out = .{ .box = at, .count = @intCast(pieces.len), .in_pieces = true };
+            };
+            if (isOnTop(tree, at)) break;
         }
         return out;
     }
@@ -329,14 +365,16 @@ pub const Copies = struct {
         var out: ?Many = null;
         var at = index;
         while (at != box_tree.none) : (at = tree.get(at).parent) {
+            const is_top = isOnTop(tree, at);
             if (tree.get(at).out_of_flow == .fixed) out = .{ .box = at, .count = sheets.count };
-            if (out != null) continue;
-            if (has_tall) if (sheets.tall.get(at)) |tall| {
+            if (out != null) if (is_top) break else continue;
+            if (has_tall) if (sheets.tall.get(at)) |tall| if (tree.isHeldIn(index, at)) {
                 out = .{ .box = at, .count = tall.more + 1, .tall = tall };
             };
             if (has_headers) if (sheets.headers.get(at)) |all| if (all.items.len != 0 and tree.isHeldIn(index, at)) {
                 out = .{ .box = at, .count = @intCast(all.items.len + 1), .down = all.items };
             };
+            if (is_top) break;
         }
         return out;
     }
@@ -431,8 +469,8 @@ pub fn put(builder: *box_tree.Builder) Allocator.Error!void {
     var inner = box_tree.anonymousStyle(root.style);
     inner.writing_mode = root.style.writing_mode;
     const outer_style = try tree.styles.intern(builder.allocator, &outer);
-    const inner_style = try tree.styles.intern(builder.allocator, &inner);
     sheets.container = try builder.append(box_tree.none, .{ .node = .none, .node_kind = .none, .kind = .block, .style = outer_style });
+    const inner_style = try tree.styles.intern(builder.allocator, &inner);
     // (An anonymous block: what is in it is as high as a part of what it is in itself.)
     sheets.page = try builder.append(sheets.container, .{ .node = .none, .node_kind = .none, .kind = .anonymous_block, .style = inner_style });
     tree.link(sheets.page, tree.root);

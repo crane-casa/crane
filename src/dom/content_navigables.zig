@@ -37,6 +37,8 @@ pub const Implementation = struct {
     stop_loading: *const fn (document: *runtime.Instance, by: StoppedBy) void,
     /// Document.open step 8's condition: ongoing navigation is an ID.
     is_navigating: *const fn (document: *runtime.Instance) bool,
+    /// Any ongoing navigation, a traversal and a reload too.
+    is_leaving: *const fn (document: *runtime.Instance) bool,
     /// A resource in an active child document stopped delaying its load.
     load_delay_may_have_ended: *const fn (document: *runtime.Instance) void,
     /// window.stop() ended the load of `document`, a content navigable's
@@ -114,6 +116,12 @@ fn reloadWaits(document: *runtime.Instance) bool {
 pub fn isNavigating(document: *runtime.Instance) bool {
     const impl = implementation.get() orelse return false;
     return impl.is_navigating(document);
+}
+
+/// Whether `document`'s node navigable is on its way to another document, or to this one's address again.
+pub fn isLeaving(document: *runtime.Instance) bool {
+    const impl = implementation.get() orelse return false;
+    return impl.is_leaving(document) or reloadWaits(document);
 }
 
 /// `document`'s load was stopped before its load event (window.stop()):

@@ -99,7 +99,7 @@ pub fn set(document: *runtime.Instance, state: State, element: ?*runtime.Instanc
     // The boxes that `:hover` and `:active` choose, and the styles, may be others now.
     if (moved) |tell| tell(document, state, was, element);
     if (impl.moved != null) @import("style/designations.zig").pointedOn(document, state, was != element);
-    @import("update_the_rendering.zig").changed(document);
+    @import("update_the_rendering.zig").stateChanged(document);
 }
 
 /// `element` is named by a designation of `document`, or by a pointer capture, or was scrolled: what dom.focused_area,

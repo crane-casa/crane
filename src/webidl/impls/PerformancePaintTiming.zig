@@ -1,12 +1,11 @@
 //! Implementation for PerformancePaintTiming interface
+//!
+//! Spec: https://w3c.github.io/paint-timing/#sec-PerformancePaintTiming
+//!
+//! An entry has no constructor: "report paint timing" makes it (dom.paint_timing). It has nothing beside what a PerformanceEntry has, and its
+//! PaintTimingMixin reads its startTime (dom.performance_timeline `paintTimesOf`).
 
-const std = @import("std");
-const runtime = @import("runtime");
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
-const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
 const PerformancePaintTiming = interfaces.PerformancePaintTiming;
 
 pub const State = PerformancePaintTiming.State;
@@ -15,26 +14,5 @@ pub const ImplError = error{
     NotImplemented,
 };
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
+/// Internal state for implementation-specific data. None.
 pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}

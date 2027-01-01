@@ -9,6 +9,7 @@ const u16At = bytes.u16At;
 const u32At = bytes.u32At;
 const Feature = @import("substitutes.zig").Feature;
 const isOff = @import("substitutes.zig").isOff;
+const languageIn = @import("substitutes.zig").languageIn;
 
 pub const Ligature = struct { glyph: u16, count: usize };
 
@@ -27,7 +28,7 @@ pub const Ligatures = struct {
     pub fn ofScript(allocator: Allocator, gsub: []const u8, asked: []const Feature, script: *const [4]u8) Error!Ligatures {
         var lookups: [most]u16 = undefined;
         var count: usize = 0;
-        const language = try languageOf(gsub, script) orelse return .{};
+        const language = try languageFor(gsub, script, languageIn(asked)) orelse return .{};
         const features = try bytes.from(gsub, try u16At(gsub, 6));
         for (0..@as(usize, try u16At(language, 4)) + 1) |i| {
             // The one that a language cannot do without, and then the others.
@@ -81,6 +82,11 @@ pub const Ligatures = struct {
 
     /// The script's own, or what the font has for every one.
     pub fn languageOf(gsub: []const u8, wanted: *const [4]u8) bytes.Error!?[]const u8 {
+        return languageFor(gsub, wanted, null);
+    }
+
+    /// ... for a text in `its`, a language by its tag, where the script has rules of their own for that, and those for any else.
+    pub fn languageFor(gsub: []const u8, wanted: *const [4]u8, its: ?[4]u8) bytes.Error!?[]const u8 {
         const scripts = try bytes.from(gsub, try u16At(gsub, 4));
         var own: ?usize = null;
         var other: ?usize = null;
@@ -91,7 +97,11 @@ pub const Ligatures = struct {
             if (std.mem.eql(u8, record[0..4], "DFLT") or (other == null and std.mem.eql(u8, record[0..4], "dflt"))) other = at;
         }
         const script = try bytes.from(scripts, own orelse other orelse return null);
-        const at = try u16At(script, 0);
+        var at = try u16At(script, 0);
+        if (its) |*language| for (0..try u16At(script, 2)) |i| {
+            const record = try bytes.some(script, 4 + 6 * i, 6);
+            if (std.mem.eql(u8, record[0..4], language)) at = try u16At(record, 4);
+        };
         return if (at == 0) null else try bytes.from(script, at);
     }
 
@@ -154,3 +164,18 @@ pub const Ligatures = struct {
         return if (first > letter) null else @as(usize, try u16At(table, 8 + size * least)) + letter - first;
     }
 };
+
+test "a script's rules for a language are that one's, and those for any where it has none" {
+    // `latn` with the feature 0 for any language and none for Turkish.
+    const words = [_]u16{ 1, 0, 10, 42, 42, 1, 'l' << 8 | 'a', 't' << 8 | 'n', 8, 10, 1, 'T' << 8 | 'R', 'K' << 8 | ' ', 18, 0, 0xFFFF, 1, 0, 0, 0xFFFF, 0 };
+    var gsub: [2 * words.len]u8 = undefined;
+    for (words, 0..) |word, i| std.mem.writeInt(u16, gsub[2 * i ..][0..2], word, .big);
+    for ([_]struct { ?[4]u8, u16 }{ .{ null, 1 }, .{ "TRK ".*, 0 }, .{ "SRB ".*, 1 } }) |row| {
+        const language = (try Ligatures.languageFor(&gsub, "latn", row[0])).?;
+        try std.testing.expectEqual(row[1], try u16At(language, 4));
+    }
+    try std.testing.expectEqual(null, try Ligatures.languageFor(&gsub, "cyrl", "TRK ".*));
+    const features = [_]Feature{ .{ .tag = "smcp".*, .value = 1 }, .{ .tag = @splat(0), .value = std.mem.readInt(u32, "TRK ", .big) } };
+    try std.testing.expectEqualStrings("TRK ", &languageIn(&features).?);
+    try std.testing.expectEqual(null, languageIn(features[0..1]));
+}

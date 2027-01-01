@@ -107,6 +107,7 @@ test "a trace has what a page did, at the page's own moments, with its pages in 
         const frame = page.target;
         const inner = try page.format("{s}/frame", .{fx.origin});
         const marked = try std.fmt.parseFloat(f64, try page.says("performance.getEntriesByName('here')[0].startTime"));
+        const painted = try std.fmt.parseFloat(f64, try page.says("new Promise((done) => new PerformanceObserver((list) => list.getEntriesByName('first-contentful-paint').forEach((entry) => done(entry.startTime))).observe({ type: 'paint', buffered: true }))"));
         const trace = try Trace.endBy(page);
         try testing.expect(trace.is_whole);
         try page.refused("Tracing.end", .{}, -32000, "Tracing is not started");
@@ -131,6 +132,20 @@ test "a trace has what a page did, at the page's own moments, with its pages in 
             const at = try trace.where(moment, "args.frame", frame);
             try testing.expect(int(at, "ts") >= int(begins, "ts"));
         }
+        // When something of it was first seen, in the navigation that brought it (GitHub #2460).
+        for ([_][]const u8{ "firstPaint", "firstContentfulPaint" }) |name| {
+            const at = try trace.where(name, "args.frame", frame);
+            try testing.expectEqualStrings("R", cdp.stringAt(at, "ph").?);
+            try testing.expectEqualStrings("loading,rail,devtools.timeline", cdp.stringAt(at, "cat").?);
+            try testing.expectEqualStrings(cdp.stringAt(begins, "args.data.navigationId").?, cdp.stringAt(at, "args.data.navigationId").?);
+            // (The page's own moment is coarser.)
+            try testing.expectApproxEqAbs(painted * 1000, @as(f64, @floatFromInt(int(at, "ts") - int(begins, "ts"))), 200);
+        }
+        const largest = try trace.where("largestContentfulPaint::Candidate", "args.frame", frame);
+        try testing.expectEqualStrings("text P", try page.format("{s} {s}", .{ cdp.stringAt(largest, "args.data.type").?, cdp.stringAt(largest, "args.data.nodeName").? }));
+        try testing.expect(int(largest, "args.data.size") > 0 and int(largest, "args.data.candidateIndex") == 1);
+        const described = try page.ok("DOM.describeNode", .{ .backendNodeId = int(largest, "args.data.nodeId") });
+        try testing.expectEqualStrings("p", cdp.stringAt(described, "node.localName").?);
         const committed = try trace.where("CommitLoad", "args.data.url", url);
         try testing.expect(cdp.at(committed, "args.data.isMainFrame").?.bool);
         try testing.expectEqualStrings("X", cdp.stringAt(committed, "ph").?);

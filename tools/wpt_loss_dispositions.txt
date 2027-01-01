@@ -3207,3 +3207,31 @@ kind = user-ruling
 why = 19 -> 18 in generation 306 (main 4f51260b5), as in generation 304: "A iframe should report its RT entry when the response is done and before it is completely loaded", lost in none of three re-runs: the test asks for a number greater than its own time and got the same one, the fault of the test that is reported as web-platform-tests/wpt#67213 (GitHub #2187).
 date = 2026-12-31
 decision = as for generation 284, main's ruling train-244 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[crane/om1-math-function-reification.html]
+generation = 308
+kind = user-ruling
+why = 7 -> 5 in generation 308 (main 8cbfb9454): a declared math function of a style's map is a sum, also where one value is left of it (CSS Typed OM 5.6, step 3), and the two subtests want a single value. They are Crane's own and are changed with the next hand-in (GitHub #2455).
+date = 2027-01-01
+decision = main's ruling web1-20: the specification's rule, in place of Q95
+
+[editing/other/empty-elements-insertion.html]
+generation = 308
+kind = user-ruling
+why = 5 -> 4 in generation 308 (main 8cbfb9454): a press at the middle of an empty element goes to what is at that point, since boxes are placed by their anchors. The subtest is "Insert text into the unstyled inline element", and by the public results of web-platform-tests Chrome 159, Firefox 162 and Safari 27.3 each fail that one (GitHub #1749).
+date = 2027-01-01
+decision = main, January 1, 2027, under the user's standing word of 2026-12-03: what brings Crane to what browsers do, and fails in Chrome 159, Firefox 162 and Safari 27.3 alike
+
+[screen-orientation/lock-basic.html]
+generation = 308
+kind = user-ruling
+why = 1 -> 0 in generation 308 (main 8cbfb9454): a driver's click on an element of a fullscreen page is refused, for the root element is found at its place. A fault of Crane's that is being repaired (GitHub #2561).
+date = 2027-01-01
+decision = main, January 1, 2027, 7:06 AM ET: repaired forward
+
+[screen-orientation/orientation-reading.html]
+generation = 308
+kind = user-ruling
+why = 5 -> 4 in generation 308 (main 8cbfb9454): the same fault as in lock-basic.html, by the page's own words: "the element is under <html>" (GitHub #2561).
+date = 2027-01-01
+decision = main, January 1, 2027, 7:06 AM ET: repaired forward

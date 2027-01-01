@@ -413,11 +413,8 @@ pub fn sniffInImageContext(
 ) !?MimeType {
     // 1. If the supplied MIME type is an XML MIME type, the computed MIME type
     //    is the supplied MIME type. Abort these steps.
-    if (supplied_mime_type) |supplied| {
-        if (predicates.isXmlMimeType(&supplied)) {
-            return try copyMimeType(allocator, supplied);
-        }
-    }
+    // STATED DEVIATION (docs/deviations.md): step 4 comes to the same for a
+    // text, and a picture that its server calls XML is one by its first bytes.
 
     // 2. Let image-type-matched be the result of executing the image type
     //    pattern matching algorithm with the resource header

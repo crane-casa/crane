@@ -742,7 +742,7 @@ fn sharedPushReplaceState(instance: *runtime.Instance, data: runtime.JSValue, ur
             .push => .push,
             .replace => .replace,
         },
-        .destination_url = new_url,
+        .destination_url = @import("dom").text_directives.Split.of(new_url).url,
         .is_same_document = true,
         .classic_history_api_state = serialized,
     });
@@ -775,12 +775,15 @@ fn urlAndHistoryUpdate(
     internal: *InternalState,
     bc: *BrowsingContext,
     window: *runtime.Instance,
-    new_url: []const u8,
+    given_url: []const u8,
     serialized: joint_history.SerializedState,
     handling: joint_history.HistoryHandling,
     restore_state: bool,
     opened: bool,
 ) !void {
+    // URL Fragment Text Directives 3.3.1: "let fragment directive be the result of running remove the fragment directive on newUrl".
+    const split: @import("dom").text_directives.Split = .of(given_url);
+    const new_url = split.url;
     // Step 4: "If document's is initial about:blank is true, then set
     // historyHandling to "replace"." - pushState() on an initial about:blank
     // document behaves as replaceState(), wherever that document's
@@ -805,7 +808,11 @@ fn urlAndHistoryUpdate(
     // not laid out for that.)
     const at = @import("dom").window_globals.lastScrollPosition(window);
     history.saveScrollPosition(bc.id, at[0], at[1]);
+    const is_same_page = if (history.displayedEntry(bc.id)) |active| std.mem.eql(u8, withoutFragment(active.url), withoutFragment(new_url)) else false;
     const nav = try history.navigateSameDocument(bc.id, new_url, owned, effective, .undefined);
+    // "If newUrl does not equal activeEntry's URL with exclude fragments set to true or fragment directive is not null, then let historyEntry's
+    // directive state be a new directive state", and for a replace where there is a directive.
+    if (split.directive != null or (effective == .push and !is_same_page)) _ = history.setDirective(nav.entry, split.directive) catch {};
     // Step 8: "Restore the history object state" - the next read deserializes
     // the new entry's state.
     if (restore_state) {
@@ -850,6 +857,10 @@ fn urlAndHistoryUpdate(
         .push => .push,
         .replace => .replace,
     });
+}
+
+fn withoutFragment(url: []const u8) []const u8 {
+    return url[0 .. std.mem.indexOfScalar(u8, url, '#') orelse url.len];
 }
 
 /// Set the URL of `window`'s associated Document - which its realm records,
@@ -1004,6 +1015,8 @@ fn applySameDocumentEntry(window: *runtime.Instance, old_url: []const u8, entry:
     const scroll_position = entry.scroll_position;
     const scroll_restoration_manual = entry.scroll_restoration_manual;
     const entry_id = entry.id;
+    const directive: joint_history.DirectiveState = .{ .id = entry.directive.id, .value = if (entry.directive.value) |value| allocator.dupe(u8, value) catch null else null };
+    defer if (directive.value) |value| allocator.free(value);
 
     setDocumentUrl(window, new_url);
     // The Browser's navigation observer: a same-document traversal (CDP
@@ -1044,8 +1057,11 @@ fn applySameDocumentEntry(window: *runtime.Instance, old_url: []const u8, entry:
     // another entry, in a popstate listener or when `finished` was settled
     // above, and is then where that one put it.
     if (!scroll_restoration_manual and isAtEntry(window, entry_id) and !@import("dom").navigation_api.suppressesNormalScrollRestoration(window)) {
-        if (scroll_position) |position| @import("dom").window_globals.performScroll(window, position[0], position[1], .nobody);
+        if (scroll_position) |position| @import("dom").window_globals.performScroll(window, position[0], position[1], .nobody, .instant);
     }
+
+    // URL Fragment Text Directives 3.3.2: the document has the texts marked that this entry's directive names.
+    if (isAtEntry(window, entry_id)) @import("dom").text_directives.traversed(interfaces.Window.get_document(window) catch return, directive);
 
     // 6.4.5: hashchange, when the fragment changed.
     const old_fragment = navigate_steps.fragmentOf(old_url) orelse "";

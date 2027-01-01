@@ -102,8 +102,33 @@ fn goThrough(all: []const Way, states: []const Before, whats: []const []const u8
     };
 }
 
-test "node650 every place: a node whose wrapper is made while a collection comes is what it should be, and stays so" {
-    try goThrough(&ways, &befores, &.{ "full: true", "full: false", "marks: true" });
+// A test for each state: the five together take 110 billion instructions, and a machine that had much else to do gave a test of this kind 0.3
+// billion a second, which is 360 s of a limit of 300 (GitHub #2515).
+fn aNodeIsRight(comptime says: []const u8) !void {
+    const state = comptime for (befores, 0..) |before, i| {
+        if (std.mem.eql(u8, before.says, says)) break i;
+    } else unreachable;
+    try goThrough(&ways, befores[state..][0..1], &.{ "full: true", "full: false", "marks: true" });
+}
+
+test "node650 every place: after a full collection, a node whose wrapper is made while a collection comes is what it should be, and stays so" {
+    try aNodeIsRight("after a full collection");
+}
+
+test "node650 every place: after nodes that were dropped, a node whose wrapper is made while a collection comes is what it should be, and stays so" {
+    try aNodeIsRight("after nodes that were dropped");
+}
+
+test "node650 every place: in a page that keeps its nodes, a node whose wrapper is made while a collection comes is what it should be, and stays so" {
+    try aNodeIsRight("in a page that keeps its nodes");
+}
+
+test "node650 every place: while V8 marks, a node whose wrapper is made while a collection comes is what it should be, and stays so" {
+    try aNodeIsRight("while V8 marks");
+}
+
+test "node650 every place: while V8 marks, after nodes that were dropped, a node whose wrapper is made while a collection comes is what it should be, and stays so" {
+    try aNodeIsRight("while V8 marks, after nodes that were dropped");
 }
 
 test "node650 every place: an object that is no node, and is taken hold of while a collection comes, is what it should be, and stays so" {

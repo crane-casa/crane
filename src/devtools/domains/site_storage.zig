@@ -35,11 +35,11 @@ const BrowserScope = @import("runtime").BrowserScope;
 const S = protocol.Storage;
 
 pub fn takes(method: []const u8) bool {
-    return std.mem.eql(u8, method, S.clearDataForOrigin.method) or std.mem.eql(u8, method, S.clearDataForStorageKey.method) or std.mem.eql(u8, method, S.getUsageAndQuota.method);
+    return std.mem.eql(u8, method, S.clearDataForOrigin.method) or std.mem.eql(u8, method, S.clearDataForStorageKey.method) or std.mem.eql(u8, method, S.getUsageAndQuota.method) or std.mem.eql(u8, method, S.overrideQuotaForOrigin.method);
 }
 
 /// The protocol's StorageType, as far as there is something of it, or a client that names all it
-/// knows names it: Crane keeps neither files (navigator.storage.getDirectory()) nor shaders.
+/// knows names it: Crane keeps no shaders.
 const Kind = enum { cookies, local_storage, indexeddb, cache_storage, service_workers, file_systems, shader_cache, all };
 
 /// "Comma separated list of StorageType to clear." One that is not known is passed over, as in
@@ -54,6 +54,7 @@ fn kindsOf(list: []const u8) ?std.EnumSet(Kind) {
 
 pub fn answer(session: *targets.Session, arena: Allocator, command: *const json_rpc.Command) !void {
     if (std.mem.eql(u8, command.method, S.getUsageAndQuota.method)) return answerUsage(session, arena, command);
+    if (std.mem.eql(u8, command.method, S.overrideQuotaForOrigin.method)) return answerQuota(session, arena, command);
     const by_key = std.mem.eql(u8, command.method, S.clearDataForStorageKey.method);
     const site, const list = if (by_key) read: {
         const params = params_reader.read(S.clearDataForStorageKey.Params, arena, command.params) catch |err| return refuse(session, command, .invalid_params, "Invalid parameters", @errorName(err));
@@ -67,7 +68,7 @@ pub fn answer(session: *targets.Session, arena: Allocator, command: *const json_
         return refuse(session, command, .invalid_params, if (by_key) "Unable to deserialize storage key" else try std.fmt.allocPrint(arena, "{s} is not a valid URL", .{site}), null);
     const kinds = kindsOf(list) orelse return refuse(session, command, .invalid_params, "No valid storage type specified", null);
     const named: clear_site_data.Named = .{
-        .shared = .init(.{ .databases = kinds.contains(.indexeddb), .workers = kinds.contains(.service_workers), .caches = kinds.contains(.cache_storage) }),
+        .shared = .init(.{ .databases = kinds.contains(.indexeddb), .workers = kinds.contains(.service_workers), .caches = kinds.contains(.cache_storage), .files = kinds.contains(.file_systems) }),
         .areas = kinds.contains(.local_storage),
     };
     const context = target.context.group();
@@ -92,6 +93,31 @@ const no_page = "Only a page's session has a site's storage";
 
 fn pageOf(session: *targets.Session) ?*targets.Target {
     return if (session.kind == .page) session.target else null;
+}
+
+/// Storage.overrideQuotaForOrigin: what the site may have from now on, in the browser context of the session's page, or again what every site may.
+/// The files that a site writes are refused past it, and estimate() says it; no other store of Crane's refuses anything yet.
+fn answerQuota(session: *targets.Session, arena: Allocator, command: *const json_rpc.Command) !void {
+    const params = params_reader.read(S.overrideQuotaForOrigin.Params, arena, command.params) catch |err| return refuse(session, command, .invalid_params, "Invalid parameters", @errorName(err));
+    const target = pageOf(session) orelse return refuse(session, command, .server_error, no_page, null);
+    const key = (try storage_keys.ofUrl(arena, params.origin)) orelse return refuse(session, command, .invalid_params, try std.fmt.allocPrint(arena, "{s} is not a valid URL", .{params.origin}), null);
+    const quota: ?u64 = if (params.quotaSize) |size| quota: {
+        if (!(size >= 0)) return refuse(session, command, .invalid_params, "Invalid quota", null);
+        break :quota std.math.lossyCast(u64, size);
+    } else null;
+    const reply: Reply = .{ .link = session.link.retain(), .id = command.id };
+    const profile = target.context.group().profile orelse return Task.post(target.context.side, key, .{ .quota = .{ .size = quota, .reply = reply } });
+    setQuota(profile.scope, key, quota) catch |err| {
+        reply.drop();
+        return err;
+    };
+    reply.ok(.{});
+}
+
+fn setQuota(scope: *BrowserScope, key: StorageKey, quota: ?u64) !void {
+    const serialized = try key.serialize(scope.allocator);
+    defer scope.allocator.free(serialized);
+    try (try scope.of(@import("storage").FileStore)).setQuota(serialized, quota);
 }
 
 fn answerUsage(session: *targets.Session, arena: Allocator, command: *const json_rpc.Command) !void {
@@ -149,18 +175,19 @@ const UsageJob = struct {
     }
 };
 
-/// The kinds that Crane keeps. (Chrome 160 lists files too, and leaves localStorage out of the usage and the list.)
+/// The kinds that Crane keeps. (Chrome 160 leaves localStorage out of the usage and the list.)
 fn sayUsage(scope: *BrowserScope, key: []const u8, local: ?u64, reply: dispatch.Reply(S.getUsageAndQuota)) void {
     const its = site_usage.of(scope, key, local);
     reply.ok(.{
         .usage = @floatFromInt(its.total()),
-        .quota = @floatFromInt(site_usage.quota),
-        .overrideActive = false,
+        .quota = @floatFromInt(its.quota),
+        .overrideActive = its.is_quota_set,
         .usageBreakdown = &.{
             .{ .storageType = .indexeddb, .usage = @floatFromInt(its.databases) },
             .{ .storageType = .cache_storage, .usage = @floatFromInt(its.caches) },
             .{ .storageType = .service_workers, .usage = @floatFromInt(its.workers) },
             .{ .storageType = .local_storage, .usage = @floatFromInt(its.local) },
+            .{ .storageType = .file_systems, .usage = @floatFromInt(its.files) },
         },
     });
 }
@@ -192,6 +219,8 @@ const Task = struct {
         all: struct { named: clear_site_data.Named, cookies: bool, reply: Reply },
         /// How much there is of it, in a Browser that has its storages to itself.
         usage: dispatch.Reply(S.getUsageAndQuota),
+        /// What it may have, in such a Browser.
+        quota: struct { size: ?u64, reply: Reply },
     };
 
     fn post(side: *BrowserSide, key: StorageKey, what: What) Allocator.Error!void {
@@ -199,6 +228,7 @@ const Task = struct {
             .sessions => {},
             .all => |all| all.reply.drop(),
             .usage => |reply| reply.drop(),
+            .quota => |quota| quota.reply.drop(),
         };
         const self = try side.allocator.create(Task);
         errdefer side.allocator.destroy(self);
@@ -218,6 +248,7 @@ const Task = struct {
                 clear_site_data.clearOfBrowser(b.scope, self.key, all.named);
                 all.reply.ok(.{});
             },
+            .quota => |quota| if (setQuota(b.scope, self.key, quota.size)) quota.reply.ok(.{}) else |_| quota.reply.fail(.internal_error, "Out of memory"),
             .usage => |reply| {
                 const serialized = self.key.serialize(self.side.allocator) catch return reply.fail(.internal_error, "Out of memory");
                 defer self.side.allocator.free(serialized);
@@ -233,6 +264,7 @@ const Task = struct {
             .sessions => {},
             .all => |all| all.reply.fail(.internal_error, "Internal error"),
             .usage => |reply| reply.fail(.internal_error, "Internal error"),
+            .quota => |quota| quota.reply.fail(.internal_error, "Internal error"),
         }
     }
 

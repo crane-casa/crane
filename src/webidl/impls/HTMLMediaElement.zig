@@ -660,6 +660,8 @@ pub const InternalState = struct {
         if (change.loadedmetadata) try self.event("loadedmetadata");
         if (change.loadeddata) {
             self.syncDelay();
+            // Its first frame is there to be seen.
+            if (self.activity.instance) |instance| if (common.documentOf(instance)) |document| dom.paint_timing.mayShow(document);
             try self.event("loadeddata");
         }
         if (change.timeupdate_waiting) {

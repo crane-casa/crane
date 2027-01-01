@@ -168,8 +168,9 @@ fn hasActivationBehavior(target: *runtime.Instance) bool {
 /// element has no href attribute, then return"; otherwise what the click asks
 /// of the hyperlink (html.hyperlink_activation). The image map coordinates of
 /// an ismap image are not modelled.
-fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) void {
-    const data = element_data.of(target) orelse return;
-    if (element_data.getAttributeByNamespaceAndLocalName(data, null, "href") == null) return;
+fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) bool {
+    const data = element_data.of(target) orelse return false;
+    if (element_data.getAttributeByNamespaceAndLocalName(data, null, "href") == null) return false;
     @import("html").hyperlink_activation.activate(target, event, element_data.getAttributeByNamespaceAndLocalName(data, null, "download") != null);
+    return true;
 }

@@ -146,6 +146,8 @@ pub const OffscreenCanvasSteps = struct {
     receive: *const fn (realm: runtime.Context, holder: *CanvasHolder) anyerror!*runtime.Instance,
     /// Its inherited direction.
     direction: *const fn (instance: *runtime.Instance) CanvasHolder.Direction,
+    /// Its inherited language; empty for "explicitly unknown". BORROWED, until it is transferred.
+    language: *const fn (instance: *runtime.Instance) []const u8,
 };
 
 /// ImageBitmap's installHooks, once, at process start (the steps live in
@@ -175,6 +177,12 @@ const Installed = struct {
 pub fn inheritedDirectionOf(canvas: *runtime.Instance) CanvasHolder.Direction {
     const owner = Installed.read().offscreen_canvas orelse return .ltr;
     return owner.direction(canvas);
+}
+
+/// And its language.
+pub fn inheritedLanguageOf(canvas: *runtime.Instance) []const u8 {
+    const owner = Installed.read().offscreen_canvas orelse return "";
+    return owner.language(canvas);
 }
 
 /// Whether `instance` is a transferable ImageBitmap or OffscreenCanvas

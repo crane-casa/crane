@@ -152,7 +152,7 @@ fn yesNo(b: bool) []const u8 {
 test "an input task in a same-origin iframe that asks for no rendering ends its frame there: the iframe's entry, not its parent's" {
     const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
     defer browser.deinit();
-    try loadPage(browser, "<iframe srcdoc='<body>child</body>'></iframe>");
+    try loadPage(browser, "<p>parent</p><iframe srcdoc='<body>child</body>'></iframe>");
     try testing.expect(try truthy(browser, "frames.length === 1 && frames[0].document.readyState === 'complete'"));
 
     // loaf-pointer-without-render-iframe.html's frame, its own listener long,

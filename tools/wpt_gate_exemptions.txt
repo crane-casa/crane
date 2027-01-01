@@ -273,11 +273,6 @@ kind      = needs-renderer
 why       = the frame sits 10000vw to the side in a scroller that is a flex container, and the layout sets the items of one below each other until it lays flex containers out (GitHub #512): the frame is near and loads, and its load calls iframe_onload, which the test never defines (it defines img_onload), so the harness reports an ERROR; far to the side it would not load and the file passes
 assertion = harness ERROR: ReferenceError: iframe_onload is not defined (its one subtest passes)
 
-[performance-timeline/getEntriesByName-sort.html]
-kind      = needs-renderer
-why       = the test waits for the "first-contentful-paint" PerformancePaintTiming entry, which Paint Timing marks only when the rendering of a document paints contentful content ("mark paint timing" in update the rendering, with a contentful paint of the page's text); Crane paints nothing, so the entry never comes and the promise never settles - a renderer's answer, not geometry alone: the integrator's ruling of 2026-11-18 (paint timing is the renderer's; Crane's PerformancePaintTiming stays a stub until a renderer reports what it painted, so a renderer brings that work with it); Chrome 157 and Safari 27.2 pass 1/1, Firefox 160 fails its sort assertion
-assertion = TIMEOUT: getEntriesByName() sorts the paint entry by startTime - Test timed out
-
 # follows-majority (the user, 2026-11-18 2:36 PM ET, "Add the exemption kind"; lane gate1, 3:04 PM ET): files that
 # block although Crane's result is the one golden rule 2 says is correct. Each was verified subtest by subtest
 # (status and failing assertion) against generation 229 (wpt-results/sweep-499dbc7841, main 499dbc7841f) and the

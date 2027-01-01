@@ -58,6 +58,8 @@ pub const Writer = struct {
     /// Of one line that goes on under some letters, and of one letter.
     gaps: std.ArrayList([2]f64) = .empty,
     outline: glyphs.Outline = .{},
+    /// The line of the text whose lines are drawn alone (`writeLinesUnder`).
+    only_row: ?usize = null,
     /// The colour of the shadow that the lines are drawn for (`shadowsOf`).
     shade: ?dl.Color = null,
     /// How many spaces were in the text that was written last, which had nothing else, and on which baseline (`placeLetters`).
@@ -83,32 +85,84 @@ pub const Writer = struct {
     /// `text` with its lines and its shadows, as `look` has it.
     pub fn write(self: *Writer, text: *page_text.Drawn, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
         const placed = try self.placeLetters(text, font, style, look);
-        if (look.part_count != 0) return self.writeParts(text, placed, font, style, look);
+        if (look.part_count != 0) return self.writeParts(.all, &.{}, text, placed, font, style, look);
         return self.writePlaced(text.lines, placed, font, style, look);
+    }
+
+    /// The text's own lines under its letters. `row`: of this line of it alone, whose background covers them (paint.zig `writeMarked`).
+    pub fn writeLinesUnder(self: *Writer, row: ?usize, text: *const page_text.Drawn, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
+        const is_turned = style.direction == .rtl;
+        try self.shadowsOf(look, text.lines, placed, &.{}, font, is_turned);
+        self.only_row = row;
+        defer self.only_row = null;
+        return self.linesOf(look, text.lines, placed, font, is_turned, false);
+    }
+
+    /// Which of a text with parts is written: what hangs over into a part (`hangingOf`) comes before the backgrounds of the parts, with the lines under the text, and all else behind them.
+    pub const Share = enum { hanging, others, all };
+
+    /// A background of a part of the text: from where to where on line `row` of that.
+    pub const Background = struct { rect: dl.Rect, color: dl.Color, row: usize, from: f64, to: f64 };
+
+    /// Which letters are in no part and go over the edge of a background, or throw a shadow, which may fall on any; null where none does.
+    pub fn hangingOf(self: *Writer, text: *const page_text.Drawn, placed: []const Placed, look: *const platform.TextLook, backgrounds: []const Background) Error!?[]const bool {
+        const out = try self.scratch.alloc(bool, placed.len);
+        var any = false;
+        var at: usize = 0;
+        for (placed, out) |*letter, *hangs| {
+            at = offsetOf(text, letter, at);
+            hangs.* = partAt(look, at) == null and (look.shadow_count != 0 or try self.goesOver(letter, look.stroke / 2, backgrounds));
+            any = any or hangs.*;
+        }
+        return if (any) out else null;
+    }
+
+    fn goesOver(self: *Writer, letter: *const Placed, stroke: f64, backgrounds: []const Background) Error!bool {
+        // (An upright letter of a line that goes down stands in the middle of its place.)
+        if (letter.is_upright) return false;
+        const far = 2 * letter.size + stroke;
+        for (backgrounds) |*own| {
+            // (Most are far from any: their outlines are not asked for.)
+            if (own.row != letter.line or letter.x + far < own.from or letter.x - far > own.to) continue;
+            const box = try self.boxOf(letter) orelse return false;
+            if (box[2] + stroke > own.from + hair and box[0] - stroke < own.to - hair) return true;
+        }
+        return false;
+    }
+
+    /// Less than can be seen of a letter that hangs over.
+    const hair = 1.0 / 64.0;
+
+    /// Where in the text `letter` is, `before` that of the one before it: a hyphen at the end of a line, or a "…", is with what is before it.
+    fn offsetOf(text: *const page_text.Drawn, letter: *const Placed, before: usize) usize {
+        const from = @intFromPtr(letter.shown.ptr) -% @intFromPtr(text.text.shown.ptr);
+        return if (from < text.text.shown.len) text.text.ownOffset(from) else before;
+    }
+
+    fn partAt(look: *const platform.TextLook, at: usize) ?usize {
+        return for (look.parts.?[0..look.part_count], 0..) |*part, k| {
+            if (at >= part.from and at < part.to) break k;
+        } else null;
     }
 
     /// A text with parts in another look: each has its letters, on what the painter has put there before (paint.zig `highlighted`). The text's own lines go on under all of it, and through it over all, and
     /// those of a part lie on them (CSS Pseudo-Elements 4 3.6; Chrome 160, Firefox 162 and Safari 27.3).
-    noinline fn writeParts(self: *Writer, text: *const page_text.Drawn, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
+    pub noinline fn writeParts(self: *Writer, share: Share, hanging: []const bool, text: *const page_text.Drawn, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
         const parts = look.parts.?[0..look.part_count];
         var own: std.ArrayList(Placed) = .empty;
         const is_turned = style.direction == .rtl;
         // (Of the lines alone: the letters have theirs in the look that each is in.)
-        try self.shadowsOf(look, text.lines, placed, &.{}, font, is_turned);
-        try self.linesOf(look, text.lines, placed, font, is_turned, false);
-        for (0..parts.len + 1) |n| {
+        if (share != .others) try self.writeLinesUnder(null, text, placed, font, style, look);
+        for (0..if (share == .hanging) 1 else parts.len + 1) |n| {
             // (First what is in no part.)
             const i = if (n == 0) parts.len else n - 1;
             dropping.all(&own);
             var at: usize = 0;
-            for (placed) |*letter| {
-                // (A hyphen at the end of a line, or a "…", is with what is before it.)
-                const from = @intFromPtr(letter.shown.ptr) -% @intFromPtr(text.text.shown.ptr);
-                if (from < text.text.shown.len) at = text.text.ownOffset(from);
-                const part = for (parts, 0..) |*part, k| {
-                    if (at >= part.from and at < part.to) break k;
-                } else parts.len;
-                if (part == i) try own.append(self.scratch, letter.*);
+            for (placed, 0..) |*letter, k| {
+                at = offsetOf(text, letter, at);
+                if (partAt(look, at) orelse parts.len != i) continue;
+                if (n == 0 and share != .all and hanging[k] != (share == .hanging)) continue;
+                try own.append(self.scratch, letter.*);
             }
             if (i == parts.len) {
                 const letters = try self.scratch.dupe(Placed, own.items);
@@ -127,7 +181,7 @@ pub const Writer = struct {
             const letters = try self.scratch.dupe(Placed, own.items);
             try self.writePlaced(rows, letters, font, style, &parts[i].look);
         }
-        try self.linesOf(look, text.lines, placed, font, is_turned, true);
+        if (share != .hanging) try self.linesOf(look, text.lines, placed, font, is_turned, true);
     }
 
     fn writePlaced(self: *Writer, rows: []const TextLine, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
@@ -1045,6 +1099,7 @@ pub const Writer = struct {
             var behind: usize = 0;
             for (rows, 0..) |*row, i| {
                 while (behind < placed.len and placed[behind].line < i) behind += 1;
+                if (self.only_row) |only| if (only != i) continue;
                 // (4 2.8: not where it was cut, at the end of a line, but where the element begins and ends.)
                 const long = row.right - row.left;
                 const at_start = if (i == 0 or line.clones) line.inset[0] + line.inset_percent[0] * long / 100 else 0;
