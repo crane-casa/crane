@@ -702,7 +702,7 @@ const Style = struct {
     }
 
     /// The facts of `style`, which is `element`'s, and which of its pseudo-elements in the line with its text rules make.
-    inline fn factsOf(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle) TextFacts {
+    fn factsOf(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle) callconv(hot) TextFacts {
         const facts: TextFacts = .of(style);
         const state = dom.style.element_style.existingOf(element) orelse return facts;
         const cached = if (state.cached) |*c| c else return facts;
@@ -1352,18 +1352,20 @@ const Collector = struct {
 
     /// The box of the pseudo-element `name` of `node` is next in the line, if it is in one: a text that is not collected, or an atomic inline.
     noinline fn generated(self: *Collector, node: *NodeBase, comptime name: []const u8, comptime reads: Reads) !void {
-        var held: ?dom.style.HeldStyle = null;
-        defer if (held) |h| h.release();
-        const style = if (reads == .unprepared) self.styles.?.pseudo(node, name) orelse return error.NotProven else read: {
-            held = (try dom.style.computedStyle(instanceOf(node) orelse return, name)) orelse return;
-            break :read held.?.style;
-        };
+        if (reads == .unprepared) return self.generatedOf(self.styles.?.pseudo(node, name) orelse return error.NotProven, false);
+        const held = (try dom.style.computedStyle(instanceOf(node) orelse return, name)) orelse return;
+        defer held.release();
+        return self.generatedOf(held.style, reads == .bounded);
+    }
+
+    /// `generated` of one whose style is `style`.
+    fn generatedOf(self: *Collector, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) !void {
         const facts: TextFacts = .of(style);
         const content = style.at(.content);
         if (content.* != .content or facts.box == .none or facts.out_of_flow or facts.floating or facts.block) return;
         if (facts.atomic) {
-            try self.emitForRange(reads == .bounded, .open_atomic);
-            return self.emitForRange(reads == .bounded, .close_atomic);
+            try self.emitForRange(bounded, .open_atomic);
+            return self.emitForRange(bounded, .close_atomic);
         }
         var written: std.ArrayList(u8) = .empty;
         errdefer written.deinit(self.allocator);
@@ -1373,7 +1375,7 @@ const Collector = struct {
         if (written.items.len == 0) return;
         const bytes = try written.toOwnedSlice(self.allocator);
         errdefer self.allocator.free(bytes);
-        try self.emitForRange(reads == .bounded, .{ .text = .{ .bytes = bytes, .whitespace = facts.whitespace, .visible = false, .owned = true } });
+        try self.emitForRange(bounded, .{ .text = .{ .bytes = bytes, .whitespace = facts.whitespace, .visible = false, .owned = true } });
     }
 
     /// `enter` of an ordinary element that has nothing in it but `only`, a text:

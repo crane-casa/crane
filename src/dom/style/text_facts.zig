@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const css = @import("css");
+const hot = @import("invariant").hot;
 const generated_pictures = @import("generated_pictures.zig");
 const values = css.style_values;
 const Keyword = values.Keyword;
@@ -147,7 +148,7 @@ pub const TextFacts = packed struct(u32) {
     }
 
     /// These, of an element that rules make a ::before or an ::after for. It is not `ordinary` then, and no `Code` stands for it: nobody else is asked for one.
-    pub inline fn generating(self: TextFacts, before: bool, after: bool) TextFacts {
+    pub fn generating(self: TextFacts, before: bool, after: bool) callconv(hot) TextFacts {
         if (!before and !after) return self;
         var out = self;
         out.generates_before = before;
