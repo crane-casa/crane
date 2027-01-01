@@ -35,7 +35,8 @@ pub const Behavior = struct {
     legacy_canceled_activation: ?*const fn (target: *runtime.Instance) void = null,
 };
 
-/// The elements that a click may activate, from its target outward: those on its path that are of a type with a behaviour.
+/// The elements that a click may activate after the event's activationTarget, which is the first: those on its path farther out that are of a type with a
+/// behaviour. Most clicks have none, and pay a look at the kind of each (`mayHave`; GitHub #2602).
 ///
 /// DOM 2.9 has one activation target, chosen before any listener runs, and HTML has each button and each input be one, so that a button which does nothing ends the click on the link around it. No
 /// browser does: the click goes from its target outward, once its listeners have run, until an element has done something with it (whatwg/html#10032; docs/deviations.md). What a checkbox and a radio
@@ -48,19 +49,28 @@ pub const Way = struct {
     /// (A link in a label in a link is three.)
     const most = 8;
 
-    pub fn add(self: *Way, target: *runtime.Instance) void {
+    /// `target` is farther out on the path than the last one.
+    pub inline fn add(self: *Way, target: *runtime.Instance) void {
+        if (mayHave(target)) self.addFound(target);
+    }
+
+    noinline fn addFound(self: *Way, target: *runtime.Instance) void {
         if (self.len == most or of(target) == null) return;
         self.places[self.len] = .{};
         self.places[self.len].set(target);
         self.len += 1;
     }
 
-    pub fn release(self: *Way) void {
+    pub inline fn release(self: *Way) void {
+        if (self.len != 0) self.letGo();
+    }
+
+    fn letGo(self: *Way) void {
         for (self.places[0..self.len]) |*place| place.release();
         self.len = 0;
     }
 
-    /// `event`, dispatched at `target`, has run its listeners, and none prevented it.
+    /// `event`, dispatched at `target`, has run its listeners, and none prevented it; and the activationTarget had nothing to do with it.
     pub fn run(self: *Way, event: *runtime.Instance, target: *runtime.Instance) void {
         for (self.places[0..self.len]) |*place| {
             // (One before it may have taken it away.)
@@ -72,8 +82,44 @@ pub const Way = struct {
 };
 
 const max_behaviors = 16;
+
+const Table = struct {
+    list: hook.List(Behavior, max_behaviors) = .empty,
+    /// The kinds of target that a behaviour may be for (`kindOf`).
+    kinds: u64 = 0,
+};
+
 /// Process-wide, written once at start-up (hook.zig).
-var behaviors: hook.Hook(hook.List(Behavior, max_behaviors)) = .init(.empty);
+var behaviors: hook.Hook(Table) = .init(.{});
+
+/// One bit for the interface that `vtable` is of. Some of them share one: of what is often around something that is clicked none shares it with an interface that
+/// has a behaviour ("the kinds of what is around most things have no behaviour").
+inline fn kindOf(vtable: *const runtime.VTable) u64 {
+    return kindOfKey(vtable.interface_key);
+}
+
+inline fn kindOfKey(key: u32) u64 {
+    return @as(u64, 1) << @truncate(key >> 2);
+}
+
+test "the kinds of what is around most things have no behaviour" {
+    var active: u64 = 0;
+    for ([_][]const u8{ "HTMLAnchorElement", "HTMLAreaElement", "HTMLButtonElement", "HTMLElement", "HTMLInputElement", "HTMLLabelElement", "MathMLAnchorElement", "SVGAElement" }) |name| active |= kindOfKey(runtime.interfaceKey(name));
+    for ([_][]const u8{
+        "Window",             "Document",             "HTMLDocument",        "ShadowRoot",           "HTMLHtmlElement",         "HTMLBodyElement",  "HTMLDivElement",
+        "HTMLSpanElement",    "HTMLParagraphElement", "HTMLHeadingElement",  "HTMLFormElement",      "HTMLFieldSetElement",     "HTMLUListElement", "HTMLOListElement",
+        "HTMLLIElement",      "HTMLTableElement",     "HTMLTableRowElement", "HTMLTableCellElement", "HTMLTableSectionElement", "HTMLImageElement", "HTMLPictureElement",
+        "HTMLUnknownElement", "HTMLSlotElement",      "HTMLDetailsElement",  "HTMLPreElement",       "SVGSVGElement",           "SVGGElement",      "SVGPathElement",
+    }) |name| {
+        errdefer std.debug.print("{s}\n", .{name});
+        try std.testing.expectEqual(0, active & kindOfKey(runtime.interfaceKey(name)));
+    }
+}
+
+/// Whether `target` is of a kind that may have a behaviour. No is exact.
+pub inline fn mayHave(target: *runtime.Instance) bool {
+    return behaviors.read().kinds & kindOf(target.vtable) != 0;
+}
 
 /// Install `behavior`. Idempotent: installing the same behaviour again adds
 /// nothing - and a behaviour is the same only if EVERY function it names is
@@ -89,18 +135,23 @@ var behaviors: hook.Hook(hook.List(Behavior, max_behaviors)) = .init(.empty);
 /// (docs/lessons/debugging-equal-constants-share-one-address-in-a-release-build.md).
 pub fn install(behavior: Behavior) void {
     const installed = behaviors.installing();
-    if (installed.contains(behavior)) return;
-    installed.append(behavior);
+    if (installed.list.contains(behavior)) return;
+    installed.list.append(behavior);
+    installed.kinds |= if (behavior.only_of) |interface| kindOf(interface) else std.math.maxInt(u64);
 }
 
 /// The activation behaviour `target` has, or null.
 pub fn of(target: *runtime.Instance) ?Behavior {
-    for (behaviors.read().slice()) |*behavior| {
+    if (!mayHave(target)) return null;
+    for (behaviors.read().list.slice()) |*behavior| {
         if (behavior.only_of) |interface| if (target.vtable != interface) continue;
         if (behavior.has(target)) return behavior.*;
     }
     return null;
 }
+
+const test_vtable_methods: u8 = 0;
+const test_vtable: runtime.VTable = .{ .name = "Target", .deinit = null, .methods_ptr = &test_vtable_methods };
 
 test "a target has the behaviour whose brand check accepts it, installed once" {
     // The test's behaviour: its count lives in the test, not in the product.
@@ -116,15 +167,16 @@ test "a target has the behaviour whose brand check accepts it, installed once" {
     };
     // The test's own empty table, given back whole at its end: this test's
     // always-true brand check must not stay for the process's later tests.
-    const override = behaviors.overrideForTest(.empty);
+    const override = behaviors.overrideForTest(.{});
     defer override.restore();
     defer Test.runs = 0;
-    // Never dereferenced: nothing installed reads the target.
+    // Nothing installed reads more of the target than its interface.
     var target: runtime.Instance = undefined;
+    target.vtable = &test_vtable;
     try std.testing.expect(of(&target) == null);
     install(.{ .has = &Test.has, .run = &Test.run });
     install(.{ .has = &Test.has, .run = &Test.run });
-    try std.testing.expectEqual(@as(usize, 1), behaviors.get().len);
+    try std.testing.expectEqual(@as(usize, 1), behaviors.get().list.len);
     const behavior = of(&target) orelse return error.TestExpectedBehavior;
     try std.testing.expect(behavior.run(&target, &target, &target));
     try std.testing.expectEqual(@as(usize, 1), Test.runs);
@@ -134,7 +186,7 @@ test "behaviours that share a check stay two, and the first installed answers: a
     // Two owners whose `has` functions have the same body are ONE function in
     // a release build. The table and the answer must be Debug's: both
     // behaviours, the first one installed first.
-    const override = behaviors.overrideForTest(.empty);
+    const override = behaviors.overrideForTest(.{});
     defer override.restore();
     const Test = struct {
         var runs: usize = 0;
@@ -152,6 +204,7 @@ test "behaviours that share a check stay two, and the first installed answers: a
     };
     defer Test.runs = 0;
     var target: runtime.Instance = undefined;
+    target.vtable = &test_vtable;
     install(.{ .has = &Test.has, .run = &Test.run });
     install(.{ .has = &Test.has, .run = &Test.later });
     const behavior = of(&target) orelse return error.TestExpectedBehavior;
