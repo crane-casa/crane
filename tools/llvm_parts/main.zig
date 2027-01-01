@@ -542,13 +542,17 @@ fn withoutPlaces(arena: Allocator, argv: []const []const u8) ![]const []const u8
 fn giveAnotherName(arena: Allocator, io: Io, from: []const u8, to: []const u8) !void {
     Io.Dir.cwd().hardLink(from, .cwd(), to, io, .{}) catch |err| {
         if (err != error.CrossDevice) return err;
-        const text = try Io.Dir.cwd().readFileAlloc(io, from, arena, .limited(4 << 30));
-        var own: [8]u8 = undefined;
-        io.random(&own);
-        const beside = try std.fmt.allocPrint(arena, "{s}.{x}", .{ to, own });
-        try Io.Dir.cwd().writeFile(io, .{ .sub_path = beside, .data = text });
-        try Io.Dir.rename(.cwd(), beside, .cwd(), to, io);
+        try copyTo(arena, io, from, to);
     };
+}
+
+fn copyTo(arena: Allocator, io: Io, from: []const u8, to: []const u8) !void {
+    const text = try Io.Dir.cwd().readFileAlloc(io, from, arena, .limited(4 << 30));
+    var own: [8]u8 = undefined;
+    io.random(&own);
+    const beside = try std.fmt.allocPrint(arena, "{s}.{x}", .{ to, own });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = beside, .data = text });
+    try Io.Dir.rename(.cwd(), beside, .cwd(), to, io);
 }
 
 /// Has LLVM optimize `code` as `argv` says, clang's arguments. `list`: the file of the functions
@@ -995,6 +999,22 @@ test "an object goes that no build took for a week, and nothing else" {
     try testing.expectError(error.FileNotFound, tmp.dir.access(io, "b.o", .{}));
     try testing.expectError(error.FileNotFound, tmp.dir.access(io, "b.o.0f3a", .{}));
     try tmp.dir.access(io, "notes", .{});
+}
+
+test "an object that is copied to another disk was taken then, and its directory knows it" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const here = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    try tmp.dir.writeFile(io, .{ .sub_path = "kept.o", .data = "x" });
+    const long_ago: Io.Timestamp = .{ .nanoseconds = 1000 * std.time.ns_per_s };
+    try tmp.dir.setTimestamps(io, "kept.o", .{ .modify_timestamp = .{ .new = long_ago } });
+    try copyTo(arena, io, try std.fs.path.join(arena, &.{ here, "kept.o" }), try std.fs.path.join(arena, &.{ here, "own.o" }));
+    try testing.expect((try tmp.dir.statFile(io, "kept.o", .{})).mtime.nanoseconds > long_ago.nanoseconds);
+    try testing.expectEqualStrings("x", try tmp.dir.readFileAlloc(io, "own.o", arena, .limited(16)));
 }
 
 test "where a directory has more objects than it may hold, those go that were taken the longest ago" {
