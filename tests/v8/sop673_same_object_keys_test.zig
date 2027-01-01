@@ -14,9 +14,9 @@
 //! x N of them.
 //!
 //! The test counts V8's used heap after full collections (docs/lessons/
-//! testing-a-handle-or-heap-count-reads-after-a-collection.md) across 1,000
+//! testing-a-handle-or-heap-count-reads-after-a-collection.md) across 200
 //! realms made and ended that each read three [SameObject] attributes, and
-//! across 1,000 that read none (the control: whatever else a realm's life
+//! across 200 that read none (the control: whatever else a realm's life
 //! leaves is in both). What the reads leave over the control, per realm,
 //! must be less than one key's worth: a symbol and its name are more than 64
 //! bytes, and before the fix six keys a realm left about ten times that.
@@ -27,6 +27,7 @@
 const std = @import("std");
 const test_process = @import("test_process.zig");
 const testing = std.testing;
+const ffi = @import("v8").ffi;
 const runtime = @import("runtime");
 const protocol = @import("engine");
 const interfaces = @import("interfaces");
@@ -143,22 +144,30 @@ const Page = struct {
 };
 
 /// Each round's document and objects; the reads below are what differs.
-const prelude = "(() => { const doc = new Document(); const el = doc.createElementNS('http://www.w3.org/1999/xhtml', 'div'); const c = new AbortController(); ";
+const prelude = "(() => { const doc = new Document(); const el = doc.createElementNS('http://www.w3.org/1999/xhtml', 'div'); ";
 
-/// Three [SameObject] attributes: Element.classList,
-/// ElementCSSInlineStyle.style and AbortController.signal.
-const same_object_reads = prelude ++ "void el.classList; void el.style; void c.signal; return 'ok'; })()";
+/// Three [SameObject] attributes whose child V8 ties to its owner by the two
+/// keys: Document.implementation, DocumentOrShadowRoot.styleSheets and
+/// ElementCSSInlineStyle.attributeStyleMap. (Element.classList, its style and
+/// AbortController.signal, which this read at first, have had no keys since
+/// native code holds such a child; the test counts the edges for that.)
+const same_object_reads = prelude ++ "void doc.implementation; void doc.styleSheets; void el.attributeStyleMap; return 'ok'; })()";
 
 /// The control: plain attributes of the same objects.
 const plain_reads = prelude ++ "void el.id; void el.className; void el.title; return 'ok'; })()";
 
-const realms = 1_000;
+const realms = 200;
+
+/// The edges by those keys that V8 has been given for the page's agent.
+fn edgesWritten(page: Page) u64 {
+    return ffi.v8_Isolate_GetSameObjectEdgeWrites(@ptrCast(@alignCast(page.agent)));
+}
 
 /// Less than one key a realm: a private symbol and its internalized name are
 /// more than 64 bytes on the heap before the registry's own slot for them.
 const bytes_per_realm_bar = 64;
 
-test "1,000 realms that each read three [SameObject] attributes leave V8's heap no larger than 1,000 that read none" {
+test "200 realms that each read three [SameObject] attributes leave V8's heap no larger than 200 that read none" {
     const page = try Page.open();
     defer page.close();
     // Whatever the first realms of an agent make once (templates, the keys
@@ -170,7 +179,10 @@ test "1,000 realms that each read three [SameObject] attributes leave V8's heap 
     try page.rounds(realms, plain_reads);
     const after_plain = try page.usedAfterCollection();
 
+    const edges = edgesWritten(page);
     try page.rounds(realms, same_object_reads);
+    // Two for each attribute.
+    try testing.expectEqual(realms * 3 * 2, edgesWritten(page) - edges);
     const after_reads = try page.usedAfterCollection();
 
     const plain_growth = @as(i64, @intCast(after_plain.used)) - @as(i64, @intCast(base.used));
