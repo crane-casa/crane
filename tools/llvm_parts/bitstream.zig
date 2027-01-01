@@ -50,7 +50,7 @@ pub const Reader = struct {
         return low | self.bits(n - 32) << 32;
     }
 
-    /// A number in pieces of `n` bits, at most 32, whose highest bit says that another follows.
+    /// A number in pieces of `n` bits, 2 to 32, whose highest bit says that another follows.
     pub inline fn vbr(self: *Reader, n: u7) error{Malformed}!u64 {
         @setRuntimeSafety(false);
         const more = @as(u64, 1) << @intCast(n - 1);
@@ -176,7 +176,11 @@ pub const Abbreviations = struct {
             }
             operand.* = switch (reader.bits(3)) {
                 1 => .{ .fixed = try width(reader) },
-                2 => .{ .vbr = try width(reader) },
+                // One bit of each piece says that another follows: pieces of one have no room for a number, and never move on in it.
+                2 => .{ .vbr = switch (try width(reader)) {
+                    1 => return error.Malformed,
+                    else => |n| n,
+                } },
                 3 => .array,
                 4 => .char6,
                 5 => .blob,
