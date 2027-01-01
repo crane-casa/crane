@@ -3369,7 +3369,8 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
     var at = index;
     var height: ?f64 = while (at != box_tree.none) : (at = tree.get(at).parent) {
         if (tree.itemOf(at)) |item| item.widths_by_height = true;
-        if (at == ctx.known.box) break if ((passes or count != 0) and ctx.quirks == .quirks) ctx.known.quirk_height else ctx.known.height;
+        const goes_past = ctx.quirks == .quirks and if (count == 0) passes else goesPast(tree, inside[count - 1], at);
+        if (at == ctx.known.box) break if (goes_past) ctx.known.quirk_height else ctx.known.height;
         // (Whose lines only begin at other sides is as high as what it is in says.)
         if (tree.get(at).html_role == .turned and !tree.turnOf(at).crosses) continue;
         if (tree.get(at).html_role == .turned) break if (tree.itemOf(at)) |item| (if (item.offered.definite) numberOrNull(item.offered.height) else null) else null;
@@ -3385,7 +3386,7 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
             const frame = Frame.of(style, 0);
             const own = style_mod.contentSize(style, style.height, null, frame.extra) orelse {
                 // Quirks Mode 3.5: a percentage goes past a block with none.
-                if ((passes or count != 0) and ctx.quirks == .quirks and passesQuirkHeight(tree, box)) {
+                if (goes_past and passesQuirkHeight(tree, box)) {
                     if (box.html_role != .root and box.html_role != .body) continue;
                     if (count == inside.len) break null;
                     inside[count] = at;
@@ -3429,6 +3430,18 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
         height = style_mod.clamp(style, own, style.min_height, style.max_height, height, frame.extra);
     }
     return height;
+}
+
+/// Whether the height of box `inside` is, in quirks mode, of something farther out where box `around` has none of its own: that is said of a percentage (Quirks Mode 3.5), and not of `stretch`, which is
+/// automatic there (Chrome 159; Firefox 162 has no such height, and Safari 27.3 was not asked). But in the root and in the body, which fill the window or the html element (`quirkRoom`).
+fn goesPast(tree: *const Tree, inside: Index, around: Index) bool {
+    const style = tree.get(inside).style;
+    if (style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent) return true;
+    return isPage(tree.get(inside)) or isPage(tree.get(around));
+}
+
+fn isPage(box: *const Box) bool {
+    return box.html_role == .root or box.html_role == .body;
 }
 
 /// Whether `index` is an item that is as high as the line, or the area, that it is in,

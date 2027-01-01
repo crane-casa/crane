@@ -7714,6 +7714,10 @@ test "a fuzz round that once differed (version 52): a transform in a box whose l
     try fuzzRoundWith(0x441f161ee871c231, 52, .{ .marks = true, .changes = 40 });
 }
 
+test "a fuzz round that once differed (version 37): what is as high as there is room for it was as wide as the height of a box farther out makes it, which was another one each time (GitHub #2620)" {
+    try fuzzRoundWith(0x6f921d1292ea63c1, 37, .{ .changes = 40 });
+}
+
 test "a fuzz round that once differed (version 37): what a vertical item of a column says in percent counted for nothing when it was asked the first time (GitHub #1431)" {
     try fuzzRoundWith(0x7813d8f3eec76974, 37, .{ .marks = true, .changes = 3 });
 }

@@ -328,22 +328,86 @@ test "a line that the browser took before, and another now, is what the browser 
     }
 }
 
+test "a line that a frame has set before, and may not set any more, is in no other document's cookies" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var two: Two = undefined;
+    try two.start();
+    defer two.stop();
+    // The page that is its own site's, and a frame of that site below another one, in one process.
+    const page: cookiestore.RetrieveOptions = .{ .host = "www.example.com", .path = "/", .is_secure = true };
+    const below: cookiestore.PartitionKey = .{ .top_level_site = "https://top.example", .has_cross_site_ancestor = true };
+    var of_the_frame = secure;
+    of_the_frame.partition = below;
+    for (0..50) |_| {
+        try two.jar.control(null, null, .allow);
+        two.channel.catchUp();
+        _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "a=1; path=/", "/", of_the_frame);
+        try expectHeader(&two.away, page, "a=1");
+        try two.jar.control("https://top.example", null, .block);
+        two.channel.catchUp();
+        try expectHeader(&two.away, page, "a=1");
+        _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "a=2; path=/", "/", of_the_frame);
+        try expectHeader(&two.away, page, "a=1");
+    }
+}
+
 test "whatever a page, its server and other pages set, a page's process reads what it would read beside the jar" {
     if (comptime !ipc.built_in) return error.SkipZigTest;
-    try expectSameInEachOf(testing.random_seed);
+    try expectSameInEachOf(testing.random_seed, .nothing);
+}
+
+test "nor does it read another thing where the browser keeps a site's cookies from its frames below other sites, and says so at any time" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    try expectSameInEachOf(testing.random_seed, .who_has_them);
 }
 
 // (GitHub #2467: 985 of the 7,500 texts of this row are the copy's. A row has 1,300, as a rule.)
 test "a row of steps in which the copy has seldom an answer is as good as any" {
     if (comptime !ipc.built_in) return error.SkipZigTest;
-    try expectSameInEachOf(2128038993);
+    try expectSameInEachOf(2128038993, .nothing);
 }
 
-/// The steps are drawn with `seed`.
-fn expectSameInEachOf(seed: u32) !void {
+/// What a client says of the browser's cookies in between (`CookieJar.control`), and who the document is that uses them.
+const Controls = struct {
+    random: std.Random,
+    /// Of the document (same_site.partitionOf): null for a page that is its own site's.
+    user: ?cookiestore.PartitionKey = null,
+    /// The process has two of them, which take turns: what one may not set is still the other's.
+    both: [2]?cookiestore.PartitionKey = @splat(null),
+
+    const sites = [_][]const u8{ "https://top.example", "https://other.example" };
+
+    fn another(self: *Controls) void {
+        self.both[self.random.uintLessThan(usize, 2)] = if (self.random.uintLessThan(u8, 4) == 0) null else .{
+            .top_level_site = sites[self.random.uintLessThan(usize, sites.len)],
+            .has_cross_site_ancestor = self.random.uintLessThan(u8, 4) != 0,
+            .has_storage_access = self.random.uintLessThan(u8, 4) == 0,
+        };
+        self.next();
+    }
+
+    fn next(self: *Controls) void {
+        self.user = self.both[self.random.uintLessThan(usize, 2)];
+    }
+
+    /// The same is said to each of `jars`.
+    fn say(self: *Controls, jars: []const *CookieJar) !void {
+        const site: ?[]const u8 = if (self.random.boolean()) sites[self.random.uintLessThan(usize, sites.len)] else null;
+        const domain: ?[]const u8 = if (self.random.boolean()) "example.com" else null;
+        const access: cookiestore.CookieAccess = if (self.random.boolean()) .allow else .block;
+        for (jars) |jar| try jar.control(site, domain, access);
+    }
+};
+
+/// The steps are drawn with `seed`, and so is what a client says in between.
+fn expectSameInEachOf(seed: u32, clients_say: enum { nothing, who_has_them }) !void {
     errdefer std.debug.print("the steps are drawn with seed {d}\n", .{seed});
     var prng: std.Random.DefaultPrng = .init(seed);
     const random = prng.random();
+    // (Apart from the steps, which are a row's own whatever is said.)
+    var others: std.Random.DefaultPrng = .init(~@as(u64, seed));
+    var controls: Controls = .{ .random = others.random() };
+    var kept_from: usize = 0;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
@@ -367,6 +431,16 @@ fn expectSameInEachOf(seed: u32) !void {
     // (About 1,300 of 7,500 texts are the copy's. A row says something of it with a thousand, and how soon it has those is chance.)
     while (steps < 10_000 or from_the_copy < 1_000) : (steps += 1) {
         if (steps == 100_000) return error.TheCopySaysNothing;
+        if (clients_say == .who_has_them) {
+            if (controls.random.uintLessThan(u8, 40) == 0) controls.another() else controls.next();
+            if (controls.random.uintLessThan(u8, 40) == 0) attribute = "; Secure; SameSite=None; Partitioned; path=/";
+            if (controls.random.uintLessThan(u8, 20) == 0) {
+                two.channel.catchUp();
+                try controls.say(&.{ &two.jar, &alone });
+                two.channel.catchUp();
+            }
+            kept_from += @intFromBool(try alone.blocks(controls.user, host));
+        }
         switch (random.uintLessThan(u8, 40)) {
             0 => host = hosts[random.uintLessThan(usize, hosts.len)],
             1 => path = paths[random.uintLessThan(usize, paths.len)],
@@ -377,7 +451,7 @@ fn expectSameInEachOf(seed: u32) !void {
         }
         const from_network = random.uintLessThan(u8, 12) == 0;
         const text = try std.fmt.bufPrint(&line, "{s}={d}{s}", .{ name, random.uintLessThan(u32, if (random.boolean()) 10 else 100_000), if (from_network) attributes[random.uintLessThan(usize, attributes.len)] else attribute });
-        const options: cookiestore.StoreOptions = .{ .is_secure = is_secure, .host = host, .http_only_allowed = from_network };
+        const options: cookiestore.StoreOptions = .{ .is_secure = is_secure, .host = host, .http_only_allowed = from_network, .partition = controls.user };
         if (from_network) {
             // (After what the page has said, and before it says more: in one process they have an order.)
             two.channel.catchUp();
@@ -387,9 +461,10 @@ fn expectSameInEachOf(seed: u32) !void {
         _ = try cookiestore.parseAndStoreCookie(testing.allocator, &alone, text, path, options);
         if (random.uintLessThan(u8, 4) == 0) continue;
         const before = two.page.sent.load(.monotonic);
-        try expectSame(&alone, &two.away, .{ .host = host, .path = path, .is_secure = is_secure });
+        try expectSame(&alone, &two.away, .{ .host = host, .path = path, .is_secure = is_secure, .partition_key = controls.user });
         from_the_copy += @intFromBool(two.page.sent.load(.monotonic) == before);
     }
+    if (clients_say == .who_has_them) try testing.expect(kept_from > 100);
 }
 
 /// What the browser's own network sets while a page does something else: lines drawn with `seed`.
@@ -408,7 +483,11 @@ const Network = struct {
         var prng: std.Random.DefaultPrng = .init(self.seed);
         const random = prng.random();
         var buffer: [128]u8 = undefined;
-        for (0..random.uintLessThan(usize, 30)) |_| _ = try cookiestore.parseAndStoreCookie(testing.allocator, self.jar, try drawnLine(random, &buffer), "/", .{ .is_secure = random.boolean(), .host = drawnHost(random), .http_only_allowed = true });
+        var controls: Controls = .{ .random = random };
+        for (0..random.uintLessThan(usize, 30)) |_| {
+            if (random.uintLessThan(u8, 10) == 0) try controls.say(&.{self.jar});
+            _ = try cookiestore.parseAndStoreCookie(testing.allocator, self.jar, try drawnLine(random, &buffer), "/", .{ .is_secure = random.boolean(), .host = drawnHost(random), .http_only_allowed = true });
+        }
     }
 };
 
@@ -431,6 +510,7 @@ test "a page that sets and reads cookies while the network sets others has what 
     var two: Two = undefined;
     try two.start();
     defer two.stop();
+    var controls: Controls = .{ .random = random };
     var buffer: [128]u8 = undefined;
     var rounds: usize = 0;
     // How often the page had the text already, and had been told of nothing since.
@@ -443,30 +523,31 @@ test "a page that sets and reads cookies while the network sets others has what 
         const host = drawnHost(random);
         const is_secure = random.boolean();
         const lines = random.uintLessThan(usize, 20);
+        controls.another();
         const page = page: {
             defer thread.join();
-            break :page sets(&two.away, try line, host, is_secure, lines, random);
+            break :page sets(&two.away, try line, host, controls.user, is_secure, lines, random);
         };
         try page;
         if (network.failed) |err| return err;
         two.channel.catchUp();
         const before = two.page.sent.load(.monotonic);
-        try expectSame(&two.jar, &two.away, .{ .host = host, .path = "/a", .is_secure = is_secure });
+        try expectSame(&two.jar, &two.away, .{ .host = host, .path = "/a", .is_secure = is_secure, .partition_key = controls.user });
         from_the_copy += @intFromBool(two.page.sent.load(.monotonic) == before);
         for ([_][]const u8{ "www.example.com", "example.com" }) |each| for ([_]bool{ false, true }) |secured| for ([_][]const u8{ "/", "/a" }) |path| {
-            try expectSame(&two.jar, &two.away, .{ .host = each, .path = path, .is_secure = secured });
+            try expectSame(&two.jar, &two.away, .{ .host = each, .path = path, .is_secure = secured, .partition_key = controls.user });
         };
     }
 }
 
 /// A script of the document at `host` says one line `lines` times, each with another value, and reads what there is now and then.
-fn sets(away: *CookieJar, line: []const u8, host: []const u8, is_secure: bool, lines: usize, random: std.Random) !void {
+fn sets(away: *CookieJar, line: []const u8, host: []const u8, user: ?cookiestore.PartitionKey, is_secure: bool, lines: usize, random: std.Random) !void {
     const name = line[0..std.mem.indexOfScalar(u8, line, '=').?];
     const attributes = line[std.mem.indexOfScalar(u8, line, ';').?..];
     for (0..lines) |i| {
         var buffer: [128]u8 = undefined;
-        _ = try cookiestore.parseAndStoreCookie(testing.allocator, away, try std.fmt.bufPrint(&buffer, "{s}={d}{s}", .{ name, i, attributes }), "/", .{ .is_secure = is_secure, .host = host, .http_only_allowed = false });
+        _ = try cookiestore.parseAndStoreCookie(testing.allocator, away, try std.fmt.bufPrint(&buffer, "{s}={d}{s}", .{ name, i, attributes }), "/", .{ .is_secure = is_secure, .host = host, .http_only_allowed = false, .partition = user });
         if (random.uintLessThan(u8, 3) == 0) continue;
-        testing.allocator.free(try cookiestore.generateCookieHeader(testing.allocator, away, .{ .host = host, .path = "/a", .is_secure = is_secure }));
+        testing.allocator.free(try cookiestore.generateCookieHeader(testing.allocator, away, .{ .host = host, .path = "/a", .is_secure = is_secure, .partition_key = user }));
     }
 }

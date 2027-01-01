@@ -640,9 +640,9 @@ const RendererProcess = struct {
     }
 
     /// PageSession.keeper's.
-    fn sayKept(context: *anyopaque, line: Line, domain: page_domains.Keeps, bytes: []const u8) void {
+    fn sayKept(context: *anyopaque, line: Line, domain: page_domains.Keeps, bytes: []const u8, comes_with_answer: bool) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
-        self.tell(.{ .kept = .{ .line = line, .state = .{ .domain = domain, .bytes = bytes } } });
+        self.tell(.{ .kept = .{ .line = line, .state = .{ .domain = domain, .bytes = bytes }, .comes_with_answer = comes_with_answer } });
     }
 
     fn tellAfterTurns(context: ?*anyopaque, _: *host_bridge.Browser) void {

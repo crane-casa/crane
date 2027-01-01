@@ -114,7 +114,7 @@ pub const PageSession = struct {
         /// What the browser knows the session by.
         line: u64,
         /// `bytes` are BORROWED for the call.
-        say: *const fn (context: *anyopaque, line: u64, domain: page_domains.Keeps, bytes: []const u8) void,
+        say: *const fn (context: *anyopaque, line: u64, domain: page_domains.Keeps, bytes: []const u8, comes_with_answer: bool) void,
     };
 
     /// Devtools thread: a session for `tab`, not yet attached. `link` is
@@ -161,9 +161,18 @@ pub const PageSession = struct {
     /// The page's thread: `domain`'s state may be another one. Where the page has a process of
     /// its own, the browser is told what it is.
     pub fn changed(self: *PageSession, comptime domain: page_domains.Keeps) void {
+        self.sayState(domain, false);
+    }
+
+    /// `changed` by the command whose answer is the session's next message.
+    pub fn changedByCommand(self: *PageSession, comptime domain: page_domains.Keeps) void {
+        self.sayState(domain, true);
+    }
+
+    fn sayState(self: *PageSession, comptime domain: page_domains.Keeps, comes_with_answer: bool) void {
         const keeper = self.keeper orelse return;
         if (!self.attached) return;
-        if (self.keep(domain)) |bytes| keeper.say(keeper.context, keeper.line, domain, bytes);
+        if (self.keep(domain)) |bytes| keeper.say(keeper.context, keeper.line, domain, bytes, comes_with_answer);
     }
 
     /// The page's thread, ahead of the answer to `method` (dispatch.zig): the browser is
@@ -173,7 +182,7 @@ pub const PageSession = struct {
         if (comptime keptBy(method) == null) return;
         const domain = comptime keptBy(method).?;
         if (self.keeper == null) return;
-        self.changed(domain);
+        self.changedByCommand(domain);
         // An override of the tab is the last session's that set it: another one's no more.
         if (domain == .Emulation or domain == .Network) for (self.browserSessions()) |session| {
             if (session != self and session.tab == self.tab) session.changed(domain);

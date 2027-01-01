@@ -91,6 +91,16 @@ pub const Kept = struct {
         return true;
     }
 
+    /// What `from` has takes the place of what this has of those domains; none of it is left there.
+    pub fn take(self: *Kept, allocator: Allocator, from: *Kept) void {
+        for (&self.messages.values, &from.messages.values) |*mine, *its| {
+            const bytes = its.* orelse continue;
+            if (mine.*) |before| allocator.free(before);
+            mine.* = bytes;
+            its.* = null;
+        }
+    }
+
     pub fn set(self: *Kept, allocator: Allocator, comptime domain: Keeps, value: Of(domain)) Allocator.Error!void {
         const bytes = try wire.encode(allocator, Of(domain), value);
         defer allocator.free(bytes);

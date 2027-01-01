@@ -785,7 +785,7 @@ fn selectOf(option: *Instance) ?*Instance {
 }
 
 /// Element Click, steps 6 and 7: why nobody could click `element`, as far as that is certain without the page's layout. That is its style: not
-/// rendered, not visible, not for a pointer; and by its box, one that is empty and has nothing in it, and one that is placed before the start of
+/// rendered, not visible, not for a pointer; and by its box, one without a size, and one that is placed before the start of
 /// the page, where no scrolling goes. (What lies over it: `coverOf`.)
 fn keptFromAClick(element: *Instance) ?Failure {
     // An area is drawn by the picture that uses its map.
@@ -796,17 +796,17 @@ fn keptFromAClick(element: *Instance) ?Failure {
     if (held.style.keyword(.visibility) != .visible) return .{ .code = .element_not_interactable, .message = "the element is not visible" };
     // (It is in view, "given the pretense that its pointer events are not disabled", and what is there for a pointer is another element.)
     if (held.style.keyword(.pointer_events) == .none) return .{ .code = .element_click_intercepted, .message = "the element takes no pointer events" };
-    if (isEmptyBox(element)) return .{ .code = .element_not_interactable, .message = "the element has no size" };
+    if (isWithoutSize(element)) return .{ .code = .element_not_interactable, .message = "the element has no size" };
     if (!isInReach(element)) return .{ .code = .element_not_interactable, .message = "no part of the element can be scrolled into view" };
     return null;
 }
 
 /// What lies over the middle of `element` (12.5.1, step 7: "if element's container is obscured by another element"): it is "obscured if ... the first element from
 /// [its paint tree] is not an inclusive descendant of itself", in what is shown of it, a shadow tree or a frame. The label of a control and what is in that count as
-/// its own, for a click there is the control's; so does an area, for its picture. What takes no pointer events is not asked. (Nothing lies over an element
-/// without a size: `input.elementTarget`.) Null where nothing says what is there.
+/// its own, for a click there is the control's; so does an area, for its picture. What takes no pointer events is not asked.
+/// Null where nothing says what is there.
 fn coverOf(element: *Instance) ?*Instance {
-    if (form_associated.isElementNamed(element, "area") or !html.pointer_point.hasSize(element)) return null;
+    if (form_associated.isElementNamed(element, "area")) return null;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
     const hit = html.pointer_point.elementAt(focus.topLevelDocumentOf(document), html.pointer_point.centreOf(element) orelse return null) orelse return null;
     var above: ?*Instance = hit;
@@ -833,13 +833,10 @@ fn saidOf(cover: *Instance, buffer: []u8) []const u8 {
     return writer.buffered();
 }
 
-/// Whether `element` has nothing in it and a box without a width or a height.
-fn isEmptyBox(element: *Instance) bool {
-    if ((interfaces.Node.get_firstChild(element) catch return false) != null) return false;
-    const rect = interfaces.Element.call_getBoundingClientRect(element) catch return false;
-    const generation = runtime.SlabAllocator.generationOf(rect);
-    defer rect.releaseIfUnwrapped(generation);
-    return (interfaces.DOMRect.get_width(rect) catch return false) <= 0 or (interfaces.DOMRect.get_height(rect) catch return false) <= 0;
+/// Whether no box of `element` has a size, or it has none: what is in it or comes out of it may be seen all the same, and has a place of its own to be clicked at. (Chrome 160, Firefox 162
+/// and Safari 27.3 refuse each of six such.)
+fn isWithoutSize(element: *Instance) bool {
+    return !html.pointer_point.hasSize(element);
 }
 
 /// Whether some of `element` is where the page can be scrolled to, by the box that it has.

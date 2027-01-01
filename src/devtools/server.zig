@@ -1387,6 +1387,13 @@ pub const Server = struct {
         return false;
     }
 
+    /// Whether the tab of `target` was told to close, or closes: by a client, by its page, or with its browser context.
+    fn isToClose(self: *Server, target: *const targets.Target) bool {
+        if (target.leaves) return true;
+        for (self.page_watches.items) |w| if (w.context == target.context and w.tab == target.tab and (w.kind == .page_close or w.kind == .closing)) return true;
+        return false;
+    }
+
     /// The process that `target`'s page is in does not do what it was asked to, and is ended by the
     /// system. What else is in it goes with it, and its clients are told of a crash: a page
     /// that can reach this one shares its thread, and has not answered either.
@@ -3897,6 +3904,10 @@ pub const Server = struct {
             return;
         }
         const end: browser_side.CrashKeep.End = if (keep) |k| k.end else .{};
+        // A tab that was to close has nothing left to do for that (below; GitHub #2608).
+        for (self.target_list.items) |t| if (t.context == context and t.type == .page and self.isToClose(t)) {
+            t.ended_for = .closing;
+        };
         // Whatever its pages had time for is over: the next page has its own.
         self.dropWatches(context);
         // A navigation that had not reached the page, or had no answer yet: Chrome's

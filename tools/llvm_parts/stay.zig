@@ -69,11 +69,18 @@ pub const Place = struct {
     }
 };
 
-/// The stream on which the compiler at `place` says what one update made. Begins one that
-/// runs `argv` where there is none; `tool`: this program. Null when none can be had.
-pub fn ask(arena: Allocator, io: Io, place: Place, tool: []const u8, argv: []const []const u8, text: []const u8) !?Io.net.Stream {
+/// What a compiler that stays is asked by: the stream on which it says what one update made.
+pub const Asked = struct {
+    stream: Io.net.Stream,
+    /// It was begun for this question, and has nothing from an earlier one.
+    is_new: bool,
+};
+
+/// Asks the compiler at `place` for one update. Begins one that runs `argv` where there is none;
+/// `tool`: this program. Null when none can be had.
+pub fn ask(arena: Allocator, io: Io, place: Place, tool: []const u8, argv: []const []const u8, text: []const u8) !?Asked {
     try Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(place.socket) orelse ".");
-    if (connect(io, place.socket)) |stream| return stream;
+    if (connect(io, place.socket)) |stream| return .{ .stream = stream, .is_new = false };
     // One that was ended from outside leaves its socket.
     try drop(io, place.socket);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = place.arguments, .data = text });
@@ -91,10 +98,26 @@ pub fn ask(arena: Allocator, io: Io, place: Place, tool: []const u8, argv: []con
         .pgid = 0,
     });
     for (0..500) |_| {
-        if (connect(io, place.socket)) |stream| return stream;
+        if (connect(io, place.socket)) |stream| return .{ .stream = stream, .is_new = true };
         try io.sleep(.fromMilliseconds(10), .awake);
     }
     return null;
+}
+
+/// The file that the program with the arguments `argv` begins at: a test program's name is `test`.
+pub fn rootOf(argv: []const []const u8) []const u8 {
+    return for (argv) |a| {
+        if (std.mem.startsWith(u8, a, "-Mroot=")) break a["-Mroot=".len..];
+    } else "a program";
+}
+
+/// The compiler at `place` ended by itself, in the middle of the program with the arguments `argv`.
+/// Who waits for the program gets it all the same: this is for who counts how often it happens, a
+/// line each in the file `ended` beside the sockets.
+pub fn noteEnd(arena: Allocator, io: Io, place: Place, argv: []const []const u8, asked: Asked) !void {
+    const path = try std.fs.path.join(arena, &.{ std.fs.path.dirname(place.socket) orelse ".", "ended" });
+    const before = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)) catch |err| if (err == error.FileNotFound) "" else return err;
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try std.fmt.allocPrint(arena, "{s}{s} {s}, {s}\n", .{ before, std.fs.path.basename(place.base), rootOf(argv), if (asked.is_new) "from nothing" else "at an edit" }) });
 }
 
 /// The system takes a hundred letters for the path of a socket, and a cache may lie deeper than that.
