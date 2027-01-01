@@ -98,9 +98,10 @@
     .{ .name = "browser-mac", .command = "zig build test-browser -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .system = .macos, .stands = .behind, .within = 12, .twice = true, .minutes = 90 },
     .{ .name = "repeated-mac", .command = "zig build test-verify -Dverify-files={tests} -j5 --summary line", .when = .tests, .system = .macos, .stands = .behind, .within = 12, .twice = true, .minutes = 120 },
     .{ .name = "runner-mac", .command = "zig build wpt-runner -j2 --summary line", .system = .macos, .stands = .behind, .within = 12, .twice = true, .minutes = 90 },
-    // As somebody builds it from source. The releases above are made in parts, and in one piece the
-    // compiler meets the types in another order: on December 29, 2026 only this one failed (GitHub #2185).
-    .{ .name = "source-mac", .command = "zig build crane -Doptimize=ReleaseSafe -j2 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 90 },
+    // As somebody builds it from source with `zig build crane -Doptimize=ReleaseSafe`. The releases above are made in
+    // parts, and in one piece the compiler meets the types in another order: on December 29, 2026 only this one failed
+    // (GitHub #2185). The compiler says so without LLVM, whose work on the program took forty minutes more.
+    .{ .name = "source-mac", .command = "zig build check-crane-whole -Doptimize=ReleaseSafe -j2 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 60 },
     .{
         .name = "links-mac",
         .command = "zig build check-cross-links -Dtarget=aarch64-macos.13.0 -Dcpu=apple_m1 -Dchannel=nightly -j2 --summary line && zig build check-cross-links -Dtarget=x86_64-macos.13.0 -Dcpu=baseline -Dchannel=nightly -frosetta -j2 --summary line",
