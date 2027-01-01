@@ -374,7 +374,7 @@ fn observed(document: *runtime.Instance) bool {
 /// Whether somebody hears of a change of `document`'s boxes at a rendering
 /// opportunity and nowhere else: an element of it that remembers its size too.
 pub fn boxesAreWaitedFor(document: *runtime.Instance) bool {
-    return frameViewportsHeard(document) or style_engine.rememberedSizes(document) != null or @import("lazy_load_observer.zig").hasTargets(document) or @import("auto_sizes.zig").has(document) or observed(document) or animations.hasProgress(document) or @import("html").still_pointer.isOver(document);
+    return frameViewportsHeard(document) or style_engine.rememberedSizes(document) != null or @import("lazy_load_observer.zig").hasTargets(document) or @import("auto_sizes.zig").has(document) or @import("view_transitions.zig").isShown(document) or observed(document) or animations.hasProgress(document) or @import("html").still_pointer.isOver(document);
 }
 
 /// Whether something in a frame of `document`, or in a frame of one, hears of
@@ -392,10 +392,10 @@ fn heardInFrames(document: *runtime.Instance) HeardAround {
 
 /// Whether something in `document`, a frame's, hears of the size of its
 /// viewport at a rendering opportunity and nowhere else: its Window of
-/// `resize` (step 8), or what style_engine.viewportIsRead names (10 and
-/// 16.2.1).
+/// `resize` (step 8), what style_engine.viewportIsRead names (10 and
+/// 16.2.1), or a view transition, which another size ends.
 pub fn viewportIsHeard(document: *runtime.Instance) bool {
-    if (style_engine.viewportIsRead(document)) return true;
+    if (style_engine.viewportIsRead(document) or @import("view_transitions.zig").isShown(document)) return true;
     const window = (@import("interfaces").Document.get_defaultView(document) catch null) orelse return false;
     return @import("event_listener_types.zig").hasListenersOfType(window, "resize");
 }
