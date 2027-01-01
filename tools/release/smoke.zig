@@ -194,6 +194,9 @@ pub const Result = struct {
     /// and by the MCP server (GitHub #1394).
     evaluated_by_devtools: bool,
     evaluated_by_mcp: bool,
+    /// It took a picture of a page, and printed one (`runDrawn`).
+    pictured: bool,
+    printed: bool,
     /// The exit status after SIGINT; null when it had to be killed.
     exit_status: ?u8,
     /// The program started from its snapshot: its output never said it
@@ -450,7 +453,10 @@ pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u
     defer gpa.free(mcp_log);
     const program = try Io.Dir.cwd().readFileAlloc(io, binary, gpa, .limited(4 << 30));
     defer gpa.free(program);
+    const drawn = try runDrawn(gpa, io, prefix, binary, log_path);
     return .{
+        .pictured = drawn.pictured,
+        .printed = drawn.printed,
         .foreign_libraries = try foreignLibraries(gpa, program),
         .ran = served.ran,
         .evaluated_by_devtools = served.client.right,
@@ -459,6 +465,26 @@ pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u
         .snapshot = !startedWithoutSnapshot(served.text),
         .banner = try gpa.dupe(u8, bannerOf(served.text)),
     };
+}
+
+/// What the program made of two pages (GitHub #2553).
+pub const Drawn = struct { pictured: bool, printed: bool };
+
+// TODO: nobody looks yet.
+pub fn runDrawn(_: Allocator, _: Io, _: []const []const u8, _: []const u8, _: []const u8) !Drawn {
+    return .{ .pictured = false, .printed = false };
+}
+
+pub fn colourAt(_: Allocator, _: []const u8, _: usize, _: usize) !struct { size: [2]u32, colour: [3]u8 } {
+    return error.NoPng;
+}
+
+pub fn isRightPrint(_: []const u8) bool {
+    return false;
+}
+
+pub fn sheetsOf(_: []const u8) usize {
+    return 0;
 }
 
 /// The program with a process for each page (GitHub #691).
