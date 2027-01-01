@@ -901,9 +901,9 @@ test "real processes: each kind of result, a crash and a timeout blamed and rest
     defer md.deinit(gpa);
     const names = [_][]const u8{ "passes", "fails", "crashes", "hangs", "leaks", "poisons", "needs a clean process", "skips" };
     // The fixture's first eight tests; "sees the fixed environment", verify
-    // mode's flake and the one that is counted follow them and have tests of
-    // their own.
-    try testing.expectEqual(names.len + 3, md.names.len);
+    // mode's flake, the one that is counted and the one without end follow
+    // them and have tests of their own.
+    try testing.expectEqual(names.len + 4, md.names.len);
     var all: [names.len]u32 = undefined;
     for (names, 0..) |want, i| {
         try testing.expect(std.mem.endsWith(u8, md.names[i], want));
@@ -953,6 +953,40 @@ test "real processes: each kind of result, a crash and a timeout blamed and rest
     try testing.expectEqual(@as(u32, 4), run.records[6].process_start);
     try testing.expectEqual(@as(u32, 0), exec.exit_failures.load(.monotonic));
     try testing.expect(exec.cpu_ns.load(.monotonic) > 0);
+}
+
+test "of a test that reaches its limit it is said whether it computes or waits, and where each thread stands" {
+    const fixture = @import("launcher_fixture");
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const argv = [_][]const u8{ fixture.path, "--listen=-", "--seed=0x1" };
+    const md = try queryMetadata(gpa, io, &argv);
+    defer md.deinit(gpa);
+    const limited = [_]struct { name: []const u8, kinds: []const []const u8 }{
+        .{ .name = ".hangs", .kinds = &.{"it waits: "} },
+        // A machine with no processor to spare makes the second of it, and that is not this test's to forbid.
+        .{ .name = ".computes without end", .kinds = &.{ "it burns: ", "it starves: " } },
+    };
+    for (limited) |want| {
+        const t: u32 = for (md.names, 0..) |name, i| {
+            if (std.mem.endsWith(u8, name, want.name)) break @intCast(i);
+        } else return error.NoSuchTest;
+        var exec = try Executor.init(gpa, io, &argv, std.time.ns_per_s, 1);
+        defer exec.deinit();
+        var diag_buf: [512]u8 = undefined;
+        var diag: Io.Writer = .fixed(&diag_buf);
+        try Executor.start(&exec, 0, &.{t}, &diag);
+        const result = try Executor.run(&exec, 0, t);
+        defer gpa.free(result.output);
+        errdefer std.debug.print("{s}\n", .{result.output});
+        try testing.expectEqual(sched.Status.timeout, result.status);
+        try testing.expect(std.mem.startsWith(u8, result.output, "launcher: test timed out after 1 s\n"));
+        for (want.kinds) |kind| {
+            if (std.mem.find(u8, result.output, kind) != null) break;
+        } else return error.NotSaid;
+        // A machine without a debugger says so in that place.
+        try testing.expect(std.mem.find(u8, result.output, "launcher: stacks (") != null or std.mem.find(u8, result.output, "launcher: no stacks: ") != null);
+    }
 }
 
 test "a test's instructions are its own: not the start of its process, and nobody's of another test" {
