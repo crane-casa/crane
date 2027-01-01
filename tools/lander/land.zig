@@ -114,8 +114,12 @@ pub const Lander = struct {
     pub fn step(self: *Lander, arena: Allocator) !Step {
         // Main is about to go back (behind.zig): what lands now would only have it begin again.
         if (self.moves_main and (try self.fileText(arena, "wayback.json")) != null) return .idle;
-        var state = (try self.read(arena, State, "round.json")) orelse return self.begin(arena);
+        var state = (try self.read(arena, State, "round.json")) orelse {
+            try self.keepWebTests(arena, try self.standsOn(arena));
+            return self.begin(arena);
+        };
         const base = try self.standsOn(arena);
+        try self.keepWebTests(arena, state.round.head());
         if (!std.mem.eql(u8, base, state.round.main)) {
             // It has landed, and the end of that was not written.
             if (self.moves_main and std.mem.eql(u8, base, state.round.head())) return self.finish(arena, state);
@@ -210,6 +214,25 @@ pub const Lander = struct {
         if (now != null and std.mem.eql(u8, now.?, commit)) return;
         // git goes over nobody's work there. Whoever asks again, asks for this too.
         if ((try tests.run(arena, &.{ "checkout", "-q", commit })) == null) return error.WebTestsNotCheckedOut;
+    }
+
+    /// The same at each step, for somebody else may have moved them: on January 1, 2027 each comparison of an older commit
+    /// left them there for as long as it ran, and every job of a round began with that commit's. It is told, so that whoever
+    /// does it is found; and where his work is in the way, that is told once, and the round goes on.
+    fn keepWebTests(self: *Lander, arena: Allocator, rev: []const u8) !void {
+        const tests = self.tests orelse return;
+        const commit = (try self.git.run(arena, &.{ "rev-parse", "--verify", "--quiet", try std.fmt.allocPrint(arena, "{s}:tests/wpt", .{rev}) })) orelse return;
+        const now = (try tests.commit(arena, "HEAD")) orelse return;
+        if (!std.mem.eql(u8, now, commit)) self.webTestsAt(arena, rev) catch |err| switch (err) {
+            error.WebTestsNotCheckedOut => {
+                if (try self.read(arena, []const u8, "web-tests.json")) |last| if (std.mem.eql(u8, last, now)) return;
+                try self.write(arena, "web-tests.json", now);
+                return self.tell(arena, .{ .at = self.now, .what = .note, .text = try std.fmt.allocPrint(arena, "the web tests stand at {s} and cannot go to {s}: somebody's work is in the way", .{ now[0..9], commit[0..9] }) });
+            },
+            else => return err,
+        };
+        if ((try self.fileText(arena, "web-tests.json")) != null) try self.remove(arena, "web-tests.json");
+        if (!std.mem.eql(u8, now, commit)) try self.tell(arena, .{ .at = self.now, .what = .note, .text = try std.fmt.allocPrint(arena, "the web tests stood at {s}, and are at {s} again", .{ now[0..9], commit[0..9] }) });
     }
 
     /// The integrator has to look, and is told so once.
