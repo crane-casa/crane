@@ -579,7 +579,7 @@ pub const Server = struct {
         // never ran.
         for (self.contexts.items) |c| {
             c.door.close();
-            self.makeNoWorkers(c);
+            self.leaveProfile(c);
         }
         self.inbox.close();
         // Nor does a page's process.
@@ -1499,6 +1499,7 @@ pub const Server = struct {
         const profile = config.profile.?;
         try profile.configureForProcesses(config);
         (try profile.scope.of(WorkerProcesses)).setMaker(.{ .context = self, .start = WorkersTask.start, .end = WorkersTask.end });
+        try downloads_domain.Carried.watch(self, profile);
         const settings = self.settingsOf(&config);
         // (One that went while it waited is heard of, and another one takes its place: `beginsAgain`.)
         const ready = if (self.ready) |waiting| if (try waiting.fits(self.allocator, settings)) self.takeReady(waiting, program, settings) else null else null;
@@ -2004,12 +2005,13 @@ pub const Server = struct {
         return first.profile;
     }
 
-    /// The Profile of `context`, if it is the first of its, is told that this server starts no process for workers any more. It may
-    /// have outlived the server, whose memory its service workers' thread would ask.
-    fn makeNoWorkers(self: *Server, context: *targets.Context) void {
+    /// The Profile of `context`, if it is the first of its, is told that this server starts no process for workers any more, and the
+    /// downloads that no page's process has are over. It may have outlived the server, whose memory its threads would ask.
+    fn leaveProfile(self: *Server, context: *targets.Context) void {
         if (context.primary != null) return;
         const profile = context.profile orelse return;
         if (profile.scope.existing(WorkerProcesses)) |processes| processes.forgetMaker(self);
+        downloads_domain.Carried.leave(self, profile);
     }
 
     /// No Browser of it runs any more, so nothing reads it: it ends here, with
@@ -2029,7 +2031,7 @@ pub const Server = struct {
         // Its workers post nothing more, and none is held from now on
         // (ruling cdpworker1-3); the targets below release the ones held.
         context.door.close();
-        self.makeNoWorkers(context);
+        self.leaveProfile(context);
         // A context's first renderer: its Profile's workers open nothing
         // from now on (WorkerDoor.installOnProfile).
         if (context.primary == null) if (context.profile) |p| worker_relay.WorkerDoor.uninstallFromProfile(p.scope);

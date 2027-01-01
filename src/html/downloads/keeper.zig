@@ -36,6 +36,23 @@ pub const Keeper = union(enum) {
         };
     }
 
+    /// Another process that has the file takes the rest of what goes into it from the network, which comes by `transfer` and has
+    /// `total` bytes in all (0: it does not say). How many bytes of it are to be appended here, and then it is `carried`. Null: all of them.
+    pub fn carry(self: *Keeper, transfer: u64, total: u64) ?u64 {
+        return switch (self.*) {
+            .here => null,
+            .away => |file| file.carry(transfer, total),
+        };
+    }
+
+    /// They are. The keeper is let go.
+    pub fn carried(self: *Keeper) void {
+        switch (self.*) {
+            .here => {},
+            .away => |file| file.carried(),
+        }
+    }
+
     /// All of it is there, and the file has its name: its path, OWNED by the caller (the
     /// allocator that opened it), or null where another process has the file, which tells its path
     /// itself. The keeper is let go; on an error nothing is left of the file.
