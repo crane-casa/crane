@@ -141,7 +141,9 @@ src/webidl/*/URLSearchParams.zig	url,fetch,xhr	URLSearchParams
 src/webidl/*/URLPattern*.zig	urlpattern	URLPattern
 src/webidl/*/IDB*.zig	IndexedDB,service-workers,workers	IndexedDB
 src/webidl/*/Storage*.zig	webstorage,IndexedDB	storage
-src/webidl/*/StorageManager.zig	IndexedDB,webstorage,storage	storage
+src/webidl/*/StorageManager.zig	IndexedDB,webstorage,storage,fs,file-system-access	storage
+src/webidl/*/FileSystem*Handle.zig	fs,file-system-access	the file system
+src/webidl/*/FileSystemWritableFileStream.zig	fs,streams	the file system
 src/webidl/*/GlobalPrivacyControl.zig	gpc	Global Privacy Control
 src/webidl/*/Cookie*.zig	cookiestore,cookies,service-workers	cookies
 src/webidl/*/ExtendableCookieChangeEvent.zig	cookiestore,service-workers	cookies
@@ -552,7 +554,8 @@ src/console/**	console	console
 src/intl/**	css/css-text,html/dom,editing,selection,console,ecmascript	segmentation, locales
 src/urlpattern/**	urlpattern	URLPattern
 src/xml/**	domparsing,dom/nodes,html/the-xhtml-syntax,xhr,domxpath,html/browsers,editing,svg	XML documents
-src/fs/**	FileAPI,IndexedDB	the file system
+src/fs/**	fs,file-system-access,FileAPI,storage	the file system
+src/storage/files/**	fs,file-system-access,FileAPI,storage,clear-site-data	the file system's files
 src/devtools/**	-	DevTools: no worklist directory
 src/comprehensive_test.zig	none	a test
 #

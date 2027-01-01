@@ -1067,9 +1067,9 @@ pub inline fn tempDirectory(allocator: std.mem.Allocator) Error![]u8 {
     return impl.tempDirectory(allocator);
 }
 
-/// A file open for writing, which `createFile` made: the platform's own number for it.
-/// One thread at a time writes it.
-pub const FileWriter = enum(i64) { _ };
+/// A file that is open: for writing at its end, made by `createFile`, or for reading and writing
+/// at any place, by `openFile`. The platform's own number for it. One thread at a time uses it.
+pub const OpenFile = enum(i64) { _ };
 
 /// Who may read a new file.
 pub const FileReaders = enum(u8) {
@@ -1082,19 +1082,52 @@ pub const FileReaders = enum(u8) {
 /// Make the file `path`, empty, for writing. `error.AlreadyExists` when anything has the
 /// name, a symbolic link among it, wherever it leads (O_EXCL). A download, whose name a
 /// page gives (HTML "handle as a download" step 5.1).
-pub inline fn createFile(path: Str, readers: FileReaders) Error!FileWriter {
+pub inline fn createFile(path: Str, readers: FileReaders) Error!OpenFile {
     return impl.createFile(path, readers);
 }
 
 /// Write all of `bytes` at the end of `file`. On an error some of them may be there.
-pub inline fn appendToFile(file: FileWriter, bytes: Bytes) Error!void {
+pub inline fn appendToFile(file: OpenFile, bytes: Bytes) Error!void {
     return impl.appendToFile(file, bytes);
 }
 
 /// `file` is closed, whatever this answers: an error says that what was written may not
 /// all be there.
-pub inline fn closeFile(file: FileWriter) Error!void {
+pub inline fn closeFile(file: OpenFile) Error!void {
     return impl.closeFile(file);
+}
+
+/// Which file `openFile` opens: one that is there, or a new and empty one.
+pub const FileOpening = enum(u8) { existing, new };
+
+/// Open the file `path` for reading and writing at any place. A new one is its owner's alone (0600),
+/// and `error.AlreadyExists` when anything has the name; an existing one is `error.NotFound` when
+/// nothing has it, and `error.AccessDenied` when a symbolic link has it. A site's own files
+/// (File System, "bucket file system"; GitHub #273).
+pub inline fn openFile(path: Str, opening: FileOpening) Error!OpenFile {
+    return impl.openFile(path, opening);
+}
+
+/// Fill `buffer` with the file's bytes from `offset` on. How many there were: fewer than the
+/// buffer takes only at the file's end, none from there on. What was never written is zeros.
+pub inline fn readFileAt(file: OpenFile, offset: u64, buffer: []u8) Error!usize {
+    return impl.readFileAt(file, offset, buffer);
+}
+
+/// Write all of `bytes` at `offset`, and make the file as long as that takes. On an error some of
+/// them may be there; `error.NoSpace` for a place that no file reaches, too.
+pub inline fn writeFileAt(file: OpenFile, offset: u64, bytes: Bytes) Error!void {
+    return impl.writeFileAt(file, offset, bytes);
+}
+
+/// The file has `size` bytes from now on: what was behind them is gone, and what is new is zeros.
+pub inline fn resizeFile(file: OpenFile, size: u64) Error!void {
+    return impl.resizeFile(file, size);
+}
+
+/// What was written to the file is on the disk when this answers, as a transaction of a store is.
+pub inline fn syncFile(file: OpenFile) Error!void {
+    return impl.syncFile(file);
 }
 
 /// What `renameFile` does with a file that has the new name.

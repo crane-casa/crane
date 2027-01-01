@@ -188,6 +188,7 @@ openCodec
 openCursor
 openDevice
 openEyeDropper
+openFile
 openMediaDecoder
 openStore
 openTypeFont
@@ -219,6 +220,7 @@ pushUnsubscribe
 queryLocalFonts
 readClipboard
 readFile
+readFileAt
 readFilePrivate
 readPickedFile
 readTrustAnchorsAhead
@@ -243,6 +245,7 @@ requestWakeLock
 requestWindowRect
 reserveAddressSpace
 residentMemory
+resizeFile
 resumeSpeech
 resumeTransfer
 rsaDecrypt
@@ -294,6 +297,7 @@ storeGet
 storePut
 storeSize
 supplyGamepads
+syncFile
 systemFont
 systemTrustAnchors
 systemVisibility
@@ -326,6 +330,7 @@ windowRect
 withLetterWriter
 writeAudio
 writeClipboard
+writeFileAt
 writeFileAtomic
 writeFilePrivate
 x25519Derive

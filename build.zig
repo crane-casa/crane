@@ -5828,23 +5828,6 @@ pub fn build(b: *std.Build) void {
         };
     }
 
-    // File System Access API tests
-    if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all") or std.mem.eql(u8, spec_filter.?, "fs")) {
-        const fs_tests = b.addTest(.{ .root_module = testing_graph.fs });
-        const run_fs_tests = addSuiteRun(b, launch, fs_tests, "src-fs", null);
-        test_step.dependOn(&run_fs_tests.step);
-
-        // Add dedicated test files from tests/fs/ when they exist
-        const fs_imports = [_]std.Build.Module.Import{
-            .{ .name = "host", .module = testing_graph.host },
-            .{ .name = "clock", .module = testing_graph.clock },
-            .{ .name = "fs", .module = testing_graph.fs },
-        };
-        addTestFilesFromDir(b, test_step, "tests/fs", target, &fs_imports, false, test_selection) catch |err| {
-            std.debug.print("Warning: Failed to add fs test files: {}\n", .{err});
-        };
-    }
-
     // Trusted Types tests (W3C Trusted Types)
     if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all") or std.mem.eql(u8, spec_filter.?, "trusted_types")) {
         const trusted_types_tests = b.addTest(.{ .root_module = testing_graph.trusted_types });
@@ -12968,21 +12951,6 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // supplement of the Browser's scope (docs/instances.md).
     dom_mod.addImport("file", file_mod);
 
-    // File System Access API module (WHATWG File System Standard)
-    const fs_mod = graphModule(b, public, "fs", .{
-        .root_source_file = b.path("src/fs/root.zig"),
-        .target = target,
-    });
-    fs_mod.addImport("clock", clock_mod);
-    fs_mod.addImport("host", host_mod);
-    // fs_mod dependencies will be added as implementation progresses:
-    // fs_mod.addImport("storage", storage_mod);
-    // fs_mod.addImport("streams", streams_mod);
-
-    // Add fs to storage module for StorageManager.getDirectory()
-    // Per WHATWG File System spec, navigator.storage.getDirectory() returns FileSystemDirectoryHandle
-    storage_mod.addImport("fs", fs_mod);
-
     // Referrer Policy module (W3C Referrer Policy)
     const referrer_policy_mod = graphModule(b, public, "referrer_policy", .{
         .root_source_file = b.path("src/referrer_policy/root.zig"),
@@ -13359,6 +13327,22 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // imports nothing of service_worker: no cycle.
     service_worker_mod.addImport("storage", storage_mod);
     impls_mod.addImport("service_worker", service_worker_mod);
+
+    // File System (WHATWG): what its interfaces do with a browser context's files, which are storage's (GitHub #273).
+    const fs_mod = graphModule(b, public, "fs", .{
+        .root_source_file = b.path("src/fs/root.zig"),
+        .target = target,
+    });
+    fs_mod.addImport("runtime", runtime_mod);
+    fs_mod.addImport("engine", engine_mod);
+    fs_mod.addImport("platform", platform_mod);
+    fs_mod.addImport("storage", storage_mod);
+    fs_mod.addImport("html", html_mod);
+    fs_mod.addImport("dom", dom_mod);
+    fs_mod.addImport("interfaces", interfaces_mod);
+    fs_mod.addImport("typedefs", typedefs_mod);
+    fs_mod.addImport("enums", enums_mod);
+    impls_mod.addImport("fs", fs_mod);
 
     // Permissions module (W3C Permissions API)
     const permissions_mod = graphModule(b, public, "permissions", .{

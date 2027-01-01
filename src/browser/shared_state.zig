@@ -29,6 +29,7 @@ pub const Away = struct {
     service_workers: *@import("service_worker").away.ServiceWorkerChannel,
     cache_storage: *@import("service_worker").cache.CacheChannel,
     indexed_db: *@import("storage").indexeddb.DatabaseChannel,
+    files: *@import("storage").files.FileChannel,
     network: *@import("fetch").network.NetworkChannel,
 
     /// Before `channel` runs, and before there is a Browser.
@@ -67,6 +68,7 @@ pub const Relays = struct {
     service_workers: *@import("service_worker").away.ServiceWorkerRelay,
     cache_storage: *@import("service_worker").cache.CacheRelay,
     indexed_db: *@import("storage").indexeddb.DatabaseRelay,
+    files: *@import("storage").files.FileRelay,
     network: *@import("fetch").network.NetworkRelay,
 
     /// Before `channel` runs. What they answer from is `profile`'s, which outlives them, and

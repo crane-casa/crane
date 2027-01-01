@@ -52,6 +52,8 @@ pub const FileSystemDirectoryHandle = struct {
             .{ "getDirectoryHandle", "call_getDirectoryHandle", 1 },
             .{ "removeEntry", "call_removeEntry", 1 },
             .{ "resolve", "call_resolve", 1 },
+            .{ "entries", "call_entries", 0 },
+            .{ "keys", "call_keys", 0 },
             .{ "values", "call_values", 0 },
         });
 
@@ -61,6 +63,8 @@ pub const FileSystemDirectoryHandle = struct {
             "getDirectoryHandle",
             "removeEntry",
             "resolve",
+            "entries",
+            "keys",
             "values",
         };
 
@@ -96,8 +100,10 @@ pub const FileSystemDirectoryHandle = struct {
     );
 
     const delegates = .{
+        .call_entries = if (implemented.call_entries) &call_entries else null,
         .call_getDirectoryHandle = if (implemented.call_getDirectoryHandle) &call_getDirectoryHandle else null,
         .call_getFileHandle = if (implemented.call_getFileHandle) &call_getFileHandle else null,
+        .call_keys = if (implemented.call_keys) &call_keys else null,
         .call_removeEntry = if (implemented.call_removeEntry) &call_removeEntry else null,
         .call_resolve = if (implemented.call_resolve) &call_resolve else null,
         .call_values = if (implemented.call_values) &call_values else null,
@@ -229,12 +235,6 @@ pub const FileSystemDirectoryHandle = struct {
         break :blk @hasDecl(impls.FileSystemDirectoryHandle, "serializationSteps") and @hasDecl(impls.FileSystemDirectoryHandle, "deserializationSteps");
     };
 
-    pub fn call_removeEntry(instance: *runtime.Instance, name: runtime.USVString, options: webidl.Opt(FileSystemRemoveOptions)) anyerror!runtime.JSValue {
-        if (comptime !implemented.call_removeEntry) @compileError("FileSystemDirectoryHandleImpl declares no call_removeEntry: FileSystemDirectoryHandle.removeEntry is not implemented");
-
-        return try FileSystemDirectoryHandleImpl.call_removeEntry(instance, name, options);
-    }
-
     pub fn call_values(instance: *runtime.Instance) anyerror!runtime.JSValue {
         if (comptime !implemented.call_values) @compileError("FileSystemDirectoryHandleImpl declares no call_values: FileSystemDirectoryHandle.values is not implemented");
         return try FileSystemDirectoryHandleImpl.call_values(instance);
@@ -252,10 +252,26 @@ pub const FileSystemDirectoryHandle = struct {
         return try FileSystemDirectoryHandleImpl.call_getDirectoryHandle(instance, name, options);
     }
 
+    pub fn call_entries(instance: *runtime.Instance) anyerror!runtime.JSValue {
+        if (comptime !implemented.call_entries) @compileError("FileSystemDirectoryHandleImpl declares no call_entries: FileSystemDirectoryHandle.entries is not implemented");
+        return try FileSystemDirectoryHandleImpl.call_entries(instance);
+    }
+
     pub fn call_getFileHandle(instance: *runtime.Instance, name: runtime.USVString, options: webidl.Opt(FileSystemGetFileOptions)) anyerror!runtime.JSValue {
         if (comptime !implemented.call_getFileHandle) @compileError("FileSystemDirectoryHandleImpl declares no call_getFileHandle: FileSystemDirectoryHandle.getFileHandle is not implemented");
 
         return try FileSystemDirectoryHandleImpl.call_getFileHandle(instance, name, options);
+    }
+
+    pub fn call_removeEntry(instance: *runtime.Instance, name: runtime.USVString, options: webidl.Opt(FileSystemRemoveOptions)) anyerror!runtime.JSValue {
+        if (comptime !implemented.call_removeEntry) @compileError("FileSystemDirectoryHandleImpl declares no call_removeEntry: FileSystemDirectoryHandle.removeEntry is not implemented");
+
+        return try FileSystemDirectoryHandleImpl.call_removeEntry(instance, name, options);
+    }
+
+    pub fn call_keys(instance: *runtime.Instance) anyerror!runtime.JSValue {
+        if (comptime !implemented.call_keys) @compileError("FileSystemDirectoryHandleImpl declares no call_keys: FileSystemDirectoryHandle.keys is not implemented");
+        return try FileSystemDirectoryHandleImpl.call_keys(instance);
     }
 
     /// WebIDL interface types: the interface each interface-typed argument
@@ -269,10 +285,10 @@ pub const FileSystemDirectoryHandle = struct {
     /// WebIDL: operations whose return type is a promise - an exception in
     /// their steps becomes a rejected promise.
     pub const promise_returning = .{
-        "call_removeEntry",
         "call_resolve",
         "call_getDirectoryHandle",
         "call_getFileHandle",
+        "call_removeEntry",
     };
 
     /// Operations whose result is an array or an object that the browser makes
@@ -286,10 +302,12 @@ pub const FileSystemDirectoryHandle = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .call_removeEntry = false, // FileSystemDirectoryHandleImpl.call_removeEntry is a NotImplemented stub
-        .call_values = false, // FileSystemDirectoryHandleImpl.call_values is a NotImplemented stub
-        .call_resolve = false, // FileSystemDirectoryHandleImpl.call_resolve is a NotImplemented stub
-        .call_getDirectoryHandle = false, // FileSystemDirectoryHandleImpl.call_getDirectoryHandle is a NotImplemented stub
-        .call_getFileHandle = false, // FileSystemDirectoryHandleImpl.call_getFileHandle is a NotImplemented stub
+        .call_values = @hasDecl(FileSystemDirectoryHandleImpl, "call_values"),
+        .call_resolve = @hasDecl(FileSystemDirectoryHandleImpl, "call_resolve"),
+        .call_getDirectoryHandle = @hasDecl(FileSystemDirectoryHandleImpl, "call_getDirectoryHandle"),
+        .call_entries = @hasDecl(FileSystemDirectoryHandleImpl, "call_entries"),
+        .call_getFileHandle = @hasDecl(FileSystemDirectoryHandleImpl, "call_getFileHandle"),
+        .call_removeEntry = @hasDecl(FileSystemDirectoryHandleImpl, "call_removeEntry"),
+        .call_keys = @hasDecl(FileSystemDirectoryHandleImpl, "call_keys"),
     };
 };
