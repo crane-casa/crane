@@ -153,14 +153,14 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
         const own = if (std.mem.eql(u8, d, "browser"))
             try std.fmt.allocPrint(arena, "zig build test-browser{s} -Dlaunch-seed=random -j4 --summary line", .{repeats})
         else
-            try std.fmt.allocPrint(arena, "zig build test-launch{s} -Dspec={s} -Dlaunch-seed=random -j4 --summary line", .{ repeats, d });
+            try std.fmt.allocPrint(arena, "zig build test-launch{s} -Dspec={s} -Dlaunch-seed=random -j4 --summary line", .{ repeats, if (std.mem.eql(u8, d, "cli")) reaches.spec_of_cli else d });
         try out.append(arena, .{
             .files = its.items,
             .name = try std.fmt.allocPrint(arena, "tests-{s}", .{d}),
             .kind = .directory,
             // Behind the first command, for its caches. The analysis alone: for the code and the link of these programs
             // a proof took five minutes more for each directory, and nobody ran them (GitHub #2603).
-            .command = if (of_processes) try std.fmt.allocPrint(arena, "{s} && zig build check-tests {s}-Dspec={s} -Dplatform-without=page_processes -j4 --summary line", .{ own, if (change.analyzed_tests) "-Danalyzed-tests " else "", d }) else own,
+            .command = if (of_processes) try std.fmt.allocPrint(arena, "{s} && zig build check-tests {s}-Dspec={s} -Dplatform-without=page_processes -j4 --summary line", .{ own, if (change.analyzed_tests) "-Danalyzed-tests " else "", if (std.mem.eql(u8, d, "cli")) reaches.spec_of_cli else d }) else own,
         });
     }
     const has_lists = for (change.paths) |p| {
@@ -1559,4 +1559,15 @@ test "a job that never began is given again, to another place, and three times a
     try testing.expectEqual(3, places.items.len);
     try testing.expect(!std.mem.eql(u8, places.items[0], places.items[1]));
     try testing.expect(!std.mem.eql(u8, places.items[1], places.items[2]));
+}
+
+test "a change of the program crane, where its options stand, asks the tests of its command line" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][]const u8{ "tools/crane.zig", "tools/browser_cli.zig", "tests/cli/dump_run.zig" }) |path| {
+        const jobs = try plan(arena, .{ .paths = &.{path} });
+        try testing.expectEqualStrings("tests-cli", jobs[0].name);
+        try testing.expectEqualStrings("zig build test-launch -Dspec=browser -Dlaunch-seed=random -j4 --summary line", jobs[0].command);
+    }
 }
