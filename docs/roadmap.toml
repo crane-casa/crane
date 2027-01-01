@@ -1094,6 +1094,7 @@ that nobody asks a picture of pays nothing for it but the size of the program.""
 progress = [
   "the parts (src/picture): the display list, a list of what is seen in the order that it is painted; the raster, by exact area coverage, with filters, masks, blending and gradients; a plain drawer that everything is held to; the letters of a font with their hints and colours; fonts that are built in; a canvas draws with the same raster (GH #1974)",
   "the painter: the layout writes a page's display list (src/platform/kit/html_layout/paint.zig); Page.captureScreenshot, WebDriver's Take Screenshot and Take Element Screenshot, take_screenshot over MCP and crane --screenshot, as PNG, JPEG or WebP",
+  "the paper: the page is laid out on sheets, with what @page says of them, and written as a PDF file (src/browser/page_print.zig, src/picture/pdf)",
 ]
 
   [[infra.items]]
@@ -1106,7 +1107,7 @@ progress = [
 
   [[infra.items]]
   name = "PDF: Page.printToPDF, WebDriver's Print Page, crane --print-to-pdf (GH #717)"
-  status = "doing"
+  status = "done"
 
 [[infra]]
 id = "cdp-part-2"

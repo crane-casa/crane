@@ -167,6 +167,58 @@ pub fn Hook(comptime T: type) type {
     };
 }
 
+/// A slot for a table that is known when the program is made: `Hook(?Table)`, installed whole and once
+/// with a constant, as nearly every hook is.
+///
+///     var implementation: Known(Implementation) = .init(null);
+///
+///     pub fn install(comptime impl: Implementation) void {
+///         implementation.install(impl);
+///     }
+///
+/// It keeps where that constant is. So LLVM sees one store of one word, and then every read of the slot
+/// is the constant: a function of the table is called by its name and can be copied into its caller, and
+/// all that is left of the slot is whether it was filled. Of a table that is copied into the slot LLVM
+/// knows that only by luck. It gives up where two fields next to each other are null, or where another
+/// order of the functions leaves the copy in one piece (GitHub #2039).
+///
+/// In a test it is a `Hook(?Table)`, which a test can override with what it likes.
+pub fn Known(comptime Table: type) type {
+    if (builtin.is_test) return Hook(?Table);
+    return struct {
+        const Self = @This();
+
+        /// Undefined while there is none.
+        table: *const Table,
+        given: bool,
+
+        pub fn init(comptime initial: ?Table) Self {
+            return .{ .table = if (initial) |table| constant(table) else undefined, .given = initial != null };
+        }
+
+        /// The installed table.
+        pub fn get(self: *const Self) callconv(hot) ?Table {
+            return if (self.given) self.table.* else null;
+        }
+
+        /// Install `value`: only while the process starts.
+        pub fn install(self: *Self, comptime value: Table) void {
+            switch (process_start.writer(false)) {
+                .start => {},
+                .test_override, .refused => process_start.refuseWrite(@typeName(Table)),
+            }
+            self.table = constant(value);
+            self.given = true;
+        }
+
+        fn constant(comptime value: Table) *const Table {
+            return &struct {
+                const table = value;
+            }.table;
+        }
+    };
+}
+
 /// A fixed-capacity registration list - a hook several owners append to at
 /// start (`Hook(List(T, capacity))`). What start-up installs is bounded and
 /// known; an append past the capacity panics, naming it (a hook dropped
@@ -350,6 +402,8 @@ test "the process's first override and its last restore tell the override observ
     // Only when no override is outstanding (this test's process may be
     // running another test's leftover - the digest would name that one).
     if (process_start.outstandingOverrides() != 0) return error.SkipZigTest;
+    // The same process may have run it before.
+    Seen.len = 0;
     const previous = process_start.observeOverridesForTest(.{ .first_made = &Seen.first, .last_restored = &Seen.last });
     defer _ = process_start.observeOverridesForTest(previous);
     const outer = Seen.slot.overrideForTest(2);

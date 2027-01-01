@@ -10,7 +10,10 @@ const forms = @import("form_associated.zig");
 const Kind = dom.html_pseudo_classes.Kind;
 const Instance = runtime.Instance;
 
-pub fn matches(element: *Instance, which: Kind) bool {
+/// Never copied into the selector matcher, which asks for all of these in one place: with this in it, its loop over the
+/// parts of a selector had no register left for its own count, and every `:is()` and `:not()` took 2 to 4 % more
+/// instructions (GitHub #2039).
+pub noinline fn matches(element: *Instance, which: Kind) bool {
     // Directionality is defined for every namespace; only HTML has dir.
     // :hover and :active match any element (a flat-tree ancestor of what the
     // pointer designates can be SVG or MathML).

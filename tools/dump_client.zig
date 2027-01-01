@@ -345,11 +345,23 @@ const Run = struct {
         const kind: browser_cli.PictureKind = .of(path);
         _ = self.call(page, "Crane._craneSettle", "{}") catch |err| return if (err == error.PageCrashed) "crashed" else err;
         const asked = try self.print("{{\"format\":\"{s}\",\"quality\":{d}}}", .{ kind.format, kind.quality });
-        const response = self.call(page, "Page.captureScreenshot", asked) catch |err| return if (err == error.PageCrashed) "crashed" else err;
-        const text = textOf(response.result() orelse return response.errorMessage() orelse "no picture", "data");
+        return self.written(page, "Page.captureScreenshot", asked, path);
+    }
+
+    /// `page` on paper into the file `path`, as `browser_cli.runDump` prints a page of its own process. Why there is none; null: it is there.
+    fn paper(self: *Run, page: *const Page, path: []const u8) !?[]const u8 {
+        _ = self.call(page, "Crane._craneSettle", "{}") catch |err| return if (err == error.PageCrashed) "crashed" else err;
+        const asked = try self.print("{{\"printBackground\":true,\"preferCSSPageSize\":true,\"generateDocumentOutline\":true,\"displayHeaderFooter\":{}}}", .{self.options.pdf_margins});
+        return self.written(page, "Page.printToPDF", asked, path);
+    }
+
+    /// The file that `method` answers with, into `path`. Why there is none; null: it is there.
+    fn written(self: *Run, page: *const Page, method: []const u8, asked: []const u8, path: []const u8) !?[]const u8 {
+        const response = self.call(page, method, asked) catch |err| return if (err == error.PageCrashed) "crashed" else err;
+        const text = textOf(response.result() orelse return response.errorMessage() orelse "no file", "data");
         const decoder = std.base64.standard.Decoder;
-        const file = try self.arena.alloc(u8, decoder.calcSizeForSlice(text) catch return "no picture");
-        decoder.decode(file, text) catch return "no picture";
+        const file = try self.arena.alloc(u8, decoder.calcSizeForSlice(text) catch return "no file");
+        decoder.decode(file, text) catch return "no file";
         platform.writeFileAtomic(.from(path), .from(file)) catch |err| return @errorName(err);
         return null;
     }
@@ -512,6 +524,10 @@ pub fn run(allocator: Allocator, program: []const u8, options: *const Options, s
         if (options.screenshot) |path| if (page == &pages[0]) if (try self.picture(page, path)) |why| {
             code = 1;
             try err_out.print("{s}: --screenshot={s}: {s}\n", .{ program, path, why });
+        };
+        if (options.print_to_pdf) |path| if (page == &pages[0]) if (try self.paper(page, path)) |why| {
+            code = 1;
+            try err_out.print("{s}: --print-to-pdf={s}: {s}\n", .{ program, path, why });
         };
         if (options.json) {
             if (!try self.writeJson(page, out, err_out, program)) code = 1;

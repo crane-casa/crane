@@ -1,7 +1,7 @@
 //! Zig's analysis of one program in a process of its own, and what LLVM gets of it in
 //! several files (GitHub #1817, #1818).
 //!
-//!   llvm_parts [--least=<bytes>] [--stay=<directory>] --inputs=<file> (--part=<file> --sum=<file>)... [--shared=<file>
+//!   llvm_parts [--least=<bytes>] [--runs=<profile>] [--linked=<beginning of names>] [--names=<file>] [--stay=<directory>] --inputs=<file> (--part=<file> --sum=<file>)... [--shared=<file>
 //!       [--shared-file=<file>]...] [--own=<file> [--own-file=<file>]...] -- <zig> <build-exe|test> <argument>...
 //!
 //! Zig compiles a program as one piece, and LLVM takes the whole of it at once: a
@@ -12,6 +12,16 @@
 //!
 //! `--least=<bytes>`: how many bytes of the compiler's file make a part worth its cost;
 //! the parts that a small program does not need have nothing in them.
+//!
+//! `--runs`: a counted profile that says which functions run (what_runs.zig). They are together
+//! in the first part, and what one part alone uses is private to it (split.zig, `Choice`). A
+//! profile that does not say it leaves the program in one part.
+//!
+//! `--names`: a sum of the name of each function that a release has, for the recording of a profile
+//! (what_runs.zig, `Seen.known`).
+//!
+//! `--as-it-is`: a release that is one part is the compiler's file, with the compiler's names. For
+//! the check that LLVM is told what the compiler tells it (build.zig, `check-llvm-parts`).
 //!
 //! `--shared`, `--own`: the program's modules, as program.zig has them, with the root
 //! files that the build makes. Their arguments go before the others.
@@ -56,6 +66,11 @@
 //! A release's code after the last of LLVM's optimizations, divided among so many files
 //! (cut.zig): the machine code of each is made by a process of its own.
 //!
+//!   llvm_parts made-of --out=<file> --code=<file>...
+//!
+//! What the functions of a program are made of after LLVM's first optimization, whose files these
+//! are, for the recording of a counted profile (made_of.zig, what_runs.zig).
+//!
 //!   llvm_parts linked --program=<file> --part=<object>...
 //!
 //! Whether the program that was linked of the parts has every function of theirs
@@ -81,6 +96,7 @@ const check = @import("check.zig");
 const linked = @import("linked.zig");
 const reports = @import("reports.zig");
 const copied = @import("copied.zig");
+const what_runs = @import("what_runs.zig");
 const lines = @import("lines.zig");
 const cut = @import("cut.zig");
 const program = @import("program.zig");
@@ -116,7 +132,13 @@ pub fn main(init: std.process.Init) !void {
     var lines_only = false;
     var cuts = false;
     var whole_path: ?[]const u8 = null;
-    var copied_path: ?[]const u8 = null;
+    var runs_path: ?[]const u8 = null;
+    var linked_names: ?[]const u8 = null;
+    var names_path: ?[]const u8 = null;
+    var made_of = false;
+    var as_it_is = false;
+    var code: std.ArrayList([]const u8) = .empty;
+    var lists: std.ArrayList([]const u8) = .empty;
     var keeps = false;
     var says = false;
     var question: ?enum { linked, reports, stays } = null;
@@ -145,6 +167,18 @@ pub fn main(init: std.process.Init) !void {
             lines_only = true;
         } else if (std.mem.eql(u8, a, "cut")) {
             cuts = true;
+        } else if (std.mem.startsWith(u8, a, "--runs=")) {
+            runs_path = a["--runs=".len..];
+        } else if (std.mem.startsWith(u8, a, "--linked=")) {
+            linked_names = a["--linked=".len..];
+        } else if (std.mem.startsWith(u8, a, "--names=")) {
+            names_path = a["--names=".len..];
+        } else if (std.mem.eql(u8, a, "--as-it-is")) {
+            as_it_is = true;
+        } else if (std.mem.eql(u8, a, "made-of")) {
+            made_of = true;
+        } else if (std.mem.startsWith(u8, a, "--code=")) {
+            try code.append(arena, a["--code=".len..]);
         } else if (std.mem.startsWith(u8, a, "--whole=")) {
             whole_path = a["--whole=".len..];
         } else if (std.mem.eql(u8, a, "linked")) {
@@ -162,7 +196,7 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.startsWith(u8, a, "--kept=")) {
             kept = a["--kept=".len..];
         } else if (std.mem.startsWith(u8, a, "--copied=")) {
-            copied_path = a["--copied=".len..];
+            try lists.append(arena, a["--copied=".len..]);
         } else if (std.mem.startsWith(u8, a, "--out=")) {
             object_path = a["--out=".len..];
         } else if (std.mem.startsWith(u8, a, "--part=")) {
@@ -205,21 +239,30 @@ pub fn main(init: std.process.Init) !void {
         }
         return;
     }
+    if (made_of) {
+        const out = object_path orelse fail("usage: llvm_parts made-of --out=<file> --code=<file>...", .{});
+        var text: Io.Writer.Allocating = .init(arena);
+        for (code.items) |path| {
+            const index = @import("made_of.zig").indexOf(arena, try readPadded(arena, io, path)) catch |err| fail("{s} cannot be read: {t}", .{ path, err });
+            try index.write(&text.writer);
+        }
+        return Io.Dir.cwd().writeFile(io, .{ .sub_path = out, .data = text.written() });
+    }
     if (programs.items.len == 1 and parts.items.len == 0) {
         if (stay_in == null or sums.items.len != 1 or argv.items.len < 2) fail("usage: llvm_parts --stay=<directory> --program=<file> --sum=<file> -- <zig> <build-exe|test> <argument>...", .{});
         try addModules(arena, io, &argv, &shared, &own);
         return patched.make(arena, io, .{ .given = argv.items, .directory = stay_in.?, .data = data.items, .out = programs.items[0], .sum = sums.items[0] });
     }
-    if (parts.items.len == 0 or sums.items.len != parts.items.len or argv.items.len < 2) fail("usage: llvm_parts --inputs=<file> (--part=<file> --sum=<file>)... -- <zig> <build-exe|test> <argument>...", .{});
+    if (parts.items.len == 0 or sums.items.len != parts.items.len or (lists.items.len != 0 and lists.items.len != parts.items.len) or argv.items.len < 2) fail("usage: llvm_parts --inputs=<file> (--part=<file> --sum=<file>)... -- <zig> <build-exe|test> <argument>...", .{});
 
     if (object) {
-        if (parts.items.len != 1 or directory == null or kept == null or object_path == null) fail("usage: llvm_parts object [--copied=<file>] --kept=<directory> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>... -cflags <argument of clang>...", .{});
+        if (parts.items.len != 1 or lists.items.len > 1 or directory == null or kept == null or object_path == null) fail("usage: llvm_parts object [--copied=<file>] --kept=<directory> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>... -cflags <argument of clang>...", .{});
         const sum = try Io.Dir.cwd().readFileAlloc(io, sums.items[0], arena, .limited(1024));
-        return compilePart(arena, io, sum, try std.fs.path.join(arena, &.{ directory.?, parts.items[0] }), copied_path, object_path.?, kept.?, argv.items);
+        return compilePart(arena, io, sum, try std.fs.path.join(arena, &.{ directory.?, parts.items[0] }), if (lists.items.len > 0) lists.items[0] else null, object_path.?, kept.?, argv.items);
     }
     if (optimized) {
-        if (parts.items.len != 1 or directory == null or copied_path == null or object_path == null) fail("usage: llvm_parts optimized --copied=<file> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> clang <argument>...", .{});
-        return optimize(arena, io, try std.fs.path.join(arena, &.{ directory.?, parts.items[0] }), copied_path.?, object_path.?, argv.items);
+        if (parts.items.len != 1 or lists.items.len != 1 or directory == null or object_path == null) fail("usage: llvm_parts optimized --copied=<file> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> clang <argument>...", .{});
+        return optimize(arena, io, try std.fs.path.join(arena, &.{ directory.?, parts.items[0] }), lists.items[0], object_path.?, argv.items);
     }
     try addModules(arena, io, &argv, &shared, &own);
     const out = std.fs.path.dirname(parts.items[0]) orelse ".";
@@ -240,26 +283,46 @@ pub fn main(init: std.process.Init) !void {
         inputs = try analyse(arena, io, try asAnother(arena, io, argv.items, whole), whole);
         break :again readPadded(arena, io, whole) catch |err| fail("the compiler wrote no {s}: {t}", .{ whole, err });
     };
-    const text = padded[0 .. padded.len - bitstream.padding];
-    if (copied_path) |path| {
-        var functions: std.ArrayList(copied.Declared) = .empty;
-        for (inputs) |input| if (std.mem.endsWith(u8, input, ".zig"))
-            try copied.declared(arena, input, try Io.Dir.cwd().readFileAllocOptions(io, input, arena, .limited(64 << 20), .of(u8), 0), &functions);
-        const list = copied.listOf(std.heap.smp_allocator, arena, functions.items, text) catch |err| fail("the functions of the compiler's file cannot be listed: {t}", .{err});
+    const said = padded[0 .. padded.len - bitstream.padding];
+    var functions: std.ArrayList(copied.Declared) = .empty;
+    if (lists.items.len > 0) for (inputs) |input| if (std.mem.endsWith(u8, input, ".zig"))
+        try copied.declared(arena, input, try Io.Dir.cwd().readFileAllocOptions(io, input, arena, .limited(64 << 20), .of(u8), 0), &functions);
+    // The list changes the names in the file that LLVM's words for it have no place for.
+    if (as_it_is) for (lists.items) |path| {
+        const list = copied.listOf(std.heap.smp_allocator, arena, functions.items, said) catch |err| fail("the functions of the compiler's file cannot be listed: {t}", .{err});
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = list });
+    };
+    const text: []const u8 = if (lines_only) lines.without(arena, padded, null) catch |err| fail("what the compiler's file says of types and variables cannot be taken out: {t}", .{err}) else said;
+    var runs: ?what_runs.Runs = null;
+    if (runs_path) |path| {
+        _, const seen = what_runs.cutSeen(arena, try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 20))) catch |err| fail("what {s} says of what runs cannot be read: {t}", .{ path, err });
+        if (seen.runs.len > 0) runs = try .init(arena, seen);
     }
-    const worth: u32 = @intCast(@min(parts.items.len, @max(1, text.len / least)));
-    if (worth > 1) {
-        var splitter = split.Splitter.init(arena, padded, worth) catch |err| fail(refused, .{err});
+    const worth: u32 = if (runs_path != null and runs == null) 1 else @intCast(@min(parts.items.len, @max(1, text.len / least)));
+    // A release in one part goes this way too. Its functions have names that say what they are then,
+    // the same in a program that is divided and after a change of something else: the profile that
+    // is recorded in it says by those names what runs.
+    if (worth > 1 or (lists.items.len > 0 and !as_it_is)) {
+        const file = if (lines_only) try bitstream.padded(arena, text) else padded;
+        var splitter = split.Splitter.init(arena, file, worth, if (lists.items.len > 0) .ofRelease(functions.items, if (runs) |*of| of else null, linked_names) else .{}) catch |err| fail(refused, .{err});
         // What it made of the file that the same compiler gave before.
         var known: ?Known = if (stayed) |answer| try .read(arena, io, answer.base, try sumOfTool(arena, io), worth) else null;
-        var checker: check.Checker = .init(std.heap.smp_allocator, padded, try splitter.namesOfAll(), splitter.alike);
+        var checker: check.Checker = .init(std.heap.smp_allocator, file, try splitter.namesOfAll(), splitter.alike);
+        checker.to_copy = splitter.lent;
+        if (names_path) |path| {
+            var there: Io.Writer.Allocating = .init(arena);
+            try what_runs.writeSums(&there.writer, try what_runs.sumsOf(arena, try splitter.namesOfBodies(arena)));
+            try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = there.written() });
+        }
+        checker.visible = splitter.visible;
+        checker.entered = splitter.entered;
+        checker.copies = splitter.copies;
         if (try checker.read()) |fault| fail(no_part, .{ fault.part, fault.what, fault.at });
         // Each thread makes a part and compares it, and then the next one that nobody has.
         var makers: [most_threads]PartMaker = undefined;
         const beside = makers[0..@min(worth, @max(1, std.Thread.getCpuCount() catch 1), most_threads)];
         var next: std.atomic.Value(u32) = .init(0);
-        for (beside) |*maker| maker.* = .{ .io = io, .splitter = &splitter, .checker = &checker, .known = if (known) |*k| k else null, .next = &next, .paths = parts.items[0..worth], .sums = sums.items[0..worth] };
+        for (beside) |*maker| maker.* = .{ .io = io, .splitter = &splitter, .checker = &checker, .known = if (known) |*k| k else null, .next = &next, .paths = parts.items[0..worth], .sums = sums.items[0..worth], .lists = lists.items[0..@min(lists.items.len, worth)] };
         for (beside[1..]) |*maker| maker.thread = try .spawn(.{}, PartMaker.run, .{maker});
         beside[0].run();
         for (beside) |*maker| {
@@ -274,12 +337,12 @@ pub fn main(init: std.process.Init) !void {
     } else {
         // One part is the file as it is: nothing of it is used from elsewhere, and the
         // program is the same byte for byte as the compiler's own.
-        const one = if (lines_only) lines.without(arena, padded, null) catch |err| fail("what the compiler's file says of types and variables cannot be taken out: {t}", .{err}) else text;
-        _ = try writePart(io, parts.items[0], sums.items[0], one);
+        _ = try writePart(io, parts.items[0], sums.items[0], text);
     }
     if (worth < parts.items.len) {
         const nothing = try split.nothing(arena, text);
         for (parts.items[worth..], sums.items[worth..]) |path, sum| _ = try writePart(io, path, sum, nothing);
+        for (lists.items[@min(lists.items.len, worth)..]) |path| try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "" });
     }
     if (stayed == null) try Io.Dir.cwd().deleteFile(io, whole);
     if (inputs_path) |path| try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try rule(arena, inputs) });
@@ -340,6 +403,8 @@ const PartMaker = struct {
     next: *std.atomic.Value(u32),
     paths: []const []const u8,
     sums: []const []const u8,
+    /// Where LLVM's list of what it copies goes, for each part; empty: nobody asked for one.
+    lists: []const []const u8 = &.{},
     own: check.Checker = undefined,
     thread: ?std.Thread = null,
 
@@ -368,6 +433,12 @@ const PartMaker = struct {
             const part = try splitter.part(number);
             if (try self.own.compare(number, part)) |fault| fail(no_part, .{ fault.part, fault.what, fault.at });
             const sum = try writePart(self.io, self.paths[number], self.sums[number], part.text);
+            if (number < self.lists.len) {
+                var list: Io.Writer.Allocating = .init(gpa);
+                defer list.deinit();
+                splitter.writeToCopy(&list.writer) catch return error.OutOfMemory;
+                try Io.Dir.cwd().writeFile(self.io, .{ .sub_path = self.lists[number], .data = list.written() });
+            }
             if (says != 0) try self.known.?.take(self.io, number, says, sum, self.paths[number]);
         }
     }
@@ -718,6 +789,8 @@ test {
     _ = @import("names_test.zig");
     _ = @import("lines_test.zig");
     _ = @import("cut_test.zig");
+    _ = @import("runs_test.zig");
+    _ = @import("made_of.zig");
     _ = program;
     _ = bitstream;
     _ = @import("records.zig");
@@ -736,6 +809,7 @@ test {
     _ = @import("sums.zig");
     _ = @import("known.zig");
     _ = copied;
+    _ = what_runs;
 }
 
 const testing = std.testing;

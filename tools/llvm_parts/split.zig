@@ -38,6 +38,8 @@ const bitstream = @import("bitstream.zig");
 const records = @import("records.zig");
 const naming = @import("names.zig");
 const check = @import("check.zig");
+const copied = @import("copied.zig");
+const what_runs = @import("what_runs.zig");
 const Reader = bitstream.Reader;
 const Writer = bitstream.Writer;
 const Allocator = std.mem.Allocator;
@@ -121,6 +123,7 @@ pub const variable_field = struct {
     pub const value = 4;
     pub const linkage = 5;
     pub const visibility = 8;
+    pub const thread_local = 9;
     pub const unnamed_address = 10;
     pub const preemption = 15;
     pub const count = 16;
@@ -171,6 +174,11 @@ const Named = struct {
     /// Its address means nothing. And it is a constant of which that is so.
     unnamed: bool = false,
     constant: bool = false,
+    /// A private variable that no body writes and whose address nothing has: it is always what it is at
+    /// first. LLVM sees that of a whole program. A switch that only a test turns on is one.
+    unwritten: bool = false,
+    /// LLVM may take its value for it: it is a constant, whatever its address means.
+    fixed: bool = false,
 };
 /// Where some bytes are.
 const Place = struct { at: u64 = 0, len: u64 = 0 };
@@ -190,24 +198,126 @@ pub const Counts = struct {
     alike: usize = 0,
     /// Those that were private and are defined where the link sees them.
     made_visible: usize = 0,
+    /// Bodies of functions of other parts, which LLVM copies into this one's.
+    guests: usize = 0,
+    /// Constants of other parts whose value a part has as well.
+    guest_values: usize = 0,
+    /// Functions that came to the first part for a variable that they name.
+    with_variables: usize = 0,
+    /// Functions of the first part that the others call by an entrance (`Splitter.entered`).
+    entrances: usize = 0,
+    /// Those that others have one of their own of (`Splitter.copies`), one for each.
+    copies: usize = 0,
 };
 
 /// What a private name that the link sees has for an `@`.
 pub const in_place_of_at = '#';
 
+/// What the name of an entrance (`Splitter.entered`) has after that of its function.
+pub const of_entrance = what_runs.of_entrance;
+
 /// Each part, the name in them of each of the file's variables, functions and aliases, and
 /// what is there for what.
-pub const Parts = struct { parts: []check.Part, names: []const []const u8, alike: check.Alike, counts: Counts };
+pub const Parts = struct { parts: []check.Part, names: []const []const u8, alike: check.Alike, to_copy: []const bool, counts: Counts };
 
 /// Splits `text` into `parts` parts, all at once.
 pub fn split(arena: Allocator, text: []const u8, parts: u32) Error!Parts {
-    var self: Splitter = try .init(arena, try bitstream.padded(arena, text), parts);
+    return splitToCopy(arena, text, parts, &.{});
+}
+
+/// What the parts have of each other beside names.
+pub const Choice = struct {
+    /// The functions that the source says LLVM is to copy into each of their callers. A part has
+    /// the body of each that it names.
+    functions: []const copied.Declared = &.{},
+    /// How many instructions any other function may have for the same. LLVM
+    /// decides whether it copies those.
+    small: usize = 0,
+    /// Only of these of them, by their names without the compiler's numbers; null: of any.
+    hot: ?*const std.StringHashMapUnmanaged(void) = null,
+    /// How many words the value of a constant may take for each part that names it to have the value
+    /// too. One part defines it all the same. A variable that nothing writes is a constant.
+    constants: usize = 0,
+    /// Whether one function is there for several that nothing tells apart (names.zig).
+    one_for_alike: bool = true,
+    /// Whether what one part alone uses stays private to it, as it is in the file.
+    keeps_private: bool = false,
+    /// How many instructions a private function of the first part may have for each other part that calls
+    /// it to have one of its own (`Splitter.copies`).
+    copies: usize = 0,
+    /// Whether a function whose users are all in one part goes there.
+    follows: bool = false,
+    /// How many instructions a function may have that is in the first part because one that is
+    /// there names it, whoever else does, where `runs` says what is there.
+    follows_what_runs: usize = std.math.maxInt(usize),
+    /// The same for one that a function of the list itself calls with something of its own stack.
+    follows_stack: usize = 0,
+    /// The same for one that a function of the list itself names.
+    follows_directly: usize = 0,
+    /// What the names of the functions begin with that the file only declares and that LLVM gets beside the
+    /// first part at the link: the engine adapter's own. The other parts call them by an entrance too
+    /// (`Splitter.entered`). Null: there are none.
+    linked: ?[]const u8 = null,
+    /// What runs: these functions are together in the first part, and the others in the rest by
+    /// what they are in. Null: all go by that.
+    runs: ?*const what_runs.Runs = null,
+
+    /// How a release goes to LLVM. In one part too, where nobody says what runs, all that is private
+    /// stays so: LLVM leaves out what nothing uses, and changes how a function takes its arguments,
+    /// only of what it knows to be private. `functions`: those that it copies.
+    pub fn ofRelease(functions: []const copied.Declared, runs: ?*const what_runs.Runs, linked: ?[]const u8) Choice {
+        const divided = runs != null;
+        return .{
+            .functions = functions,
+            .runs = runs,
+            .linked = linked,
+            .one_for_alike = false,
+            .keeps_private = true,
+            .follows = divided,
+            .follows_what_runs = most_that_follows,
+            .follows_stack = most_that_gets_stack,
+            .follows_directly = most_that_is_called,
+            .copies = most_that_is_there_twice,
+            // Every one, however large: LLVM asks a table of a hundred names for the length of one of them,
+            // and a comparison with it is one of eight letters where that is known. With those of more
+            // than 512 words of 32 bits the parts are a fiftieth larger.
+            .constants = if (divided) std.math.maxInt(usize) else 0,
+        };
+    }
+};
+
+/// How many instructions a function may have to be with what runs because that calls it
+/// (`Choice.follows_what_runs`). LLVM copies a small one into its caller, whose variables then stay
+/// in registers; a large one that never runs is only in the way there. With all that nothing but
+/// running code calls, however large, the first part was twice as large.
+const most_that_follows = 35;
+
+/// The same for one that only reads what it is given of the stack of a function that runs
+/// (`Choice.follows_stack`). LLVM hands over the numbers themselves where it sees both sides of a call. Else
+/// they are on the stack of who calls, which then has a guard to check, also when it does not call: the read
+/// of an `id` took 8 % more instructions for a call that no page makes. Without a bound the first part was a
+/// seventh larger, by decoders and sorts.
+const most_that_gets_stack = 140;
+
+/// The same for one that a function that ran names itself (`Choice.follows_directly`). It never ran while the
+/// profile was recorded, and on another page it is the next that does. The first part is a twelfth larger
+/// with them. What is larger still has work of its own beside which the call is nothing.
+const most_that_is_called = 1000;
+
+/// How many instructions a function of the first part may have for the parts that call it to have their own
+/// (`Choice.copies`). Most of them LLVM copies into their callers anyhow, as it does where it sees the whole
+/// program.
+const most_that_is_there_twice = 45;
+
+/// The same with the bodies of `functions` in each part that names them.
+pub fn splitToCopy(arena: Allocator, text: []const u8, parts: u32, functions: []const copied.Declared) Error!Parts {
+    var self: Splitter = try .init(arena, try bitstream.padded(arena, text), parts, .{ .functions = functions });
     const all = try arena.alloc(check.Part, parts);
     for (all, 0..) |*p, number| {
         const made = try self.part(@intCast(number));
         inline for (@typeInfo(check.Part).@"struct".field_names) |field| @field(p, field) = try arena.dupe(@typeInfo(@FieldType(check.Part, field)).pointer.child, @field(made, field));
     }
-    return .{ .parts = all, .names = try self.namesOfAll(), .alike = self.alike, .counts = self.counts };
+    return .{ .parts = all, .names = try self.namesOfAll(), .alike = self.alike, .to_copy = self.to_copy, .counts = self.counts };
 }
 
 /// A file for the same machine as `text` with nothing in it: what a program gets in the
@@ -380,7 +490,7 @@ const Numbers = struct {
         try self.taken.append(arena, @intCast(id));
     }
 
-    fn forget(self: *Numbers) void {
+    pub fn forget(self: *Numbers) void {
         for (self.taken.items) |id| self.of[id] = none;
         self.taken.clearRetainingCapacity();
     }
@@ -406,10 +516,13 @@ const Type = struct {
     makes_value: bool = false,
     arguments: u32 = 0,
     metadata: ?[]const bool = null,
+    /// Whether a call may have more arguments than those.
+    takes_more: bool = false,
 };
 
 /// The body of a function, whose value number it has, and the part that it is in.
-pub const Body = struct { in: Entered, of: u32 = 0, part: u32 = 0 };
+/// The body of a function. `size`: how many instructions it has (`Splitter.measure`).
+pub const Body = struct { in: Entered, of: u32 = 0, part: u32 = 0, size: u32 = 0 };
 
 /// What stands in the module, in its order.
 const Piece = struct {
@@ -473,6 +586,8 @@ pub const Splitter = struct {
     owners: []const u32 = &.{},
     /// Which of the variables, functions and aliases the program uses; empty when that is all.
     living: []const bool = &.{},
+    /// `Choice.one_for_alike`.
+    one_for_alike: bool = true,
     /// The variables and aliases, by their names: so a part has them, and the functions, whatever
     /// the order was in which the compiler made them.
     order: []u32 = &.{},
@@ -480,6 +595,38 @@ pub const Splitter = struct {
     /// A constant that is, or is made of, the address of a block of a function: that
     /// function's number. Such a constant is right only where the function's body is.
     block_of: std.AutoHashMapUnmanaged(u64, u64) = .empty,
+    /// Which functions LLVM copies into each of their callers (copied.zig), by their numbers. A part
+    /// has the body of each that it names, for that alone. Empty: none.
+    to_copy: []bool = &.{},
+    /// Of which functions each part that names them has the body: those, and the small ones
+    /// (`Choice.small`). Empty: none.
+    lent: []bool = &.{},
+    /// In which part a private variable that changes is, where its users say it (`keepVariables`).
+    homes: []u32 = &.{},
+    /// These variables, and which functions name one.
+    touches: []bool = &.{},
+    /// Which variables and functions another part uses than the one that defines them. Empty:
+    /// nobody asked, and any may be.
+    visible: []bool = &.{},
+    /// Which functions something has the address of, where the program does not only call them.
+    given: []const bool = &.{},
+    /// Which private functions of the first part other parts call, and which of those that LLVM gets beside it at
+    /// the link (`Choice.linked`). Such a one is private to the first part, or to the link, so that
+    /// LLVM sees every call of it: it hands over a number where the program says the address of one,
+    /// and leaves out what nobody asks for. Were the link to see it, whoever calls it would have that
+    /// number on its stack, and with it a guard of the stack: 1,322 of the 15,515 functions that run,
+    /// and the reads of a page that take 40 instructions took 13 more (GitHub #2039). The others call
+    /// its entrance, a function beside it that does nothing but call it. Empty: none.
+    entered: []bool = &.{},
+    /// Which private functions of the first part each other part that calls them has for itself: the small ones,
+    /// that nothing has the address of. An entrance is a call of which LLVM knows nothing, not even that there is
+    /// something at an address that it hands over: so a struct of four words stayed on the stack of who called
+    /// (GitHub #2039). With these there is none, and the function in the first part has the callers that are there.
+    /// Not one that touches a variable of the first part, nor one that calls what the first part alone does
+    /// (`findCopies`). Empty: none.
+    copies: []bool = &.{},
+    /// Those of them that the file only declares, by their names.
+    entered_at_link: []const u32 = &.{},
 
     // The part.
     mine: struct { types: Numbers = .{}, groups: Numbers = .{}, lists: Numbers = .{}, globals: Numbers = .{}, constants: Numbers = .{}, texts: Numbers = .{}, metadata: Numbers = .{} } = .{},
@@ -488,6 +635,12 @@ pub const Splitter = struct {
     together: std.ArrayList(u8) = .empty,
     /// The constants without a name that it has, whose values were not looked at yet.
     waiting: std.ArrayList(u32) = .empty,
+    /// The functions of other parts that it has the bodies of, in the order of their records.
+    guests: std.ArrayList(u32) = .empty,
+    /// How many of these bodies were looked at for what they name.
+    walked: usize = 0,
+    /// Its functions that have an entrance. The records of those are after all others.
+    entrances: std.ArrayList(u32) = .empty,
     stack: std.ArrayList(Reference) = .empty,
 
     /// A record of the module or of a body, and one of a table that it names.
@@ -495,7 +648,7 @@ pub const Splitter = struct {
     entry: std.ArrayList(u64) = .empty,
 
     /// `text`: the file and `bitstream.padding` zeros after it.
-    pub fn init(arena: Allocator, text: []const u8, parts: u32) Error!Splitter {
+    pub fn init(arena: Allocator, text: []const u8, parts: u32, choice: Choice) Error!Splitter {
         if (parts == 0 or parts > 1024) return error.TooManyParts;
         const none: bitstream.Abbreviations = .{ .arena = arena };
         const table: Table = .{ .abbreviations = none };
@@ -514,6 +667,7 @@ pub const Splitter = struct {
             .of_names = none,
             .of_metadata = none,
             .of_attachments = none,
+            .one_for_alike = choice.one_for_alike,
         };
         const length = text.len - bitstream.padding;
         if (!std.mem.startsWith(u8, text[0..length], magic) or length % 4 != 0) return error.Malformed;
@@ -532,15 +686,29 @@ pub const Splitter = struct {
                 if (!met or self.names != null) return error.UnknownTable;
                 const names = try blobOf(arena, &self.reader, inner);
                 try self.pair();
+                if (choice.functions.len > 0) try self.findToCopy(names, choice.functions);
                 self.names = try naming.make(&self, names);
             }
             self.reader.at = inner.end;
         }
         if (self.reader.at != self.reader.end() or !met) return error.Malformed;
         if (self.names == null) return error.UnknownTable;
-        try self.deal();
+        try self.dealFunctions(choice.runs);
         try self.arrange();
         try self.readyForParts();
+        if (choice.small > 0 or (choice.runs != null and self.parts > 1)) try self.measure();
+        if (choice.follows) try self.follow(choice.runs != null, choice.follows_what_runs, choice.follows_stack, choice.follows_directly);
+        if (choice.constants > 0) try self.findUnwritten();
+        if (choice.runs != null and self.parts > 1) try self.keepVariables();
+        try self.deal();
+        try self.lend(choice);
+        if (choice.runs != null and self.parts > 1) try self.bringConstants();
+        if (choice.keeps_private) try self.see();
+        if (choice.runs != null and self.parts > 1 and choice.copies > 0) {
+            try self.findCopies(choice);
+            if (choice.keeps_private) try self.see();
+        }
+        if (choice.keeps_private and choice.runs != null and self.parts > 1) try self.findEntered(choice.linked);
         return self;
     }
 
@@ -554,6 +722,8 @@ pub const Splitter = struct {
         other.text = .empty;
         other.together = .empty;
         other.waiting = .empty;
+        other.guests = .empty;
+        other.entrances = .empty;
         other.stack = .empty;
         other.fields = .empty;
         other.entry = .empty;
@@ -575,8 +745,7 @@ pub const Splitter = struct {
     /// Part `number`, until the next one is made.
     pub fn part(self: *Splitter, number: u32) Error!check.Part {
         self.number = number;
-        inline for (@typeInfo(@TypeOf(self.mine)).@"struct".field_names) |table| @field(self.mine, table).forget();
-        self.text.clearRetainingCapacity();
+        self.forget();
         try self.gather();
         const w = &self.out;
         w.bytes.clearRetainingCapacity();
@@ -599,10 +768,21 @@ pub const Splitter = struct {
             .groups = self.mine.groups.taken.items,
             .lists = self.mine.lists.taken.items,
             .globals = self.mine.globals.taken.items,
+            .entrances = self.entrances.items,
             .constants = self.mine.constants.taken.items,
             .texts = self.mine.texts.taken.items,
             .metadata = self.mine.metadata.taken.items,
         };
+    }
+
+    /// Forgets the part that was made last.
+    pub fn forget(self: *Splitter) void {
+        inline for (@typeInfo(@TypeOf(self.mine)).@"struct".field_names) |table| @field(self.mine, table).forget();
+        self.text.clearRetainingCapacity();
+        self.waiting.clearRetainingCapacity();
+        self.guests.clearRetainingCapacity();
+        self.walked = 0;
+        self.entrances.clearRetainingCapacity();
     }
 
     /// The names of the file's variables, functions and aliases in the parts.
@@ -610,6 +790,13 @@ pub const Splitter = struct {
         const all = try self.arena.alloc([]const u8, self.named.items.len);
         for (all, 0..) |*name, value| name.* = self.nameOf(value);
         return all;
+    }
+
+    /// The names of the functions that the program has bodies of.
+    pub fn namesOfBodies(self: *const Splitter, arena: Allocator) Allocator.Error![]const []const u8 {
+        var names: std.ArrayList([]const u8) = .empty;
+        for (self.bodies.items) |b| if (self.lives(b.of)) try names.append(arena, self.nameOf(b.of));
+        return names.items;
     }
 
     pub fn lives(self: *const Splitter, value: usize) bool {
@@ -741,6 +928,7 @@ pub const Splitter = struct {
                 .alias => false,
             },
             .constant = kind == .variable and values[variable_field.constant] & 1 == 1 and values[variable_field.unnamed_address] != 0,
+            .fixed = kind == .variable and values[variable_field.constant] & 1 == 1,
         });
     }
 
@@ -817,7 +1005,7 @@ pub const Splitter = struct {
             }
             metadata.?[i] = true;
         }
-        return .{ .kind = .function, .makes_value = known[@intCast(result)].kind != .nothing, .arguments = @intCast(arguments.len), .metadata = metadata };
+        return .{ .kind = .function, .makes_value = known[@intCast(result)].kind != .nothing, .arguments = @intCast(arguments.len), .metadata = metadata, .takes_more = values[1] != 0 };
     }
 
     fn learnGroups(self: *Splitter, in: Entered) Error!void {
@@ -962,17 +1150,569 @@ pub const Splitter = struct {
         if (body != self.bodies.items.len) return error.Malformed;
     }
 
+    /// Which of the functions are among `functions`. `names`: the file's.
+    fn findToCopy(self: *Splitter, names: []const u8, functions: []const copied.Declared) Error!void {
+        const set: copied.Set = try .of(self.arena, functions);
+        self.to_copy = try self.arena.alloc(bool, self.named.items.len);
+        for (self.to_copy, self.named.items) |*is, n| {
+            if (n.name.at > names.len or n.name.len > names.len - n.name.at) return error.Malformed;
+            is.* = n.kind == .function and n.private and set.has(names[@intCast(n.name.at)..][0..@intCast(n.name.len)]);
+        }
+        // A table of the addresses of its blocks is there once, and it with that.
+        var owners = self.block_of.valueIterator();
+        while (owners.next()) |owner| {
+            if (owner.* >= self.to_copy.len) return error.Malformed;
+            self.to_copy[@intCast(owner.*)] = false;
+        }
+    }
+
+    /// How many instructions each body has, without what is there for a debugger (plain_body.zig). In a file with debug information a
+    /// half of a body is that: measured in bits, a program without it had other functions in its first part
+    /// than the one that the counted profile was recorded of, and a quarter of the counts were lost.
+    fn measure(self: *Splitter) Error!void {
+        for (self.bodies.items) |*b| {
+            self.reader.at = b.in.at;
+            while (true) {
+                if (self.reader.at >= b.in.end) return error.Malformed;
+                const id = self.reader.bits(b.in.width);
+                if (id == 0) break;
+                if (id == 1) {
+                    self.reader.at = (try enter(&self.reader)).end;
+                    continue;
+                }
+                const at = self.reader.at;
+                const code = try self.of_bodies.pass(&self.reader, id);
+                if (records.isLocation(code) or code == records.body_code.blocks) continue;
+                if (records.mayBeOfDebugger(code)) {
+                    const end = self.reader.at;
+                    self.reader.at = at;
+                    try self.of_bodies.read(&self.reader, id, self.arena, &self.fields);
+                    self.reader.at = end;
+                    // What a variable of the source is; and the end of a block and a value that are there for a copied
+                    // function alone (plain_body.zig).
+                    if ((try self.madeBy(self.fields.items)).metadata != null or records.isJump(self.fields.items) or records.isAnother(self.fields.items)) continue;
+                }
+                b.size += 1;
+            }
+        }
+    }
+
+    /// Which functions each part that names them has the bodies of.
+    fn lend(self: *Splitter, choice: Choice) Error!void {
+        if (choice.small == 0 and choice.constants == 0) {
+            self.lent = self.to_copy;
+            return;
+        }
+        self.lent = try self.arena.alloc(bool, self.named.items.len);
+        for (self.lent, 0..) |*is, value| is.* = self.to_copy.len > 0 and self.to_copy[value];
+        const values = self.constants.at.items;
+        for (self.named.items, self.lent) |n, *is| if (n.kind == .variable and (n.fixed or n.unwritten) and n.private and n.part < self.parts and !self.block_of.contains(n.of)) {
+            const i = std.math.sub(u64, n.of, self.named.items.len) catch continue;
+            is.* = i + 1 < values.len and values[@intCast(i + 1)] - values[@intCast(i)] <= choice.constants *| 32;
+        };
+        // The variables that a function names would be in both parts with it.
+        for (self.bodies.items) |b| if (self.named.items[b.of].private and b.size <= choice.small and !(self.touches.len > 0 and self.touches[b.of])) {
+            const hot = choice.hot orelse {
+                self.lent[b.of] = true;
+                continue;
+            };
+            self.lent[b.of] = self.lent[b.of] or hot.contains(try what_runs.withoutNumbers(self.arena, self.nameOf(b.of)));
+        };
+        var owners = self.block_of.valueIterator();
+        while (owners.next()) |owner| if (owner.* < self.lent.len) {
+            self.lent[@intCast(owner.*)] = false;
+        };
+    }
+
+    /// Finds the variables of `Named.unwritten`: every body that names one loads it.
+    fn findUnwritten(self: *Splitter) Error!void {
+        const named = self.named.items;
+        const firsts = self.alike.values;
+        const other = try self.arena.alloc(bool, named.len);
+        for (other, named) |*is, n| is.* = n.kind != .variable or !n.private or n.constant or n.name.len == 0;
+        // Whose address is in a constant, or in what something is at first. One that is a place in a
+        // variable is as the variable is where it is named.
+        const places = try self.arena.alloc(u64, self.constants.at.items.len);
+        @memset(places, Marks.no_place);
+        var marks: Marks = .{ .other = other, .firsts = firsts, .places = places };
+        for ([_]bool{ true, false }) |of_places| for (places, 0..) |*place, i| {
+            self.reader.at = self.constants.at.items[i];
+            if (!records.isOfOthers(try self.constants.abbreviations.code(self.reader, self.constants.in.?.width))) continue;
+            try self.read(&self.constants, i);
+            const in = records.addressIn(self.entry.items);
+            if (of_places) place.* = in orelse continue else if (in == null) try records.ofConstant(self.entry.items, &marks);
+        };
+        for (named) |*n| if (n.kind != .function) try marks.one(.value, &n.of);
+        for (self.bodies.items) |b| {
+            if (!self.lives(b.of) or firsts[b.of] != b.of) continue;
+            const kind = try self.typeOfFunction(b.of);
+            marks.next = self.firstOfBody() + kind.arguments;
+            self.reader.at = b.in.at;
+            while (true) {
+                if (self.reader.at >= b.in.end) return error.Malformed;
+                const id = self.reader.bits(b.in.width);
+                if (id == 0) break;
+                if (id == 1) {
+                    self.reader.at = (try enter(&self.reader)).end;
+                    continue;
+                }
+                try self.of_bodies.read(&self.reader, id, self.arena, &self.fields);
+                const here = self.reader.at;
+                const values = self.fields.items;
+                const made = try self.madeBy(values);
+                if (!records.isLoad(values[0])) try records.ofBody(values, made.metadata, &marks);
+                marks.next += @intFromBool(made.a_value);
+                self.reader.at = here;
+            }
+        }
+        for (named, other) |*n, is| if (!is) {
+            try self.readAt(n.at);
+            // Each thread has its own of some, and those are no constants to LLVM.
+            n.unwritten = self.fields.items[1 + variable_field.thread_local] == 0;
+        };
+    }
+
+    /// For records.zig: which of the module's variables something names.
+    const Marks = struct {
+        other: []bool,
+        firsts: []const u32,
+        /// In what each constant is a place.
+        places: []const u64,
+        next: u32 = 0,
+
+        const no_place = std.math.maxInt(u64);
+
+        pub fn one(self: *Marks, kind: records.Kind, number: *u64) Error!void {
+            const id = switch (kind) {
+                .value => number.*,
+                .back => self.next -% (std.math.cast(u32, number.*) orelse return error.Malformed),
+                .back_signed => if (number.* & 1 == 0) self.next -% (std.math.cast(u32, number.* >> 1) orelse return error.Malformed) else return,
+                else => return,
+            };
+            var of: u64 = id;
+            for (0..deepest) |_| {
+                if (of < self.other.len) {
+                    self.other[self.firsts[@intCast(of)]] = true;
+                    return;
+                }
+                if (of - self.other.len >= self.places.len) return;
+                of = self.places[@intCast(of - self.other.len)];
+                if (of == no_place) return;
+            }
+            return error.Malformed;
+        }
+    };
+
+    /// Puts each constant whose value the first part would have from another one into the first part, which the
+    /// others then have it from. LLVM leaves a value that is only lent out at the end of its optimization, and some of
+    /// what it does with one comes later: with the letters of a text that something is compared with, when it makes
+    /// the machine code. An insertion of a node had five such loads more, and each comparison of a name one or
+    /// two (GitHub #2039).
+    fn bringConstants(self: *Splitter) Error!void {
+        self.number = 0;
+        self.forget();
+        try self.gather();
+        for (self.mine.globals.taken.items) |value| {
+            const n = &self.named.items[value];
+            if (n.kind == .variable and self.isGuest(value)) n.part = 0;
+        }
+        self.forget();
+    }
+
+    /// Goes through all parts once, for what each has of the others.
+    fn see(self: *Splitter) Error!void {
+        self.visible = try self.arena.alloc(bool, self.named.items.len);
+        @memset(self.visible, false);
+        for (0..self.parts) |number| {
+            self.number = @intCast(number);
+            self.forget();
+            try self.gather();
+            // What the file only declares is asked for here by the other parts alone.
+            for (self.mine.globals.taken.items) |value| if (self.named.items[value].part != self.number and !(number == 0 and self.named.items[value].part == nowhere)) {
+                self.visible[value] = !self.isCopied(value);
+            };
+        }
+    }
+
+    /// Finds the functions of `copies`, once `see` has said what the parts have of each other without them. A copy
+    /// calls what its function calls, and that may be a large one that nothing else outside the first part does:
+    /// with an entrance it has two callers, and LLVM no longer copies it into the one that it had in the whole
+    /// program. With such ones 2,028 functions had an entrance for the copies alone, the tokenizer's of a style
+    /// sheet and the dispatch of an event among them, and those rows took 6 % and 1 % more instructions
+    /// (GitHub #2039). So a function that calls one has an entrance itself.
+    fn findCopies(self: *Splitter, choice: Choice) Error!void {
+        const named = self.named.items;
+        const copies = try self.arena.alloc(bool, named.len);
+        @memset(copies, false);
+        for (self.bodies.items) |b| {
+            if (b.part != 0 or b.size > choice.copies) continue;
+            // One that is lent already is copied into whoever calls it.
+            if (named[b.of].private and !self.given[b.of] and !self.lent[b.of] and !(self.touches.len > 0 and self.touches[b.of])) copies[b.of] = true;
+        }
+        var owners = self.block_of.valueIterator();
+        while (owners.next()) |owner| if (owner.* < copies.len) {
+            copies[@intCast(owner.*)] = false;
+        };
+        // What each of them brings with it that only the first part has so far.
+        const Brings = struct { of: u32, end: usize };
+        var small: std.ArrayList(Brings) = .empty;
+        var brings: std.ArrayList(u32) = .empty;
+        self.number = nowhere;
+        for (self.bodies.items) |b| if (copies[b.of]) {
+            self.forget();
+            try self.walk(b, false);
+            _ = try self.takeWhatIsLent();
+            for (self.mine.globals.taken.items) |value| {
+                const n = named[value];
+                if (n.kind != .function or value == b.of or self.isVisible(value) or self.lent[value]) continue;
+                const counts = if (n.part == nowhere) choice.linked != null and std.mem.startsWith(u8, self.nameOf(value), choice.linked.?) else n.private;
+                if (counts) try brings.append(self.arena, value);
+            }
+            try small.append(self.arena, .{ .of = b.of, .end = brings.items.len });
+        };
+        self.forget();
+        var more = true;
+        while (more) {
+            more = false;
+            var from: usize = 0;
+            for (small.items) |s| {
+                for (brings.items[from..s.end]) |value| if (copies[s.of] and !copies[value]) {
+                    copies[s.of] = false;
+                    more = true;
+                };
+                from = s.end;
+            }
+        }
+        for (copies, self.lent) |is, *lent| lent.* = lent.* or is;
+        self.copies = copies;
+    }
+
+    fn isCopied(self: *const Splitter, value: usize) bool {
+        return self.copies.len > 0 and self.copies[value];
+    }
+
+    /// Finds the functions of `entered`. One whose address something has is the same one for all.
+    fn findEntered(self: *Splitter, linked: ?[]const u8) Error!void {
+        const entered = try self.arena.alloc(bool, self.named.items.len);
+        var at_link: std.ArrayList(u32) = .empty;
+        for (entered, self.named.items, 0..) |*is, n, value| {
+            is.* = n.kind == .function and self.visible[value] and !self.given[value] and self.lives(value) and self.alike.values[value] == value;
+            if (!is.* or (n.private and n.part == 0)) continue;
+            is.* = n.part == nowhere and linked != null and std.mem.startsWith(u8, self.nameOf(value), linked.?) and !(try self.typeOfFunction(value)).takes_more;
+            // Only one that is known to be there: a weak one may be nowhere.
+            if (is.* and self.fields.items[1 + function_field.linkage] != linkage.external) is.* = false;
+            if (is.*) try at_link.append(self.arena, @intCast(value));
+        }
+        std.mem.sortUnstable(u32, at_link.items, self, struct {
+            fn before(of: *const Splitter, a: u32, b: u32) bool {
+                return std.mem.lessThan(u8, of.nameOf(a), of.nameOf(b));
+            }
+        }.before);
+        self.entered = entered;
+        self.entered_at_link = at_link.items;
+    }
+
+    fn isEntered(self: *const Splitter, value: usize) bool {
+        return self.entered.len > 0 and self.entered[value];
+    }
+
+    /// What the part has after the name of a value: where it calls an entrance, that is what it names.
+    fn endOfName(self: *const Splitter, value: usize) []const u8 {
+        return if (self.isEntered(value) and self.number != 0) of_entrance else "";
+    }
+
+    /// How many variables, functions and aliases the part has records of.
+    fn recordsOfPart(self: *const Splitter) u32 {
+        return self.mine.globals.count() + @as(u32, @intCast(self.entrances.items.len));
+    }
+
+    /// Whether another part may use what is private in the file.
+    pub fn isVisible(self: *const Splitter, value: usize) bool {
+        return self.visible.len == 0 or self.visible[value];
+    }
+
+    /// Whether the part has the body of function `value`, or what constant `value` is, and is not the
+    /// one that defines it.
+    fn isGuest(self: *const Splitter, value: usize) bool {
+        return self.lent.len > 0 and self.lent[value] and self.named.items[value].part != self.number;
+    }
+
+    /// Writes LLVM's list (copied.zig) of the functions that it copies in the part that was made last.
+    pub fn writeToCopy(self: *const Splitter, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (self.to_copy.len > 0) for (self.mine.globals.taken.items) |value| if (self.to_copy[value]) try copied.writeLine(w, self.nameOf(value), self.endOfName(value));
+    }
+
     /// Which part each function, variable and alias belongs to: a function by the name of what
     /// it is in, so that those which call each other are often together, a variable by its own,
     /// and a constant without one goes with what it was made for. Nothing else of the program
     /// has a say in it.
+    fn dealFunctions(self: *Splitter, runs: ?*const what_runs.Runs) Error!void {
+        const firsts = self.alike.values;
+        // One runs when any of those runs that it stands for.
+        const running = try self.arena.alloc(bool, self.named.items.len);
+        @memset(running, false);
+        if (runs) |of| for (self.bodies.items) |b| if (self.lives(b.of) and try of.has(self.arena, self.nameOf(b.of))) {
+            running[firsts[b.of]] = true;
+        };
+        for (self.bodies.items) |*b| {
+            b.part = if (!self.lives(b.of) or firsts[b.of] != b.of) as_another else part: {
+                const of = outerOf(self.nameOf(b.of));
+                if (runs == null or self.parts == 1) break :part self.partOf(of);
+                break :part if (running[b.of]) 0 else 1 + @as(u32, @intCast(std.hash.Wyhash.hash(0, of) % (self.parts - 1)));
+            };
+            self.named.items[b.of].part = b.part;
+        }
+    }
+
+    /// Moves each private function whose users are all in one part to that part. LLVM can copy it
+    /// there into the one place that calls it and leave it out, as it does in the whole program.
+    /// What a variable names stays where it is.
+    ///
+    /// With `divided`, by what runs, the first part is another matter. Nothing leaves it: one loop that
+    /// takes all the time may have one caller that hardly runs. And what comes to it is every function
+    /// of at most `size` instructions that one there names, whoever else does.
+    fn follow(self: *Splitter, divided: bool, size: usize, of_stack: usize, directly: usize) Error!void {
+        const named = self.named.items;
+        const bodies = self.bodies.items;
+        self.number = nowhere;
+        // Which functions each body names, and which of them may move.
+        const stays = try self.arena.alloc(bool, named.len);
+        for (stays, named, 0..) |*is, n, value| is.* = n.kind != .function or n.part >= self.parts or !n.private or (self.to_copy.len > 0 and self.to_copy[value]);
+        const of_variables = try self.arena.alloc(bool, named.len);
+        @memset(of_variables, false);
+        for (named) |n| if (n.kind == .variable and n.part != nowhere) {
+            self.forget();
+            try self.use(.{ .kind = .value, .id = n.of }, 0);
+            for (self.mine.globals.taken.items) |value| of_variables[value] = true;
+        };
+        var names: std.ArrayList(u32) = .empty;
+        const ends = try self.arena.alloc(usize, bodies.len);
+        for (bodies, ends) |b, *end| {
+            if (b.part < self.parts) {
+                self.forget();
+                try self.walk(b, false);
+                for (self.mine.globals.taken.items) |value| if (!stays[value] and value != b.of) try names.append(self.arena, value);
+            }
+            end.* = names.items.len;
+        }
+        self.forget();
+        const nobody = everywhere;
+        const several = nowhere;
+        const of = try self.arena.alloc(u32, named.len);
+        const listed = try self.arena.alloc(bool, bodies.len);
+        for (listed, bodies) |*is, b| is.* = divided and b.part == 0;
+        const gets_stack = try self.arena.alloc(u64, named.len);
+        @memset(gets_stack, 0);
+        if (divided and of_stack > size) try self.findStackGiven(gets_stack);
+        for (0..64) |_| {
+            @memset(of, nobody);
+            var from: usize = 0;
+            for (bodies, ends) |b, end| {
+                for (names.items[from..end]) |value| of[value] = if (of[value] == nobody or of[value] == b.part) b.part else several;
+                from = end;
+            }
+            var moved: usize = 0;
+            if (divided) {
+                from = 0;
+                for (bodies, ends, listed) |b, end, itself| {
+                    const most = if (itself) @max(directly, size) else size;
+                    if (b.part == 0) for (names.items[from..end]) |value| {
+                        const called = &bodies[@intCast(named[value].of)];
+                        if (called.part == 0 or called.size > (if (gets_stack[value] != 0) @max(of_stack, most) else most)) continue;
+                        called.part = 0;
+                        named[value].part = 0;
+                        moved += 1;
+                    };
+                    from = end;
+                }
+            }
+            for (bodies) |*b| if (of[b.of] < self.parts and of[b.of] != b.part and !of_variables[b.of] and !(divided and (b.part == 0 or of[b.of] == 0))) {
+                b.part = of[b.of];
+                named[b.of].part = b.part;
+                moved += 1;
+            };
+            if (moved == 0) break;
+        }
+    }
+
+    /// Which arguments of each function are an address of the stack of one that runs, a bit for each of the
+    /// first 64: who runs calls it with one, or somebody that got one hands it on.
+    fn findStackGiven(self: *Splitter, gets: []u64) Error!void {
+        // With what each body was looked at; one that does not run is not looked at without anything.
+        const looked = try self.arena.alloc(?u64, self.bodies.items.len);
+        @memset(looked, null);
+        const only_reads = try self.arena.alloc(u64, self.named.items.len);
+        for (only_reads, self.named.items, 0..) |*is, n, value| is.* = if (n.kind == .function and n.part < self.parts) try self.argumentsOnlyRead(value) else 0;
+        var more = true;
+        while (more) {
+            more = false;
+            for (self.bodies.items, looked) |b, *with| {
+                if (b.part >= self.parts or (b.part != 0 and gets[b.of] == 0) or with.* == gets[b.of]) continue;
+                with.* = gets[b.of];
+                more = true;
+                try self.findStackOf(b, gets, only_reads);
+            }
+        }
+    }
+
+    /// Through which of its first 64 arguments a function only reads, a bit for each. LLVM hands over what is
+    /// there in the place of such an address; one that is written through stays an address.
+    fn argumentsOnlyRead(self: *Splitter, value: usize) Error!u64 {
+        try self.readAt(self.named.items[value].at);
+        const list = std.math.sub(u64, self.fields.items[1 + function_field.attributes], 1) catch return 0;
+        try self.read(&self.lists, list);
+        var is: u64 = 0;
+        const groups = try self.arena.dupe(u64, self.entry.items[1..]);
+        for (groups) |group| {
+            try self.readGroup(group);
+            if (try records.onlyRead(self.entry.items)) |argument| is |= @as(u64, 1) << @intCast(argument);
+        }
+        return is;
+    }
+
+    /// The same for whom body `b` calls.
+    fn findStackOf(self: *Splitter, b: Body, gets: []u64, only_reads: []const u64) Error!void {
+        const kind = try self.typeOfFunction(b.of);
+        const first = self.firstOfBody();
+        var own: std.DynamicBitSetUnmanaged = try .initEmpty(self.arena, @max(256, kind.arguments));
+        for (0..@min(64, kind.arguments)) |i| own.setValue(i, gets[b.of] >> @intCast(i) & 1 != 0);
+        // With debug information some are one that stands after them (plain_body.zig). That is known the second time.
+        while (try self.lookForStack(b, first, first + kind.arguments, &own, gets, only_reads)) {}
+    }
+
+    /// Goes through the body once, whose own values are in `own` when they are such an address. Whether one turned out to be
+    /// one after it was asked for.
+    fn lookForStack(self: *Splitter, b: Body, first: u32, after_arguments: u32, own: *std.DynamicBitSetUnmanaged, gets: []u64, only_reads: []const u64) Error!bool {
+        var next = after_arguments;
+        var asked: std.ArrayList(u32) = .empty;
+        const Own = struct {
+            fn has(set: *const std.DynamicBitSetUnmanaged, from: u32, to: u32, back: u64) bool {
+                const id = to -% @as(u32, @truncate(back));
+                return id >= from and id < to and set.isSet(id - from);
+            }
+        };
+        self.reader.at = b.in.at;
+        while (true) {
+            if (self.reader.at >= b.in.end) return error.Malformed;
+            const id = self.reader.bits(b.in.width);
+            if (id == 0) return for (asked.items) |other| {
+                if (own.isSet(other - first)) break true;
+            } else false;
+            if (id == 1) {
+                self.reader.at = (try enter(&self.reader)).end;
+                continue;
+            }
+            try self.of_bodies.read(&self.reader, id, self.arena, &self.fields);
+            const here = self.reader.at;
+            const values = self.fields.items;
+            const made = try self.madeBy(values);
+            var is_own = values[0] == records.body_code.on_stack;
+            if (values[0] == records.body_code.place_in and values.len > 3) is_own = Own.has(own, first, next, values[3]);
+            if (records.isAnother(values)) {
+                const other = try records.whichOther(values, next);
+                if (other >= first) {
+                    while (other - first >= own.bit_length) try own.resize(self.arena, own.bit_length * 2, false);
+                    is_own = own.isSet(other - first);
+                    if (other > next and !is_own) try asked.append(self.arena, other);
+                }
+            }
+            if (values[0] == records.body_code.call) {
+                const at = try records.calledType(values) + 1;
+                if (at >= values.len) return error.Malformed;
+                const of = next -% @as(u32, @truncate(values[at]));
+                const arguments = values[at + 1 ..];
+                if (of < self.named.items.len) for (arguments[0..@min(64, arguments.len)], 0..) |back, i| {
+                    if (Own.has(own, first, next, back)) gets[self.alike.values[of]] |= only_reads[of] & @as(u64, 1) << @intCast(i);
+                };
+            }
+            if (made.a_value) {
+                if (next - first >= own.bit_length) try own.resize(self.arena, own.bit_length * 2, false);
+                own.setValue(next - first, is_own);
+                next += 1;
+            }
+            self.reader.at = here;
+        }
+    }
+
+    /// Puts the private variables that change where LLVM sees all that touches them. One that a
+    /// function of the first part names is there, and every function that names it comes too: so
+    /// LLVM knows who writes it, as in the whole program, and that no other call does. It is little:
+    /// of 1,162 such variables the running code names a third, and 564 functions of 149,000 come
+    /// (GitHub #2039). Without it a few rows of the performance suite took 3 % more instructions.
+    /// Any other one is in the part of its users where that is one, and private to it.
+    fn keepVariables(self: *Splitter) Error!void {
+        const named = self.named.items;
+        const bodies = self.bodies.items;
+        const firsts = self.alike.values;
+        self.number = nowhere;
+        const changes = try self.arena.alloc(bool, named.len);
+        for (changes, named, 0..) |*does, n, value| does.* = n.kind == .variable and n.private and !n.fixed and !n.unwritten and n.name.len > 0 and firsts[value] == value and self.lives(value) and !self.block_of.contains(n.of);
+        // What each body names of them, and of the functions that LLVM copies into it, whose
+        // variables are its own then.
+        var names: std.ArrayList(u32) = .empty;
+        const ends = try self.arena.alloc(usize, bodies.len);
+        for (bodies, ends) |b, *end| {
+            if (b.part < self.parts) {
+                self.forget();
+                try self.walk(b, false);
+                for (self.mine.globals.taken.items) |value| if (value != b.of and (changes[value] or (self.to_copy.len > 0 and self.to_copy[value]))) try names.append(self.arena, value);
+            }
+            end.* = names.items.len;
+        }
+        self.forget();
+        self.homes = try self.arena.alloc(u32, named.len);
+        @memset(self.homes, everywhere);
+        self.touches = try self.arena.alloc(bool, named.len);
+        @memset(self.touches, false);
+        var more = true;
+        while (more) {
+            more = false;
+            var from: usize = 0;
+            for (bodies, ends) |*b, end| {
+                const mine = names.items[from..end];
+                from = end;
+                if (b.part >= self.parts) continue;
+                const touches = for (mine) |value| {
+                    if (self.touches[value]) break true;
+                } else false;
+                if (touches and !self.touches[b.of]) {
+                    self.touches[b.of] = true;
+                    more = true;
+                }
+                if (b.part != 0) {
+                    if (!touches) continue;
+                    self.counts.with_variables += 1;
+                    b.part = 0;
+                    named[b.of].part = 0;
+                    more = true;
+                }
+                for (mine) |value| if (!changes[value]) {
+                    // Its body is in the first part too, with all that it names.
+                    const of = &bodies[@intCast(named[value].of)];
+                    if (of.part == 0 or of.part >= self.parts) continue;
+                    of.part = 0;
+                    named[value].part = 0;
+                    more = true;
+                } else if (!self.touches[value]) {
+                    self.touches[value] = true;
+                    self.homes[value] = 0;
+                    more = true;
+                };
+            }
+        }
+        var from: usize = 0;
+        for (bodies, ends) |b, end| {
+            for (names.items[from..end]) |value| if (changes[value] and self.homes[value] != 0) {
+                self.touches[b.of] = true;
+                self.homes[value] = if (self.homes[value] == everywhere or self.homes[value] == b.part) b.part else nowhere;
+            };
+            from = end;
+        }
+    }
+
     fn deal(self: *Splitter) Error!void {
         const named = self.named.items;
         const firsts = self.alike.values;
-        for (self.bodies.items) |*b| {
-            b.part = if (!self.lives(b.of)) as_another else if (firsts[b.of] == b.of) self.partOf(outerOf(self.nameOf(b.of))) else as_another;
-            named[b.of].part = b.part;
-        }
         for (named, firsts[0..named.len], 0..) |*n, first, value| self.counts.alike += if (first != value or !self.lives(value)) alike: {
             n.part = as_another;
             break :alike 1;
@@ -986,7 +1726,7 @@ pub const Splitter = struct {
                 // A constant, and nobody asks whether two of them are one.
                 if (!n.constant) return error.CopyWouldDiffer;
             } else if (self.owners[value] >= named.len) {
-                n.part = self.partOf(self.nameOf(value));
+                n.part = if (self.homes.len > 0 and self.homes[value] < self.parts) self.homes[value] else self.partOf(self.nameOf(value));
             }
         };
         for (named, self.owners) |*n, owner| if (owner < named.len and n.part == everywhere and n.name.len > 0) {
@@ -1007,7 +1747,7 @@ pub const Splitter = struct {
     }
 
     /// The name of what a function is in: up to the last `.` that is not between brackets.
-    fn outerOf(name: []const u8) []const u8 {
+    pub fn outerOf(name: []const u8) []const u8 {
         var open: usize = 0;
         var i = name.len;
         while (i > 0) {
@@ -1032,23 +1772,34 @@ pub const Splitter = struct {
             try self.use(.{ .kind = .value, .id = value }, 0);
             try self.use(.{ .kind = .value, .id = self.named.items[value].of }, 0);
         };
+        if (self.number == 0) for (self.entered_at_link) |value| try self.use(.{ .kind = .value, .id = value }, 0);
         for (self.bodies.items) |b| if (b.part == self.number) try self.walk(b, false);
         for (self.named_metadata.items) |at| {
             _ = try self.readMetadata(at);
             try records.ofMetadata(self.entry.items, self);
             try self.useAll(0, 0);
         }
-        // What was taken may name more: the values of the constants without a name, and the
-        // metadata.
+        // What was taken may name more: the values of the constants without a name, the bodies
+        // that it has to copy, and the metadata.
         var next: usize = 0;
-        while (true) if (self.waiting.pop()) |value| {
-            try self.use(.{ .kind = .value, .id = self.named.items[value].of }, 0);
-        } else if (next < self.mine.metadata.taken.items.len) {
+        while (true) if (try self.takeWhatIsLent()) {} else if (next < self.mine.metadata.taken.items.len) {
             _ = try self.readNode(self.mine.metadata.taken.items[next]);
             try records.ofMetadata(self.entry.items, self);
             try self.useAll(0, 0);
             next += 1;
         } else break;
+        if (self.number == 0) for (self.mine.globals.taken.items) |value| if (self.isEntered(value)) try self.entrances.append(self.arena, value);
+    }
+
+    /// Takes what the bodies and the values name that the part has of others, until there is no more. Whether there was any.
+    fn takeWhatIsLent(self: *Splitter) Error!bool {
+        const met = self.guests.items.len > self.walked or self.waiting.items.len > 0;
+        while (true) if (self.walked < self.guests.items.len) {
+            self.walked += 1;
+            try self.walk(self.bodies.items[@intCast(self.named.items[self.guests.items[self.walked - 1]].of)], false);
+        } else if (self.waiting.pop()) |value| {
+            try self.use(.{ .kind = .value, .id = self.named.items[value].of }, 0);
+        } else return met;
     }
 
     /// Takes what is in the stack from `first` on.
@@ -1096,13 +1847,13 @@ pub const Splitter = struct {
                 }
             } else {
                 const n = self.named.items[@intCast(id)];
-                if (n.part == everywhere) try self.waiting.append(self.arena, @intCast(id));
+                if (n.part == everywhere or (n.kind == .variable and self.isGuest(@intCast(id)))) try self.waiting.append(self.arena, @intCast(id));
                 self.reader.at = n.at;
                 try self.abbreviations.read(&self.reader, self.reader.bits(self.module.width), self.arena, &self.entry);
                 const values = self.entry.items[1..];
                 try self.one(.type, &values[type_field]);
                 if (n.kind == .function) try self.one(.attributes, &values[function_field.attributes]);
-                if (self.hasAttachment(n)) {
+                if (self.hasAttachment(@intCast(id))) {
                     _ = try self.readMetadata(n.attachment);
                     try self.one(.metadata, &self.entry.items[3]);
                 }
@@ -1111,6 +1862,7 @@ pub const Splitter = struct {
         }
         try self.useAll(first, depth + 1);
         try numbers.take(self.arena, id);
+        if (numbers == &self.mine.globals and self.named.items[@intCast(id)].kind == .function and self.isGuest(@intCast(id))) try self.guests.append(self.arena, @intCast(id));
     }
 
     /// What is in the parts for an entry of a table.
@@ -1132,9 +1884,10 @@ pub const Splitter = struct {
         if (try numbers.get(index) == null) try numbers.take(self.arena, index);
     }
 
-    /// Whether the part says which metadata `n` has: where it is defined, or nowhere.
-    fn hasAttachment(self: *const Splitter, n: Named) bool {
-        return n.attachment != 0 and (n.part == self.number or n.part == nowhere or n.part == everywhere);
+    /// Whether the part says which metadata `value` has: where its body or its value is, or nowhere.
+    fn hasAttachment(self: *const Splitter, value: usize) bool {
+        const n = self.named.items[value];
+        return n.attachment != 0 and (n.part == self.number or n.part == nowhere or n.part == everywhere or (n.kind == .function and self.isGuest(value)));
     }
 
     /// For records.zig, in a table: what an entry names is taken once its record was read.
@@ -1202,12 +1955,12 @@ pub const Splitter = struct {
     // ---- The bodies ----
 
     /// Walks over a body, to take what it names or to write it with the part's numbers.
-    fn walk(self: *Splitter, b: Body, writes: bool) Error!void {
+    pub fn walk(self: *Splitter, b: Body, writes: bool) Error!void {
         const w = &self.out;
         // The body's own values have the numbers after all of the module's, its arguments first.
         const kind = try self.typeOfFunction(b.of);
         const first = self.firstOfBody();
-        var visitor: InBody = .{ .splitter = self, .writes = writes, .first = first, .part_first = self.mine.globals.count() + self.mine.constants.count(), .next = first + kind.arguments };
+        var visitor: InBody = .{ .splitter = self, .writes = writes, .first = first, .part_first = self.recordsOfPart() + self.mine.constants.count(), .next = first + kind.arguments };
 
         const head = if (writes) try enterBlock(w, self.module.width, block.function, b.in.width) else 0;
         self.reader.at = b.in.at;
@@ -1355,10 +2108,16 @@ pub const Splitter = struct {
                     try record(w, width, self.fields.items);
                 }
                 for (self.mine.globals.taken.items) |id| try self.writeNamed(id);
+                for (self.entrances.items) |id| try self.writeEntrance(id);
             },
             .constants => try self.writeConstants(),
             .metadata => try self.writeMetadata(),
-            .bodies => for (self.bodies.items) |b| if (b.part == self.number) try self.walk(b, true),
+            // In the order of the functions' records: its own were taken first.
+            .bodies => {
+                for (self.bodies.items) |b| if (b.part == self.number) try self.walk(b, true);
+                for (self.guests.items) |value| try self.walk(self.bodies.items[@intCast(self.named.items[value].of)], true);
+                for (self.entrances.items) |value| try self.writeBodyOfEntrance(value);
+            },
         };
         try leaveBlock(w, width, head);
     }
@@ -1438,7 +2197,7 @@ pub const Splitter = struct {
             try records.ofMetadata(self.entry.items, to);
             try abbreviations.write(w, in.width, abbreviation, self.entry.items);
         }
-        for (self.mine.globals.taken.items) |id| if (self.hasAttachment(self.named.items[id])) {
+        for (self.mine.globals.taken.items) |id| if (self.hasAttachment(id)) {
             const abbreviation = try self.readMetadata(self.named.items[id].attachment);
             try records.ofMetadata(self.entry.items, to);
             try abbreviations.write(w, in.width, abbreviation, self.entry.items);
@@ -1476,30 +2235,43 @@ pub const Splitter = struct {
         const values = self.fields.items[1..];
         const name = self.nameOf(id);
         values[0] = self.text.items.len;
-        values[1] = name.len;
         try self.text.appendSlice(self.arena, name);
+        try self.text.appendSlice(self.arena, self.endOfName(id));
+        values[1] = self.text.items.len - values[0];
         try to.one(.type, &values[type_field]);
-        if (n.part == self.number and n.private) self.counts.made_visible += 1;
+        // What no other part uses stays as it is.
+        const alone = n.private and if (n.part == self.number) !self.isVisible(id) or self.isEntered(id) else self.isCopied(id);
+        if (n.part == self.number and n.private and !alone) self.counts.made_visible += 1;
         switch (n.kind) {
             .function => {
                 try to.one(.attributes, &values[function_field.attributes]);
-                if (n.part != nowhere) try shared(values, function_field.linkage, function_field.visibility, function_field.preemption);
+                if (n.part != nowhere and !alone) try shared(values, function_field.linkage, function_field.visibility, function_field.preemption);
+                // It is the entrance that is declared here.
+                if (n.part == nowhere and self.number != 0 and self.isEntered(id)) ofThisProgram(values);
                 if (n.part == self.number) {
                     self.counts.functions += 1;
+                } else if (self.isGuest(id)) {
+                    self.counts.guests += 1;
+                    if (self.isCopied(id)) self.counts.copies += 1 else values[function_field.linkage] = linkage.available_externally;
                 } else if (n.part != nowhere) {
                     values[function_field.is_declaration] = 1;
                     values[function_field.linkage] = linkage.external;
                 }
             },
             .variable => {
+                if (n.unwritten) values[variable_field.constant] |= 1;
                 if (n.part == everywhere) {
                     self.counts.copied += 1;
-                } else if (n.part != nowhere) {
+                } else if (n.part != nowhere and !alone) {
                     try shared(values, variable_field.linkage, variable_field.visibility, variable_field.preemption);
                 }
                 if (n.part == self.number or n.part == everywhere) {
                     if (n.part == self.number) self.counts.variables += 1;
                     values[variable_field.value] = 1 + try self.valueOf(n.of);
+                } else if (self.isGuest(id)) {
+                    self.counts.guest_values += 1;
+                    values[variable_field.value] = 1 + try self.valueOf(n.of);
+                    values[variable_field.linkage] = linkage.available_externally;
                 } else if (n.part != nowhere) {
                     values[variable_field.value] = 0;
                     values[variable_field.linkage] = linkage.external;
@@ -1527,12 +2299,63 @@ pub const Splitter = struct {
         try record(w, width, self.fields.items);
     }
 
+    /// The record of the entrance of function `id`: what that one's says, for the link to see.
+    fn writeEntrance(self: *Splitter, id: u32) Error!void {
+        const to: InTable = .{ .splitter = self };
+        try self.readAt(self.named.items[id].at);
+        const values = self.fields.items[1..];
+        values[0] = self.text.items.len;
+        try self.text.appendSlice(self.arena, self.nameOf(id));
+        try self.text.appendSlice(self.arena, of_entrance);
+        values[1] = self.text.items.len - values[0];
+        try to.one(.type, &values[type_field]);
+        try to.one(.attributes, &values[function_field.attributes]);
+        values[function_field.is_declaration] = 0;
+        values[function_field.linkage] = linkage.external;
+        ofThisProgram(values);
+        self.counts.entrances += 1;
+        try record(&self.out, self.module.width, self.fields.items);
+    }
+
+    /// And its body: a call of the function with what it was called with, as the last thing it does,
+    /// and the return of what comes back.
+    fn writeBodyOfEntrance(self: *Splitter, id: u32) Error!void {
+        const width = 4;
+        const w = &self.out;
+        const kind = try self.typeOfFunction(id);
+        const values = self.fields.items[1..];
+        const to: InTable = .{ .splitter = self };
+        try to.one(.type, &values[type_field]);
+        try to.one(.attributes, &values[function_field.attributes]);
+        const next = self.recordsOfPart() + self.mine.constants.count() + kind.arguments;
+        const head = try enterBlock(w, self.module.width, block.function, width);
+        try record(w, width, &.{ records.body_code.blocks, 1 });
+        self.entry.clearRetainingCapacity();
+        try self.entry.appendSlice(self.arena, &.{
+            records.body_code.call,
+            values[function_field.attributes],
+            records.call_with_type | values[function_field.calling_convention] << 1,
+            values[type_field],
+            next - (try self.mine.globals.get(id) orelse return error.Malformed),
+        });
+        for (0..kind.arguments) |i| try self.entry.append(self.arena, kind.arguments - i);
+        try record(w, width, self.entry.items);
+        try record(w, width, if (kind.makes_value) &.{ records.body_code.returned, 1 } else &.{records.body_code.returned});
+        try leaveBlock(w, width, head);
+    }
+
+    /// No other program sees it.
+    fn ofThisProgram(values: []u64) void {
+        values[function_field.visibility] = hidden;
+        values[function_field.preemption] = dso_local;
+    }
+
     /// The part's number of a value of the module's.
     fn valueOf(self: *const Splitter, asked: u64) Error!u64 {
         const id = (try self.firstOf(.{ .kind = .value, .id = asked })).id;
         const globals = self.named.items.len;
         if (id < globals) return try self.mine.globals.get(id) orelse return error.Malformed;
-        return self.mine.globals.count() + (try self.mine.constants.get(id - globals) orelse return error.Malformed);
+        return self.recordsOfPart() + (try self.mine.constants.get(id - globals) orelse return error.Malformed);
     }
 
     /// The part's number of one of the metadata. The texts are first, and after them all

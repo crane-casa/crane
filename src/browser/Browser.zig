@@ -280,6 +280,10 @@ pub const BrowserConfig = struct {
     /// worker's), never the process (GH #418). Null, the default: the
     /// engine's own ceiling, which it sizes from the machine's memory.
     js_memory_limit: ?usize = null,
+    /// How many bytes a picture or a print of a page may take for what is seen of it
+    /// (a display list, and the PDF file made of it), before the page is called too
+    /// large: for a host with little memory. Null, the default: 1 GB.
+    picture_memory_limit: ?usize = null,
     /// Whether the Browser's window agent has the engine's half from the start, and
     /// not from what first asks for it (engine.AgentOptions.waits). For a process that
     /// is copied for each page, whose copies are to have it.
@@ -771,6 +775,7 @@ pub const Browser = struct {
         // each is made (html.worker_host.AgentMemoryLimit; GH #418); its window
         // agent's is given below.
         if (config.js_memory_limit) |bytes| (try scope.of(@import("html").worker_host.AgentMemoryLimit)).bytes = bytes;
+        if (config.picture_memory_limit) |bytes| (try scope.of(@import("html").page_picture.MemoryLimit)).bytes = bytes;
         // The loop's cross-thread sink, made before the agent so the agent is
         // made with it (GH #469): a task the engine posts for the agent from
         // another thread - the collection a memory-pressure notice asks for

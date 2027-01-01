@@ -107,7 +107,7 @@ Measured continuously and published at [crane-casa.github.io/crane](https://cran
 2. **`crane-lib`:** the Zig module (`crane`) and the C ABI as a static library (`libcrane.a` + [`include/crane.h`](include/crane.h); the `crane-c` module for Zig callers).
 3. **The WebDriver remote end** (`crane-webdriver`, built from source).
 
-**Not in 0.2** ([`docs/roadmap.toml`](docs/roadmap.toml)): pixels - in 0.2.0 a canvas fills rectangles and copies pictures, but draws no shapes, lines or text, and there are no screenshots; `main` has all of these; an exact layout (Arabic and Hindi letters are measured one by one, CSS anchors and `shape-outside` place nothing, justified text is not spread, and vertical writing is laid out in horizontal lines); media decoders, which are the host's to supply (a file that needs one is exempt as `needs-decoder`). Planned for 0.5: WebMCP and its two MCP tools, HTTP/3 and WebTransport, WebRTC, WebGL, WebGPU and the Web Speech API.
+**Not in 0.2** ([`docs/roadmap.toml`](docs/roadmap.toml)): pixels - in 0.2.0 a canvas fills rectangles and copies pictures, but draws no shapes, lines or text, and there are no screenshots and no PDF files; `main` has all of these; an exact layout (Arabic and Hindi letters are measured one by one, CSS anchors and `shape-outside` place nothing, justified text is not spread, and vertical writing is laid out in horizontal lines); media decoders, which are the host's to supply (a file that needs one is exempt as `needs-decoder`). Planned for 0.5: WebMCP and its two MCP tools, HTTP/3 and WebTransport, WebRTC, WebGL, WebGPU and the Web Speech API.
 
 ---
 

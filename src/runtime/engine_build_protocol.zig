@@ -232,6 +232,12 @@ pub const Facts = struct {
     /// (`addStartupData`) and built into every product (`ProductStartup`);
     /// null when the engine needs nothing.
     startup: ?Startup = null,
+    /// What the names of the functions begin with that the adapter's own
+    /// sources define for Crane (`LinkRequest.code`); null when it has none,
+    /// or they have no such beginning. A program that is optimized as a whole
+    /// keeps such a function to itself then, however much of it LLVM made
+    /// apart (tools/llvm_parts/split.zig `Choice.linked`; GitHub #2039).
+    own_functions: ?[]const u8 = null,
     /// The scope that -Ddebug-scope names to show the adapter's own debug
     /// output (debug_options.debug_scope; its debug.zig reads it); null when
     /// it prints none.

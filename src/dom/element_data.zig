@@ -75,7 +75,7 @@ const builtin = @import("builtin");
 
 const infra = @import("infra");
 const runtime = @import("runtime");
-const Hook = @import("hook.zig").Hook;
+const Known = @import("hook.zig").Known;
 const element_name = @import("element_name.zig");
 const attribute_names = @import("attribute_names.zig");
 const attribute_values = @import("attribute_values.zig");
@@ -717,7 +717,7 @@ pub const ElementData = struct {
     /// The NodeBase of the element this data is in: `View.ofNode`'s distance,
     /// back.
     fn nodeOf(self: *const ElementData) *const NodeBase {
-        const layout = &implementation.read().*.?;
+        const layout = &implementation.get().?;
         const node: *const NodeBase = @ptrFromInt(@intFromPtr(self) +% layout.node_state_offset +% instance_bridge.nodeBaseOffset() -% layout.data_offset);
         if (debug_checks) checkOfNode(node.instance(), .{ .data = self, .name = self.name, .scope = runtime.BrowserScope.ofInstance(node.instance()) });
         return node;
@@ -1838,10 +1838,10 @@ pub const Implementation = struct {
 };
 
 // process-wide: an immutable function pointer Element installs once at process start (crane.Process); it reads only the element it is given, so one serves every Browser and thread
-var implementation: Hook(?Implementation) = .init(null);
+var implementation: Known(Implementation) = .init(null);
 
 /// Called by Element's installHooks, once, at process start (process_start.zig).
-pub fn install(impl: Implementation) void {
+pub fn install(comptime impl: Implementation) void {
     implementation.install(impl);
 }
 
@@ -1889,7 +1889,7 @@ pub inline fn ofNode(node: *const NodeBase) ?View {
 pub fn ofElement(node: *const NodeBase) callconv(hot) View {
     if (debug_checks) invariant.assert(node.node_type == NodeBase.ELEMENT_NODE, @src());
     const instance = node.instance();
-    const layout = &implementation.read().*.?;
+    const layout = &implementation.get().?;
     const data: *const ElementData = @ptrFromInt(@intFromPtr(node) +% layout.data_offset -% layout.node_state_offset -% instance_bridge.nodeBaseOffset());
     const view: View = .{ .data = data, .name = data.name, .scope = runtime.BrowserScope.ofInstance(instance) };
     if (debug_checks) checkOfNode(instance, view);
