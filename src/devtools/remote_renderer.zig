@@ -1184,7 +1184,7 @@ pub const RemoteRenderer = struct {
             .navigated => |e| {
                 const url = try self.allocator.dupe(u8, e.url);
                 const held: []*outbound.SessionLink = if (e.page != null) self.committing.toOwnedSlice(self.allocator) catch self.goOn() else &.{};
-                self.post(.{ .navigated = .{ .navigable = e.navigable, .url = url, .cross_document = e.cross_document, .page = e.page, .held = self.holdForTarget(e.navigable, held) } });
+                self.post(.{ .navigated = .{ .navigable = e.navigable, .url = url, .cross_document = e.cross_document, .document = e.document, .page = e.page, .held = self.holdForTarget(e.navigable, held) } });
             },
             .commits => |c| if (c.holds) try self.holdForWorkers(c.line) else {
                 _ = self.goOn();
