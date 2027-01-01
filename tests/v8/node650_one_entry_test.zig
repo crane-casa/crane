@@ -275,7 +275,8 @@ test "node650: a node of a template's inert document is an object of the page's 
     defer page.end();
     try ok(page.realm, helpers);
     try ok(page.realm, "globalThis.t = document.createElement('template'); t.innerHTML = '<p></p>'.repeat(10); globalThis.root = t.content; 'ok'");
-    try testing.expectEqual(@as(i64, 9), try entriesOf(page.realm, read_across ++
+    // (And the inert document, which is asked for.)
+    try testing.expectEqual(@as(i64, 10), try entriesOf(page.realm, read_across ++
         "\nroot.ownerDocument === document ? 'not inert' : all.length !== 10 ? 'read ' + all.length : same(all, HTMLParagraphElement.prototype)"));
     // Cloned from there into the page's document.
     try testing.expectEqual(@as(i64, 11), try entriesOf(page.realm, "root = document.importNode(t.content, true); 'ok'") +
@@ -295,14 +296,17 @@ test "node650: the nodes of a subtree adopted from a frame are all objects of on
     try testing.expectEqual(@as(i64, 9), taken);
 }
 
-test "node650: a document's wrapper keeps the long way: it has members of its own" {
+test "node650: a document's wrapper is a copy, `location` with it, and the long way's when an element of it has a name" {
     var page = try Page.make();
     defer page.end();
     try testing.expectEqual(@as(i64, 0), try entriesOf(page.realm, "globalThis.docs = Array.from({ length: 10 }, (_, i) => new DOMParser().parseFromString('<title>t' + i + '</title><form name=f' + i + '></form>', 'text/html'));" ++
         "docs.every((d, i) => Object.hasOwn(d, 'location') && d['f' + i] !== undefined && Object.getPrototypeOf(d) === Object.getPrototypeOf(docs[0])) ? 'ok' : 'a document without its own members'") -
         // (Each document's named form is a node like any other.)
         9);
-    try testing.expectEqual(@as(i64, 0), try entriesOf(page.realm, "globalThis.docs = Array.from({ length: 10 }, () => document.implementation.createDocument(null, null)); docs.every((d) => d instanceof XMLDocument && Object.hasOwn(d, 'location')) ? 'ok' : 'no XML document'"));
+    const without = "docs.every((d) => Object.hasOwn(d, 'location') && d.location === null && Object.keys(d).join() === 'location' && Object.getPrototypeOf(d) === Object.getPrototypeOf(docs[0])) ? 'ok' : 'a document without its location'";
+    try testing.expectEqual(@as(i64, 10), try entriesOf(page.realm, "globalThis.docs = Array.from({ length: 10 }, () => new DOMParser().parseFromString('<p id=f></p>', 'text/html')); docs.some((d) => 'f' in d) ? 'an ID is no name' : " ++ without));
+    // (The first of an interface is made the long way.)
+    try testing.expectEqual(@as(i64, 9), try entriesOf(page.realm, "globalThis.docs = Array.from({ length: 10 }, () => document.implementation.createDocument(null, null)); docs.some((d) => !(d instanceof XMLDocument)) ? 'no XML document' : " ++ without));
 }
 
 test "node650: a constructor's receiver is the object V8 made for it" {

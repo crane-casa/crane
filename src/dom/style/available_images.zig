@@ -272,9 +272,18 @@ pub const Image = struct {
     refs: usize = 1,
     width: u32,
     height: u32,
-    /// What the numbers of its pixels are: sRGB's, unless somebody has asked for more (`widen`).
+    /// What the numbers of its pixels are: sRGB's, unless it is the wide one of another (`forCanvas`).
     space: platform.ImageSpace = .srgb,
     is_wide: bool = false,
+    /// The same picture for canvases that have more colours than sRGB.
+    wide: union(enum) {
+        /// None has drawn it.
+        unasked,
+        /// Its own pixels are right there too.
+        same,
+        /// Held: it goes when nobody holds this image.
+        other: *Image,
+    } = .unasked,
     /// The file gives no size of its own, but the ratio of the default one that it has here (platform.ImageMetadata).
     sizeless: bool = false,
     ratio: f64 = 0,
@@ -409,6 +418,7 @@ pub const Image = struct {
         self.refs -= 1;
         if (self.refs != 0) return;
         self.takeDrawing(null);
+        if (self.wide == .other) self.dropWide(.unasked);
         self.tell();
         if (self.listed) |listed| listed.cache.letGo(self) else self.destroy();
     }
@@ -440,7 +450,9 @@ pub const Image = struct {
     fn tell(self: *Image) void {
         const memory = self.memory orelse return;
         const block = runtime.gc.ExternalMemory.blockBytes;
-        const now = if (self.refs == 0) 0 else block(self.pixels.len) + (if (self.encoded) |encoded| block(encoded.bytes.len) else 0) + if (self.drawing) |drawing| drawing.bytes() else 0;
+        // (The file is the one's whose wide one it is.)
+        const file = if (self.is_wide) null else self.encoded;
+        const now = if (self.refs == 0) 0 else block(self.pixels.len) + (if (file) |encoded| block(encoded.bytes.len) else 0) + if (self.drawing) |drawing| drawing.bytes() else 0;
         if (now > self.told) memory.add(now - self.told) else if (now < self.told) memory.sub(self.told - now);
         self.told = now;
     }
@@ -448,7 +460,8 @@ pub const Image = struct {
     /// What the engine was told of it, when it goes with the one that holds
     /// it; else 0.
     pub fn ofOneHolder(self: *const Image) usize {
-        return if (self.refs == 1) self.told else 0;
+        if (self.refs != 1) return 0;
+        return self.told + if (self.wide == .other) self.wide.other.ofOneHolder() else 0;
     }
 
     /// Adopt a decode's outcome - its pixels (allocated with this image's
@@ -518,11 +531,42 @@ pub const Image = struct {
         return .{ .width = self.width, .height = self.height, .pixels = .from(all), .status = .complete, .empty = false };
     }
 
-    /// A canvas that has more colours than sRGB draws it: its pixels have them too from now on, if its file says any (GitHub #2011).
-    pub fn widen(self: *Image) void {
-        if (self.is_wide) return;
-        self.is_wide = true;
-        if (self.encoded != null and !self.vector) self.dropPixels();
+    /// The image whose pixels a canvas draws: for one that has more colours than sRGB (GitHub #2011) another one of the same file where that says any, so that this one keeps
+    /// sRGB's numbers for the others (GitHub #2438), and else this one.
+    pub fn forCanvas(self: *Image, has_more: bool) *Image {
+        if (self.wide == .other) self.settle();
+        if (!has_more or self.wide == .same) return self;
+        if (self.wide == .other) return self.wide.other;
+        // A drawing has sRGB's colours, and so has a file whose numbers stood as they are.
+        if (self.vector or self.encoded == null or self.decoded and !self.converted) {
+            self.wide = .same;
+            return self;
+        }
+        const other = create(self.allocator, .{ .width = self.width, .height = self.height, .cors_same_origin = self.cors_same_origin, .encoded = self.encoded, .memory = self.memory }) catch return self;
+        other.is_wide = true;
+        other.tell();
+        self.wide = .{ .other = other };
+        return other;
+    }
+
+    /// Once the wide one is decoded, and has no more than sRGB: one set is enough, and this image has it from now on.
+    fn settle(self: *Image) void {
+        const other = self.wide.other;
+        if (!other.decoded or other.failed or other.space != .srgb) return;
+        if (self.needsPixels() and other.pixels.len != 0) {
+            if (other.shown) |shown| shown.pixels.forget(other);
+            const pixels = other.pixels;
+            other.pixels = &.{};
+            other.tell();
+            self.install(null, .{ .width = other.width, .height = other.height, .pixels = .from(pixels), .status = other.status, .empty = other.empty, .converted = other.converted });
+        }
+        self.dropWide(.same);
+    }
+
+    fn dropWide(self: *Image, now: @FieldType(Image, "wide")) void {
+        const before = self.wide;
+        self.wide = now;
+        if (before == .other) before.other.release();
     }
 
     /// Whether img.decode() must decode this image before it resolves: it has
