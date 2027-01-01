@@ -1362,7 +1362,7 @@ fn focusVisibleMoved(document: *Instance, traversable: *dom.browser_state.Browsi
     if (!isElement(area)) return;
     const its = nodeDocument(area) orelse return;
     dom.style.designations.focusVisibleMoved(its, area);
-    dom.update_the_rendering.changed(its);
+    dom.update_the_rendering.stateChanged(its);
 }
 
 /// dom.style.designations: the focus has left the frame that shows `document`, or has come to it.
@@ -1371,7 +1371,7 @@ fn focusVisibleMoved(document: *Instance, traversable: *dom.browser_state.Browsi
 pub fn focusCrossed(document: *Instance) void {
     const traversable = traversableOf(topLevelDocumentOf(document)) orelse return;
     traversable.focus_visible_revision +%= 1;
-    dom.update_the_rendering.changed(document);
+    dom.update_the_rendering.stateChanged(document);
 }
 
 /// HTML "allow focus steps". The focus-without-user-activation feature's

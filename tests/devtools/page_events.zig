@@ -685,7 +685,7 @@ pub const Fixture = struct {
             }
         }.at;
         if (std.mem.eql(u8, short, "lifecycleEvent")) {
-            if (Is.one(text(message, "name"), &.{ "networkAlmostIdle", "networkIdle" })) return null;
+            if (Is.one(text(message, "name"), &.{ "networkAlmostIdle", "networkIdle", "firstPaint", "firstContentfulPaint" })) return null;
             return try std.fmt.allocPrint(arena, "lifecycle {s} {s} {s}", .{ text(message, "name"), try self.name('L', text(message, "loaderId")), try self.name('F', text(message, "frameId")) });
         }
         if (std.mem.eql(u8, short, "frameNavigated"))
