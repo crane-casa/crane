@@ -8037,6 +8037,58 @@ pub fn authorDeclares(element: *runtime.Instance, names: []const []const u8) Err
 /// The style of `element`, or of its pseudo-element `pseudo`, with `parent` for what it inherits from: of what is in a ::first-line, which "inherits from the first-line", and of a ::first-letter,
 /// "in the innermost" element around the letter (CSS Pseudo 4 2.1.2, 2.2.2). Resolved at every call, and nothing keeps it. Null: no style, or a pseudo-element that no rule is for.
 pub fn styleUnder(element: *runtime.Instance, pseudo: ?[]const u8, parent: *const ComputedStyle, in_layout: bool) Error!?HeldStyle {
+    return styleWith(element, pseudo, parent, in_layout, null);
+}
+
+/// An `@position-try` rule as `position-try-fallbacks` names it: `name` as it is written, in the tree of nodes whose scope is `scope`.
+pub const Fallback = struct { name: []const u8, scope: u64 };
+
+/// The style of `element`, or of its pseudo-element `pseudo`, with what the rule of `fallback` declares in the position fallback origin (CSS Anchor Positioning 1
+/// 6.4), for the layout, which alone knows whether the box has room so. Null where there is no such rule: "the option is skipped". Resolved at every call.
+pub fn fallbackStyle(element: *runtime.Instance, pseudo: ?[]const u8, fallback: Fallback, in_layout: bool) Error!?HeldStyle {
+    const node = instance_bridge.getNodeBase(element) orelse return null;
+    const engine = hooks.engineOf((if (node.documentIsLive()) node.documentInstance() else null) orelse return null) orelse return null;
+    const active = if (engine.active) |*active| active else return null;
+    if (positionTryOf(active, fallback) == null) return null;
+    const parent = if (pseudo != null) element_style.existingOf(element) else if (highlightParent(node)) |around| around.state else null;
+    const cached = if ((parent orelse return null).cached) |*cached| cached else return null;
+    const held = held_style.hold(element.ctx, cached.style);
+    defer held.release();
+    return styleWith(element, pseudo, held.style, in_layout, fallback);
+}
+
+/// The declarations of the rule: of that tree, or of the nearest one around it (CSS Scoping's tree-scoped references, as `counterStyleOf`).
+fn positionTryOf(active: *Active, fallback: Fallback) ?*const css.declarations.DeclarationBlock {
+    var tree: ?*NodeBase = null;
+    if (fallback.scope != 0) for (active.scopes.keys()) |root| if (scopeSerial(root) == fallback.scope) {
+        tree = root;
+        break;
+    };
+    while (tree) |root| {
+        if (active.scopeOf(root)) |sheets| if (positionTryIn(active, sheets.sheets.items, fallback.name)) |found| return found;
+        const host = interfaces.ShadowRoot.get_host(instanceOf(root) orelse break) catch break;
+        const outer = treeRoot(instance_bridge.getNodeBase(host) orelse break);
+        tree = if (isShadowRoot(outer)) outer else null;
+    }
+    return positionTryIn(active, active.sheets.items, fallback.name);
+}
+
+/// "If multiple @position-try rules are declared with the same name, they cascade ... the same as @keyframes rules do" (6.4).
+fn positionTryIn(active: *const Active, sheets: []const ActiveSheet, name: []const u8) ?*const css.declarations.DeclarationBlock {
+    var best: ?*const css.declarations.DeclarationBlock = null;
+    var best_layer: u16 = 0;
+    for (sheets) |*s| for (s.contents.position_try_rules.items) |entry| {
+        if (!std.mem.eql(u8, entry.rule.prelude, name) or !s.contents.conditionHolds(entry.condition, &active.media)) continue;
+        const layer: u16 = if (entry.layer) |l| s.layer_order[l] else s.import_layer orelse css.cascade.unlayered;
+        if (best == null or layer >= best_layer) {
+            best = &entry.rule.data.position_try;
+            best_layer = layer;
+        }
+    };
+    return best;
+}
+
+fn styleWith(element: *runtime.Instance, pseudo: ?[]const u8, parent: *const ComputedStyle, in_layout: bool, fallback: ?Fallback) Error!?HeldStyle {
     const node = instance_bridge.getNodeBase(element) orelse return null;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return null;
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
@@ -8070,9 +8122,10 @@ pub fn styleUnder(element: *runtime.Instance, pseudo: ?[]const u8, parent: *cons
     };
     try collectMatched(&res, element, node, state, pseudo, &reads);
     if (pseudo != null and res.matched.items.len == 0) return null;
+    if (fallback) |its| if (positionTryOf(res.active, its)) |block| try res.matched.append(res.allocator, .{ .block = block, .source = .{ .origin = .position_try, .tree_scope = .{ .serial = its.scope } } });
     var providers: Providers = .of(&res, element, node, pseudo);
     var ctx = contextOf(&res, &providers, element, pseudo, parent, false);
-    if (pseudo == null) if (highlightParent(node)) |around| {
+    if (pseudo == null and fallback == null) if (highlightParent(node)) |around| {
         ctx.beyond_first_line = around.state.cached.?.style;
     };
     const made = try css.cascade.cascade(ctx, res.matched.items);
