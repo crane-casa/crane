@@ -57,7 +57,7 @@ pub const Keyword = enum {
     span_self_start,
     span_self_end,
 
-    fn name(self: Keyword) []const u8 {
+    pub fn name(self: Keyword) []const u8 {
         return switch (self) {
             inline else => |k| comptime blk: {
                 const tag = @tagName(k);

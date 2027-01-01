@@ -39,7 +39,7 @@ fn check(allocator: Allocator, color: []const u8, name: []const u8, from: []cons
     defer a.destroy();
     const b = try computeWith(allocator, color, name, to);
     defer b.destroy();
-    const result = interpolation.clampFinal(l, try interpolation.interpolate(allocator, l, a.get(l), b.get(l), p));
+    const result = try interpolation.clampFinal(allocator, l, try interpolation.interpolate(allocator, l, a.get(l), b.get(l), p));
     var block = Block.init(allocator);
     defer block.deinit();
     block.entries.append(allocator, .{ .typed = .{ .longhand = l, .value = .{ .value = result }, .important = false } }) catch |err| {

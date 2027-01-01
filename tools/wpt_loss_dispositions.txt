@@ -3200,3 +3200,10 @@ kind = user-ruling
 why = 19 -> 18 in generation 304 (main 73d74b25a), as in generation 301: "A iframe should report its RT entry when the response is done and before it is completely loaded", lost in none of three re-runs: the test asks for a number greater than its own time and got the same one, the fault of the test that is reported as web-platform-tests/wpt#67213 (GitHub #2187).
 date = 2026-12-31
 decision = as for generation 284, main's ruling train-244 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[resource-timing/iframe-sequence-of-events.html]
+generation = 306
+kind = user-ruling
+why = 19 -> 18 in generation 306 (main 4f51260b5), as in generation 304: "A iframe should report its RT entry when the response is done and before it is completely loaded", lost in none of three re-runs: the test asks for a number greater than its own time and got the same one, the fault of the test that is reported as web-platform-tests/wpt#67213 (GitHub #2187).
+date = 2026-12-31
+decision = as for generation 284, main's ruling train-244 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation

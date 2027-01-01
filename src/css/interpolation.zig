@@ -70,6 +70,7 @@ const transform_interpolation = @import("transform_interpolation.zig");
 const color_values = @import("color_values.zig");
 const font_palette_values = @import("font_palette_values.zig");
 const font_settings = @import("font_settings.zig");
+const font_style = @import("font_style.zig");
 const text_values = @import("text_values.zig");
 const sizing_values = @import("sizing_values.zig");
 const corner_shape_values = @import("corner_shape_values.zig");
@@ -160,15 +161,12 @@ pub const pendingKinds = [_][]const u8{
 /// Values 4 3 "interpolation" of the computed values `from` and `to` of
 /// `l` at `p` (any real: easing can extrapolate).
 pub fn interpolate(allocator: Allocator, l: Longhand, from: Value, to: Value, p: f64) Allocator.Error!Value {
-    // "p = 1 produces V_B" (Values 4 3). p = 0 is NOT short-cut to V_A: a
-    // smooth combination keeps the pair's combined type there - a
-    // length-percentage mix stays `calc(0% + 40px)` and an identity `none`
-    // is its function (`scale: 1`), as the WPT interpolation files expect at
-    // 0 and Chrome, Firefox and Safari return (vertical-align-interpolation,
-    // offset-distance-interpolation, scale-interpolation). At p = 1 the
-    // mix's zero length term drops (math_values' Q100 canonical form), so
-    // V_B is exact either way.
-    if (p == 1 and !keepsInterpolatedForm(from, to)) return retained(to);
+    // "p = 0 produces V_A and p = 1 produces V_B" (Values 4 3): the value, but in the form that the pair has
+    // between them. A mix of a length with a percentage stays `calc(0% + 40px)`, and `none` is the function or the
+    // shadow that takes its place (`scale: 1`: Transforms 2 5, "the value none is replaced by the equivalent identity
+    // value"; Filter Effects 1 14.1), so that nothing jumps in the last frame: `none` would let go of the fixed boxes
+    // in it (GitHub #1905). Chrome 160, Firefox 162 and WebKit 27.2 the same, at both ends.
+    if (p == 1 and hasOneForm(l, from, to)) return retained(to);
     switch (animationType(l)) {
         .not_animatable, .discrete => return discrete(from, to, p),
         .visibility => return visibility(steppedKeyword(l), from, to, p),
@@ -179,31 +177,20 @@ pub fn interpolate(allocator: Allocator, l: Longhand, from: Value, to: Value, p:
     return discrete(from, to, p);
 }
 
-/// Whether the pair's interpolated value at p = 1 differs in form from V_B,
-/// which the WPT interpolation files expect there and Chrome, Firefox and
-/// Safari return: path() data becomes absolute (offset-path-interpolation-
-/// 001/-004 expect path('m 20 70') to read `M ...` at 1), and a <position> or
-/// a basic shape whose other side has a percentage keeps the mixed type
-/// (offset-anchor/-position-interpolation expect `calc(0% + 8px) 80%` from
-/// `left top` to `left 8px bottom 20%` at 1; offset-path-interpolation-006/
-/// -008 the same for inset() and shape()). Plain length-percentages need no
-/// exception: their mix at 1 canonicalizes to V_B (`40%`).
-fn keepsInterpolatedForm(from: Value, to: Value) bool {
-    if (pathData(to)) return true;
+/// Whether what is between `from` and `to` has the form of `to`, so that the last value is that one, to its last digit.
+fn hasOneForm(l: Longhand, from: Value, to: Value) bool {
+    switch (l.info().grammar) {
+        // (A ratio is mixed by logarithms, which lose a digit.)
+        .corner_shape, .dynamic_range_limit, .aspect_ratio => return true,
+        else => {},
+    }
     return switch (to) {
-        .image_position, .shape, .motion_path => std.meta.activeTag(from) == std.meta.activeTag(to),
+        .number, .integer => true,
+        // A pair with a color that is no legacy one is mixed in Oklab (Color 4 12.1), at its end too.
+        .color => |color| from == .color and color_values.legacyOrCurrent(from.color) and color_values.legacyOrCurrent(color),
+        .length => |length| from == .length and from.length.unit == length.unit,
         else => false,
     };
-}
-
-/// Whether `v` holds path() data, whose interpolated form is absolute.
-fn pathData(v: Value) bool {
-    const shape = switch (v) {
-        .shape => |s| s,
-        .motion_path => |path| if (path.data == .shape) path.data.shape else return false,
-        else => return false,
-    };
-    return shape.data == .path;
 }
 
 /// CSS Transitions 1 section 3 "transitionable": the animation type of the
@@ -265,8 +252,9 @@ fn retained(v: Value) Value {
     return v;
 }
 
+/// (The last digit of `b` stands at its end.)
 fn lerp(a: f64, b: f64, p: f64) f64 {
-    return a + (b - a) * p;
+    return if (p == 1) b else a + (b - a) * p;
 }
 
 /// Values 4 5.1: halfway values round towards positive infinity.
@@ -311,7 +299,7 @@ fn smooth(allocator: Allocator, l: Longhand, from: Value, to: Value, p: f64) All
     if (individualTransform(from) != null or individualTransform(to) != null) return try mixTransforms(allocator, from, to, p, .interpolate);
     if (filterList(from) != null and filterList(to) != null) return try mixFilters(allocator, filterList(from).?, filterList(to).?, p, .interpolate);
     if (shadowList(from) != null and shadowList(to) != null) return try mixBoxShadows(allocator, shadowList(from).?, shadowList(to).?, p, .interpolate);
-    if (from == .transform_origin and to == .transform_origin) return try mixOrigins(allocator, from.transform_origin, 1 - p, to.transform_origin, p);
+    if (l == .transform_origin) return try mixOrigins(allocator, from, 1 - p, to, p);
     if (from == .image_position or to == .image_position) if (try mixPositionValues(allocator, from, 1 - p, to, p)) |v| return v;
     if (try mixComposite(allocator, l, from, to, .{ .ka = 1 - p, .kb = p, .p = p })) |v| return v;
     if (textShadowList(from) != null and textShadowList(to) != null) return try mixTextShadows(allocator, textShadowList(from).?, textShadowList(to).?, p, .interpolate);
@@ -330,11 +318,10 @@ pub fn add(allocator: Allocator, l: Longhand, underlying: Value, value: Value) A
     switch (l.info().grammar) {
         // Defined by interpolation alone, so not additive: a corner shape
         // (Borders 4 §3.9.6), a dynamic range limit (Color HDR 1 §3.1),
-        // a <ratio> ("Addition of <ratio>s is not possible", Values 4
-        // §5.7.1) and a dash array ("stroke-dasharray is neither additive
+        // and a dash array ("stroke-dasharray is neither additive
         // nor cumulative", web-animations property-types.js dasharrayType,
         // after SVG 2 §13.5.6).
-        .corner_shape, .dynamic_range_limit, .aspect_ratio, .dasharray => return retained(value),
+        .corner_shape, .dynamic_range_limit, .dasharray => return retained(value),
         else => {},
     }
     // Transforms 2 section 15: addition appends V_b to V_a (`none` is the
@@ -372,9 +359,7 @@ pub fn add(allocator: Allocator, l: Longhand, underlying: Value, value: Value) A
         // the accumulate procedure below.
         if (try concatBoxShadows(allocator, a, b)) |sum| return sum;
     };
-    if (underlying == .transform_origin and value == .transform_origin) {
-        if (try mixOrigins(allocator, underlying.transform_origin, 1, value.transform_origin, 1)) |sum| return sum;
-    }
+    if (l == .transform_origin) if (try mixOrigins(allocator, underlying, 1, value, 1)) |sum| return sum;
     if (underlying == .image_position or value == .image_position) {
         if (try mixPositionValues(allocator, underlying, 1, value, 1)) |sum| return sum;
     }
@@ -622,33 +607,40 @@ pub fn mixNumbers(allocator: Allocator, a: Number, ka: f64, b: Number, kb: f64, 
 // ============================================================================
 
 /// The final composited value of `l` clamped to the range the property
-/// accepts. Takes ownership of `v` and returns an owned value.
-pub fn clampFinal(l: Longhand, v: Value) Value {
+/// accepts. Takes ownership of `v`, also where it fails, and returns an owned value.
+pub fn clampFinal(allocator: Allocator, l: Longhand, v: Value) Allocator.Error!Value {
+    errdefer v.release();
+    const clamped = (try inRange(allocator, l, v)) orelse return v;
+    v.release();
+    return clamped;
+}
+
+/// `v` as the property takes it (OWNED); null where it does as it stands.
+fn inRange(allocator: Allocator, l: Longhand, v: Value) Allocator.Error!?Value {
     const grammar = l.info().grammar;
     switch (v) {
         .number => |n| {
-            const clamped: f64 = switch (grammar) {
-                .opacity => std.math.clamp(n, 0, 1),
-                .font_weight => std.math.clamp(n, 1, 1000),
-                .flex_factor, .line_height, .text_value => @max(n, 0),
+            const least: f64, const most: f64 = switch (grammar) {
+                .opacity => .{ 0, 1 },
+                .font_weight => .{ 1, 1000 },
+                // Text 3 4.2: tab-size is <number [0,∞]>, as text_value's other numbers.
                 // Fill and Stroke 3 §6.5: stroke-miterlimit is <number [0,∞]>.
-                .miterlimit => @max(n, 0),
-                else => n,
+                .flex_factor, .line_height, .text_value, .miterlimit, .zoom => .{ 0, std.math.inf(f64) },
+                else => return null,
             };
-            return .{ .number = clamped };
+            return if (n < least or n > most) .{ .number = std.math.clamp(n, least, most) } else null;
         },
-        .integer => |i| return .{
-            .integer = switch (grammar) {
-                // Break3/4 §3.3: orphans/widows stay positive after compositing.
-                .column_count, .positive_integer => @max(i, 1),
-                else => i,
-            },
+        .integer => |i| return switch (grammar) {
+            // Break3/4 §3.3: orphans/widows stay positive after compositing.
+            .column_count, .positive_integer => if (i < 1) .{ .integer = 1 } else null,
+            // Text 4 6.3.5: hyphenate-limit-lines is [0,∞].
+            .text_value => if (i < 0) .{ .integer = 0 } else null,
+            else => if ((l == .max_lines or l == .flex_line_count) and i < 1) .{ .integer = 1 } else null,
         },
         .length => |len| {
             // SVG 2 §10.4: r, rx and ry are <length-percentage [0,∞]>.
             const nonnegative = nonNegativeLengths(grammar) or l == .r or l == .rx or l == .ry;
-            if (nonnegative and len.value < 0) return .{ .length = .{ .value = 0, .unit = len.unit } };
-            return v;
+            return if (nonnegative and len.value < 0) nonNegative(v) else null;
         },
         // A legacy color carried out of range (or between bytes) by the
         // combining operations (colorOf) is final as the rgb() color it
@@ -656,26 +648,143 @@ pub fn clampFinal(l: Longhand, v: Value) Value {
         // Color 4 12.1 legacy colors; color_values.finalLegacy). Shadow and
         // drop-shadow() colors inside a list keep their resolved form, which
         // serializes the same way.
-        .color => |c| {
-            const rgba = color_values.finalLegacy(c) orelse return v;
-            v.release();
-            return .{ .color = .{ .rgba = rgba } };
+        .color => |c| return if (color_values.finalLegacy(c)) |rgba| .{ .color = .{ .rgba = rgba } } else null,
+        // Fonts 4 2.4: an angle is from -90 to 90 degrees.
+        .font_oblique => |oblique| {
+            const angle = oblique.degrees() orelse return null;
+            return if (@abs(angle) > 90) try slanted(allocator, std.math.clamp(angle, -90, 90)) else null;
         },
-        // scrollbar-color's pair: each color final as a color property's
-        // (property-types.js colorPairType: rgb(128, 128, 128) + rgb(255, 0,
-        // 0) is carried as 383 and clipped only at the end). A combination
-        // result is its own list (one reference), so it is finalized in
-        // place; a shared list holds computed colors, already final.
-        .text_values => |list| {
-            if (list.property != .scrollbar_color or list.refs.load(.acquire) != 1) return v;
-            for (@constCast(list.items)) |*item| if (item.* == .color) if (color_values.finalLegacy(item.color)) |rgba| {
-                item.release();
-                item.* = .{ .color = .{ .rgba = rgba } };
+        .font_size_adjust => |adjust| {
+            const aspect = adjust.aspect orelse return null;
+            return if (isNegative(aspect)) .{ .font_size_adjust = try font_size_adjust.Adjust.create(allocator, adjust.metric, nonNegative(aspect)) } else null;
+        },
+        .corner_radius => |corner| {
+            const axes = corner.axes();
+            if (!anyNegative(&axes)) return null;
+            return .{ .corner_radius = try border_radius.Corner.create(allocator, nonNegative(axes[0]), nonNegative(axes[1])) };
+        },
+        .image_quad => |quad| {
+            if (!anyNegative(&quad.sides)) return null;
+            var sides: [4]Value = undefined;
+            for (&sides, quad.sides) |*side, value| side.* = nonNegative(value);
+            return .{ .image_quad = try image_quad.Quad.create(allocator, sides, quad.fill) };
+        },
+        .image_size => |size| {
+            if (!anyNegative(&size.axes)) return null;
+            return .{ .image_size = try image_size.Size.create(allocator, .{ nonNegative(size.axes[0]), nonNegative(size.axes[1]) }) };
+        },
+        .layers => |list| switch (l) {
+            .background_size, .mask_size => return try eachInRange(allocator, l, list.items, .layers),
+            else => return null,
+        },
+        .text_values => |list| switch (list.property) {
+            .scrollbar_color, .stroke_dasharray, .contain_intrinsic_width, .contain_intrinsic_height, .contain_intrinsic_inline_size, .contain_intrinsic_block_size => return try eachInRange(allocator, l, list.items, .{ .components = list.property }),
+            else => return null,
+        },
+        .box_shadow => |shadow| {
+            const items = (try withBlurs(BoxShadowItem, allocator, shadow.items)) orelse return null;
+            defer allocator.free(items);
+            return .{ .box_shadow = try box_shadow_values.BoxShadow.create(allocator, items) };
+        },
+        .text_shadow => |shadow| {
+            const items = (try withBlurs(TextShadowItem, allocator, shadow.items)) orelse return null;
+            defer allocator.free(items);
+            return .{ .text_shadow = try text_shadow_values.Shadows.create(allocator, items, true) };
+        },
+        .filter => |filter| {
+            for (filter.items) |item| {
+                if (item == .function and functionInRange(item.function) != null) break;
+            } else return null;
+            const items = try allocator.dupe(FilterItem, filter.items);
+            defer allocator.free(items);
+            for (items) |*item| if (item.* == .function) if (functionInRange(item.function)) |function| {
+                item.* = .{ .function = function };
             };
-            return v;
+            return .{ .filter = try filter_values.Filter.create(allocator, items) };
         },
-        else => return v,
+        else => return null,
     }
+}
+
+const ListKind = union(enum) { layers, components: @FieldType(text_values.Components, "property") };
+
+/// `items` of a list, each in its range; null where all are.
+fn eachInRange(allocator: Allocator, l: Longhand, items: []const Value, kind: ListKind) Allocator.Error!?Value {
+    const out = try allocator.dupe(Value, items);
+    defer allocator.free(out);
+    var made: usize = 0;
+    var changed = false;
+    // (What is made here is held until the list has it.)
+    const owned = try allocator.alloc(Value, items.len);
+    defer {
+        for (owned[0..made]) |v| v.release();
+        allocator.free(owned);
+    }
+    for (out) |*item| {
+        const final: Value = switch (item.*) {
+            .color => |c| if (color_values.finalLegacy(c)) |rgba| .{ .color = .{ .rgba = rgba } } else continue,
+            .image_size => (try inRange(allocator, l, item.*)) orelse continue,
+            else => if (isNegative(item.*)) nonNegative(item.*) else continue,
+        };
+        owned[made] = final;
+        made += 1;
+        item.* = final;
+        changed = true;
+    }
+    if (!changed) return null;
+    return switch (kind) {
+        .layers => .{ .layers = try image_layers.Layers.create(allocator, l, out) },
+        .components => |property| .{ .text_values = try text_values.Components.create(allocator, property, out) },
+    };
+}
+
+/// `items` with no blur below nothing (Backgrounds 3 6.1: a blur radius is [0,∞]; a spread may be negative), OWNED by the
+/// caller as memory, and as values by the shadow that they are of; null where none is.
+fn withBlurs(comptime Item: type, allocator: Allocator, items: []const Item) Allocator.Error!?[]Item {
+    for (items) |item| {
+        if (item.count > 2 and isNegative(item.lengths[2])) break;
+    } else return null;
+    const out = try allocator.dupe(Item, items);
+    for (out) |*item| if (item.count > 2) {
+        item.lengths[2] = nonNegative(item.lengths[2]);
+    };
+    return out;
+}
+
+/// A function of a filter whose number is out of its range, in it (Filter Effects 1 6: no amount and no radius is negative,
+/// and more than all of a grayscale(), invert(), opacity() or sepia() is all of it); null for one that is in it.
+fn functionInRange(f: FilterFunction) ?FilterFunction {
+    switch (f.argument) {
+        .scalar => |v| {
+            const most: f64 = switch (f.kind) {
+                .grayscale, .invert, .opacity, .sepia => 1,
+                else => std.math.inf(f64),
+            };
+            if (v == .number and v.number > most) return .{ .kind = f.kind, .argument = .{ .scalar = .{ .number = most } } };
+            return if (isNegative(v)) .{ .kind = f.kind, .argument = .{ .scalar = nonNegative(v) } } else null;
+        },
+        .shadow => |shadow| {
+            if (shadow.count < 3 or !isNegative(shadow.lengths[2])) return null;
+            var out = shadow;
+            out.lengths[2] = nonNegative(shadow.lengths[2]);
+            return .{ .kind = f.kind, .argument = .{ .shadow = out } };
+        },
+        .angle, .omitted => return null,
+    }
+}
+
+fn isNegative(v: Value) bool {
+    return switch (v) {
+        .number => |n| n < 0,
+        .length => |len| len.value < 0,
+        else => false,
+    };
+}
+
+fn anyNegative(items: []const Value) bool {
+    return for (items) |v| {
+        if (isNegative(v)) break true;
+    } else false;
 }
 
 fn nonNegativeLengths(grammar: properties.Grammar) bool {
@@ -683,6 +792,9 @@ fn nonNegativeLengths(grammar: properties.Grammar) bool {
         // Rhythm1 §2.1: the final animated <length [0,∞]> is nonnegative.
         .block_step_size => true,
         .length_percentage_nonneg, .size, .max_size, .line_width, .font_size, .column_size, .gap, .stroke_width, .perspective, .line_height, .flex_basis, .contain_intrinsic => true,
+        // Text 3 4.2, Fonts 4 2.3, Scroll Snap 1 4.2: tab-size, font-width and scroll-padding are [0,∞] (GitHub #1909).
+        // Multicol 1 4.4 and Gaps 1 the same of a rule, Size Adjustment 1 and Viewport 1 of their percentages.
+        .text_value, .font_width, .scroll_padding, .fit_tolerance, .gap_rule, .text_size_adjust, .zoom => true,
         else => false,
     };
 }
@@ -837,8 +949,9 @@ fn literal(n: Number) ?math.Numeric {
     };
 }
 
-fn isZero(n: math.Numeric) bool {
-    return n.value == 0 and (n.unit == .px or n.unit == .percent or n.unit == .number);
+/// Whether nothing of `n` stays in a sum with another.
+fn vanishes(n: math.Numeric) bool {
+    return n.value == 0 and (n.unit == .px or n.unit == .number);
 }
 
 /// An angle in degrees (a computed angle is in its canonical unit, deg).
@@ -858,35 +971,54 @@ fn degrees(n: Number) ?f64 {
 // Coordinate pairs: transform-origin, the <position> properties
 // ============================================================================
 
-/// `a` * `ka` + `b` * `kb` of two computed numbers of one unit (a zero of
-/// either length unit takes the other's); null for a calc() or mixed pair.
+/// `a` * `ka` + `b` * `kb` of two computed numbers of one unit; null for a calc() or mixed pair. A length of zero takes
+/// the unit of a percentage, but a percentage of zero stays beside a length, as `calc(0% + 40px)` (Values 4 10.10.1:
+/// "Zero-valued terms cannot be simply removed from a Sum"; GitHub #1912).
 fn mixNumeric(a: Number, ka: f64, b: Number, kb: f64) ?math.Numeric {
     const x = literal(a) orelse return null;
     const y = literal(b) orelse return null;
-    if (x.unit != y.unit and !(isZero(x) or isZero(y))) return null;
-    const unit = if (isZero(x) and x.unit != y.unit) y.unit else x.unit;
+    if (x.unit != y.unit and !(vanishes(x) or vanishes(y))) return null;
+    // Nothing of either: the length, which takes no box to be known.
+    const nothing = x.value == 0 and y.value == 0 and (x.unit == .px or y.unit == .px);
+    const unit: math.Unit = if (nothing) .px else if (vanishes(x)) y.unit else x.unit;
     return .{ .value = x.value * ka + y.value * kb, .unit = unit };
+}
+
+/// The initial `center` of transform-origin as the pair that it is (Transforms 1 4: 50% 50%), in `room`; null for a value that is none.
+fn originOf(allocator: Allocator, v: Value, room: *box_transform_values.Origin) ?*const box_transform_values.Origin {
+    if (v == .transform_origin) return v.transform_origin;
+    if (!v.isKeyword(.center)) return null;
+    room.* = .{ .allocator = allocator };
+    for (&room.xy) |*axis| axis.* = .{ .number = .{ .literal = .{ .value = 50, .unit = .percent } } };
+    return room;
 }
 
 /// transform-origin (Transforms 1: "repeatable list of simple list of
 /// length, percentage, or calc"): each coordinate combines as a
-/// <length-percentage>; mixed units are pending (discrete).
-fn mixOrigins(allocator: Allocator, a: *const box_transform_values.Origin, ka: f64, b: *const box_transform_values.Origin, kb: f64) Allocator.Error!?Value {
-    var xy: [2]math.Numeric = undefined;
-    for (a.xy, b.xy, &xy) |pa, pb, *out| {
+/// <length-percentage>.
+fn mixOrigins(allocator: Allocator, from: Value, ka: f64, to: Value, kb: f64) Allocator.Error!?Value {
+    var room: [2]box_transform_values.Origin = undefined;
+    const a = originOf(allocator, from, &room[0]) orelse return null;
+    const b = originOf(allocator, to, &room[1]) orelse return null;
+    var made: [3]Number = undefined;
+    var count: usize = 0;
+    var done = false;
+    defer if (!done) for (made[0..count]) |n| n.unref();
+    for (a.xy, b.xy) |pa, pb| {
         if (pa != .number or pb != .number) return null;
-        out.* = mixNumeric(pa.number, ka, pb.number, kb) orelse return null;
+        made[count] = (try mixNumbers(allocator, pa.number, ka, pb.number, kb, .length_percentage)) orelse return null;
+        count += 1;
     }
-    var z: ?math.Numeric = null;
     if (a.z != null or b.z != null) {
         const zero: Number = .{ .literal = .{ .value = 0, .unit = .px } };
-        z = mixNumeric(a.z orelse zero, ka, b.z orelse zero, kb) orelse return null;
+        made[count] = (try mixNumbers(allocator, a.z orelse zero, ka, b.z orelse zero, kb, .length)) orelse return null;
+        count += 1;
     }
     const result = try allocator.create(box_transform_values.Origin);
     result.* = .{ .allocator = allocator };
-    result.xy[0] = .{ .number = .{ .literal = xy[0] } };
-    result.xy[1] = .{ .number = .{ .literal = xy[1] } };
-    if (z) |v| result.z = .{ .literal = v };
+    for (&result.xy, made[0..2]) |*axis, n| axis.* = .{ .number = n };
+    if (count == 3) result.z = made[2];
+    done = true;
     return .{ .transform_origin = result };
 }
 
@@ -914,18 +1046,27 @@ fn mixPositions(allocator: Allocator, a: *const position_values.Position, ka: f6
 }
 
 /// Two computed <position> values, either of which may be the keyword
-/// `center` (object-position's initial value, Images 3 5.5: 50% 50%).
+/// `center` (object-position's initial value, Images 3 5.5: 50% 50%) or the
+/// one length of both axes that mask-position begins with (Masking 1 7.4: 0% 0%).
 fn mixPositionValues(allocator: Allocator, a: Value, ka: f64, b: Value, kb: f64) Allocator.Error!?Value {
     var center_a = centerPosition(allocator);
     var center_b = centerPosition(allocator);
     const pa: *const position_values.Position = switch (a) {
         .image_position => |p| p,
         .keyword => |k| if (k == .center) &center_a else return null,
+        .length => |both| pair: {
+            center_a = positionOf(allocator, both);
+            break :pair &center_a;
+        },
         else => return null,
     };
     const pb: *const position_values.Position = switch (b) {
         .image_position => |p| p,
         .keyword => |k| if (k == .center) &center_b else return null,
+        .length => |both| pair: {
+            center_b = positionOf(allocator, both);
+            break :pair &center_b;
+        },
         else => return null,
     };
     return mixPositions(allocator, pa, ka, pb, kb);
@@ -934,8 +1075,13 @@ fn mixPositionValues(allocator: Allocator, a: Value, ka: f64, b: Value, kb: f64)
 /// The computed `center` position, 50% 50%, on the stack (percentages own
 /// nothing).
 fn centerPosition(allocator: Allocator) position_values.Position {
-    const half: Value = .{ .length = Length.percent(50) };
-    return .{ .allocator = allocator, .data = .{ .computed = .{ .{ .value = half }, .{ .value = half } } } };
+    return positionOf(allocator, Length.percent(50));
+}
+
+/// The computed position with `both` on each axis, on the stack.
+fn positionOf(allocator: Allocator, both: Length) position_values.Position {
+    const offset: position_values.Offset = .{ .value = .{ .length = both } };
+    return .{ .allocator = allocator, .data = .{ .computed = .{ offset, offset } } };
 }
 
 /// Two computed offsets combined as length-percentages from the start edge.
@@ -1002,9 +1148,10 @@ fn mixComposite(allocator: Allocator, l: Longhand, a: Value, b: Value, w: Weight
         return .{ .grid_tracks = tracks };
     }
     if (l == .offset_rotate) return try mixRotations(allocator, a, b, w);
+    if (l == .font_style) return try mixSlants(allocator, a, b, w);
     if (a == .motion_path and b == .motion_path) return try mixMotionPaths(allocator, a.motion_path, b.motion_path, w);
     if (a == .shape and b == .shape) {
-        const shape = (try shape_interpolation.mixShapes(allocator, a.shape, b.shape, .{ .ka = w.ka, .kb = w.kb, .p = w.p })) orelse return null;
+        const shape = (try shape_interpolation.mixShapes(allocator, a.shape, b.shape, .{ .ka = w.ka, .kb = w.kb, .p = w.p, .default_box = if (l == .shape_outside) .margin_box else .border_box })) orelse return null;
         return .{ .shape = shape };
     }
     return null;
@@ -1017,7 +1164,7 @@ fn mixComposite(allocator: Allocator, l: Longhand, a: Value, b: Value, w: Weight
 ///   `auto` only with `auto` (Blink CSSClipInterpolationType;
 ///   web-animations/responsive/clip.html and property-types.js rectType);
 /// - contain-intrinsic-* `auto <length>` (Sizing 4 §5.2 "by computed value
-///   type"): the lengths, never below zero;
+///   type"): the lengths;
 /// - scrollbar-color's two colors (Scrollbars 1 §3; property-types.js
 ///   colorPairType), each as a color property's;
 /// - aspect-ratio's <ratio> (Values 4 §5.7.1, sizing_values.mixRatios);
@@ -1027,20 +1174,19 @@ fn mixComposite(allocator: Allocator, l: Longhand, a: Value, b: Value, w: Weight
 fn mixComponents(allocator: Allocator, l: Longhand, a: Value, b: Value, w: Weights) Allocator.Error!?Value {
     const x = a.text_values;
     const y = b.text_values;
-    const non_negative = switch (l) {
-        .aspect_ratio => return if (w.p == null) null else try sizing_values.mixRatios(allocator, a, b, w.ka, w.kb),
+    switch (l) {
+        .aspect_ratio => return try sizing_values.mixRatios(allocator, a, b, w.ka, w.kb),
         .stroke_dasharray => return if (w.p == null) null else try mixDasharrays(allocator, x.items, y.items, w),
-        .clip, .scrollbar_color => false,
-        .contain_intrinsic_width, .contain_intrinsic_height, .contain_intrinsic_inline_size, .contain_intrinsic_block_size => true,
+        .clip, .scrollbar_color => {},
+        .contain_intrinsic_width, .contain_intrinsic_height, .contain_intrinsic_inline_size, .contain_intrinsic_block_size => {},
         else => return null,
-    };
+    }
     if (x.property != y.property or x.items.len != y.items.len or x.items.len > 4) return null;
     var out: [4]Value = undefined;
     var n: usize = 0;
     defer for (out[0..n]) |v| v.release();
     for (x.items, y.items) |p, q| {
-        const mixed = (try mixComponent(allocator, p, q, w)) orelse return null;
-        out[n] = if (non_negative) nonNegative(mixed) else mixed;
+        out[n] = (try mixComponent(allocator, p, q, w)) orelse return null;
         n += 1;
     }
     return .{ .text_values = try text_values.Components.create(allocator, x.property, out[0..n]) };
@@ -1063,7 +1209,7 @@ fn mixComponent(allocator: Allocator, p: Value, q: Value, w: Weights) Allocator.
 
 /// SVG 2 §13.5.6 stroke-dasharray as a repeatable list (Web Animations 1
 /// 5.2): both lists repeated to their least common multiple, each pair of
-/// length-percentages combined and kept nonnegative. OWNED.
+/// length-percentages combined. OWNED.
 fn mixDasharrays(allocator: Allocator, a: []const Value, b: []const Value, w: Weights) Allocator.Error!?Value {
     if (a.len == 0 or b.len == 0) return null;
     const n = a.len / std.math.gcd(a.len, b.len) * b.len;
@@ -1077,7 +1223,7 @@ fn mixDasharrays(allocator: Allocator, a: []const Value, b: []const Value, w: We
         const x = a[i % a.len];
         const y = b[i % b.len];
         if (!lengthPercentage(x) or !lengthPercentage(y)) return null;
-        items[i] = nonNegative((try mixLengths(allocator, x, w.ka, y, w.kb)) orelse return null);
+        items[i] = (try mixLengths(allocator, x, w.ka, y, w.kb)) orelse return null;
         made += 1;
     }
     return .{ .text_values = try text_values.Components.create(allocator, .stroke_dasharray, items) };
@@ -1111,6 +1257,32 @@ fn rotationParts(v: Value) ?RotationParts {
         .motion_rotation => |r| .{ .auto = r.mode != null, .degrees = degrees(r.angle) orelse return null },
         else => null,
     };
+}
+
+/// The slant of a computed font-style in degrees: `normal` has none, and `oblique` alone 14 (Fonts 4 2.4). Null for `italic`, which is no slant.
+fn slantOf(v: Value) ?f64 {
+    return switch (v) {
+        .keyword => |k| switch (k) {
+            .normal => 0,
+            .oblique => 14,
+            else => null,
+        },
+        .font_oblique => |oblique| oblique.degrees(),
+        else => null,
+    };
+}
+
+/// Fonts 4 2.4, font-style: "by computed value type; normal animates as oblique 0deg".
+fn mixSlants(allocator: Allocator, a: Value, b: Value, w: Weights) Allocator.Error!?Value {
+    const angle = (slantOf(a) orelse return null) * w.ka + (slantOf(b) orelse return null) * w.kb;
+    // The slant of the word `oblique` stays the word, where a side says it.
+    if (angle == 14 and (a.isKeyword(.oblique) or b.isKeyword(.oblique))) return Value.kw(.oblique);
+    return try slanted(allocator, angle);
+}
+
+fn slanted(allocator: Allocator, angle: f64) Allocator.Error!Value {
+    if (angle == 0) return Value.kw(.normal);
+    return .{ .font_oblique = try font_style.Oblique.create(allocator, .{ .angle = .{ .number = angle, .unit = .deg } }) };
 }
 
 /// Motion Path 1 2.5 offset-rotate, "by computed value": the angles combine
@@ -1187,14 +1359,9 @@ fn mixScalar(allocator: Allocator, a: Value, ka: f64, b: Value, kb: f64) Allocat
     return null;
 }
 
-/// A component of a property whose values are never negative (corner radii,
-/// border-spacing, background-size, the border-image quads, a shadow's
-/// blur). Values 4 3.1 clamps only the final value; these components are
-/// clamped where they are combined because their inputs are never negative,
-/// so only an extrapolated interpolation leaves the range, and the pair
-/// types have no clampFinal of their own (Blink's InterpolableLength
-/// clamps the same components with ValueRange::kNonNegative when it builds
-/// the value). Takes ownership.
+/// A component of a shape whose values are never negative (a radius, an inset's
+/// corner). Values 4 3.1 clamps the final value alone, which `clampFinal` does
+/// for all other values; these are clamped where they are combined. Takes ownership.
 pub fn nonNegative(v: Value) Value {
     return switch (v) {
         .number => |n| if (n < 0) .{ .number = 0 } else v,
@@ -1212,7 +1379,7 @@ fn mixCorners(allocator: Allocator, a: border_radius.Corner, b: border_radius.Co
     var made: usize = 0;
     defer for (out[0..made]) |v| v.release();
     for (0..2) |i| {
-        out[i] = nonNegative((try mixScalar(allocator, xa[i], w.ka, xb[i], w.kb)) orelse return null);
+        out[i] = (try mixScalar(allocator, xa[i], w.ka, xb[i], w.kb)) orelse return null;
         made += 1;
     }
     return .{ .corner_radius = try border_radius.Corner.create(allocator, out[0], out[1]) };
@@ -1248,6 +1415,9 @@ fn mixRepeatable(allocator: Allocator, l: Longhand, a: Value, b: Value, w: Weigh
 /// One item of a repeatable list: a background-size (two axes), or a
 /// background-position axis (a length-percentage from the start edge).
 fn mixLayer(allocator: Allocator, a: Value, b: Value, w: Weights) Allocator.Error!?Value {
+    // "If the number of components or the types of corresponding components do not match" the pair is discrete (Web
+    // Animations 1 5.2): two that are one word match, `contain` in both lists (GitHub #1948).
+    if (a == .image_keyword and b == .image_keyword and a.image_keyword == b.image_keyword) return a;
     if (a == .image_size or b == .image_size) return try mixSizes(allocator, a, b, w);
     if (a == .image_position or b == .image_position) return try mixPositionValues(allocator, a, w.ka, b, w.kb);
     const xa = (try axisOffset(allocator, a)) orelse return null;
@@ -1277,7 +1447,8 @@ fn sizeAxes(v: Value) ?[2]Value {
     };
 }
 
-/// Backgrounds 3 background-size: axis by axis, `auto` only with `auto`.
+/// Backgrounds 3 background-size: axis by axis, `auto` only with `auto`, and
+/// `contain` and `cover` with themselves alone.
 fn mixSizes(allocator: Allocator, a: Value, b: Value, w: Weights) Allocator.Error!?Value {
     const xa = sizeAxes(a) orelse return null;
     const xb = sizeAxes(b) orelse return null;
@@ -1285,7 +1456,7 @@ fn mixSizes(allocator: Allocator, a: Value, b: Value, w: Weights) Allocator.Erro
     var made: usize = 0;
     defer for (out[0..made]) |v| v.release();
     for (0..2) |i| {
-        out[i] = nonNegative((try mixScalar(allocator, xa[i], w.ka, xb[i], w.kb)) orelse return null);
+        out[i] = (try mixScalar(allocator, xa[i], w.ka, xb[i], w.kb)) orelse return null;
         made += 1;
     }
     return .{ .image_size = try image_size.Size.create(allocator, out) };
@@ -1315,7 +1486,7 @@ fn mixQuads(allocator: Allocator, a: Value, b: Value, w: Weights) Allocator.Erro
     var made: usize = 0;
     defer for (out[0..made]) |v| v.release();
     for (0..4) |i| {
-        out[i] = nonNegative((try mixScalar(allocator, qa.sides[i], w.ka, qb.sides[i], w.kb)) orelse return null);
+        out[i] = (try mixScalar(allocator, qa.sides[i], w.ka, qb.sides[i], w.kb)) orelse return null;
         made += 1;
     }
     return .{ .image_quad = try image_quad.Quad.create(allocator, out, qa.fill) };
@@ -1328,7 +1499,7 @@ fn mixFontSizeAdjust(allocator: Allocator, a: *const font_size_adjust.Adjust, b:
     const x = a.aspect orelse return null;
     const y = b.aspect orelse return null;
     if (x != .number or y != .number) return null;
-    const aspect: Value = .{ .number = @max(x.number * w.ka + y.number * w.kb, 0) };
+    const aspect: Value = .{ .number = x.number * w.ka + y.number * w.kb };
     return .{ .font_size_adjust = try font_size_adjust.Adjust.create(allocator, a.metric, aspect) };
 }
 
@@ -1407,8 +1578,7 @@ fn mixTextShadows(allocator: Allocator, a: []const TextShadowItem, b: []const Te
                 .interpolate => lerp(lx, ly, p),
                 .accumulate => lx + ly,
             };
-            // The blur radius (the third length) is never negative.
-            item.lengths[k] = Value.px(if (k == 2) @max(combined, 0) else combined);
+            item.lengths[k] = Value.px(combined);
         }
         items[i] = item;
     }
@@ -1517,9 +1687,7 @@ fn mixBoxShadows(allocator: Allocator, a: []const BoxShadowItem, b: []const BoxS
                 .interpolate => lerp(lx, ly, p),
                 .accumulate => lx + ly,
             };
-            // The blur radius (the third length) is never negative
-            // (Backgrounds 3 6.1; the spread may be).
-            item.lengths[k] = Value.px(if (k == 2) @max(combined, 0) else combined);
+            item.lengths[k] = Value.px(combined);
         }
         items[i] = item;
     }
@@ -1634,20 +1802,10 @@ fn mixFilterFunction(allocator: Allocator, colors: *ShadowColors, x: FilterFunct
         .scalar => |sx| {
             if (y.argument != .scalar) return null;
             const sy = y.argument.scalar;
-            // Filter Effects 1 section 6: negative amounts and blur radii are
-            // out of range, and grayscale(), invert(), opacity() and sepia()
-            // stop at 1 - clamped where combined, as the inputs never leave
-            // the range (Blink FilterInterpolationFunctions clamps the same
-            // way when it builds the filter; WPT filter-interpolation-003
-            // expects blur(0px) and grayscale(1) when extrapolating).
-            const upper: f64 = switch (x.kind) {
-                .grayscale, .invert, .opacity, .sepia => 1,
-                else => std.math.inf(f64),
-            };
-            if (sx == .number and sy == .number) return .{ .kind = x.kind, .argument = .{ .scalar = .{ .number = std.math.clamp(combine(sx.number, sy.number, p, op, one), 0, upper) } } };
+            if (sx == .number and sy == .number) return .{ .kind = x.kind, .argument = .{ .scalar = .{ .number = combine(sx.number, sy.number, p, op, one) } } };
             const lx = pxOf(sx) orelse return null;
             const ly = pxOf(sy) orelse return null;
-            return .{ .kind = x.kind, .argument = .{ .scalar = Value.px(@max(combine(lx, ly, p, op, 0), 0)) } };
+            return .{ .kind = x.kind, .argument = .{ .scalar = Value.px(combine(lx, ly, p, op, 0)) } };
         },
         .angle => |ax| {
             if (y.argument != .angle or ax != .literal or y.argument.angle != .literal) return null;
@@ -1662,15 +1820,13 @@ fn mixFilterFunction(allocator: Allocator, colors: *ShadowColors, x: FilterFunct
             for (0..3) |k| {
                 const lx = if (k < shx.count) pxOf(shx.lengths[k]) orelse return null else 0;
                 const ly = if (k < shy.count) pxOf(shy.lengths[k]) orelse return null else 0;
-                const combined = combine(lx, ly, p, op, 0);
-                // drop-shadow()'s blur (the third length) is never negative.
-                lengths[k] = Value.px(if (k == 2) @max(combined, 0) else combined);
+                lengths[k] = Value.px(combine(lx, ly, p, op, 0));
             }
-            const color = (try combineLegacy(allocator, shx.color orelse return null, shy.color orelse return null, p, switch (op) {
+            // One that names no color has the text's (Filter Effects 1 6: "the missing used color is taken from the color property"), as a box's shadow.
+            const color = (try colors.mix(allocator, shx.color orelse .current, shy.color orelse .current, p, switch (op) {
                 .interpolate => .interpolate,
                 .accumulate => .accumulate,
             })) orelse return null;
-            try colors.keep(allocator, color);
             return .{ .kind = x.kind, .argument = .{ .shadow = .{ .color = color, .lengths = lengths, .count = 3 } } };
         },
         .omitted => return null,
@@ -1789,8 +1945,8 @@ test "numbers and integers" {
     try testing.expectEqual(@as(i32, 1), (try interpolate(a, .order, .{ .integer = 0 }, .{ .integer = 1 }, 0.5)).integer);
     try testing.expectEqual(@as(i32, 0), (try interpolate(a, .order, .{ .integer = -1 }, .{ .integer = 0 }, 0.5)).integer);
     try testing.expectEqual(@as(f64, 0.75), (try add(a, .opacity, .{ .number = 0.25 }, .{ .number = 0.5 })).number);
-    try testing.expectEqual(@as(f64, 1), clampFinal(.opacity, .{ .number = 1.5 }).number);
-    try testing.expectEqual(@as(f64, 1), clampFinal(.font_weight, .{ .number = -3 }).number);
+    try testing.expectEqual(@as(f64, 1), (try clampFinal(a, .opacity, .{ .number = 1.5 })).number);
+    try testing.expectEqual(@as(f64, 1), (try clampFinal(a, .font_weight, .{ .number = -3 })).number);
 }
 
 test "discrete swaps at one half and is not additive" {
@@ -1835,7 +1991,7 @@ test "legacy colors: premultiplied sRGB" {
     const red: Value = .{ .color = .{ .rgba = .{ .r = 255, .g = 0, .b = 0 } } };
     const blue: Value = .{ .color = .{ .rgba = .{ .r = 0, .g = 0, .b = 255 } } };
     // 127.5 stays a float until the final value rounds it (Values 4 3.1).
-    const mid = clampFinal(.color, try interpolate(a, .color, red, blue, 0.5)).color.rgba;
+    const mid = (try clampFinal(a, .color, try interpolate(a, .color, red, blue, 0.5))).color.rgba;
     try testing.expectEqual(@as(u8, 128), mid.r);
     try testing.expectEqual(@as(u8, 128), mid.b);
     const clear: Value = .{ .color = .transparent_keyword };
@@ -1847,7 +2003,7 @@ test "legacy colors: premultiplied sRGB" {
     const grey: Value = .{ .color = .{ .rgba = .{ .r = 128, .g = 128, .b = 128 } } };
     const raw = try add(a, .color, grey, grey);
     try testing.expectApproxEqAbs(@as(f64, 256), color_values.legacySrgb(raw.color).?[0] * 255, 1e-9);
-    const sum = clampFinal(.color, raw).color.rgba;
+    const sum = (try clampFinal(a, .color, raw)).color.rgba;
     try testing.expectEqual(@as(u8, 255), sum.r);
 }
 

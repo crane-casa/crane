@@ -1943,6 +1943,8 @@ pub const UsedBox = extern struct {
     /// `ContentBox.inline_box`, also of one that holds a block, and of a line
     /// break: `width` and `height` do not apply to it.
     inline_box: bool,
+    /// `min-width`, `min-height`, `max-width` and `max-height` as they are for a box that has them by an anchor (CSS Anchor Positioning 1 5.1).
+    limits: [4]LayoutLength = @splat(.{}),
 };
 
 /// The tracks of a grid container on one of its axes, as they are laid out (`gridTracks`;
@@ -2134,7 +2136,11 @@ pub const BoxFlags = packed struct(u32) {
     /// gives it an empty content rect and no observations (Resize Observer
     /// 1 section 3.1).
     inline_box: bool = false,
-    _: u28 = 0,
+    /// A fixed one that is placed by an anchor and goes with that when the viewport is scrolled, on the axis (CSS Anchor
+    /// Positioning 1 3.3; GitHub #1749).
+    goes_across: bool = false,
+    goes_down: bool = false,
+    _: u26 = 0,
 };
 
 /// Which boxes a hit test finds (`hitTest`): those a pointer finds, or also
@@ -2148,7 +2154,32 @@ pub const HitTargets = enum(u8) { pointer = 0, all = 1, topmost = 2 };
 /// a box generated from a pseudo-element of an element (CSS Pseudo 4).
 /// `none`: a node that generates no box whatever its style (a comment, a
 /// processing instruction, a doctype), or an id that names nothing now.
-pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6, backdrop = 7, first_letter = 8, details_content = 9 };
+pub const LayoutNodeKind = enum(u8) {
+    none = 0,
+    document = 1,
+    element = 2,
+    text = 3,
+    before = 4,
+    after = 5,
+    marker = 6,
+    backdrop = 7,
+    first_letter = 8,
+    details_content = 9,
+    picker = 10,
+    /// An option's ::checkmark and a select's ::picker-icon (CSS Forms 1 4.1, 4.3).
+    checkmark = 11,
+    picker_icon = 12,
+    /// The text that a select shows in its button where the page has none of its own there (HTML 15.5.16, "select fallback button text"): a text as any other, in the select's style.
+    label = 13,
+
+    /// Whether what is in its box is written there by `content` (LayoutSource.text, LayoutStyle.pictures).
+    pub fn isWritten(self: LayoutNodeKind) bool {
+        return switch (self) {
+            .before, .after, .marker, .checkmark, .picker_icon => true,
+            .none, .document, .element, .text, .backdrop, .first_letter, .details_content, .picker, .label => false,
+        };
+    }
+};
 
 /// An element's namespace, for HTML's rendering section (LayoutSource.name).
 pub const LayoutNamespace = enum(u8) { other = 0, html = 1, svg = 2, mathml = 3 };
@@ -2279,6 +2310,8 @@ pub const LayoutAlign = extern struct {
     /// says neither does so too, but for an absolutely positioned box, which is then
     /// kept in its containing block as far as that goes (4.4.1.2).
     unsafe: bool = false,
+    /// `anchor-center` (CSS Anchor Positioning 1 4.2), where `position` is `center`: in the middle of the box's default anchor, if it has one.
+    by_anchor: bool = false,
 
     pub const Position = enum(u8) {
         normal = 0,
@@ -2509,6 +2542,8 @@ pub const LayoutStyle = extern struct {
     /// controls do not have: one with it looks as its other properties say, and
     /// stands on a line as any replaced box does.
     appearance_none: bool = true,
+    /// `field-sizing: content` (CSS Forms 1 7.1): a control is as large as the text that it shows.
+    fits_contents: bool = false,
     /// A box to tick with a ::before or an ::after, which the page draws itself then (`appearance: none`): it is no replaced box, and these are what is in it.
     holds_generated: bool = false,
     /// Which of an inline-level box's baselines it is aligned by (CSS Inline 3
@@ -2676,6 +2711,8 @@ pub const LayoutStyle = extern struct {
     /// Where the box is to be in a grid (8.3), whatever it is in: null for one that says
     /// nothing. This and `grid` are the source's, as `steps` are.
     placement: ?*const LayoutPlacement = null,
+    /// What it says of anchors (CSS Anchor Positioning 1): null for one that says nothing of them. The source's, as `steps` are.
+    anchors: ?*const LayoutAnchors = null,
     /// The steps of its lengths that are calculations (`LayoutLength`), the
     /// source's, until it is asked for the next style: a layout that keeps the
     /// style copies them.
@@ -2797,6 +2834,184 @@ pub const LayoutStyle = extern struct {
     /// with a generic family).
     pub fn family(self: *const LayoutStyle) []const u8 {
         return self.font_family[0..self.font_family_len];
+    }
+};
+
+/// What a style says of anchors (CSS Anchor Positioning 1): which names its box has for the boxes that are placed by it, and which anchors
+/// its own insets, margins and sizes are by, where it is absolutely positioned.
+///
+/// A name is a number here, which two that are the same have: a hash of it. 0 is no name. It is one of the tree that says it, the document's (0) or a shadow tree.
+pub const LayoutAnchors = extern struct {
+    /// `anchor-name` (2.1).
+    names: ?[*]const Name = null,
+    /// `anchor-scope` (2.2): the names that nobody outside of the element finds in it, and that nothing in it finds outside. `all` is one without a number:
+    /// every name of its tree.
+    scopes: ?[*]const Name = null,
+    /// For each shadow tree that a name is asked for in, `tree`, the one around it, `name`: that one's names are seen in it too ("loosely matched").
+    around: ?[*]const Name = null,
+    /// What its lengths ask of anchors: the steps of a calculation have the numbers of these (`LayoutStep.Kind.question`), and such a length has a percentage
+    /// for whoever asks, so that nobody takes it for a known one.
+    questions: ?[*]const Question = null,
+    name_count: u32 = 0,
+    scope_count: u32 = 0,
+    question_count: u32 = 0,
+    around_count: u32 = 0,
+    /// `position-anchor` (2.4), `normal` being `none` or `auto` here.
+    default: Default = .none,
+    default_name: Name = .{},
+    /// Its implicit anchor element (2.4.1), `.none` where it has none.
+    implicit: LayoutNode = .none,
+    /// `position-area` (3.1).
+    area: Area = .{},
+    /// `position-try-fallbacks` (6.1), but for those of an `@position-try` rule that there is not: "this value has no effect".
+    options: ?[*]const Option = null,
+    option_count: u32 = 0,
+    /// `position-try-order` (6.2).
+    order: Order = .normal,
+
+    pub const Name = extern struct { name: u64 = 0, tree: u64 = 0 };
+
+    pub const Order = enum(u8) { normal, most_width, most_height, most_block_size, most_inline_size };
+
+    /// Another way to place the box, for when it has no room: the same with another area, or turned over.
+    pub const Option = extern struct {
+        area: Area = .{},
+        tactics: [5]Tactic = @splat(.flip_block),
+        tactic_count: u8 = 0,
+    };
+    pub const Tactic = enum(u8) { flip_block, flip_inline, flip_start, flip_x, flip_y };
+
+    pub fn optionsOf(self: *const LayoutAnchors) []const Option {
+        return if (self.options) |options| options[0..self.option_count] else &.{};
+    }
+
+    /// Which of the three rows and which of the three columns that the default anchor makes of the containing block are the box's own one.
+    pub const Area = extern struct {
+        first: Part = .{},
+        second: Part = .{},
+        is_said: bool = false,
+
+        pub const Part = extern struct {
+            axis: Axis = .block,
+            /// The first one and the last one, the one at the start being 0: on the left, or at the top, of `x` and `y`.
+            low: u8 = 0,
+            high: u8 = 2,
+            /// Which way `x` and `y` begin.
+            from: From = .page,
+        };
+        pub const Axis = enum(u8) { block, @"inline", self_block, self_inline, x, y };
+        pub const From = enum(u8) { page, container, itself };
+
+        /// Of two keywords as CSS has them, both always said, the one of the block axis or of the horizontal one first (3.1.2).
+        pub fn of(first: []const u8, second: []const u8) Area {
+            var out: Area = .{ .first = partOf(first) orelse .{}, .second = partOf(second) orelse .{}, .is_said = true };
+            // "If the other keyword is unambiguous about its axis, then the ambiguous keyword is referring to the opposite axis"; else the first is the block axis.
+            const one = axisOf(first);
+            const other = axisOf(second);
+            out.first.axis = one orelse if (other) |its| opposite(its) else if (std.mem.indexOf(u8, first, "self") != null) .self_block else .block;
+            out.second.axis = other orelse if (one) |its| opposite(its) else if (std.mem.indexOf(u8, second, "self") != null) .self_inline else .@"inline";
+            return out;
+        }
+
+        fn opposite(axis: Axis) Axis {
+            return switch (axis) {
+                .block => .@"inline",
+                .@"inline" => .block,
+                .self_block => .self_inline,
+                .self_inline => .self_block,
+                .x => .y,
+                .y => .x,
+            };
+        }
+
+        fn axisOf(keyword: []const u8) ?Axis {
+            const is_self = std.mem.indexOf(u8, keyword, "self-") != null;
+            for ([_][]const u8{ "left", "right", "x-" }) |own| if (std.mem.indexOf(u8, keyword, own) != null) return .x;
+            for ([_][]const u8{ "top", "bottom", "y-" }) |own| if (std.mem.indexOf(u8, keyword, own) != null) return .y;
+            if (std.mem.indexOf(u8, keyword, "block-") != null) return if (is_self) .self_block else .block;
+            if (std.mem.indexOf(u8, keyword, "inline-") != null) return if (is_self) .self_inline else .@"inline";
+            return null;
+        }
+
+        fn partOf(keyword: []const u8) ?Part {
+            const ends = struct {
+                fn with(word: []const u8, end: []const u8) bool {
+                    return std.mem.endsWith(u8, word, end);
+                }
+            }.with;
+            if (ends(keyword, "all")) return .{};
+            if (ends(keyword, "center")) return .{ .low = 1, .high = 1 };
+            const spans = std.mem.startsWith(u8, keyword, "span-");
+            const is_first = ends(keyword, "start") or ends(keyword, "left") or ends(keyword, "top");
+            const is_page = !ends(keyword, "start") and !ends(keyword, "end");
+            return .{
+                .low = if (is_first) 0 else if (spans) 1 else 2,
+                .high = if (!is_first) 2 else if (spans) 1 else 0,
+                .from = if (is_page) .page else if (std.mem.indexOf(u8, keyword, "self-") != null) .itself else .container,
+            };
+        }
+    };
+
+    pub const Default = enum(u8) { none = 0, auto = 1, named = 2, match_parent = 3 };
+
+    /// An `anchor()` (3.2) or an `anchor-size()` (5.1).
+    pub const Question = extern struct {
+        /// The anchor's name; without a number for the box's default anchor.
+        name: Name = .{},
+        what: What = .part,
+        /// Of `part`: how far from its start to its end, 1 being all of the way.
+        part: f64 = 0,
+
+        pub const What = enum(u8) {
+            // A place: an edge of the anchor, or between two of them.
+            part = 0,
+            self_start,
+            self_end,
+            inside,
+            outside,
+            top,
+            right,
+            bottom,
+            left,
+            // A size: of the axis of the property that asks, or another one's.
+            size,
+            width,
+            height,
+            block,
+            @"inline",
+            self_block,
+            self_inline,
+
+            pub fn isSize(self: What) bool {
+                return @backingInt(self) >= @backingInt(What.size);
+            }
+        };
+    };
+
+    /// Whether a name that is asked for as `wanted` is `own`: that of the same tree, or of one around it.
+    pub fn finds(self: *const LayoutAnchors, wanted: Name, own: Name) bool {
+        if (wanted.name != own.name) return false;
+        var tree = wanted.tree;
+        while (tree != own.tree) tree = for (self.aroundOf()) |step| {
+            if (step.tree == tree) break step.name;
+        } else return false;
+        return true;
+    }
+
+    pub fn aroundOf(self: *const LayoutAnchors) []const Name {
+        return if (self.around) |around| around[0..self.around_count] else &.{};
+    }
+
+    pub fn namesOf(self: *const LayoutAnchors) []const Name {
+        return if (self.names) |names| names[0..self.name_count] else &.{};
+    }
+
+    pub fn scopesOf(self: *const LayoutAnchors) []const Name {
+        return if (self.scopes) |scopes| scopes[0..self.scope_count] else &.{};
+    }
+
+    pub fn questionsOf(self: *const LayoutAnchors) []const Question {
+        return if (self.questions) |questions| questions[0..self.question_count] else &.{};
     }
 };
 
@@ -3390,38 +3605,42 @@ pub const LayoutSource = extern struct {
     /// What a control says that `text` does not have: the hint in an empty field, the option that a drop-down box shows, the date in a field for one. False: nothing. It stands
     /// in the control's line (`textPlace`), in its own letters. Asked as `paint` is. Optional.
     controlLabel: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *ControlLabel) callconv(.c) bool = null,
+    /// The hint that a field or a text area without a text shows (`::placeholder`), as it is shown, and in `out` its style, which stands until the source is asked again: `empty` for none. Asked while such a
+    /// control is laid out that is as large as what it shows (`LayoutStyle.fits_contents`). Optional: no hint.
+    fieldHint: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *LayoutStyle) callconv(.c) Str = null,
     /// The file of a page's font (`LayoutFace.font`), as an OpenType one. It stands as long as the font does. Optional, and null for one that has not been kept: its letters are not drawn.
     fontFile: ?*const fn (context: ?*anyopaque, font: *const anyopaque, out: *FontFile) callconv(.c) bool = null,
+    /// What `node`, an element, says of the pages that it is on (CSS Paged Media 3 8.1, `page`): a number for each name, 0 for `auto`. Asked for a layout on paper alone (`printList`). Optional: 0.
+    pageName: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) u32 = null,
 };
 
-/// What is printed on of a sheet of paper, in px, and how far apart that of two is in a list (`printList`).
+/// What is printed on of the sheets of paper, in px, one behind the other in a list (`printList`), as the lines of the page run: "across" is along them and "down" where the next line is, which in a page
+/// with vertical lines is the height of the paper and its width. All of them have lines as long in one list: pages of several widths are several lists.
 pub const PrintSheet = extern struct {
     width: f64,
     height: f64,
-    gap: f64,
+    /// The window, by which viewport lengths and fixed boxes go: as large as what is printed on of the first sheet, also where this list is of others. As the paper lies.
+    window: Size,
+    /// From one to the next: more than the highest of them has.
+    step: f64,
     /// How much larger the sheets may be than they are for a page that is wider: all of it is printed so much smaller then.
     most: f64 = 1,
-    /// How high that of the first sheet is, where that is another height; 0: it is as high as the others.
-    first: f64 = 0,
-
-    /// `times` as large.
-    pub fn larger(self: PrintSheet, times: f64) PrintSheet {
-        return .{ .width = self.width * times, .height = self.height * times, .gap = self.gap * times, .first = self.first * times };
-    }
-
-    pub fn heightOf(self: *const PrintSheet, n: u32) f64 {
-        return if (n == 0 and self.first > 0) self.first else self.height;
-    }
-
-    /// From the top of one to that of the next.
-    pub fn step(self: *const PrintSheet) f64 {
-        return @max(self.height, self.first) + self.gap;
-    }
+    context: ?*anyopaque = null,
+    /// How sheet `n` is, from 0, that `sheet` says so much of. Null: all are as high as `height`.
+    look: ?*const fn (context: ?*anyopaque, n: u32, sheet: *const PrintedSheet, out: *PrintPage) callconv(.c) void = null,
+    /// What sheet `n` has come to, each once, before anything of them is written.
+    tell: ?*const fn (context: ?*anyopaque, n: u32, sheet: *const PrintedSheet) callconv(.c) void = null,
 };
 
-/// How many sheets there are, 0 where nothing is written, and how much larger they are than was asked (`PrintSheet.most`). `is_first_apart`: the second begins where a break is asked for, so that what is on
-/// the first one is the same whatever the others have.
-pub const PrintedSheets = extern struct { count: u32 = 0, times: f64 = 1, is_first_apart: bool = false };
+/// One of them: how high, as `PrintSheet.height` is; how much further the page's own background goes than what is printed on, as the paper lies, from the top one round; and which side of a bound book it is.
+pub const PrintPage = extern struct { height: f64, around: [4]f64 = @splat(0), is_right: bool = true };
+
+/// `name`: of the page that it begins with (`LayoutSource.pageName`), 0 for one without. `begins`: what the first thing on it is, the same number for the same thing in each list of the document as it is; 0 where that began before. `is_blank`: it is
+/// there so that the next one is a left one, or a right one (CSS Paged Media 3 4.2.3). `area`: where what is printed on of it is in the list, known when it is told.
+pub const PrintedSheet = extern struct { name: u32 = 0, begins: u32 = 0, is_blank: bool = false, area: Rect = .{} };
+
+/// How many sheets there are, 0 where nothing is written, how much larger they are than was asked (`PrintSheet.most`), and whether the lines of the page are vertical.
+pub const PrintedSheets = extern struct { count: u32 = 0, times: f64 = 1, is_vertical: bool = false };
 
 /// A box, or one piece of it, that is to be seen (LayoutSource.paint). Everything in it is where the display list has it: in the viewport's coordinates, without what a transform does.
 pub const BoxToPaint = extern struct {
@@ -3866,6 +4085,8 @@ pub const LayoutLabel = struct {
     pub const option_in_group: u8 = 'i';
     /// An optgroup's.
     pub const group: u8 = 'g';
+    /// What the button of a popup of many choices says of how many are taken ("2 selected"; HTML 15.5.16, GitHub #2446): it is shown without an option too.
+    pub const count: u8 = 'n';
 };
 
 /// A document's layout input revision, in two parts (LayoutSource.revision;
@@ -4147,10 +4368,9 @@ pub inline fn displayList(browser: *BrowserPlatform, document: LayoutNode, canva
     return impl.displayList(browser, document, canvas, to);
 }
 
-/// What there is to be seen of `document` on sheets of paper, written into `to` (`displayList`): how many of them. What is printed on of sheet `n` is
-/// `sheet.width` wide and `sheet.height` high, and begins at 0 across and at `n * (sheet.height + sheet.gap)` down, or all of that as many times larger as the answer says; a box that sticks out of that is in the gap, and what is seen on every sheet is in
-/// the list as often. The document is laid out for that alone, in a window as large as what is printed on, with the styles and the pictures that its source has now: who asks says before
-/// that its media are those of paper.
+/// What there is to be seen of `document` on sheets of paper, written into `to` (`displayList`): how many of them. Where each is `sheet.tell` hears; a box that sticks out of one is between that and
+/// the next, and what is seen on every sheet is in the list as often. The document is laid out for that alone, with the styles and the pictures that its source has now: who asks says before that its
+/// media are those of paper.
 pub inline fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: PrintSheet, to: *display_list.Builder) Error!PrintedSheets {
     comptime gate(.layout, "printList");
     return impl.printList(browser, document, sheet, to);
@@ -4663,6 +4883,12 @@ pub const ScreenList = extern struct {
     ptr: [*]const ScreenInfo,
     len: usize,
 };
+
+/// The screen that a window stands on unless somebody has put it elsewhere, whichever Browser's: for who asks before there is one, or beside all of them (CDP's
+/// Emulation.getScreenInfos; GitHub #2377). `screenInfo` is what it is to a Browser.
+pub inline fn primaryScreen() ScreenInfo {
+    return impl.primaryScreen();
+}
 
 /// The platform's current screen snapshot; changes arrive as events.
 pub inline fn screenInfo(browser: *BrowserPlatform) ScreenInfo {

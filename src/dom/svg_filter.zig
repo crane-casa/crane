@@ -23,10 +23,12 @@ const Rect = svg_geometry.Rect;
 const dl = platform.display_list;
 const Step = dl.FilterStep;
 
-const Error = box_paint.Error;
+pub const Error = box_paint.Error;
 
 /// A list has no more steps in one filter than that. (Every browser has a limit of its own: Chrome 200, by the memory that they would take.)
 const most_steps = 256;
+
+pub const PaintOf = enum { fill, stroke };
 
 /// What a filter is of.
 pub const Filtered = struct {
@@ -45,13 +47,20 @@ pub const Filtered = struct {
     writer: ?*const platform.LetterWriter = null,
     /// Who draws an element of the document (9.15); where nobody does, an feImage of one has nothing.
     elements: ?Elements = null,
+    /// Who knows what it is filled and stroked with (9.2, `FillPaint` and `StrokePaint`): a canvas's context. Where nobody does these are names that nothing has.
+    ///
+    /// DEPARTURE (docs/deviations.md): so they are of an SVG element, as in Chrome 160 and in Safari 27.3; Firefox 162 has its paints.
+    paints: ?Paints = null,
     /// Set where a primitive has the colour of the text around it, which may be a link's that somebody has followed (15.1).
     is_tainted: ?*bool = null,
-    /// What the filter is of has such a colour itself, by what is before it in the element's list.
+    /// What the filter is of has such a colour itself, by what is before it in the element's list, or something else in it that nobody may read.
     source_is_tainted: bool = false,
 
     /// `draw` puts `node` on `to`, its coordinates those of a drawing's.
     pub const Elements = struct { context: *const anyopaque, draw: *const fn (context: *const anyopaque, node: *NodeBase, to: *dl.Builder) Error!void };
+
+    /// `of` is a paint of `to`, in the coordinates of the list; null: nothing is painted.
+    pub const Paints = struct { context: *const anyopaque, of: *const fn (context: *const anyopaque, which: PaintOf, to: *dl.Builder) Error!?dl.Paint };
 
     fn styleOf(self: *const Filtered, node: *NodeBase) Error!?style_engine.HeldStyle {
         return switch (self.styles) {
@@ -169,6 +178,8 @@ const Maker = struct {
     by_box: bool,
     steps: std.ArrayList(Step) = .empty,
     results: std.ArrayList(Result) = .empty,
+    /// The steps that have the two paints, once something has asked for them.
+    paints: [2]?i32 = @splat(null),
 
     fn step(self: *Maker, one: Step) Allocator.Error!i32 {
         try self.steps.append(self.of.scratch, one);
@@ -195,11 +206,12 @@ const Maker = struct {
 
     /// 9.3: what `in` names. "If no value is provided and this is the first filter primitive, then this filter primitive will use SourceGraphic as its input. If no value is provided and this is a subsequent filter primitive, then this filter
     /// primitive will use the result from the previous filter primitive as its input." So does a name that nothing has.
-    fn input(self: *const Maker, node: *NodeBase, attribute: []const u8) Result {
+    fn input(self: *Maker, node: *NodeBase, attribute: []const u8) Error!Result {
         const text = std.mem.trim(u8, reflection.text(node.instance(), attribute, .animated) orelse "", " \t\n\r\x0c");
         const all = self.results.items;
         if (text.len != 0) {
             if (standard.get(text)) |its| return .{ .name = text, .step = its, .area = self.region, .is_tainted = self.of.source_is_tainted };
+            if (self.of.paints != null) if (painted.get(text)) |which| return .{ .name = text, .step = try self.paintedWith(which), .area = self.region, .is_tainted = self.of.source_is_tainted };
             var i = all.len;
             while (i > 0) {
                 i -= 1;
@@ -216,6 +228,30 @@ const Maker = struct {
         .{ "BackgroundImage", Step.from_nothing },
         .{ "BackgroundAlpha", Step.from_nothing },
     });
+
+    const painted = std.StaticStringMap(PaintOf).initComptime(.{ .{ "FillPaint", .fill }, .{ "StrokePaint", .stroke } });
+
+    /// "The FillPaint image has conceptually infinite extent": all of the filter's rectangle, with that paint. The step is made once.
+    ///
+    /// So Chrome 160 and Firefox 162 have a canvas's; Safari 27.3 has no such filter there.
+    fn paintedWith(self: *Maker, which: PaintOf) Error!i32 {
+        const known = &self.paints[@backingInt(which)];
+        if (known.*) |at| return at;
+        const list = self.of.to;
+        const paints = self.of.paints.?;
+        var one: Step = .{ .op = .flood, .region = listed(self.region) };
+        known.* = if (try paints.of(paints.context, which, list)) |paint| made: {
+            if (paint.kind == .color) {
+                one.numbers[0..4].* = .{ paint.color.red, paint.color.green, paint.color.blue, paint.color.alpha };
+            } else {
+                try list.beginPattern();
+                try list.add(.fill_rect, .{ .rect = one.region, .paint = paint });
+                self.drawnAs(try list.endPattern(.{ .tile = one.region }, 1), &one);
+            }
+            break :made try self.step(one);
+        } else Step.from_nothing;
+        return known.*.?;
+    }
 
     /// 9.4, the rectangle of a primitive: "If x or y is not specified, the effect is as if a value of 0% were specified", of the union of what it takes, or of all where it takes what is given, or nothing.
     fn areaOf(self: *const Maker, node: *NodeBase, taken: []const Result) Rect {
@@ -275,14 +311,14 @@ const Maker = struct {
         if (is_tainted) if (self.of.is_tainted) |to| {
             to.* = true;
         };
-        const in = self.input(node, "in");
+        const in = try self.input(node, "in");
         var one: Step = .{ .op = .flood, .in = in.step, .region = undefined, .light = light };
         const n = &one.numbers;
         var room: [2]Result = .{ in, in };
         var taken: []const Result = room[0..1];
         switch (primitive) {
             .blend => {
-                const in2 = self.input(node, "in2");
+                const in2 = try self.input(node, "in2");
                 room[1] = in2;
                 taken = &room;
                 one.op = .blend;
@@ -298,7 +334,7 @@ const Maker = struct {
                 one.more = try self.functionsOf(node);
             },
             .composite => {
-                const in2 = self.input(node, "in2");
+                const in2 = try self.input(node, "in2");
                 room[1] = in2;
                 taken = &room;
                 one.in2 = in2.step;
@@ -338,7 +374,7 @@ const Maker = struct {
                 }
             },
             .displacement_map => {
-                const in2 = self.input(node, "in2");
+                const in2 = try self.input(node, "in2");
                 room[1] = in2;
                 taken = &room;
                 one.in2 = in2.step;
@@ -383,7 +419,7 @@ const Maker = struct {
                 var child = node.firstChild();
                 while (child) |layer| : (child = layer.next_sibling) {
                     const name = (element_data.ofNode(layer) orelse continue).name;
-                    if (name.is(.svg, "feMergeNode")) try all.append(self.of.scratch, self.input(layer, "in"));
+                    if (name.is(.svg, "feMergeNode")) try all.append(self.of.scratch, try self.input(layer, "in"));
                 }
                 taken = all.items;
                 if (taken.len > most_steps) taken = taken[0..most_steps];

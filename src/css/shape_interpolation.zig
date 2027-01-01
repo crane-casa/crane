@@ -33,21 +33,22 @@ const Linear = components.Linear;
 /// How two shapes combine: their numeric components as a * ka + b * kb;
 /// `p` is the interpolation progress for the parts that are not linear (an
 /// arc flag), null for addition and accumulation (the effect's value wins).
-pub const Mix = struct { ka: f64, kb: f64, p: ?f64 };
+/// `default_box` is the box that the property takes where a shape names none.
+pub const Mix = struct { ka: f64, kb: f64, p: ?f64, default_box: ?shapes.GeometryBox = null };
 
 /// Two computed shapes combined (Shapes 1 3.4): the same reference box, the
 /// same shape type, then each value of the shape function. OWNED.
 pub fn mixShapes(allocator: Allocator, a: *const Shape, b: *const Shape, m: Mix) Allocator.Error!?*Shape {
     // "Both shapes must use the same reference box."
-    if ((a.box == null) != (b.box == null)) return null;
-    if (a.box) |box| if (box != b.box.?) return null;
+    const box = a.box orelse m.default_box;
+    if (box != (b.box orelse m.default_box)) return null;
     const result = try allocator.create(Shape);
     errdefer allocator.destroy(result);
     const data = (try mixData(allocator, a, b, m)) orelse {
         allocator.destroy(result);
         return null;
     };
-    result.* = .{ .allocator = allocator, .box = a.box, .data = data };
+    result.* = .{ .allocator = allocator, .box = if (box == m.default_box) null else box, .data = data };
     return result;
 }
 

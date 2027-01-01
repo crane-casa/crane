@@ -336,7 +336,10 @@ pub const Runner = struct {
 
     /// How high the column of `at` is itself, whatever is clipped in it.
     fn wholeAt(self: *const Runner, at: Place) f64 {
-        return if (self.folds.len == 0) self.height else self.folds[@min(at.column / self.per_fold, self.folds.len - 1)];
+        if (self.folds.len == 0) return self.height;
+        const fold = at.column / self.per_fold;
+        if (fold < self.folds.len) return self.folds[fold];
+        return if (self.list.is_paper) self.list.tree.sheets.?.heightOf(fold) else self.folds[self.folds.len - 1];
     }
 
     /// How far down the box goes that unit `begin` begins, in the column of `at`: as far as something in it does that sticks out of that. (What stands in a
@@ -602,6 +605,7 @@ pub const Runner = struct {
     /// The column of `at` ends, where unit `unit` would have stood.
     fn endColumn(self: *Runner, id: u32, unit: u32, at: Place, filled: f64, from: f64) Allocator.Error!void {
         try self.fill(at.nextColumn());
+        if (self.list.is_paper) try self.list.openSheet(id, unit, at.column + 1, from);
         try self.list.flows.items[id].breaks.append(self.list.scratch, .{ .unit = unit, .bottom = filled, .stops = @min(at.y, filled), .to = at.nextColumn(), .from = from });
     }
 
@@ -619,6 +623,22 @@ pub const Runner = struct {
             try self.endColumn(id, i, at, height + frame, unit.bottom - rest);
             at = self.behind(at, i);
         }
+    }
+
+    /// Unit `i`, which nobody parts, begins at `here` and is higher than what is left of its sheet of paper: it is cut there, and goes on at the very top of the next one, whatever a table around it says
+    /// again there. What comes behind it is below that too. Its end.
+    fn slice(self: *Runner, id: u32, i: u32, here: Place, size: f64) Allocator.Error!Place {
+        const unit = &self.list.units.items[i];
+        var rest = size;
+        var at = here;
+        while (at.y + rest > self.heightAt(at) + tiny) {
+            const height = self.heightAt(at);
+            rest -= height - at.y;
+            try self.endColumn(id, i, at, height, unit.bottom - rest);
+            at = at.nextColumn();
+        }
+        const end = at.down(rest);
+        return if (at.column == here.column) end else .{ .row = end.row, .column = end.column, .y = @max(end.y, self.framesAround(i, end.column)[0]) };
     }
 
     /// What a column that ends in `.rest` unit `i` lacks for what is below that: the border and the padding of a box that has nothing in it (Blink's
@@ -994,7 +1014,13 @@ const Walk = struct {
         // (One without a height ends nowhere, and is as high as what is in it: columns.zig `stitch`.)
         try runner.endColumn(self.id, self.i, above, if (height == inf) above.y + frames[1] else @max(height, self.at.y + frames[1]), from);
         self.out.breaks(self.at, self.start, .perfect, inf);
-        self.at = self.at.nextColumn().down(frames[0]);
+        self.at = self.at.nextColumn();
+        if (runner.list.is_paper and self.id == 0) if (runner.list.sides.get(self.i)) |is_right| if (runner.list.tree.sheets.?.isRight(self.at.column) != is_right) {
+            runner.list.tree.sheets.?.leaveBlank(self.at.column);
+            try runner.endColumn(self.id, self.i, self.at, runner.heightAt(self.at), from);
+            self.at = self.at.nextColumn();
+        };
+        self.at = self.at.down(frames[0]);
         self.y = from;
         self.fresh = self.i;
         self.asked = self.i;
@@ -1191,7 +1217,7 @@ const Walk = struct {
                 const choice: ?Choice = if (goes_on) .{ .unit = self.i, .appeal = .perfect } else self.choose(here, height);
                 if (choice) |own| return self.endColumn(.{ .here = here, .choice = own, .lack = runner.lackOf(self.i, here, height) });
                 // What is higher than a sheet of paper goes on in the next one all the same, as Chrome 160, Firefox 162 and Safari 27.3 print it.
-                if (runner.list.is_paper and (unit.kind == .solid or unit.kind == .line)) end = try runner.part(self.id, self.i, here, size, false);
+                if (runner.list.is_paper and (unit.kind == .solid or unit.kind == .line)) end = try runner.slice(self.id, self.i, here, size);
             }
         }
         // (The column ends with a line that has room for its letters alone.)
@@ -1214,6 +1240,7 @@ const Walk = struct {
         // (What ends its contents may stick out of it. And the margins there end with the column.)
         var here = if (unit.fills) runner.back(self.at, runner.takenOf(unit.parent, self.at) - unit.margin, runner.frames(unit.parent)) else self.at.down(@min(margins, unit.bottom - self.y));
         if (margins > 0 and here.y > height) here.y = @max(self.at.y, height);
+        if (margins < 0) here.y = @max(here.y, @min(0, self.at.y));
         const end = here.down(@max(0, if (unit.is_below) least else least - runner.takenOf(unit.parent, here)));
         // (Where nothing of it is left there is no break in it, whatever sticks out above.)
         if (end.y <= height + tiny or end.y <= here.y + tiny) return self.keep(unit, here, end);

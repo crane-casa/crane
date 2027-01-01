@@ -2318,7 +2318,10 @@ fn controlValue(tree: *Tree, dom: *Instance, object: *const Node) !?[]const u8 {
     }
     if (dom.stateAs(interfaces.HTMLSelectElement.State) != null) {
         if (object.native_role != .ComboBoxSelect) return null;
-        // The selected option's label (HTMLOptionElement::DisplayLabel).
+        // The selected option's label (HTMLOptionElement::DisplayLabel), or how many are taken.
+        var said: std.ArrayList(u8) = .empty;
+        if (attribute(dom, "multiple") != null) try @import("option_list.zig").writeTaken(bridge.getNodeBase(dom).?, tree.arena, &said);
+        if (said.items.len != 0) return said.items;
         const option = try selectedOption(dom) orelse return null;
         var text = try interfaces.HTMLOptionElement.get_label(option);
         defer text.deinit(option.ctx.allocator);
@@ -3544,10 +3547,7 @@ fn comboboxMenuButton(dom: *Instance) bool {
 }
 
 fn usesMenuList(select: *Instance) bool {
-    if (attribute(select, "multiple") != null) return false;
-    const size = attribute(select, "size") orelse return true;
-    const n = std.fmt.parseInt(i64, std.mem.trim(u8, size, spaces), 10) catch return true;
-    return n <= 1;
+    return @import("selector_matching.zig").selectKindOf(@import("element_data.zig").of(select) orelse return false) == .drop_down;
 }
 
 fn owningSelect(option: *Instance) ?*Instance {

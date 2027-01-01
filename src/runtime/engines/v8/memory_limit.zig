@@ -416,6 +416,16 @@ fn hasMoreThanItsLimit(state: *const State, isolate: *ffi.Isolate) bool {
     return used > state.cap;
 }
 
+/// The agent runs nothing until its host says so: what its old generation was promised and
+/// has no use for goes back to the budget, for it makes no collection at which others could
+/// have it (`afterCollection`), and a nudge reaches nobody there (GitHub #2458: three pages
+/// with twenty workers each in the back/forward cache, and no worker could start any more). It
+/// asks for more when it goes on, as any agent at its ceiling.
+pub fn rest(isolate: *ffi.Isolate, state: *State, comptime agentOf: fn (*anyopaque) Agent) void {
+    if (!state.installed or state.isExceeded()) return;
+    cage_budget.process().give(Callback(agentOf).spare(isolate, state, std.math.maxInt(usize), .twice));
+}
+
 /// What the agent's old generation may come to, without the room for a piece.
 fn ceilingOf(state: *const State) usize {
     return @min(state.old_ceiling, state.cap);

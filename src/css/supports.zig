@@ -284,6 +284,7 @@ const Evaluator = struct {
                 if (tokenizer_mod.nameEql(open.value, "font-format")) return @import("font_support.zig").evaluate(.format, inner);
                 // Conditional 5 2.1.2: "if it would accept an at-rule beginning with the specified at-keyword within any context".
                 if (tokenizer_mod.nameEql(open.value, "at-rule")) return atRule(inner);
+                if (tokenizer_mod.nameEql(open.value, "named-feature")) return namedFeature(inner);
                 return false;
             },
             else => return null,
@@ -311,6 +312,17 @@ const Evaluator = struct {
         };
     }
 };
+
+/// Conditional 5 2.1.3: "a CSS processor is considered to support a named feature if it supports the named feature based on the feature definition" in its list, which has two:
+/// an anchor is where its transform puts it (GitHub #1749). No scroll container here has one axis alone.
+fn namedFeature(inner: []const u8) bool {
+    var tok = Tokenizer.init(inner);
+    tok.skipWhitespace();
+    const name = tok.next();
+    if (name.token_type != .ident) return false;
+    tok.skipWhitespace();
+    return tok.peek().isEof() and tokenizer_mod.nameEql(name.value, "anchor-position-follows-transforms");
+}
 
 /// at-rule( <at-keyword-token> ): one that a style sheet's rules know. ("Because @charset is not a valid at-rule, it is not considered to be supported".)
 fn atRule(inner: []const u8) bool {

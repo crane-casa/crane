@@ -80,7 +80,7 @@ pub fn answer(session: *targets.Session, arena: Allocator, command: *const json_
     if (kinds.contains(.cookies)) if (profile.scope.existing(cookiestore.CookieJar)) |jar| cookies.clearSite(jar, key);
     clear_site_data.clearOfProfile(profile.scope, key, named);
     if (named.areas) {
-        const server: *Server = @ptrCast(@alignCast(session.server));
+        const server: *Server = @ptrCast(@alignCast(session.server.?));
         for (server.contexts.items) |c| if (c.group() == context and !c.disposed and !c.retired and !c.crashed) try clearSessions(c.side, key);
     }
     const reply: Reply = .{ .link = session.link.retain(), .id = command.id };

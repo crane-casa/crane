@@ -58,7 +58,7 @@ pub fn colorOf(computed: CssValue, current: CssValue) ?Value {
 /// its range and rounded to bytes, any other value clamped as the property
 /// requires (SMIL Animation 3.5: "clamp the results to the legal range as
 /// late as possible"; Values 4 3.1). Takes `v`; the result is OWNED.
-pub fn finish(longhand: Longhand, v: Value) CssValue {
+pub fn finish(allocator: Allocator, longhand: Longhand, v: Value) Allocator.Error!CssValue {
     switch (v) {
         .color => |c| {
             var bytes: [3]u8 = undefined;
@@ -66,7 +66,7 @@ pub fn finish(longhand: Longhand, v: Value) CssValue {
             const alpha: f32 = @floatCast(std.math.clamp(c[3], 0, 1));
             return .{ .color = .{ .rgba = .{ .r = bytes[0], .g = bytes[1], .b = bytes[2], .a = alpha } } };
         },
-        .css => |value| return interpolation.clampFinal(longhand, value),
+        .css => |value| return interpolation.clampFinal(allocator, longhand, value),
     }
 }
 

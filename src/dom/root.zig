@@ -443,6 +443,7 @@ pub const touch_points = @import("touch_points.zig");
 /// Pointer Events 4: a top-level traversable's active pointers and their
 /// pointer capture, which Element's capture methods and html.user_input
 /// share.
+pub const pointer_angles = @import("pointer_angles.zig");
 pub const pointer_capture = @import("pointer_capture.zig");
 /// HTML 6.11.2 the drag data store a DataTransfer owns, and the hooks its
 /// item list and items are made through.
@@ -467,6 +468,8 @@ pub const work_counts = @import("work_counts.zig");
 /// Refcount step 6, the zombie audit (CRANE_REFCOUNT_AUDIT; lane refcount7).
 pub const refcount_audit = @import("refcount_audit.zig");
 pub const refcount_teardown = @import("refcount_teardown.zig");
+/// What goes before a walk over a tree that is in no cache.
+pub const read_ahead = @import("read_ahead.zig");
 /// Which trees die with the node wrappers a full collection found dead
 /// (lane dm2, batch B: runtime.lifetime's `dyingWith`).
 pub const dying_trees = @import("dying_trees.zig");
@@ -548,6 +551,7 @@ pub const image_sources = @import("image_sources.zig");
 /// cannot outlive their node.
 pub const layout_source = @import("layout_source.zig");
 pub const box_paint = @import("box_paint.zig");
+pub const print_marks = @import("print_marks.zig");
 /// The rows of the shape that text goes around (CSS Shapes 1).
 pub const float_shapes = @import("float_shapes.zig");
 /// A select's list of options, and the labels that it shows them by.

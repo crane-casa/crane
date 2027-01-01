@@ -288,7 +288,7 @@ fn flagsOf(comptime event_type: []const u8) Flags {
     // events bubble and cross it but cannot be canceled (Pointer Events
     // 3.1.3.1); the rest do all three.
     const is_boundary = comptime std.mem.endsWith(u8, event_type, "enter") or std.mem.endsWith(u8, event_type, "leave");
-    const uncancelable = comptime std.mem.eql(u8, event_type, "pointercancel") or std.mem.eql(u8, event_type, "gotpointercapture") or std.mem.eql(u8, event_type, "lostpointercapture");
+    const uncancelable = comptime std.mem.eql(u8, event_type, "pointercancel") or std.mem.eql(u8, event_type, "pointerrawupdate") or std.mem.eql(u8, event_type, "gotpointercapture") or std.mem.eql(u8, event_type, "lostpointercapture");
     return if (is_boundary)
         .{ .bubbles = false, .cancelable = false, .composed = false }
     else if (uncancelable)
@@ -330,18 +330,18 @@ fn mouseInit(target: *Instance, flags: Flags, modifiers: Modifiers, button: i16,
     };
 }
 
-/// What an event at a target says of where its pointer is.
+/// What an event at a target says of where its pointer is. (A mouse event says the pixel: its constructor leaves the fraction out.)
 pub const Coordinates = struct {
-    client: [2]i32 = .{ 0, 0 },
-    screen: [2]i32 = .{ 0, 0 },
+    client: [2]f64 = .{ 0, 0 },
+    screen: [2]f64 = .{ 0, 0 },
     movement: [2]f64 = .{ 0, 0 },
 
     pub fn of(pointer: *const Pointer, target: *Instance) Coordinates {
         const point = pointer.point orelse return .{};
         const document = nodeDocument(target) orelse return .{};
         return .{
-            .client = pointer_point.fromPage(document, point).pixel(),
-            .screen = point.plus(pointer_point.screenOrigin(document)).pixel(),
+            .client = pointer_point.fromPage(document, point).pair(),
+            .screen = point.plus(pointer_point.screenOrigin(document)).pair(),
             .movement = pointer.movement,
         };
     }
@@ -376,13 +376,6 @@ fn isOfAnActivation(comptime event_type: []const u8) bool {
 /// it was not cancelled. Every pointer event but the capture events, click,
 /// auxclick and contextmenu first runs "process pending pointer capture"
 /// (Pointer Events 3.1.3).
-fn firePointerEvent(target: *Instance, comptime event_type: []const u8, pointer: *Pointer, modifiers: Modifiers, button: i16, detail: i32, related: ?*Instance) bool {
-    const processes_capture = comptime !(std.mem.eql(u8, event_type, "gotpointercapture") or std.mem.eql(u8, event_type, "lostpointercapture") or isOfAnActivation(event_type));
-    if (processes_capture) processPendingPointerCapture(pointer, target, modifiers);
-    return firePointerEventOnly(target, event_type, pointer, modifiers, button, detail, related);
-}
-
-/// firePointerEvent without the capture processing.
 fn firePointerEventOnly(target: *Instance, comptime event_type: []const u8, pointer: *const Pointer, modifiers: Modifiers, button: i16, detail: i32, related: ?*Instance) bool {
     var init: dictionaries.PointerEventInit = .{
         .base = mouseInit(target, flagsOf(event_type), modifiers, button, pointer, detail, related),
@@ -414,6 +407,7 @@ fn firePointerEventOnly(target: *Instance, comptime event_type: []const u8, poin
         log.debug("{s} not fired: {}", .{ event_type, err });
         return true;
     };
+    if (comptime std.mem.eql(u8, event_type, "pointermove") or std.mem.eql(u8, event_type, "pointerrawupdate")) dom.event_construction.markMovement(event);
     if (comptime isOfAPress(event_type)) return dispatchPress(target, event);
     // Popover light dismiss is independent of preventDefault. Keep the
     // event alive through the activity: its target edge keeps target alive
@@ -435,6 +429,23 @@ fn firePointerEventOnly(target: *Instance, comptime event_type: []const u8, poin
     // canceled its auxclick: in no step of HTML's, and in every browser (GitHub #1260).
     if (comptime std.mem.eql(u8, event_type, "auxclick")) if (button == 1 and result) followLinkOf(target, event);
     return result;
+}
+
+/// 3.3.5: pointerrawupdate for a change of `pointer` whose pointermove is about to go to `target`, "before the corresponding pointermove", in a secure context alone. Who hears the
+/// pointermove after it: a listener of the first may have changed the pointer's capture, for which the second asks again ("fire a pointer event" twice). Null where nobody does any more.
+///
+/// For a page that listens to none nothing is made: "Adding listeners for the pointerrawupdate event might negatively impact the performance of the web page".
+fn rawUpdate(target: *Instance, pointer: *Pointer, modifiers: Modifiers, button: i16) ?*Instance {
+    if (!dom.event_path.mayHear(target, dom.event_listener_types.known("pointerrawupdate"))) return target;
+    const window = windowOf(nodeDocument(target) orelse return target) orelse return target;
+    const settings = dom.global_settings.of(window) orelse return target;
+    if (!settings.is_secure_context(window)) return target;
+    const there = Weak.of(target);
+    _ = firePointerEventOnly(target, "pointerrawupdate", pointer, modifiers, button, 0, null);
+    const live = there.get() orelse return pointer.currentTarget();
+    if (pointer.locked() != null) return live;
+    const hit = (if (pointer.pointer_type == .touch) liveTarget(pointer.touch_hit) else liveTarget(pointer.under)) orelse live;
+    return pointerEventTarget(pointer, if (isConnected(hit)) hit else pointer.currentTarget() orelse return null, modifiers, true);
 }
 
 /// Follow the hyperlink that `target` is in, if it is in one, as `event` asks.
@@ -485,8 +496,8 @@ pub const HandedOnClick = struct {
     detail: i32,
     modifiers: Modifiers,
     buttons: u16,
-    screen: [2]i32,
-    client: [2]i32,
+    screen: [2]f64,
+    client: [2]f64,
     pointer_id: i32,
     /// OWNED.
     pointer_type: runtime.DOMString,
@@ -575,71 +586,8 @@ pub const TouchChange = enum { stationary, pressed, moved, released, cancelled }
 /// A pointer's orientation, as its events report it.
 pub const Tilt = struct { x: i32, y: i32, altitude: f64, azimuth: f64 };
 
-/// Pointer Events 3.1.5 tilt2spherical: (altitudeAngle, azimuthAngle).
-fn tiltToSpherical(tilt_x: f64, tilt_y: f64) [2]f64 {
-    const deg = std.math.pi / 180.0;
-    const x = tilt_x * deg;
-    const y = tilt_y * deg;
-    var azimuth: f64 = 0;
-    if (tilt_x == 0) {
-        if (tilt_y > 0) azimuth = std.math.pi / 2.0 else if (tilt_y < 0) azimuth = 3.0 * std.math.pi / 2.0;
-    } else if (tilt_y == 0) {
-        if (tilt_x < 0) azimuth = std.math.pi;
-    } else if (@abs(tilt_x) == 90 or @abs(tilt_y) == 90) {
-        azimuth = 0;
-    } else {
-        azimuth = std.math.atan2(@tan(y), @tan(x));
-        if (azimuth < 0) azimuth += 2.0 * std.math.pi;
-    }
-    var altitude: f64 = 0;
-    if (@abs(tilt_x) == 90 or @abs(tilt_y) == 90) {
-        altitude = 0;
-    } else if (tilt_x == 0) {
-        altitude = std.math.pi / 2.0 - @abs(y);
-    } else if (tilt_y == 0) {
-        altitude = std.math.pi / 2.0 - @abs(x);
-    } else {
-        altitude = std.math.atan(1.0 / @sqrt(std.math.pow(f64, @tan(x), 2) + std.math.pow(f64, @tan(y), 2)));
-    }
-    return .{ altitude, azimuth };
-}
-
-/// Pointer Events 3.1.5 spherical2tilt, rounded with Math.round: (tiltX,
-/// tiltY).
-fn sphericalToTilt(altitude: f64, azimuth: f64) [2]i32 {
-    const pi = std.math.pi;
-    var x: f64 = 0;
-    var y: f64 = 0;
-    if (altitude == 0) {
-        if (azimuth == 0 or azimuth == 2 * pi) x = pi / 2.0;
-        if (azimuth == pi / 2.0) y = pi / 2.0;
-        if (azimuth == pi) x = -pi / 2.0;
-        if (azimuth == 3 * pi / 2.0) y = -pi / 2.0;
-        if (azimuth > 0 and azimuth < pi / 2.0) {
-            x = pi / 2.0;
-            y = pi / 2.0;
-        }
-        if (azimuth > pi / 2.0 and azimuth < pi) {
-            x = -pi / 2.0;
-            y = pi / 2.0;
-        }
-        if (azimuth > pi and azimuth < 3 * pi / 2.0) {
-            x = -pi / 2.0;
-            y = -pi / 2.0;
-        }
-        if (azimuth > 3 * pi / 2.0 and azimuth < 2 * pi) {
-            x = pi / 2.0;
-            y = -pi / 2.0;
-        }
-    } else {
-        const tan_alt = @tan(altitude);
-        x = std.math.atan(@cos(azimuth) / tan_alt);
-        y = std.math.atan(@sin(azimuth) / tan_alt);
-    }
-    const to_deg = 180.0 / pi;
-    // Math.round: halves round towards +Infinity.
-    return .{ @intFromFloat(@floor(x * to_deg + 0.5)), @intFromFloat(@floor(y * to_deg + 0.5)) };
-}
+const tiltToSpherical = dom.pointer_angles.toSpherical;
+const sphericalToTilt = dom.pointer_angles.toTilt;
 
 pub const PointerType = enum {
     mouse,
@@ -794,6 +742,10 @@ pub const Pointer = struct {
     /// What lay over the element that a driver put it on (`hitTest`: "whatever lies over it"): while
     /// that is what is at the point, the pointer is over its element still (still_pointer.zig).
     lies_over: ?Weak = null,
+    /// What it was last put on or found over, also while another element has its capture, which `hit` is then.
+    under: ?Weak = null,
+    /// Of a touch in contact: what it is over (3.1.3 "previousTarget").
+    touch_over: ?Weak = null,
     /// Pointer Events 4, 3.1.3 "needsOverEvent": the element that it was over
     /// has left the page, and `hit` is what was around that.
     needs_over: bool = false,
@@ -1056,10 +1008,10 @@ pub fn areaOf(map: *Instance, point: [2]f64, size: [2]f64) ?*Instance {
 /// drawing, a part of its shadow tree, or what a frame in it shows. Null where
 /// nothing of it is: what else is there does not take the pointer from the
 /// element that a client named, since where boxes are is an approximation. Nor
-/// does what is in a select: its button is inert (HTML 4.10.7), and its picker opens
-/// beside it, which Crane does not lay out there.
+/// does what is in a drop-down select: its button is inert (HTML 4.10.7), and its picker opens
+/// beside it. (The rows of a list box are where they are seen.)
 fn insideAt(element: *Instance, x: f64, y: f64) ?*Instance {
-    if (form_associated.isSelect(element)) return null;
+    if (form_associated.isSelect(element) and !select_picker.isListbox(element)) return null;
     const document = nodeDocument(element) orelse return null;
     const centre = pointer_point.centreOf(element) orelse return null;
     const at = pointer_point.fromPage(document, centre.plus(.{ .x = x, .y = y }));
@@ -1237,7 +1189,7 @@ const Ancestors = struct {
         var current: ?*Instance = element;
         for (into) |*slot| {
             slot.* = current.?;
-            current = parentOf(slot.*);
+            current = form_associated.flatParentOf(slot.*);
         }
     }
 
@@ -1254,7 +1206,7 @@ const Ancestors = struct {
 fn depthOf(node: *Instance) usize {
     var count: usize = 0;
     var current: ?*Instance = node;
-    while (current) |n| : (current = parentOf(n)) {
+    while (current) |n| : (current = form_associated.flatParentOf(n)) {
         if (!isElement(n)) break;
         count += 1;
     }
@@ -1369,13 +1321,13 @@ fn firePointerBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, mo
     defer way.deinit();
     way.between(old, new);
     if (old) |element| {
-        if (!lost) _ = firePointerEvent(element, "pointerout", pointer, modifiers, -1, 0, new);
-        for (way.left()) |each| _ = firePointerEvent(each, "pointerleave", pointer, modifiers, -1, 0, new);
+        if (!lost) _ = firePointerEventOnly(element, "pointerout", pointer, modifiers, -1, 0, new);
+        for (way.left()) |each| _ = firePointerEventOnly(each, "pointerleave", pointer, modifiers, -1, 0, new);
     }
     if (new) |element| {
-        _ = firePointerEvent(element, "pointerover", pointer, modifiers, -1, 0, old);
+        _ = firePointerEventOnly(element, "pointerover", pointer, modifiers, -1, 0, old);
         var entered = std.mem.reverseIterator(way.entered());
-        while (entered.next()) |each| _ = firePointerEvent(each, "pointerenter", pointer, modifiers, -1, 0, old);
+        while (entered.next()) |each| _ = firePointerEventOnly(each, "pointerenter", pointer, modifiers, -1, 0, old);
     }
 }
 
@@ -1475,16 +1427,17 @@ fn pointerMoveSteps(pointer: *Pointer, onto: *Instance, modifiers: Modifiers, co
     if (pointer.locked()) |target| return if (how == .moved) lockedMove(pointer, target, modifiers);
     const hit = if (how == .moved and pointer.needs_over) leavesWhatCame(pointer, onto, modifiers) orelse return else onto;
     const there = Weak.of(hit);
+    pointer.under = there;
     // Pointer Events 3.1.3: process pending pointer capture; the event's
     // target is the pointer capture target override, if set.
     const target = pointerEventTarget(pointer, hit, modifiers, true);
     pointer.lies_over = if (target == hit) still_pointer.coverOf(pointer, hit) else null;
     moveOver(pointer, target, modifiers);
     if (how == .found) return;
-    const current = pointer.currentTarget() orelse return;
     pointer.takeMovement();
     defer pointer.movement = .{ 0, 0 };
-    _ = firePointerEvent(current, "pointermove", pointer, modifiers, -1, 0, null);
+    const current = rawUpdate(pointer.currentTarget() orelse return, pointer, modifiers, -1) orelse return;
+    _ = firePointerEventOnly(current, "pointermove", pointer, modifiers, -1, 0, null);
     if (pointer.compatibility_suppressed) return;
     const goes_on = fireMouseEvent(current, "mousemove", modifiers, 0, pointer, 0, null);
     if (pointer.slider) |held| return if (goes_on) held.move(pointer.point);
@@ -1510,7 +1463,7 @@ fn lockedMove(pointer: *Pointer, target: *Instance, modifiers: Modifiers) void {
     pointer.takeMovement();
     defer pointer.movement = .{ 0, 0 };
     const there = Weak.of(target);
-    const heard = pointerEventTarget(pointer, target, modifiers, true);
+    const heard = rawUpdate(pointerEventTarget(pointer, target, modifiers, true), pointer, modifiers, -1) orelse return;
     _ = firePointerEventOnly(heard, "pointermove", pointer, modifiers, -1, 0, null);
     if (pointer.compatibility_suppressed) return;
     if (there.get()) |still| if (isReachable(still)) {
@@ -1611,7 +1564,7 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     if (nodeDocument(target)) |document| focus.noteInputModality(document, true);
     if (!first) {
         // A chorded button press is a pointermove (Pointer Events 4.1.3).
-        _ = firePointerEventOnly(target, "pointermove", pointer, modifiers, @intCast(button), 0, null);
+        _ = firePointerEventOnly(rawUpdate(target, pointer, modifiers, @intCast(button)) orelse return, "pointermove", pointer, modifiers, @intCast(button), 0, null);
         if (!pointer.compatibility_suppressed) _ = fireMouseEvent(capturedOr(pointer, target), "mousedown", modifiers, @intCast(button), pointer, detail, null);
         if (asksForMenu(button, modifiers)) askForMenu(pointer, button, modifiers);
         return;
@@ -1964,6 +1917,10 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     const hit = pointer.eventsGoTo() orelse return;
     const target = pointerEventTarget(pointer, hit, modifiers, true);
     const captured = capturedTarget(pointer, target) != null;
+    // A pointer that hovers is over what lies under it again, once all is told
+    // that its release makes: no move has to come (3.1.3).
+    var left_capture = false;
+    defer if (left_capture) goOverWhatIsThere(pointer, modifiers);
     if (pointer.buttons == 0) {
         // The pointing device is up: nothing is being actively pointed at,
         // already inside pointerup and mouseup listeners
@@ -1977,9 +1934,9 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
         // 8.5: "Immediately after firing the pointerup ... clear the pending
         // pointer capture target override ... and then run process pending
         // pointer capture steps to fire lostpointercapture if necessary."
-        implicitlyReleaseCapture(pointer, target, modifiers);
+        left_capture = implicitlyReleaseCapture(pointer, target, modifiers);
     } else {
-        _ = firePointerEventOnly(target, "pointermove", pointer, modifiers, @intCast(button), 0, null);
+        _ = firePointerEventOnly(rawUpdate(target, pointer, modifiers, @intCast(button)) orelse return, "pointermove", pointer, modifiers, @intCast(button), 0, null);
     }
     const up_target = if (captured) target else pointer.eventsGoTo() orelse return;
     if (!suppressed and isReachable(up_target) and fireMouseEvent(up_target, "mouseup", modifiers, @intCast(button), pointer, detail, null)) {
@@ -2033,6 +1990,14 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     } else {
         _ = firePointerEventOnly(click_target, "auxclick", pointer, modifiers, @intCast(button), detail, null);
     }
+}
+
+/// `pointer` is over what had its capture still: it goes over what its driver put it on, or what the layout has there.
+fn goOverWhatIsThere(pointer: *Pointer, modifiers: Modifiers) void {
+    if (pointer.drag != null or pointer.locked() != null) return;
+    const under = liveTarget(pointer.under) orelse return;
+    if (!isConnected(under)) return still_pointer.look(pointer, modifiers);
+    if (pointer.currentTarget() != under) pointerMoveSteps(pointer, under, modifiers, .found);
 }
 
 /// Of the slider, the arrow or the corner that the primary button was down on.
@@ -2144,53 +2109,80 @@ fn pointerEntry(pointer: *const Pointer, node: *Instance) ?*pointer_capture.Entr
 
 /// 3.1.3.2 "Process pending pointer capture" for `pointer`, whose event is
 /// about to go to (or near) `node`: lostpointercapture at the capture target
-/// it is losing, gotpointercapture at the one it is gaining, then the
-/// pending override becomes the override. 8.5: an override that is no longer
-/// connected becomes its document (which then loses it), a pending one is
-/// cleared.
-fn processPendingPointerCapture(pointer: *Pointer, node: *Instance, modifiers: Modifiers) void {
-    const entry = pointerEntry(pointer, node) orelse return;
+/// it is losing, gotpointercapture at the one it is gaining, which it goes
+/// over first. Whether it lost one or gained one. 8.5: an override that is no
+/// longer connected becomes its document (which then loses it), a pending one
+/// is cleared.
+///
+/// Step 3, "Set the pointer capture target override to the pending pointer
+/// capture target override, if set. Otherwise, clear", is done as each event is
+/// fired and not after both, so that what a listener changes counts: an element
+/// that lets go of the pointer as it gets it hears of the loss before the next
+/// event, and one that takes it back as it loses it gets it again (Chrome 159,
+/// Firefox 162 and Safari 27.3, WPT pointerevents/
+/// pointerevent_element_haspointercapture_release_pending_capture.html and
+/// pointerevent_lostpointercapture_is_first.html).
+fn processPendingPointerCapture(pointer: *Pointer, node: *Instance, modifiers: Modifiers) bool {
+    const entry = pointerEntry(pointer, node) orelse return false;
     // A target that was freed, or whose document has gone, is no target:
     // forgotten without events (`captureNode`).
-    if (captureNode(entry.pending)) |pending| {
-        if (!isConnected(pending)) entry.pending = null;
-    } else entry.pending = null;
+    dropGonePending(entry);
     if (captureNode(entry.override)) |override| {
         if (isElement(override) and !isConnected(override)) {
             entry.override = if (nodeDocument(override)) |document| pointer_capture.refOf(document) else null;
         }
     } else entry.override = null;
+    var changed = false;
     // Step 1: "If the pointer capture target override for this pointer is
     // set and is not equal to the pending pointer capture target override,
     // then fire a pointer event named lostpointercapture at the pointer
     // capture target override node."
-    if (captureNode(entry.override)) |override| {
-        if (captureNode(entry.pending) != override) {
-            _ = firePointerEventOnly(override, "lostpointercapture", pointer, modifiers, -1, 0, null);
-        }
-    }
+    if (captureNode(entry.override)) |override| if (captureNode(entry.pending) != override) {
+        entry.override = null;
+        changed = true;
+        _ = firePointerEventOnly(override, "lostpointercapture", pointer, modifiers, -1, 0, null);
+    };
     // A listener may have changed the state: read it again - and 8.5's
     // rule again, for a pending target a lostpointercapture listener
     // removed (it never gets the capture: all three browsers,
     // pointerevent_lostpointercapture_remove_setcapture_node.html).
-    const fresh = pointerEntry(pointer, node) orelse return;
-    if (captureNode(fresh.pending)) |pending| {
-        if (!isConnected(pending)) fresh.pending = null;
-    } else fresh.pending = null;
+    const fresh = pointerEntry(pointer, node) orelse return changed;
+    dropGonePending(fresh);
     // Step 2: "If the pending pointer capture target override for this
     // pointer is set and is not equal to the pointer capture target
     // override, then fire a pointer event named gotpointercapture at the
     // pending pointer capture target override."
-    if (captureNode(fresh.pending)) |pending| {
-        if (captureNode(fresh.override) != pending) {
-            _ = firePointerEventOnly(pending, "gotpointercapture", pointer, modifiers, -1, 0, null);
-        }
-    }
-    // Step 3: "Set the pointer capture target override to the pending
-    // pointer capture target override, if set. Otherwise, clear the pointer
-    // capture target override."
-    const last = pointerEntry(pointer, node) orelse return;
-    last.override = if (captureNode(last.pending) != null) last.pending else null;
+    const pending = captureNode(fresh.pending) orelse return changed;
+    if (captureNode(fresh.override) == pending) return changed;
+    // 3.1.3: "Before firing this event, the user agent SHOULD treat the target
+    // as if the pointing device has moved over it from the previousTarget".
+    goOver(pointer, pending, modifiers);
+    const last = pointerEntry(pointer, node) orelse return true;
+    dropGonePending(last);
+    if (captureNode(last.pending) != pending) return true;
+    last.override = last.pending;
+    _ = firePointerEventOnly(pending, "gotpointercapture", pointer, modifiers, -1, 0, null);
+    return true;
+}
+
+fn dropGonePending(entry: *pointer_capture.Entry) void {
+    const pending = captureNode(entry.pending) orelse {
+        entry.pending = null;
+        return;
+    };
+    if (!isConnected(pending)) entry.pending = null;
+}
+
+/// The next event of `pointer` is `target`'s: it hears of the pointer's coming
+/// first, and what the pointer was over of its going (3.1.3). A mouse and a pen
+/// are followed from page to page (`moveOver`); a finger is over something while
+/// it is down, and the page in which it went down hears of it alone.
+fn goOver(pointer: *Pointer, target: *Instance, modifiers: Modifiers) void {
+    if (pointer.pointer_type != .touch) return if (pointer.locked() == null) moveOver(pointer, target, modifiers);
+    const from = liveTarget(pointer.touch_over);
+    if (from == target) return;
+    pointer.touch_over = Weak.of(target);
+    firePointerBoundaries(pointer, from, target, modifiers, false);
 }
 
 /// The node a capture target `ref` names, while it is allocated and its
@@ -2217,26 +2209,29 @@ fn capturedOr(pointer: *const Pointer, target: *Instance) *Instance {
 /// `hit`: process pending pointer capture, then "determine the target" - the
 /// pointer capture target override if set, else `hit` - and set the
 /// pointer's active document to the target's node document, and its active
-/// buttons state.
+/// buttons state, which a listener of a capture event is asked by already
+/// (8.2, step 5: a button that is up captures nothing).
 fn pointerEventTarget(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, sets_active_document: bool) *Instance {
-    processPendingPointerCapture(pointer, hit, modifiers);
-    const target = capturedOr(pointer, hit);
-    if (pointerEntry(pointer, target)) |entry| {
-        entry.buttons_active = pointer.buttons != 0 or (pointer.pointer_type == .touch and pointer.in_contact);
-        if (sets_active_document) if (nodeDocument(target)) |document| {
-            entry.active_document = pointer_capture.refOf(document);
-        };
-    }
+    if (pointerEntry(pointer, hit)) |entry| entry.buttons_active = pointer.buttons != 0 or (pointer.pointer_type == .touch and pointer.in_contact);
+    const there = Weak.of(hit);
+    const changed = processPendingPointerCapture(pointer, hit, modifiers);
+    // (Of a press and a release `hit` is what the pointer was over, which a capture may have been.)
+    const around = if (changed and pointer.pointer_type != .touch) liveTarget(pointer.under) orelse hit else hit;
+    const target = capturedOr(pointer, if (isConnected(around)) around else hit);
+    if (changed or pointer.pointer_type == .touch) if (target != hit or there.get() != null) goOver(pointer, target, modifiers);
+    if (sets_active_document) if (pointerEntry(pointer, target)) |entry| if (nodeDocument(target)) |document| {
+        entry.active_document = pointer_capture.refOf(document);
+    };
     return target;
 }
 
 /// 8.5 "Implicit release of pointer capture", after `pointer`'s pointerup
-/// or pointercancel at `target`.
-fn implicitlyReleaseCapture(pointer: *Pointer, target: *Instance, modifiers: Modifiers) void {
-    const entry = pointerEntry(pointer, target) orelse return;
+/// or pointercancel at `target`. Whether it had one.
+fn implicitlyReleaseCapture(pointer: *Pointer, target: *Instance, modifiers: Modifiers) bool {
+    const entry = pointerEntry(pointer, target) orelse return false;
     entry.pending = null;
     entry.buttons_active = false;
-    processPendingPointerCapture(pointer, target, modifiers);
+    return processPendingPointerCapture(pointer, target, modifiers);
 }
 
 /// The input device behind `pointer` is gone (the embedder ends its input
@@ -2404,13 +2399,9 @@ fn touchPressed(point: *Pointer, modifiers: Modifiers) void {
         focus.noteInputModality(document, true);
     }
     // A touch does not hover: it enters its target as it touches it.
-    processPendingPointerCapture(point, target, modifiers);
-    _ = firePointerEventOnly(target, "pointerover", point, modifiers, -1, 0, null);
-    var chain: Ancestors = .{};
-    defer chain.deinit();
-    chain.take(target);
-    var inward = std.mem.reverseIterator(chain.items());
-    while (inward.next()) |element| _ = firePointerEventOnly(element, "pointerenter", point, modifiers, -1, 0, null);
+    point.touch_over = null;
+    _ = processPendingPointerCapture(point, target, modifiers);
+    goOver(point, target, modifiers);
     // A listener of the boundary events ended the document (it removed or
     // navigated its frame): the contact went with it
     // (`inFullyActiveDocument`).
@@ -2459,10 +2450,16 @@ fn followFinger(point: *Pointer, modifiers: Modifiers) void {
     }
 }
 
+/// `hit`, or what is at the point of `point` since it has left the page.
+fn stillThere(point: *const Pointer, hit: *Instance) ?*Instance {
+    if (isConnected(hit)) return hit;
+    return pointer_point.elementAt(focus.topLevelDocumentOf(nodeDocument(hit) orelse return null), point.point orelse return null);
+}
+
 fn touchMoved(point: *Pointer, modifiers: Modifiers) void {
     if (!point.in_contact) return;
     const start = liveTarget(point.touch_start);
-    const hit = liveTarget(point.touch_hit) orelse start orelse return;
+    const hit = stillThere(point, liveTarget(point.touch_hit) orelse start orelse return) orelse return;
     // Leaving the element it went down on makes it no tap, and so does going far.
     if (start == null or hit != start.? or leftSlop(point)) point.not_a_tap = true;
     // It scrolls, and its pointer events are over.
@@ -2471,7 +2468,8 @@ fn touchMoved(point: *Pointer, modifiers: Modifiers) void {
     if (!isReachable(target)) return;
     point.takeMovement();
     defer point.movement = .{ 0, 0 };
-    _ = firePointerEventOnly(target, "pointermove", point, modifiers, -1, 0, null);
+    const heard = rawUpdate(target, point, modifiers, -1) orelse return;
+    if (isReachable(heard)) _ = firePointerEventOnly(heard, "pointermove", point, modifiers, -1, 0, null);
 }
 
 fn touchLifted(point: *Pointer, modifiers: Modifiers, cancelled: bool) void {
@@ -2484,7 +2482,7 @@ fn touchLifted(point: *Pointer, modifiers: Modifiers, cancelled: bool) void {
         return;
     };
     if (leftSlop(point)) point.not_a_tap = true;
-    if (point.pan.state != .scrolls) endTouchPointer(point, hit, modifiers, cancelled);
+    if (point.pan.state != .scrolls) endTouchPointer(point, stillThere(point, hit) orelse hit, modifiers, cancelled);
     point.buttons = 0;
     point.in_contact = false;
 }
@@ -2511,15 +2509,10 @@ fn endTouchPointer(point: *Pointer, hit: *Instance, modifiers: Modifiers, cancel
         _ = firePointerEventOnly(target, "pointerup", point, modifiers, 0, 0, null);
     }
     // 8.5: the implicit release right after pointerup or pointercancel.
-    implicitlyReleaseCapture(point, target, modifiers);
+    _ = implicitlyReleaseCapture(point, target, modifiers);
     // A touch does not hover: it leaves as it lifts.
-    if (isReachable(target)) {
-        _ = firePointerEventOnly(target, "pointerout", point, modifiers, -1, 0, null);
-        var chain: Ancestors = .{};
-        defer chain.deinit();
-        chain.take(target);
-        for (chain.items()) |element| _ = firePointerEventOnly(element, "pointerleave", point, modifiers, -1, 0, null);
-    }
+    point.touch_over = null;
+    if (isReachable(target)) firePointerBoundaries(point, target, null, modifiers, false);
     if (activePointersOf(target)) |pointers| pointer_capture.deactivate(pointers, point.pointer_id);
 }
 
@@ -2635,15 +2628,15 @@ fn fireTouchEvent(target: *Instance, comptime event_type: []const u8, points: []
 fn makeTouch(point: *const Pointer, start: *Instance) ?*Instance {
     const tilt = point.tilt();
     const at: Coordinates = .of(point, start);
-    const client: [2]f64 = .{ @floatFromInt(at.client[0]), @floatFromInt(at.client[1]) };
+    const client: [2]f64 = .{ @floor(at.client[0]), @floor(at.client[1]) };
     const window = viewOf(start);
     return interfaces.Touch.call_constructor(start.ctx, .{
         .identifier = point.touch_identifier orelse point.pointer_id,
         .target = start,
         .clientX = client[0],
         .clientY = client[1],
-        .screenX = @floatFromInt(at.screen[0]),
-        .screenY = @floatFromInt(at.screen[1]),
+        .screenX = @floor(at.screen[0]),
+        .screenY = @floor(at.screen[1]),
         .pageX = client[0] + if (window) |w| interfaces.Window.get_scrollX(w) catch 0 else 0,
         .pageY = client[1] + if (window) |w| interfaces.Window.get_scrollY(w) catch 0 else 0,
         .radiusX = @as(f32, @floatCast(point.width / 2)),
@@ -2666,8 +2659,7 @@ fn makeTouch(point: *const Pointer, start: *Instance) ?*Instance {
 /// click (a PointerEvent of the touch, Pointer Events 3.3.12) at the target
 /// its captured pointerup had.
 fn tap(point: *Pointer, modifiers: Modifiers) void {
-    const target = liveTarget(point.touch_start) orelse return;
-    if (!isConnected(target)) return;
+    const target = stillThere(point, liveTarget(point.touch_start) orelse return) orelse return;
     if (point.compatibility_suppressed) {
         _ = firePointerEventOnly(target, "click", point, modifiers, 0, 1, null);
         return;
@@ -4316,7 +4308,7 @@ pub fn suppressPointerStream(pointer: *Pointer, modifiers: Modifiers) void {
     const hit = pointer.currentTarget() orelse return;
     const target = capturedOr(pointer, hit);
     if (isReachable(target)) _ = firePointerEventOnly(target, "pointercancel", pointer, modifiers, -1, 0, null);
-    implicitlyReleaseCapture(pointer, target, modifiers);
+    _ = implicitlyReleaseCapture(pointer, target, modifiers);
     if (isReachable(target)) {
         _ = firePointerEventOnly(target, "pointerout", pointer, modifiers, -1, 0, null);
         var chain: Ancestors = .{};

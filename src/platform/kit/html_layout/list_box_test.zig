@@ -41,11 +41,11 @@ test "each option of a list box is a row, and it is as high as its size says (HT
             .browser = "s=0,0,120,54 | a=1,1,118,13 | b=1,14,118,13",
         },
         .{
-            .what = "... and one with a size of 1 (Firefox and Safari; in Chrome that is a drop-down box)",
+            .what = "... and one with a size of 1 is a button with a popup (Chrome; in Firefox and Safari it is a list box of one row)",
             .page =
-            \\<select t="s" multiple="multiple" size="1" style="font:inherit;width:120px"><option t="a">one</option><option t="b">two</option></select>
+            \\<select t="s" multiple="multiple" size="1" style="font:inherit;width:120px;border:1px solid;box-sizing:border-box"><option t="a">one</option><option t="b">two</option></select>
             ,
-            .browser = "s=0,0,120,15 | a=1,1,118,13 | b=1,14,118,13",
+            .browser = "s=0,0,120,14 | a= | b=",
         },
         .{
             .what = "no option",

@@ -448,11 +448,17 @@ pub const ElementStyle = struct {
 
         /// Pseudo-element `name`'s bit as it is in `was`.
         pub fn restorePseudo(self: *LayoutRead, name: []const u8, was: LayoutRead) void {
-            if (std.mem.eql(u8, name, "backdrop") or std.mem.eql(u8, name, "file-selector-button")) self.own = was.own else self.setPseudo(name, was.pseudoChanged(name));
+            if (isOfOwn(name)) self.own = was.own else self.setPseudo(name, was.pseudoChanged(name));
         }
 
         fn setPseudo(self: *LayoutRead, name: []const u8, value: bool) void {
-            if (std.mem.eql(u8, name, "before")) self.before = value else if (std.mem.eql(u8, name, "after")) self.after = value else if (std.mem.eql(u8, name, "marker")) self.marker = value else if (value and (std.mem.eql(u8, name, "backdrop") or std.mem.eql(u8, name, "file-selector-button"))) self.own = true;
+            if (std.mem.eql(u8, name, "before")) self.before = value else if (std.mem.eql(u8, name, "after")) self.after = value else if (std.mem.eql(u8, name, "marker")) self.marker = value else if (value and isOfOwn(name)) self.own = true;
+        }
+
+        /// One that few elements have: another style of it is one of the element.
+        fn isOfOwn(name: []const u8) bool {
+            for ([_][]const u8{ "backdrop", "file-selector-button", "checkmark", "picker-icon" }) |its| if (std.mem.eql(u8, name, its)) return true;
+            return false;
         }
     };
 

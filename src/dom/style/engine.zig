@@ -805,7 +805,7 @@ pub const StyleEngine = struct {
         /// user-agent sheet is matched only then (`observeFullscreen`).
         fullscreen_rules: bool = false,
         fullscreen_revision: u64 = 0,
-        /// How large the paper is that a document is for which no window shows (`setPicture`).
+        /// How large the paper is that a document is for which no window shows (`setPaper`).
         paper: ?Paper = null,
         /// What is known of the frame that the document is in (`observeFrame`).
         frame: enum(u8) {
@@ -976,6 +976,8 @@ pub const StyleEngine = struct {
         language_laid_out: bool = false,
         /// It was asked of the end of a source line, which no style says (layout_source.zig `isTextIdeographic`).
         line_ends_by_language: bool = false,
+        /// Its layout has a control that is as large as what it shows (layout_source.zig `fitsControls`).
+        fits_controls: bool = false,
         /// A box of it was laid out to skip its contents (layout_source.skipsAnything).
         skips_laid_out: bool = false,
         /// The figures of the fonts that lengths in ex, cap and ch were made of,
@@ -8188,7 +8190,8 @@ fn appearanceSupport(element: *runtime.Instance, pseudo: ?[]const u8) css.cascad
     const kind = selectKind(element);
     if (kind == .none) return .none;
     const p = pseudo orelse return if (kind == .drop_down) .drop_down else .list_box;
-    return if (kind == .drop_down and std.mem.eql(u8, p, "picker")) .picker else .none;
+    if (kind != .drop_down or !std.mem.eql(u8, p, "picker")) return .none;
+    return if (selector_matching.isPopupOfMany(element_data.of(element) orelse return .picker)) .always else .picker;
 }
 
 /// The entries of a read's lineage kept on the stack (`appendLineage`):
@@ -8495,8 +8498,12 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
             .generation = res.engine.rulesEpoch(),
         }) or transitions_changed;
         // (With no style before this one, and no transition of it from then, there is nothing to move and none to end.)
+        // (Nor does one begin where the page goes on paper, or comes back from it, and what runs on the screen stays as it is: `resolveAnimated`.)
         const before = event.before orelse starting;
-        if (before != null or state.animations != null) transitions_changed = animations.css_transitions.styleChangeEvent(element, pseudo, .{
+        const is_of_paper = isOnPaper(res);
+        if (is_of_paper) (try ComputedStyle.writable(&base)).about.is_of_paper = true;
+        const moves = !is_of_paper and !(if (event.before) |was| was.about.is_of_paper else false);
+        if (moves and (before != null or state.animations != null)) transitions_changed = animations.css_transitions.styleChangeEvent(element, pseudo, .{
             .before = before,
             .after = base,
             .rendered = rendered != .no,
@@ -8933,6 +8940,22 @@ fn counterStyleIn(active: *const Active, sheets: []const ActiveSheet, name: []co
     return best;
 }
 
+/// The serial of the tree around the one whose serial is `scope` in the document of `element`: 0 for the document's own, and where there is none such any more.
+pub fn scopeAround(element: *runtime.Instance, scope: u64) u64 {
+    const node = instance_bridge.getNodeBase(element) orelse return 0;
+    // (Most are said by the tree that the element is in, or by that which it is the host of.)
+    const own = treeRoot(node);
+    const root = if (isShadowRoot(own) and scopeSerial(own) == scope) own else among: {
+        const engine = hooks.engineOf(node.documentInstance() orelse return 0) orelse return 0;
+        const active = if (engine.active) |*active| active else return 0;
+        break :among for (active.scopes.keys()) |root| {
+            if (scopeSerial(root) == scope) break root;
+        } else return 0;
+    };
+    const host = interfaces.ShadowRoot.get_host(instanceOf(root) orelse return 0) catch return 0;
+    return treeScopeOf(host);
+}
+
 /// The serial of the tree that `element` is in: 0 in its document's own.
 pub fn treeScopeOf(element: *runtime.Instance) u64 {
     const root = treeRoot(instance_bridge.getNodeBase(element) orelse return 0);
@@ -9097,7 +9120,8 @@ fn resolveAnimated(res: *Resolution, element: *runtime.Instance, effects: []cons
     const cascader: animations.effect_stack.Cascader = .{ .context = &above, .cascadeAbove = AboveCascade.run };
     var animation_block = try animations.effect_stack.animatedBlock(res.allocator, element, effects, pseudo, base, cascader, .animations);
     defer if (animation_block) |*b| b.deinit();
-    var transition_block = try animations.effect_stack.animatedBlock(res.allocator, element, effects, pseudo, base, cascader, .transitions);
+    // (A page is printed as it is when its transitions are over, as in Chrome 160.)
+    var transition_block = if (isOnPaper(res)) null else try animations.effect_stack.animatedBlock(res.allocator, element, effects, pseudo, base, cascader, .transitions);
     defer if (transition_block) |*b| b.deinit();
     if (animation_block == null and transition_block == null) return null;
     @import("../work_counts.zig").add(.animated_styles);
@@ -9106,6 +9130,10 @@ fn resolveAnimated(res: *Resolution, element: *runtime.Instance, effects: []cons
     if (animation_block) |*b| try res.matched.append(res.allocator, .{ .block = b, .source = .{ .origin = .animation } });
     if (transition_block) |*b| try res.matched.append(res.allocator, .{ .block = b, .source = .{ .origin = .transition } });
     return try cascadeRecorded(res, ctx, res.matched.items);
+}
+
+fn isOnPaper(res: *const Resolution) bool {
+    return res.active.media.isOnPaper();
 }
 
 /// Whether a rule of the element says something important of a longhand whose effects could be kept: it goes before them.
@@ -9725,11 +9753,16 @@ fn queryContainer(subject: QuerySubject, name: []const u8, needs: css.container_
 /// The pseudo-elements an element generates boxes for, of those CDP's DOM
 /// domain reports (Blink keeps a PseudoElement node for each:
 /// ForEachSupportedPseudo's before, after, marker, backdrop).
-pub const GeneratedPseudos = packed struct(u4) {
+pub const GeneratedPseudos = packed struct(u7) {
     before: bool = false,
     after: bool = false,
     marker: bool = false,
     backdrop: bool = false,
+    /// Of a select that the page draws, and of its options (HTML 15.5.16, CSS Forms 1 4.1 and 4.3).
+    checkmark: bool = false,
+    picker_icon: bool = false,
+    /// The select has no button of the page's: it shows a text of its own.
+    label: bool = false,
 };
 
 /// Which pseudo-elements `element` has now, as Blink decides at its style
@@ -9801,6 +9834,7 @@ fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, o
     if (cached.generated.after) out.after = pseudoGenerates(element, "after", true, reader, failed);
     if (display.list_item and (outside_markers or generated_text.isInside(style) or mayMoveLine(element, style, &cached)) and !@import("rendered_legend.zig").isFieldset(element)) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
     if (inTopLayerOf(element) and style.keyword(.overlay) == .auto) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
+    if (style.flags.in_base_appearance) partsOfSelect(element, reader, failed, &out);
     return out;
 }
 
@@ -9819,6 +9853,21 @@ fn mayMoveLine(element: *runtime.Instance, style: *const ComputedStyle, cached: 
 /// none, and its content generates something - a list for ::before and
 /// ::after (none and normal compute to nothing there), anything but none
 /// otherwise.
+noinline fn partsOfSelect(element: *runtime.Instance, reader: ?*TreeStyleReader, failed: ?*bool, out: *GeneratedPseudos) void {
+    if (element.vtable == &interfaces.HTMLOptionElement.vtable) out.checkmark = pseudoGenerates(element, "checkmark", true, reader, failed);
+    if (selectKind(element) != .drop_down) return;
+    out.picker_icon = pseudoGenerates(element, "picker-icon", true, reader, failed);
+    out.label = !hasButton(element);
+}
+
+/// Whether the page has a button of its own in `select` (`isSelectButton`).
+fn hasButton(select: *runtime.Instance) bool {
+    const node = instance_bridge.getNodeBase(select) orelse return false;
+    var at = node.firstChild();
+    while (at) |child| : (at = child.next_sibling) if (child.node_type == NodeBase.ELEMENT_NODE) return isSelectButton(select, child);
+    return false;
+}
+
 fn pseudoGenerates(element: *runtime.Instance, comptime name: []const u8, comptime needs_list: bool, reader: ?*TreeStyleReader, failed: ?*bool) bool {
     const there = if (reader) |r| r.walkPseudo(element, name) catch null else null;
     const style = there orelse (resolvedStyle(element, name) catch {
@@ -13889,6 +13938,15 @@ pub fn visitFeatureValues(document: *runtime.Instance, context: *anyopaque, visi
     };
 }
 
+/// `visit(context, rule)` for each @page rule of the document's sheets that holds, in their order. (APPROXIMATION: none of a shadow tree.)
+pub fn visitPageRules(document: *runtime.Instance, context: anytype, comptime visit: fn (context: @TypeOf(context), rule: *style_rules.Rule, layer: u16) Error!void) Error!void {
+    const engine = hooks.engineOf(document) orelse return;
+    const active = try engine.ensureActive(document);
+    for (active.sheets.items) |sheet| for (sheet.contents.page_rules.items) |entry| {
+        if (sheet.contents.conditionHolds(entry.condition, &active.media)) try visit(context, entry.rule, if (entry.layer) |own| sheet.layer_order[own] else sheet.import_layer orelse css.cascade.unlayered);
+    };
+}
+
 /// Whether some sheet of the document has a rule for a font.
 pub fn hasFontRules(document: *runtime.Instance) bool {
     const Found = struct {
@@ -13928,10 +13986,18 @@ fn visitFontSheets(engine: *StyleEngine, document: *runtime.Instance, active: *A
     };
 }
 
+/// `document`, which no window shows and nobody has read a style of, is for paper of `size` (what is printed in the margins of a sheet: html.print_margins): its media queries and its lengths of
+/// the viewport are of that.
+/// It has the fonts of `page`, which stays as it is for as long as `document` is asked for a style.
+pub fn setPaper(document: *runtime.Instance, size: @import("platform").Size, page: *runtime.Instance) Error!void {
+    const engine = hooks.engineOf(document) orelse return;
+    (try engine.ensureRare()).paper = .{ .size = size, .page = page };
+}
+
 /// `document`, which no window shows, is a drawing in a picture of `page`'s that has HTML in it, and is laid out as a page of `size` for that (dom.box_paint `DrawingFile`). Its fonts are its own.
 pub fn setPicture(document: *runtime.Instance, size: @import("platform").Size, page: *runtime.Instance) Error!void {
     const engine = hooks.engineOf(document) orelse return;
-    (try engine.ensureRare()).paper = .{ .size = size, .page = page };
+    (try engine.ensureRare()).paper = .{ .size = size, .page = page, .is_printed = false };
 }
 
 /// `document`, which no window shows, is a drawing in a picture that is as large as `size` now, on a page or a part of one that is dark or is not: its lengths of the viewport and its media queries are of that
@@ -13942,16 +14008,23 @@ pub fn setDrawing(document: *runtime.Instance, size: @import("platform").Size, i
     if (paper.*) |*own| {
         if (!own.is_laid_out) own.size = size;
         own.is_dark = is_dark;
-    } else paper.* = .{ .size = size, .page = page, .is_laid_out = false, .is_dark = is_dark };
+    } else paper.* = .{ .size = size, .page = page, .is_printed = false, .is_laid_out = false, .is_dark = is_dark };
 }
 
 pub const Paper = struct {
     size: @import("platform").Size,
     page: *runtime.Instance,
+    is_printed: bool = true,
     /// It has boxes, as a page has.
     is_laid_out: bool = true,
     is_dark: bool = false,
 };
+
+/// Whether `document` is for paper (`setPaper`).
+pub fn isPrinted(document: *runtime.Instance) bool {
+    const engine = hooks.engineOf(document) orelse return false;
+    return ((engine.rare orelse return false).paper orelse return false).is_printed;
+}
 
 /// How large the page is that `document` is laid out as, which no window shows; null for any other.
 pub fn paperOf(document: *runtime.Instance) ?@import("platform").Size {
@@ -13959,7 +14032,7 @@ pub fn paperOf(document: *runtime.Instance) ?@import("platform").Size {
     return if (paper.is_laid_out) paper.size else null;
 }
 
-/// Where `document` is shown that no window shows, but a picture; null for any other.
+/// Where `document` is shown that no window shows, on paper or in a picture; null for any other.
 pub fn placeOf(document: *runtime.Instance) ?Paper {
     const engine = hooks.engineOf(document) orelse return null;
     return (engine.rare orelse return null).paper;

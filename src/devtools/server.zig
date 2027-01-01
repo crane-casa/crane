@@ -40,6 +40,7 @@ const targets = @import("targets.zig");
 const host_bridge = @import("host_bridge.zig");
 const browser_side = @import("browser_side.zig");
 const browser_target = @import("browser_target.zig");
+const screens_domain = @import("domains/screens.zig");
 const memory_domain = @import("domains/memory.zig");
 const storage_domain = @import("domains/storage.zig");
 const permissions_domain = @import("domains/permissions.zig");
@@ -283,6 +284,8 @@ pub const Server = struct {
     sessions: std.ArrayList(*targets.Session) = .empty,
     next_connection_id: u32 = 1,
     next_window_id: i64 = 1,
+    /// How often a tab came to the front (targets.Strip).
+    fronts: u64 = 0,
     default_context: ?*targets.Context = null,
     /// Tabs reserved for a Target.createTarget whose target was closed before
     /// the tab was made (GH #130): when made, the tab is closed and never
@@ -292,6 +295,8 @@ pub const Server = struct {
     downloads: downloads_domain.State = .{},
     /// What a client records (tracing.zig). The devtools thread's.
     tracing: tracing.State = .{},
+    /// The screens beside the platform's own.
+    screens: screens_domain.Screens = .{},
     /// What was asked of pages whose threads may not come to it (`PageWatch`).
     page_watches: std.ArrayList(PageWatch) = .empty,
     /// The pages that `stopHungScripts` looked after last. References.
@@ -514,7 +519,7 @@ pub const Server = struct {
     fn openFirstTab(self: *Server, context: *targets.Context, window: Options.Window) !void {
         const tab = host_bridge.reserveTabId();
         try browser_target.makeTab(self, context, window.url, false, false, tab, browser_target.newWindow(self, context));
-        self.addTab(context, tab, null, false, true, false);
+        self.addTab(context, tab, null, false, true, false, .{});
     }
 
     /// `ws://127.0.0.1:<port>/devtools/browser/<id>`, into `buffer`.
@@ -574,6 +579,7 @@ pub const Server = struct {
         self.cancelled_tabs.deinit(self.allocator);
         self.downloads.deinit(self.allocator);
         self.tracing.deinit(self.allocator);
+        self.screens.deinit(self.allocator);
         for (self.page_watches.items) |w| w.release();
         self.page_watches.deinit(self.allocator);
         _ = self.letGoOfStopped();
@@ -1250,7 +1256,10 @@ pub const Server = struct {
             .post => browser_side.InstallTask.post(side) catch |err| log.warn("devtools: the Browser did not take the remote end's listener: {t}", .{err}),
             .none => {},
         }
-        if (install != .none) tracing.began(self, side);
+        if (install != .none) {
+            tracing.began(self, side);
+            screens_domain.began(self, side);
+        }
         return context;
     }
 
@@ -1281,6 +1290,7 @@ pub const Server = struct {
         // And what its person asks for, which has changed perhaps since it was made ready.
         if (config.global_privacy_control) @import("domains/privacy_control.zig").say(context.side, true);
         tracing.began(self, context.side);
+        screens_domain.began(self, context.side);
         return context;
     }
 
@@ -1944,13 +1954,41 @@ pub const Server = struct {
         return remote.gave(navigable) or (navigable == tab and self.pageTargetOf(context, tab) != null);
     }
 
+    /// How a tab that is made stands beside the others of its context.
+    pub const Place = struct { has_own_window: bool = false, is_behind: bool = false };
+
+    /// `target`, a tab or its page, is the one that is seen of its strip.
+    pub fn bringToFront(self: *Server, target: *targets.Target) void {
+        const tab = if (target.type == .tab) target else if (target.type == .page) target.partner orelse return else return;
+        self.fronts += 1;
+        tab.strip.fronted = self.fronts;
+        self.arrange(tab.context.group(), tab.strip.window);
+    }
+
+    /// Where each tab of `context`'s strip `window` stands, in the order in which they were made, and which is seen: the one that came to the front last, of those
+    /// that are there.
+    fn arrange(self: *Server, context: *targets.Context, window: i64) void {
+        var front: ?*targets.Target = null;
+        for (self.target_list.items) |t| {
+            if (t.type != .tab or t.context.group() != context or t.strip.window != window) continue;
+            if (front == null or t.strip.fronted > front.?.strip.fronted) front = t;
+        }
+        var index: usize = 0;
+        for (self.target_list.items) |t| {
+            if (t.type != .tab or t.context.group() != context or t.strip.window != window) continue;
+            // (Its three members have their room since it was made.)
+            t.strip.say(self.allocator, index, t == front) catch {};
+            index += 1;
+        }
+    }
+
     /// A tab became known (host event tab_created): its tab and page
     /// targets, targetCreated for the discoverers, auto-attach.
     ///
     /// `pending`: made for Target.createTarget before its tab exists
     /// (targets.PendingTab); the tab's own tab_created then finds it and
     /// sends what waited (`tabArrived`). `held`: it waits to be released.
-    pub fn addTab(self: *Server, context: *targets.Context, tab: host_bridge.TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, pending: bool, held: bool) void {
+    pub fn addTab(self: *Server, context: *targets.Context, tab: host_bridge.TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, pending: bool, held: bool, place: Place) void {
         if (self.pageTargetOf(context, tab)) |existing| {
             if (existing.pending != null) self.tabArrived(existing);
             return;
@@ -2003,9 +2041,11 @@ pub const Server = struct {
             .has_opener = has_opener,
             .partner = page,
             .window_id = window_id,
+            .strip = .{ .window = if (place.has_own_window) window_id else if (opener) |its| (if (self.findTarget(its.slice())) |t| (if (t.partner) |tab_of| tab_of.strip.window else 0) else 0) else 0 },
         };
         self.target_list.append(self.allocator, tab_target) catch return;
         self.target_list.append(self.allocator, page) catch return;
+        if (place.is_behind) self.arrange(context.group(), tab_target.strip.window) else self.bringToFront(tab_target);
 
         // Target.targetCreated to the discoverers (Chrome: TargetHandler::
         // DevToolsAgentHostCreated), tab first.
@@ -2224,7 +2264,9 @@ pub const Server = struct {
             };
         }
         const context = target.context;
+        const strip: ?i64 = if (target.type == .tab) target.strip.window else null;
         self.freeTarget(target);
+        if (strip) |window| self.arrange(context.group(), window);
         // Its renderer's last target gone: the renderer ends (GH #196).
         self.retireIfUnused(context);
     }
@@ -2294,6 +2336,7 @@ pub const Server = struct {
         self.allocator.free(target.url);
         self.allocator.free(target.display_url);
         self.allocator.free(target.title);
+        target.strip.said.deinit(self.allocator);
         target.waiting.deinit(self.allocator);
         self.allocator.destroy(target);
     }
@@ -3163,7 +3206,7 @@ pub const Server = struct {
         };
         const devtools_side = std.mem.eql(u8, domain, "Target") or std.mem.eql(u8, domain, "Browser") or
             session.kind == .browser or session.kind == .tab or
-            (session.kind == .page and (std.mem.eql(u8, domain, "IO") or std.mem.eql(u8, domain, "Tracing") or memory_domain.answeredOnDevtoolsThread(command.method) or storage_domain.answeredOnDevtoolsThread(command.method)));
+            (session.kind == .page and (std.mem.eql(u8, domain, "IO") or std.mem.eql(u8, domain, "Tracing") or screens_domain.has(command.method) or memory_domain.answeredOnDevtoolsThread(command.method) or storage_domain.answeredOnDevtoolsThread(command.method)));
         if (devtools_side) {
             // A command may end its own session (`running`).
             self.running = session;
@@ -3321,6 +3364,8 @@ pub const Server = struct {
                 if (t.dialog != null) browser_side.DialogLeftTask.post(t.context.side, t.tab);
             }
         };
+        // (The page's own thread answers it.)
+        if (session.kind == .page and std.mem.eql(u8, command.method, protocol.Page.bringToFront.method)) if (session.target) |target| self.bringToFront(target);
         // Page.close: answered here, whatever the page's thread stands in, and before the question that
         // the page may have for its user (`closePage`; GitHub #1864).
         if (session.kind == .page and std.mem.eql(u8, command.method, protocol.Page.close.method)) {
@@ -3483,7 +3528,7 @@ pub const Server = struct {
                 if (t.context.side.remote) |remote| remote.tellTab(t.tab, e.method, e.params);
                 break;
             },
-            .tab_created => |e| self.addTab(context, e.tab, e.opened_by, e.has_opener, false, e.held),
+            .tab_created => |e| self.addTab(context, e.tab, e.opened_by, e.has_opener, false, e.held, .{}),
             .tab_destroyed => |e| if (self.pageTargetOf(context, e.tab)) |t| self.removeTarget(t, true),
             .tab_made => |e| {
                 var made: browser_target.CreatedTab = .{ .side = side, .tab = e.tab, .made = e.made };
@@ -4201,6 +4246,7 @@ pub const Server = struct {
         self.updatePopupHolds();
         self.updateWorkerHolds();
         tracing.began(self, side);
+        screens_domain.began(self, side);
     }
 
     // ------------------------------------------------------------------

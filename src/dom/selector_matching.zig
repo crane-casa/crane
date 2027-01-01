@@ -3863,20 +3863,27 @@ fn rootOf(node: *NodeBase) *NodeBase {
     return root;
 }
 
-/// HTML 4.10.7 / 15.5.16: an HTML select renders as a list box when it has
-/// the `multiple` attribute or a display size above 1, and as a drop-down
-/// box otherwise (Blink HTMLSelectElement::UsesMenuList). The display size
-/// is the size attribute's non-negative integer, 1 when it does not parse.
+/// HTML 4.10.7 / 15.5.16: an HTML select renders as a list box when its
+/// display size is above 1, and as a drop-down box otherwise. The display size
+/// is the size attribute's non-negative integer; where it does not parse, or is
+/// 0, it is 1, or 4 with the `multiple` attribute. A drop-down box with that,
+/// which only a size of 1 makes, is a button with a popup in which each press
+/// takes an option or lets it go (`isPopupOfMany`): "it may render as a
+/// multi-select drop-down box if the platform supports it; otherwise as a
+/// multi-select list box" (GitHub #2446).
 pub const SelectKind = enum { none, drop_down, list_box };
 
 pub fn selectKindOf(data: ElementData) SelectKind {
     if (!std.mem.eql(u8, data.localName(), "select") or !isHtml(data)) return .none;
-    if (data.findAttribute(null, "multiple") != null) return .list_box;
-    if (data.findAttribute(null, "size")) |size| {
-        const n = std.fmt.parseInt(u32, std.mem.trim(u8, size.value, " \t\n\r\x0c"), 10) catch 0;
-        if (n > 1) return .list_box;
-    }
-    return .drop_down;
+    const size = if (data.findAttribute(null, "size")) |size| std.fmt.parseInt(u32, std.mem.trim(u8, size.value, " \t\n\r\x0c"), 10) catch 0 else 0;
+    if (size > 1) return .list_box;
+    return if (size == 0 and data.findAttribute(null, "multiple") != null) .list_box else .drop_down;
+}
+
+/// Whether `data` is of a select that shows its options in a popup, of which many may be taken.
+pub fn isPopupOfMany(data: ElementData) bool {
+    // (Most have no such attribute.)
+    return data.findAttribute(null, "multiple") != null and selectKindOf(data) == .drop_down;
 }
 
 /// Selectors 4 17.1 "parse a selector"; failure is DOM's SyntaxError.

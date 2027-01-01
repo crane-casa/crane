@@ -1392,6 +1392,12 @@ fn bufferLenOf(comptime P: type, comptime mode: ArgMode) usize {
     return if (isCallbackValueShape(P)) @sizeOf(usize) else 0;
 }
 
+/// The bytes of the call's frame that the conversion of a constructor's argument of type `P` has for what it makes, before it asks for blocks: a few hundred hold the
+/// members of most options and the parts of most Blobs.
+fn scratchLenOf(comptime P: type, comptime mode: ArgMode) usize {
+    return if (bufferLenOf(P, mode) == 0 and needsArgCleanup(P)) 512 else 0;
+}
+
 /// A callback function or callback interface argument, or a nullable one
 /// (WebIDL 3.2.19, 3.2.16 and 3.2.21), read where the call's frame keeps it:
 /// the value's handle is `word`, which names the frame's own slot
@@ -5878,16 +5884,21 @@ pub fn V8Interface(comptime Interface: type) type {
             // What a borrowed string or callback points at while the constructor runs. The impl keeps what it keeps by a
             // copy or a handle of its own: every argument is the binding's, let go below.
             var buffer: [bufferLenOf(P, mode)]u8 align(@alignOf(usize)) = undefined;
+            // And what the conversion of a dictionary or a sequence makes, its texts among it, while it fits: that is let go below as well (GitHub #2433).
+            var scratch: [scratchLenOf(P, mode)]u8 align(@alignOf(usize)) = undefined;
+            var memory: std.heap.BufferFirstAllocator = .init(&scratch, allocator);
+            const own = if (comptime scratch.len == 0) allocator else memory.allocator();
             const arg: P = if (info.length() > at)
-                try convertArgAtBorrowing(P, mode, false, allocator, frame.isolate, frame, info, at, &buffer)
+                try convertArgAtBorrowing(P, mode, false, own, frame.isolate, frame, info, at, &buffer)
             else if (comptime getDefaultArgValue(P)) |default|
                 default
             else if (comptime canUseUndefined(P))
                 undefined
             else
                 return conversion_texts.tooFew(comptime constructorNeeds(params[1..]), info.length());
+            defer endOfLoan(&scratch);
             defer endOfLoan(&buffer);
-            defer freeBorrowing(P, mode, allocator, arg, &buffer);
+            defer freeBorrowing(P, mode, own, arg, &buffer);
             return constructWith(at + 1, info, allocator, ctx, frame, converted ++ .{arg});
         }
 

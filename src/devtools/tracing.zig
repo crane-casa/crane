@@ -444,5 +444,5 @@ fn deliver(server: *Server, self: *Trace) !void {
 }
 
 fn serverOf(session: *const targets.Session) *Server {
-    return @ptrCast(@alignCast(session.server));
+    return @ptrCast(@alignCast(session.server.?));
 }

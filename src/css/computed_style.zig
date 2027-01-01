@@ -540,7 +540,9 @@ pub const ComputedStyle = struct {
         /// Those of the holders that are entries of the matched-properties cache.
         /// The custom property records of a style that no other holder has are a
         /// cache's (`noteRecords`).
-        kept: u24 = 0,
+        kept: u23 = 0,
+        /// It is of a page on paper (media type `print`): no transition goes from it, or to it.
+        is_of_paper: bool = false,
         /// What the animations of the element make of its box by the properties that they are on, whatever values they give these now
         /// (dom/animations/effect_stack.zig `animated`). Not inherited, and no value of a property: getComputedStyle() answers nothing of it.
         animated: Animated = .{},
@@ -1230,7 +1232,7 @@ pub const ComputedStyle = struct {
                 try values.appendNumber(used, out, allocator);
                 return out.appendSlice(allocator, "px");
             }
-            if (try used_values.serializeTransform(self, l, b, out, allocator)) return;
+            if (try used_values.serializeTransform(self, l, b, out, allocator) or try used_values.serializeLimit(self, l, b, out, allocator)) return;
         }
         return self.serializeResolved(l, out, allocator);
     }

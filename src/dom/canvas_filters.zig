@@ -20,15 +20,25 @@ pub const Found = struct {
     is_clean: bool = true,
 };
 
-/// What a context of a canvas element asks for; an OffscreenCanvas has no document to look in.
-pub const Step = *const fn (context: *runtime.Instance, style: *const css.computed_style.ComputedStyle, size: [2]f64, to: *dl.Builder, scratch: std.mem.Allocator) box_picture.Error!Found;
+/// What a filter is of: the bitmap with what was drawn on it so far.
+pub const Of = struct {
+    size: [2]f64,
+    /// Its origin-clean flag: what is on one that is not, and what such a context paints with, moves nothing where a filter displaces by it (Filter Effects 1 9.9: a map that is tainted makes the
+    /// step "act as a pass through filter").
+    is_clean: bool,
+    /// The fill and the stroke of the context.
+    paints: svg_filter.Filtered.Paints,
+};
 
-/// The filters of `style`, a style of nothing but the context's own `filter` and `font`, for a bitmap of `size`: "one pixel is equivalent to one SVG user space unit and to one canvas coordinate
+/// What a context of a canvas element asks for; an OffscreenCanvas has no document to look in.
+pub const Step = *const fn (context: *runtime.Instance, style: *const css.computed_style.ComputedStyle, of: *const Of, to: *dl.Builder, scratch: std.mem.Allocator) box_picture.Error!Found;
+
+/// The filters of `style`, a style of nothing but the context's own `filter` and `font`: "one pixel is equivalent to one SVG user space unit and to one canvas coordinate
 /// space unit", and the box that a filter's rectangle is a part of is all of the bitmap.
-pub fn find(context: *runtime.Instance, style: *const css.computed_style.ComputedStyle, size: [2]f64, to: *dl.Builder, scratch: std.mem.Allocator) box_picture.Error!Found {
+pub fn find(context: *runtime.Instance, style: *const css.computed_style.ComputedStyle, of: *const Of, to: *dl.Builder, scratch: std.mem.Allocator) box_picture.Error!Found {
     const canvas = canvas_2d.elementOf(context) orelse return .{};
     var is_tainted = false;
-    const asked: Asked = .{ .node = scopeOf(canvas) orelse return .{}, .size = size, .scratch = scratch, .is_tainted = &is_tainted };
+    const asked: Asked = .{ .node = scopeOf(canvas) orelse return .{}, .of = of, .scratch = scratch, .is_tainted = &is_tainted };
     const filters = try box_picture.filtersOf(style, to, scratch, .{ .context = &asked, .find = Asked.made });
     return .{ .filters = filters, .is_clean = !is_tainted };
 }
@@ -42,7 +52,7 @@ fn scopeOf(canvas: *runtime.Instance) ?*NodeBase {
 
 const Asked = struct {
     node: *NodeBase,
-    size: [2]f64,
+    of: *const Of,
     scratch: std.mem.Allocator,
     is_tainted: *bool,
 
@@ -51,14 +61,15 @@ const Asked = struct {
         const filter = svg_geometry.Drawing.referenced(self.node, reference.*, .filter) orelse return null;
         return svg_filter.make(&.{
             .styles = .page,
-            .box = .{ .x = 0, .y = 0, .width = self.size[0], .height = self.size[1] },
-            .viewport = self.size,
+            .box = .{ .x = 0, .y = 0, .width = self.of.size[0], .height = self.of.size[1] },
+            .viewport = self.of.size,
             .to = to,
             .scratch = self.scratch,
             // (No feImage has a picture here: nothing brings one for a drawing that is made at once.)
             .picturing = null,
             .is_tainted = self.is_tainted,
-            .source_is_tainted = source_is_tainted,
+            .source_is_tainted = source_is_tainted or !self.of.is_clean,
+            .paints = self.of.paints,
         }, filter) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
     }
 };

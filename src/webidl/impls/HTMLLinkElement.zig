@@ -223,8 +223,10 @@ fn fetchAndProcess(element: *runtime.Instance) void {
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
     if ((interfaces.Document.get_defaultView(document) catch null) == null) return;
     // "Create link options from element": snapshot the request metadata.
-    // A link with no href, or an empty one, defines no link.
-    const href = attribute(element, "href") orelse return;
+    // A link with no href, or an empty one, defines no link, but for a preload of a picture whose sources are in imagesrcset.
+    const kind = linkType(element);
+    const preload: ?link_preload.Wanted = if (kind == .preload) (wantedPreload(element, document) orelse return) else null;
+    const href = if (preload) |wanted| wanted.href else (attribute(element, "href") orelse return);
     if (href.len == 0) return;
     const options: style_sheet_loading.LinkOptions = .{
         .parser_created = parserCreated(internal, element),
@@ -240,7 +242,7 @@ fn fetchAndProcess(element: *runtime.Instance) void {
             break :blk .auto;
         },
     };
-    switch (linkType(element)) {
+    switch (kind) {
         .none => {},
         .prefetch => internal.load = style_sheet_loading.startPrefetch(element, options),
         .icon => {
@@ -272,19 +274,22 @@ fn fetchAndProcess(element: *runtime.Instance) void {
             }
             internal.load = style_sheet_loading.startModulePreload(element, module_options, destination);
         },
-        .preload => {
-            // Steps 3-4: "Let destination be the result of translating the
-            // keyword representing the state of el's as attribute. If
-            // destination is null, then return." - for every keyword `as`
-            // reflects, as Firefox does (the user's ruling, 2026-11-18;
-            // `preloadDestination` says why).
-            const destination = preloadDestination(attribute(element, "as")) orelse return;
-            // "Preload" step 1: "If options's type doesn't match options's
-            // destination, then return."
-            if (!typeMatches(attribute(element, "type"), destination)) return;
-            internal.load = style_sheet_loading.startPreload(element, options, destination);
-        },
+        // For every keyword `as` reflects, as Firefox did (the user's ruling, 2026-11-18; `preloadDestination` says why).
+        .preload => internal.load = style_sheet_loading.startPreload(element, options, preload.?.destination),
     }
+}
+
+/// What the element's preload asks for in `document`'s environment: steps 1 to 5 of the link type's own, and "preload", steps 1 and 2.
+fn wantedPreload(element: *runtime.Instance, document: *runtime.Instance) ?link_preload.Wanted {
+    const said: link_preload.Said = .{
+        .href = attribute(element, "href"),
+        .as = attribute(element, "as"),
+        .type = attribute(element, "type"),
+        .media = attribute(element, "media"),
+        .imagesrcset = attribute(element, "imagesrcset"),
+        .imagesizes = attribute(element, "imagesizes"),
+    };
+    return link_preload.wanted(element.ctx.allocator, &said, if (said.asksEnvironment()) dom_module.style.hooks.mediaValues(document) else .{});
 }
 
 /// The steps of "preconnect" and "dns-prefetch" to fetch and process the linked resource, for an element that is browsing-context connected: they fetch
@@ -344,6 +349,7 @@ fn isAlternate(element: *runtime.Instance, internal: *const InternalState) bool 
 /// parser (html.link_types).
 const link_types = @import("html").link_types;
 const link_hints = @import("html").link_hints;
+const link_preload = @import("html").link_preload;
 const script_request = @import("html").script_request;
 const LinkType = link_types.LinkType;
 const Destination = link_types.Destination;
@@ -433,7 +439,9 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[
         .rel => relLinkType(old_value) != relLinkType(value) or
             (old_value != null and value != null and hasToken(old_value.?, "alternate") != hasToken(value.?, "alternate")),
         .type => typeAllows(element, old_value) != typeAllows(element, value),
-        .blocking, .media, .sizes, .referrerpolicy, .fetchpriority => false,
+        // A preload that was not obtained for its media is, once the attribute's new value matches.
+        .media => linkType(element) == .preload and mediaAllows(element, old_value) != mediaAllows(element, value),
+        .blocking, .sizes, .referrerpolicy, .fetchpriority => false,
     };
     if (!refetch) {
         // HTML 3.1.6: "Whenever a render-blocking element el ... el's
@@ -487,8 +495,14 @@ fn typeAllows(element: *runtime.Instance, type_attr: ?[]const u8) bool {
         .none, .modulepreload, .prefetch => true,
         .stylesheet => supportedType(type_attr),
         .icon => typeMatches(type_attr, .image),
-        .preload => typeMatches(type_attr, preloadDestination(attribute(element, "as")) orelse return true),
+        .preload => link_preload.typeMatches(element.ctx.allocator, type_attr, preloadDestination(attribute(element, "as")) orelse return true),
     };
+}
+
+/// Whether a media attribute with the value `text` matches the environment of the element's document.
+fn mediaAllows(element: *runtime.Instance, text: ?[]const u8) bool {
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return true;
+    return link_preload.matchesMedia(element.ctx.allocator, text, dom_module.style.hooks.mediaValues(document));
 }
 
 /// The element becomes connected: an appropriate time to fetch and process

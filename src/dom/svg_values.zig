@@ -605,8 +605,10 @@ pub fn parsePoints(allocator: std.mem.Allocator, text: []const u8) std.mem.Alloc
             s.pos += 1;
             s.skipWhitespace();
             // A trailing comma: coordinate-pairs ends with a coordinate
-            // (SVG 1.1 list-of-points; Gecko's "trailing comma" error).
+            // (SVG 1.1 list-of-points; Gecko's "trailing comma" error). Behind
+            // an x it goes with that (WPT SVGList-parse-invalid-clears-items).
             if (s.atEnd()) {
+                if (pending != null) break;
                 out.deinit(allocator);
                 return null;
             }
@@ -1085,6 +1087,9 @@ test "points: pairs separated by comma-wsp; an odd count drops its last number, 
     defer allocator.free(odd);
     try testing.expectEqual(@as(usize, 3), odd.len);
     try testing.expectEqual(Point{ .x = 40, .y = 50 }, odd[2]);
+    const comma = (try parsePoints(allocator, "0,0 100,0 20,")).?;
+    defer allocator.free(comma);
+    try testing.expectEqual(@as(usize, 2), comma.len);
     const joined = (try parsePoints(allocator, " 1e1-2 ")).?;
     defer allocator.free(joined);
     try testing.expectEqual(Point{ .x = 10, .y = -2 }, joined[0]);

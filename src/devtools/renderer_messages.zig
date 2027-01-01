@@ -106,6 +106,7 @@ pub const Settings = struct {
     back_forward_cache_ttl_seconds: u64,
     preferences: @import("platform").UserPreferences,
     js_memory_limit: ?usize = null,
+    picture_memory_limit: ?usize = null,
     unix_epoch: ?i64 = null,
     enable_test_utils: bool = false,
     enable_automation: bool = false,
@@ -122,6 +123,7 @@ pub const Settings = struct {
             .back_forward_cache_ttl_seconds = given.back_forward_cache_ttl_seconds,
             .preferences = given.preferences,
             .js_memory_limit = given.js_memory_limit,
+            .picture_memory_limit = given.picture_memory_limit,
             .unix_epoch = given.unix_epoch,
             .enable_test_utils = given.enable_test_utils,
             .enable_automation = given.enable_automation,
@@ -147,6 +149,7 @@ pub const Settings = struct {
             .back_forward_cache_ttl_seconds = self.back_forward_cache_ttl_seconds,
             .preferences = self.preferences,
             .js_memory_limit = self.js_memory_limit,
+            .picture_memory_limit = self.picture_memory_limit,
             .unix_epoch = self.unix_epoch,
             .enable_test_utils = self.enable_test_utils,
             .enable_automation = self.enable_automation,
@@ -249,6 +252,8 @@ pub const ToPage = union(enum) {
     /// The person asks that their data be not sold or shared, or no more: for the page that is next
     /// (Browser.setGlobalPrivacyControl). A process begins with nobody asking.
     privacy_control: bool,
+    /// The browser's screens beside the first (domains/screens.zig).
+    screens: []const @import("html").screen_info.Placed,
     /// What its pages do is written down for a client from here on, as this says (tracing.zig), or no more. Heard on the thread
     /// that reads: a page that is at work holds it up no more than its last word.
     trace: ?@import("tracing.zig").Asked,
@@ -369,6 +374,7 @@ test "a configuration crosses whole" {
         .address_space_overrides = "127.0.0.1:80=public",
         .focus = .active_tab,
         .js_memory_limit = 123456789,
+        .picture_memory_limit = 12345678,
         .enable_automation = true,
     };
     const bytes = try ipc.wire.encode(arena, ToProcess, .{ .prepare = .{ .build = build_id, .first_id = own_ids, .settings = .of(&given), .is_copied = true } });
@@ -381,6 +387,7 @@ test "a configuration crosses whole" {
     try std.testing.expect(std.mem.indexOf(u8, bytes, "secret") == null);
     try std.testing.expectEqual(.active_tab, config.focus);
     try std.testing.expectEqual(123456789, config.js_memory_limit);
+    try std.testing.expectEqual(12345678, config.picture_memory_limit);
     try std.testing.expectEqual(given.back_forward_cache_size, config.back_forward_cache_size);
     try std.testing.expectEqual(null, config.profile_dir);
 }

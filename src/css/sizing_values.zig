@@ -92,7 +92,9 @@ pub fn ratioParts(v: Value) ?struct { auto: bool, a: f64, b: f64 } {
 
 /// Values 4 §5.7.1: two <ratio>s interpolate as the logarithms of a / b,
 /// the result being `r / 1`; a degenerate ratio (a number 0 or infinite)
-/// cannot be interpolated, and "addition of <ratio>s is not possible".
+/// cannot be interpolated. "Addition of <ratio>s is not possible" there; here the
+/// logarithms add up, so that `2 / 1` added to `3 / 1` is `6 / 1`, twice as wide as it
+/// was, as in Chrome 159, Firefox 162 and Safari 27.3 (GitHub #2453; docs/deviations.md).
 /// aspect-ratio's `auto` must match on both sides (Blink
 /// CSSAspectRatioInterpolationType's InterpolableAspectRatio check; WPT
 /// css/css-sizing/animation/aspect-ratio-interpolation.html, which Chrome,

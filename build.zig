@@ -3879,10 +3879,11 @@ const picture_parts = [_]struct { name: []const u8, root: []const u8, imports: [
     .{ .name = "glyphs", .root = "src/picture/glyphs/root.zig", .imports = &.{ "sorting", "display_list" } },
     .{ .name = "plain", .root = "src/picture/plain/root.zig", .imports = &.{ "sorting", "display_list", "glyphs" } },
     .{ .name = "raster", .root = "src/picture/raster/root.zig", .imports = &.{ "sorting", "display_list", "glyphs", "plain" } },
+    .{ .name = "pdf", .root = "src/picture/pdf/root.zig", .imports = &.{ "sorting", "display_list", "glyphs", "plain", "raster" } },
     .{ .name = "png_writer", .root = "src/platform/kit/image_encoding/png.zig", .imports = &.{"sorting"} },
     .{ .name = "font_advances", .root = "src/platform/kit/html_layout/font_advances.zig" },
     .{ .name = "built_in_faces", .root = "tools/fonts/make_built_in_faces.zig", .imports = &.{ "glyphs", "font_advances" } },
-    .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "raster", "png_writer" } },
+    .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "raster", "pdf", "png_writer" } },
 };
 
 fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, invariant: *std.Build.Module, box_picture: *std.Build.Module) void {
@@ -3897,9 +3898,11 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
             .optimize = mode,
             .imports = &.{.{ .name = "copied", .module = copiedModule(b, false) }},
         });
+        const dropping = b.createModule(.{ .root_source_file = b.path("src/base/dropping.zig"), .target = target, .optimize = mode, .imports = &.{.{ .name = "invariant", .module = checks }} });
         for (picture_parts, &modules) |part, *module| {
             module.* = b.createModule(.{ .root_source_file = b.path(part.root), .target = target, .optimize = mode });
             module.*.addImport("invariant", checks);
+            module.*.addImport("dropping", dropping);
             for (part.imports) |name| for (picture_parts, modules) |other, its| {
                 if (std.mem.eql(u8, other.name, name)) break module.*.addImport(name, its);
             } else std.debug.panic("src/picture: {s} imports {s}, which is no part before it", .{ part.name, name });
@@ -3933,7 +3936,7 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
 
 /// Give every module reachable from `roots` the parts of a page's picture (`picture_parts`), which `of` has in fields of their names.
 fn importPicture(b: *std.Build, roots: []const *std.Build.Module, of: anytype) void {
-    inline for (.{ "display_list", "glyphs", "plain", "raster" }) |name| importInEveryModule(b, roots, name, @field(of, name));
+    inline for (.{ "display_list", "glyphs", "plain", "raster", "pdf" }) |name| importInEveryModule(b, roots, name, @field(of, name));
 }
 
 /// tools/release/steps.zig: a release's steps in their order, which take from tools/docs_paths.zig what a document is.
@@ -11266,6 +11269,7 @@ const CraneModules = struct {
     glyphs: *std.Build.Module,
     plain: *std.Build.Module,
     raster: *std.Build.Module,
+    pdf: *std.Build.Module,
     box_picture: *std.Build.Module,
     sorting: *std.Build.Module,
     /// src/base/calculation.zig: the functions of CSS's calculations, which its
@@ -11992,6 +11996,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     const glyphs_mod = graphModule(b, public, "glyphs", .{ .root_source_file = b.path("src/picture/glyphs/root.zig"), .target = target });
     const plain_mod = graphModule(b, public, "plain", .{ .root_source_file = b.path("src/picture/plain/root.zig"), .target = target });
     const raster_mod = graphModule(b, public, "raster", .{ .root_source_file = b.path("src/picture/raster/root.zig"), .target = target });
+    const pdf_mod = graphModule(b, public, "pdf", .{ .root_source_file = b.path("src/picture/pdf/root.zig"), .target = target });
     // (What is seen of a box, from its computed style: Crane's own side of it, and so none of the platform's modules has it.)
     const box_picture_mod = graphModule(b, public, "box_picture", .{ .root_source_file = b.path("src/picture/box/root.zig"), .target = target });
 
@@ -13476,8 +13481,8 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // before the impls share their imports, so each impl has them too.
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "sorting", sorting_mod);
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "calculation", calculation_mod);
+    importPicture(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, &.{ .display_list = display_list_mod, .glyphs = glyphs_mod, .plain = plain_mod, .raster = raster_mod, .pdf = pdf_mod });
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "dropping", dropping_mod);
-    importPicture(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, &.{ .display_list = display_list_mod, .glyphs = glyphs_mod, .plain = plain_mod, .raster = raster_mod });
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "invariant", invariant_mod);
 
     // Last: every import the impls share is known, so each impl becomes a
@@ -13499,6 +13504,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .glyphs = glyphs_mod,
         .plain = plain_mod,
         .raster = raster_mod,
+        .pdf = pdf_mod,
         .box_picture = box_picture_mod,
         .infra = infra_mod,
         .webidl = webidl_mod,
@@ -13571,8 +13577,8 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     inline for (field_names, &roots) |name, *root| root.* = @field(result, name);
     importInEveryModule(b, &roots, "sorting", sorting_mod);
     importInEveryModule(b, &roots, "calculation", calculation_mod);
-    importInEveryModule(b, &roots, "dropping", dropping_mod);
     importPicture(b, &roots, &result);
+    importInEveryModule(b, &roots, "dropping", dropping_mod);
     importInEveryModule(b, &roots, "invariant", invariant_mod);
     if (config.module_mode) |mode| {
         var seen: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;

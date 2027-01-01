@@ -222,11 +222,11 @@ fn goThrough(node: *Instance, area_: Area, how: Reveal, comptime does: enum { mo
         // it is asked last: most of what is asked for is in view.)
         if (does == .ask) {
             if (!area.isIn(port)) return false;
-        } else if ((x != before.x or y != before.y) and !inFixedBox(at)) {
-            dom.window_globals.performScroll(window, x, y, how.by);
+        } else if (x != before.x or y != before.y) if (movedByViewport(at)) |moved| {
+            dom.window_globals.performScroll(window, if (moved[0]) x else before.x, if (moved[1]) y else before.y, how.by);
             const after = layout_reads.viewportScrollPosition(document) orelse return whole;
             area.moveBy(before.x - after.x, before.y - after.y);
-        }
+        };
         whole = whole and area.isIn(port);
         if (how.nearest_only) return whole;
         // Step 1: a document of another origin around this one is not scrolled.
@@ -368,14 +368,22 @@ pub fn sidesIn(style: *const css.computed_style.ComputedStyle, zoom: f64, alloca
 /// the viewport moves (css/cssom-view/scrollIntoView-fixed.html, -fixed-outside-
 /// of-viewport.html) [ruling lazy635-12].
 pub fn inFixedBox(node: *Instance) bool {
+    return movedByViewport(node) == null;
+}
+
+/// The axes, x and y, on which a scroll of the viewport moves `node`: both, but for one in a fixed box; that goes with its anchor where it is placed by one (CSS Anchor
+/// Positioning 1 3.3; css/css-anchor-position/scroll-to-anchored-fixed-001.html to -006.html: so Chrome 159 scrolls to it; Firefox 162 and Safari 27.3 do not). Null for none.
+fn movedByViewport(node: *Instance) ?[2]bool {
     var at: ?*Instance = node;
     while (at) |element| : (at = dom.style.engine.flatTreeParentElement(element)) {
-        const held = (dom.style.computedStyle(element, null) catch return false) orelse continue;
+        const held = (dom.style.computedStyle(element, null) catch return .{ true, true }) orelse continue;
         defer held.release();
         if (held.style.keyword(.position) != .fixed) continue;
-        if (layout_reads.layoutBox(element)) |box| if (box.flags.fixed_position) return true;
+        const flags = (layout_reads.layoutBox(element) orelse continue).flags;
+        if (!flags.fixed_position) continue;
+        return if (flags.goes_across or flags.goes_down) .{ flags.goes_across, flags.goes_down } else null;
     }
-    return false;
+    return .{ true, true };
 }
 
 fn documentOf(node: *Instance) ?*Instance {

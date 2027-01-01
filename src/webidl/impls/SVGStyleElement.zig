@@ -59,6 +59,7 @@ pub const InternalState = struct {
         .removing = &removingSteps,
         .children_changed = &childrenChangedSteps,
         .children_changed_in_clone = .once,
+        .attribute_changed = .of(Attribute, typeChanged),
     };
 
     pub fn deinit(self: *InternalState) void {
@@ -90,6 +91,7 @@ pub fn installHooks() void {
     // 4.2.6, by SVG 2 15.3). The step is the SVG namespace's for `media`;
     // it leaves alone every element that is not an SVG style element.
     dom_module.attribute_change_steps.installForAttribute(svg_namespace, "media", .{ .change = &mediaChanged });
+    dom_module.attribute_change_steps.installForSvgElement("style", InternalState.node_steps.attribute_changed.?);
     dom_module.style.hooks.install(.{ .svg_style_sheet_of = &sheetOf });
     dom_module.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
@@ -190,6 +192,17 @@ fn mediaChanged(element: *runtime.Instance, local_name: []const u8, old_value: ?
     const record = internal.sheet orelse return;
     record.setMedia(value orelse "") catch {};
     if (internal.sheet_document) |document| dom_module.style.sheetFlagsChanged(document, record);
+}
+
+/// The attributes `typeChanged` is for (dom.attribute_change_steps.TypeSteps).
+const Attribute = enum { type };
+
+/// As an HTML style element's: another type makes the sheet, or takes it away.
+fn typeChanged(element: *runtime.Instance, _: Attribute, old_value: ?[]const u8, value: ?[]const u8) void {
+    const internal = getInternal(element) orelse return;
+    if (internal.parser_inserting) return;
+    if (old_value) |old| if (value) |new| if (std.mem.eql(u8, old, new)) return;
+    style_block.update(element, internal);
 }
 
 // ============================================================================

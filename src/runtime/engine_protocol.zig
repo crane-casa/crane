@@ -774,6 +774,9 @@ pub const EngineOptions = struct {
 
 /// How hard the host wants memory back (notifyMemoryPressure).
 pub const MemoryPressure = enum {
+    /// Nobody wants any: nothing of the agent runs until its host says so, and that may be never (a worker of a page in
+    /// the back/forward cache). What it was promised and has no use for is there for others. Nothing is collected.
+    rests,
     /// Collect what is cheap to find, when convenient.
     moderate,
     /// Collect everything that can be collected, before returning: the
@@ -1964,6 +1967,12 @@ pub inline fn collectAtPlace(agent: *Agent, place: u32, full: bool) u32 {
 /// algorithm at the outermost binding exit, as `requestGarbageCollection`'s.
 pub inline fn notifyMemoryPressure(agent: *Agent, level: MemoryPressure) void {
     impl.notifyMemoryPressure(agent, level);
+}
+
+/// The process rests (src/browser/memory_release.zig): the memory of freed array buffers that the engine keeps for the next ones goes back to the OS, beside what
+/// the C library's allocator gives back then. Any thread, at any time, before the engine has started and after its end too: nothing then.
+pub inline fn releaseFreedBuffers() void {
+    impl.releaseFreedBuffers();
 }
 
 /// Why a time zone was not set (`setSystemTimeZone`), and nothing changed.

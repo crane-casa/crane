@@ -348,23 +348,25 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
     var natural = uncontained(box, own);
     if (natural.is_sideways and box.style.pictures_as_stored) std.mem.swap(f64, &natural.width, &natural.height);
     if (box.style.space != 0 or box.style.writing_mode != .horizontal_tb) natural = turn.turnNatural(natural, box.style, box.replaced.isControl());
-    return if (box.style.size_containment == .none) natural else containedSize(box, natural);
+    return if (box.style.size_containment == .none) natural else containedSize(box, own orelse .{}, natural);
 }
 
 /// CSS Contain 2 3.1 and 3.2: a replaced element with size containment has a natural
 /// size along its lines (and with `contain: size` one across them) of 0 and no natural ratio, or what
 /// `contain-intrinsic-size` says (CSS Sizing 4 5.1). A control of a form keeps the size
 /// that it is drawn in, for the browsers differ for each kind of those (Chrome 160 and
-/// Firefox 162), but a drop-down box, which is as wide as one without an option.
-noinline fn containedSize(box: *const Box, natural: platform.NaturalSize) platform.NaturalSize {
+/// Firefox 162), but a drop-down box, which is as wide as one without an option, and
+/// has nothing in it where it is as wide as what it shows (Chrome 160).
+noinline fn containedSize(box: *const Box, own: platform.NaturalSize, natural: platform.NaturalSize) platform.NaturalSize {
     const style = box.style;
-    if (box.replaced == .select) {
+    if (box.replaced == .select and !style.fits_contents) {
         var out = natural;
-        out.width = if (style.contain_intrinsic_width >= 0) style.contain_intrinsic_width else if (style.appearance_none) 0 else drop_down_start + drop_down_end;
+        // (`own` has in the place of a height how wide the words are that the button says without an option: `Tree.naturalOf`.)
+        out.width = if (style.contain_intrinsic_width >= 0) style.contain_intrinsic_width else own.height + @as(f64, if (style.appearance_none) 0 else drop_down_start + drop_down_end);
         if (style.size_containment == .size and style.contain_intrinsic_height >= 0) out.height = style.contain_intrinsic_height;
         return out;
     }
-    if (isControl(box.replaced)) return natural;
+    if (isControl(box.replaced) and box.replaced != .select) return natural;
     // (`inline-size` holds its height where its lines go down.)
     const across = style_mod.holdsWidth(style);
     const down = style_mod.holdsHeight(style);
@@ -406,6 +408,8 @@ fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize
         .audio => sized(300, 54),
         // HTML 15.5.3, "converting a character width to pixels".
         .text_input => blk: {
+            // (As large as its text: fitted.zig.)
+            if (natural.has_width) break :blk sized(natural.width, if (style_mod.holdsHeight(box.style)) natural.height else @max(field_line, natural.height));
             const average, const widest = font.characterWidths(box.style);
             break :blk sized(whole(natural.width * average + @max(0, widest - average)), field_line);
         },
@@ -417,7 +421,7 @@ fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize
             const over, const under = fileLine(box.style, font);
             break :blk sized(fileWidth(box.style, font), over + under);
         },
-        .textarea => sized(whole(natural.width * font.characterWidths(box.style)[0]) + scrollbar, natural.height * line),
+        .textarea => if (natural.has_width) sized(natural.width, natural.height) else sized(whole(natural.width * font.characterWidths(box.style)[0]) + scrollbar, natural.height * line),
         // (`labels` has its width.)
         .select => sized(natural.width + @as(f64, if (box.style.appearance_none) 0 else drop_down_start + drop_down_end), dropDownHeight(box.style, font)),
         // (The mark is as large as that where there is one: with `appearance: none` there is nothing of it, in Chrome 160, Firefox 162 and Safari 27.3.)
@@ -457,11 +461,12 @@ pub const drop_down_end = 16;
 /// How wide the widest of `labels` is, those of the options and groups of the
 /// drop-down box `box` as the source says them (LayoutSource.text, shownText), in its own font:
 /// the options' alone, whichever is shown, and no group's, which only the list shows
-/// that it opens (Chrome, Firefox and Safari; HTML 15.5.16 names both).
-pub fn widthOfLabels(box: *const Box, labels: []const u8) f64 {
+/// that it opens (Chrome, Firefox and Safari; HTML 15.5.16 names both). And how wide that is which it says without an option.
+pub fn widthOfLabels(box: *const Box, labels: []const u8) [2]f64 {
     const style = box.style;
     const font = text_metrics.Font.of(style);
     var widest: f64 = 0;
+    var of_count: f64 = 0;
     var lines = std.mem.splitScalar(u8, labels, '\n');
     while (lines.next()) |line| {
         if (line.len == 0) continue;
@@ -470,9 +475,13 @@ pub fn widthOfLabels(box: *const Box, labels: []const u8) f64 {
         const label = line[1..];
         // One in a group stands to the right of the group's label.
         const indent: f64 = if (kind == platform.LayoutLabel.option_in_group) font.width("    ") else 0;
-        widest = @max(widest, @ceil(indent + font.widthInWords(label)));
+        const wide = indent + font.widthInWords(label);
+        // (Whole px, but for one that is as large as its label: Chrome 160.)
+        const width = if (style.fits_contents) wide else @ceil(wide);
+        if (kind == platform.LayoutLabel.count) of_count = width;
+        widest = @max(widest, width);
     }
-    return widest;
+    return .{ widest, of_count };
 }
 
 fn sized(width: f64, height: f64) platform.NaturalSize {

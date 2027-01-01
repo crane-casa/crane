@@ -226,6 +226,16 @@ pub const Kept = struct {
     }
 };
 
+/// Positioned box `index` has other insets, and may stand where it did: whether it goes with the flow into the columns that it is in is another question then.
+pub noinline fn forgetAround(tree: *Tree, index: Index) void {
+    var at = tree.get(index).parent;
+    while (at != box_tree.none) : (at = tree.get(at).parent) if (tree.columns.getPtr(at)) |kept| {
+        invariant.assert(!kept.is_shared, @src());
+        kept.dropMoves();
+        kept.holds_placed = null;
+    };
+}
+
 /// What is nearer to a column than to any other of its container: with half of the gaps beside it,
 /// and with all that is beyond the first one and the last.
 pub const Reach = struct {
@@ -828,6 +838,8 @@ pub const Filling = struct {
     fn asPlaced(self: *Filling, index: Index, holder: Index, met: u32, ctx: ?*block.Context) Allocator.Error!?Placed {
         const around = try self.unitAround(holder) orelse return null;
         if (self.isInAcross(index, holder)) return null;
+        // APPROXIMATION: no column is higher for a box that is placed by an anchor, and none parts it: where that is nobody knows before all of the flow has its place (anchors.zig).
+        if (self.tree.anchors.anchored.contains(index)) return null;
         if (ctx) |one| try block.placePositioned(one, index);
         const corner = self.cornerOfPlaced(index, holder);
         return .{ .box = index, .holder = holder, .around = around, .flow = try self.list.putPositioned(index, corner), .met = met, .y = corner.y };
@@ -956,6 +968,7 @@ pub const Filling = struct {
     }
 
     fn heightIn(self: *const Filling, row: *const Row, column: u32) f64 {
+        if (self.list.is_paper) return self.tree.sheets.?.heightOf(column);
         const fold_of = column / self.shape.count;
         return if (fold_of + 1 >= row.folds.len) row.most else row.folds[fold_of];
     }
@@ -1247,25 +1260,19 @@ pub const Filling = struct {
         return around.heightAt(.{ .row = self.here.row, .column = self.here.column + at }) - self.frames[1] - if (at == 0) self.here.y else self.frames[0];
     }
 
-    /// Whether the second sheet of paper begins where a break is asked for: `count` breaks were there before the sheets were filled.
-    fn noteFirst(self: *const Filling, count: usize) void {
-        const own = self.list.flows.items[0].breaks.items;
-        self.tree.sheets.?.is_first_apart = own.len > count and own[count].to.column == 1 and self.list.units.items[own[count].unit].forced;
-    }
-
     /// Row `row`, which has units `first` to `last` in it, from `from` to `ends` in the one column: how high its columns are. It begins at `at.y`, below
     /// others that are `at.above` high together.
     fn rowOf(self: *Filling, row: u32, first: u32, last: u32, from: f64, at: struct { y: f64, above: f64 }, ends: f64, contents: *const Contents) Allocator.Error!Row {
         const runner = &self.runner;
         const count = self.list.flows.items[0].breaks.items.len;
-        // (The first sheet of paper may have more room than the others, or less.)
-        if (self.list.is_paper and self.tree.sheets.?.first > 0) {
+        // Sheets of paper are filled one after the other, each as high as its page is.
+        if (self.list.is_paper) {
             const sheets = self.tree.sheets.?;
-            const folds = try self.list.scratch.dupe(f64, &.{ sheets.first, sheets.height });
-            runner.folds, runner.per_fold = .{ folds, 1 };
-            _ = try self.fillRow(row, first, last, sheets.first, from, count);
-            self.noteFirst(count);
-            return .{ .height = sheets.first, .used = self.used, .folds = folds, .most = sheets.height };
+            try sheets.open(0, .{ .name = try self.list.pageAt(first) }, true);
+            const height = sheets.heightOf(0);
+            runner.folds, runner.per_fold = .{ try self.list.scratch.dupe(f64, &.{height}), 1 };
+            _ = try self.fillRow(row, first, last, height, from, count);
+            return .{ .height = height, .used = self.used, .folds = runner.folds, .most = height };
         }
         // What it comes to in columns without an end: one, and one more for each break that is
         // asked for. (The margins at the end count, and do not go on in another column.)
@@ -1287,7 +1294,6 @@ pub const Filling = struct {
         if (fills) _ = try self.fillRow(row, first, last, height, from, count);
         const per = self.shape.count;
         const alone: Row = .{ .height = height, .used = self.used, .most = if (fills and around != inf) room else height };
-        if (self.list.is_paper) self.noteFirst(count);
         if (around == inf) return alone;
         // What has no room here, or is parted where it should not be, may be better off in the next column of the other container.
         const goes_on = self.used > per;
@@ -1615,6 +1621,8 @@ const Moving = struct {
                     const is_as_high = @abs(end.y - place.y - (list.units.items[unit.link].bottom - unit.top)) <= column_units.tiny;
                     if (place.isIn(end) and is_as_high and !runner.goesOn(i, place)) {
                         try self.keep(unit.box, self.shiftOf(place, unit.top));
+                        // (What goes over the end of something in it may be on the next sheets.)
+                        if (list.is_paper) for (list.units.items[i..unit.link], i..) |*one, k| if (one.kind == .solid) try self.keepTall(one.box, runner.places[k], runner.ends[k]);
                         i = unit.link;
                         continue;
                     }
@@ -1724,6 +1732,7 @@ const Moving = struct {
     }
 
     /// The header of a table is on each sheet that begins with some of what is behind it in the table, and its footer on each that ends with some of what is before it, right below that.
+    /// Both within the borders and the paddings that are there on every sheet (`framesIn`).
     noinline fn repeatRows(self: *Moving, all: []const column_units.Break, one: *const column_units.List.Repeat) Allocator.Error!void {
         const filling = self.filling;
         const table = &filling.list.units.items[one.table];
@@ -1736,11 +1745,13 @@ const Moving = struct {
                 defer here = own.to;
                 if (which == 0) {
                     if (own.unit <= one.last) continue;
-                    const top_of: Place = .{ .row = own.to.row, .column = own.to.column, .y = filling.list.headroom(one.table) };
+                    const top_of: Place = .{ .row = own.to.row, .column = own.to.column, .y = filling.list.headroom(one.table) + breaks.Runner.framesIn(&filling.runner, one.table, own.to.column)[0] };
                     try self.tree.sheets.?.repeat(box, filling.absolute(top_of) - its);
                 } else {
                     if (own.unit >= one.first) continue;
-                    try self.tree.sheets.?.repeat(box, filling.absolute(.{ .row = here.row, .column = here.column, .y = own.stops }) - its);
+                    // (Between two rows the space above the footer is that between them. A row that goes on on the next sheet is as high as this one is, but for the footer's own room, in which that space is.)
+                    const ends = @min(own.stops, filling.runner.heightAt(here) - filling.list.footroom(own.unit) - breaks.Runner.framesIn(&filling.runner, one.table, here.column)[1] + one.apart);
+                    try self.tree.sheets.?.repeat(box, filling.absolute(.{ .row = here.row, .column = here.column, .y = ends }) - its);
                 }
             }
         };
@@ -1887,10 +1898,17 @@ const Moving = struct {
         }
     }
 
-    /// Box `index`, which is not parted, is on more sheets of paper than one if it does not end where it begins.
+    /// Box `index`, which is not parted, is on more sheets of paper than one if it does not end where it begins, nor does what is in it.
     noinline fn keepTall(self: *Moving, index: Index, begins: Place, ends: Place) Allocator.Error!void {
         const first = self.filling.inRow(begins).column;
-        const last = self.filling.inRow(ends).column;
+        var end = self.filling.inRow(ends);
+        const more = if (fragments_mod.clipsAt(self.tree, index)[1] or fragments_mod.isScrollContainer(self.tree, index)) 0 else fragments_mod.extent(self.tree, index)[1] - self.tree.get(index).height;
+        if (more > column_units.tiny) {
+            end.y += more;
+            // counted walk: a box is no higher than the page is allowed to be.
+            while (end.y > self.filling.runner.heightAt(end) + column_units.tiny) end = .{ .row = end.row, .column = end.column + 1, .y = end.y - self.filling.runner.heightAt(end) };
+        }
+        const last = end.column;
         if (first != last) try self.tree.sheets.?.keepTall(index, first, last);
     }
 
@@ -2089,9 +2107,13 @@ const Moving = struct {
         while (at != self.container) : (at = self.tree.get(at).parent) {
             if (!fragments_mod.clipsAt(self.tree, at)[1]) continue;
             const unit = self.filling.begun.get(at) orelse continue;
-            if (units[unit].kind != .begin) continue;
-            const ends = self.filling.runner.ends[units[unit].link];
-            if (ends.row <= self.filling.columns[self.filling.columns.len - 1].row) out = @min(out, self.filling.inAll(ends).column);
+            // (One that has nothing but a positioned box in it is whole.)
+            const ends = switch (units[unit].kind) {
+                .begin => self.filling.runner.ends[units[unit].link],
+                .solid => self.filling.runner.ends[unit],
+                else => continue,
+            };
+            if (ends.row == column_units.stitched or ends.row <= self.filling.columns[self.filling.columns.len - 1].row) out = @min(out, self.filling.inAll(ends).column);
         }
         return out;
     }
@@ -2331,7 +2353,8 @@ fn shareIn(tree: *Tree, general: Allocator, arena: *Arena, index: Index) Allocat
     const around = containerAround(tree, index);
     if (around != box_tree.none) try shareIn(tree, general, arena, around);
     if (kept.is_shared) return;
-    if (kept.is_plain) {
+    // (On paper what goes over the end of a box may come to another sheet all the same: `Moving.keepTall`.)
+    if (kept.is_plain and (tree.sheets == null or tree.sheets.?.container != index)) {
         // (Which box holds which is another thing only where the container is laid out again.)
         if (kept.holds_placed == null) kept.holds_placed = holdsPositioned(tree, index);
         if (!kept.holds_placed.?) return;

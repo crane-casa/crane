@@ -114,7 +114,7 @@ pub const CssAnimation = struct {
     built_generation: u64 = 0,
     /// The animation-timing-function and animation-composition items its
     /// keyframes defaulted to (CSS Animations 2 3.2 step 1).
-    default_easing: []u8 = &.{},
+    default_easing: TimingFunction = .{ .text = "" },
     default_composite: keyframes_mod.CompositeOrAuto = .replace,
     /// The animation-play-state it last resolved to (4.5 "newly paused").
     paused: bool = false,
@@ -137,7 +137,7 @@ pub const CssAnimation = struct {
     pub fn destroy(self: *CssAnimation, allocator: Allocator) void {
         if (self.pseudo) |p| allocator.free(p);
         if (self.timeline_name) |name| allocator.free(name.text);
-        allocator.free(self.default_easing);
+        self.default_easing.deinit(allocator);
         allocator.destroy(self);
     }
 
@@ -334,14 +334,13 @@ const Lists = struct {
         return ranges.fromStyle(self.item(l, index));
     }
 
-    /// The animation-timing-function item, serialized (OWNED).
-    fn easingText(self: Lists, allocator: Allocator, index: usize) Allocator.Error![]u8 {
+    /// The animation-timing-function item. OWNED.
+    fn easing(self: Lists, allocator: Allocator, index: usize) Allocator.Error!TimingFunction {
+        const it = self.item(.animation_timing_function, index) orelse return .copy(allocator, "ease", null);
         var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(allocator);
-        if (self.item(.animation_timing_function, index)) |it| {
-            try it.serialize(.animation_timing_function, &out, allocator);
-        } else try out.appendSlice(allocator, "ease");
-        return out.toOwnedSlice(allocator);
+        defer out.deinit(allocator);
+        try it.serialize(.animation_timing_function, &out, allocator);
+        return .copy(allocator, out.items, if (it == .easing) it.easing else null);
     }
 };
 
@@ -674,19 +673,16 @@ const Run = struct {
                 // tree: the scope is the latest finding's.
                 changed = changed or e.tree_scope != w.tree_scope;
                 e.tree_scope = w.tree_scope;
-                const easing_text = try self.lists.easingText(self.allocator, index);
-                defer self.allocator.free(easing_text);
+                var easing = try self.lists.easing(self.allocator, index);
+                defer easing.deinit(self.allocator);
                 const composite = self.lists.composite(index);
                 if (state.rule != @intFromPtr(w.rule) or state.built_generation != self.event.generation or
-                    !std.mem.eql(u8, state.default_easing, easing_text) or state.default_composite != composite)
+                    !state.default_easing.eql(easing) or state.default_composite != composite)
                 {
-                    var list = try keyframesOn(self.element, self.allocator, w.rule, easing_text, composite);
-                    errdefer list.deinit(self.allocator);
-                    const owned_easing = try self.allocator.dupe(u8, easing_text);
+                    const list = try keyframesOn(self.element, self.allocator, w.rule, easing, composite);
                     e.setKeyframes(list);
                     e.composite = compositeOf(composite);
-                    self.allocator.free(state.default_easing);
-                    state.default_easing = owned_easing;
+                    std.mem.swap(TimingFunction, &state.default_easing, &easing);
                     state.default_composite = composite;
                     state.rule = @intFromPtr(w.rule);
                     state.built_generation = self.event.generation;
@@ -777,11 +773,11 @@ const Run = struct {
             .function => |function| makeTimeline(element, self.pseudo, function) catch return null,
             .none, .name => null,
         };
-        const easing_text = try self.lists.easingText(allocator, index);
+        const easing = try self.lists.easing(allocator, index);
         var easing_owned = true;
-        defer if (easing_owned) allocator.free(easing_text);
+        defer if (easing_owned) easing.deinit(allocator);
         const composite = self.lists.composite(index);
-        var list = try keyframesOn(element, allocator, w.rule, easing_text, composite);
+        var list = try keyframesOn(element, allocator, w.rule, easing, composite);
         var list_owned = true;
         defer if (list_owned) list.deinit(allocator);
 
@@ -837,7 +833,7 @@ const Run = struct {
             .index = index,
             .rule = @intFromPtr(w.rule),
             .built_generation = self.event.generation,
-            .default_easing = easing_text,
+            .default_easing = easing,
             .default_composite = composite,
             .paused = self.lists.paused(index),
         };
@@ -932,6 +928,33 @@ pub fn settled(animation: *model.Animation) void {
 // Keyframes (CSS Animations 2 3.2)
 // ============================================================================
 
+/// An animation-timing-function: its text, by which one is known from another, and its value, which has all the digits of a
+/// number that the text has cut (GitHub #1908); null for one that is known by its text alone (a var() in it).
+pub const TimingFunction = struct {
+    text: []const u8,
+    value: ?*CssEasing = null,
+
+    /// With a text and a reference of its own. OWNED.
+    fn copy(allocator: Allocator, text: []const u8, value: ?*CssEasing) Allocator.Error!TimingFunction {
+        const own = try allocator.dupe(u8, text);
+        if (value) |v| v.ref();
+        return .{ .text = own, .value = value };
+    }
+
+    fn deinit(self: TimingFunction, allocator: Allocator) void {
+        allocator.free(self.text);
+        if (self.value) |v| v.unref();
+    }
+
+    fn eql(a: TimingFunction, b: TimingFunction) bool {
+        if (!std.mem.eql(u8, a.text, b.text)) return false;
+        const x = a.value orelse return true;
+        return x.eql(b.value orelse return true);
+    }
+};
+
+const CssEasing = css.easing_values.Easing;
+
 /// One group of keyframe blocks: those sharing a selector offset, a last
 /// declared animation-timing-function and a last declared
 /// animation-composition (3.2 step 2.2).
@@ -939,34 +962,28 @@ const Group = struct {
     /// NaN, which is at neither end, with a `range`.
     offset: f64,
     range: ?keyframes_mod.RangePlace = null,
-    /// The timing function's text, OWNED.
-    easing: []u8,
+    /// OWNED.
+    easing: TimingFunction,
     composite: keyframes_mod.CompositeOrAuto,
     properties: std.ArrayListUnmanaged(keyframes_mod.Property) = .empty,
 
     fn deinit(self: *Group, allocator: Allocator) void {
-        allocator.free(self.easing);
-        for (self.properties.items) |p| {
-            allocator.free(p.name);
-            allocator.free(p.value);
-        }
+        self.easing.deinit(allocator);
+        for (self.properties.items) |p| p.deinit(allocator);
         self.properties.deinit(allocator);
     }
 
     /// "the last declaration among all its <keyframe-block> declarations
     /// takes precedence".
-    fn put(self: *Group, allocator: Allocator, name: []const u8, value: []const u8) Allocator.Error!void {
+    fn put(self: *Group, allocator: Allocator, name: []const u8, value: []const u8, exact: keyframes_mod.Property.Exact) Allocator.Error!void {
+        const property: keyframes_mod.Property = try .of(allocator, name, value, exact);
         for (self.properties.items) |*p| if (std.mem.eql(u8, p.name, name)) {
-            const copy = try allocator.dupe(u8, value);
-            allocator.free(p.value);
-            p.value = copy;
+            p.deinit(allocator);
+            p.* = property;
             return;
         };
-        const owned_name = try allocator.dupe(u8, name);
-        errdefer allocator.free(owned_name);
-        const owned_value = try allocator.dupe(u8, value);
-        errdefer allocator.free(owned_value);
-        try self.properties.append(allocator, .{ .name = owned_name, .value = owned_value });
+        errdefer property.deinit(allocator);
+        try self.properties.append(allocator, property);
     }
 
     /// Whether the group sets `name`: the property itself, a longhand
@@ -993,7 +1010,9 @@ const Group = struct {
 /// declared values"), var() kept. A shorthand waiting for var()
 /// substitution stays one shorthand declaration (its longhands have no
 /// text of their own), as Blink keeps a CSSPendingSubstitutionValue.
-const Declared = struct { name: []const u8, value: []const u8 };
+///
+/// `exact` is the value itself, borrowed, where the text may have cut its numbers.
+const Declared = struct { name: []const u8, value: []const u8, exact: keyframes_mod.Property.Exact = .text };
 
 fn eachDeclared(allocator: Allocator, block: *const css.declarations.DeclarationBlock, out: *std.ArrayListUnmanaged(Declared), texts: *std.ArrayListUnmanaged([]u8)) Allocator.Error!void {
     var shorthands_seen: std.ArrayListUnmanaged(usize) = .empty;
@@ -1025,7 +1044,7 @@ fn eachDeclared(allocator: Allocator, block: *const css.declarations.Declaration
             const owned = try text.toOwnedSlice(allocator);
             errdefer allocator.free(owned);
             try texts.append(allocator, owned);
-            try out.append(allocator, .{ .name = l.name(), .value = owned });
+            try out.append(allocator, .{ .name = l.name(), .value = owned, .exact = if (d.value == .value and d.value.value != .pending) .{ .value = d.value.value } else .text });
         },
         .custom => |c| {
             var text: std.ArrayList(u8) = .empty;
@@ -1041,11 +1060,11 @@ fn eachDeclared(allocator: Allocator, block: *const css.declarations.Declaration
     };
 }
 
-/// The block's last declared animation-timing-function, as text (OWNED),
-/// and animation-composition.
-fn blockTiming(allocator: Allocator, block: *const css.declarations.DeclarationBlock) Allocator.Error!struct { easing: ?[]u8, composite: keyframes_mod.CompositeOrAuto } {
-    var easing: ?[]u8 = null;
-    errdefer if (easing) |e| allocator.free(e);
+/// The block's last declared animation-timing-function (OWNED) and
+/// animation-composition.
+fn blockTiming(allocator: Allocator, block: *const css.declarations.DeclarationBlock) Allocator.Error!struct { easing: ?TimingFunction, composite: keyframes_mod.CompositeOrAuto } {
+    var easing: ?TimingFunction = null;
+    errdefer if (easing) |e| e.deinit(allocator);
     var composite: keyframes_mod.CompositeOrAuto = .auto;
     for (block.entries.items) |*entry| {
         if (entry.* != .typed) continue;
@@ -1053,10 +1072,15 @@ fn blockTiming(allocator: Allocator, block: *const css.declarations.DeclarationB
         switch (d.longhand) {
             .animation_timing_function => {
                 var text: std.ArrayList(u8) = .empty;
-                errdefer text.deinit(allocator);
+                defer text.deinit(allocator);
                 try css.properties.serializeAssigned(.animation_timing_function, d.value, &text, allocator);
-                if (easing) |old| allocator.free(old);
-                easing = try text.toOwnedSlice(allocator);
+                const value: ?*CssEasing = if (d.value == .value and d.value.value == .animation_list) one: {
+                    const items = d.value.value.animation_list.items.items;
+                    break :one if (items.len == 1 and items[0] == .easing) items[0].easing else null;
+                } else null;
+                const declared: TimingFunction = try .copy(allocator, text.items, value);
+                if (easing) |old| old.deinit(allocator);
+                easing = declared;
             },
             .animation_composition => {
                 var text: std.ArrayList(u8) = .empty;
@@ -1076,7 +1100,7 @@ fn blockTiming(allocator: Allocator, block: *const css.declarations.DeclarationB
 
 /// `buildKeyframes` for an effect on `element`: the URLs in the values are those
 /// of the rule's style sheet. OWNED.
-fn keyframesOn(element: *runtime.Instance, allocator: Allocator, rule: *const Rule, default_easing: []const u8, default_composite: keyframes_mod.CompositeOrAuto) Allocator.Error!keyframes_mod.List {
+fn keyframesOn(element: *runtime.Instance, allocator: Allocator, rule: *const Rule, default_easing: TimingFunction, default_composite: keyframes_mod.CompositeOrAuto) Allocator.Error!keyframes_mod.List {
     var list = try buildKeyframes(allocator, rule, default_easing, default_composite);
     errdefer list.deinit(allocator);
     try list.resolve(allocator, .{ .node = element, .sheet = rule.sheet() });
@@ -1084,9 +1108,9 @@ fn keyframesOn(element: *runtime.Instance, allocator: Allocator, rule: *const Ru
 }
 
 /// CSS Animations 2 3.2 "processing keyframes" for the @keyframes rule
-/// `rule`, with the animation's `default_easing` (animation-timing-function,
-/// serialized) and `default_composite` (animation-composition). OWNED.
-pub fn buildKeyframes(allocator: Allocator, rule: *const Rule, default_easing: []const u8, default_composite: keyframes_mod.CompositeOrAuto) Allocator.Error!keyframes_mod.List {
+/// `rule`, with the animation's `default_easing` (animation-timing-function)
+/// and `default_composite` (animation-composition). OWNED.
+pub fn buildKeyframes(allocator: Allocator, rule: *const Rule, default_easing: TimingFunction, default_composite: keyframes_mod.CompositeOrAuto) Allocator.Error!keyframes_mod.List {
     var groups: std.ArrayListUnmanaged(Group) = .empty;
     defer {
         for (groups.items) |*g| g.deinit(allocator);
@@ -1106,7 +1130,7 @@ pub fn buildKeyframes(allocator: Allocator, rule: *const Rule, default_easing: [
         if (child.data != .keyframe) continue;
         const keyframe = &child.data.keyframe;
         const timing = try blockTiming(allocator, &keyframe.block);
-        defer if (timing.easing) |e| allocator.free(e);
+        defer if (timing.easing) |e| e.deinit(allocator);
         const easing = timing.easing orelse default_easing;
         declared.clearRetainingCapacity();
         try eachDeclared(allocator, &keyframe.block, &declared, &texts);
@@ -1120,7 +1144,7 @@ pub fn buildKeyframes(allocator: Allocator, rule: *const Rule, default_easing: [
             // composite, in the order of its earliest block.
             const group = for (groups.items, 0..) |*g, i| {
                 const same_place = if (range) |place| (if (g.range) |its| place.eql(its) else false) else g.offset == offset;
-                if (!same_place or g.composite != timing.composite or !std.mem.eql(u8, g.easing, easing)) continue;
+                if (!same_place or g.composite != timing.composite or !g.easing.eql(easing)) continue;
                 if (range == null) break g;
                 // (One in a named range is where its last block is, which counts where another place is the same time: the three browsers, and WPT scroll-animations/css/
                 // merge-timeline-offset-keyframes.html.)
@@ -1128,14 +1152,14 @@ pub fn buildKeyframes(allocator: Allocator, rule: *const Rule, default_easing: [
                 groups.appendAssumeCapacity(again);
                 break &groups.items[groups.items.len - 1];
             } else blk: {
-                const owned = try allocator.dupe(u8, easing);
-                errdefer allocator.free(owned);
+                const owned: TimingFunction = try .copy(allocator, easing.text, easing.value);
+                errdefer owned.deinit(allocator);
                 try groups.append(allocator, .{ .offset = offset, .range = range, .easing = owned, .composite = timing.composite });
                 break :blk &groups.items[groups.items.len - 1];
             };
             // 2.3.1 / 2.3.3.
             for (declared.items) |d| {
-                try group.put(allocator, d.name, d.value);
+                try group.put(allocator, d.name, d.value, d.exact);
                 for (animated.items) |name| {
                     if (std.mem.eql(u8, name, d.name)) break;
                 } else try animated.append(allocator, d.name);
@@ -1200,7 +1224,7 @@ pub fn buildKeyframes(allocator: Allocator, rule: *const Rule, default_easing: [
 /// animated properties no keyframe at that end sets. Returns the keyframe
 /// when it was CREATED (OWNED); null when none was needed or a declared one
 /// took the values.
-fn generatedFrame(allocator: Allocator, groups: []Group, animated: []const []const u8, offset: f64, default_easing: []const u8, default_composite: keyframes_mod.CompositeOrAuto) Allocator.Error!?keyframes_mod.Keyframe {
+fn generatedFrame(allocator: Allocator, groups: []Group, animated: []const []const u8, offset: f64, default_easing: TimingFunction, default_composite: keyframes_mod.CompositeOrAuto) Allocator.Error!?keyframes_mod.Keyframe {
     var missing: std.ArrayListUnmanaged([]const u8) = .empty;
     defer missing.deinit(allocator);
     for (animated) |name| {
@@ -1213,29 +1237,29 @@ fn generatedFrame(allocator: Allocator, groups: []Group, animated: []const []con
     // "Find" it: a declared keyframe at this end with the default timing
     // function and no composite of its own.
     for (groups) |*g| {
-        if (g.offset != offset or g.composite != .auto or !std.mem.eql(u8, g.easing, default_easing)) continue;
-        for (missing.items) |name| try g.put(allocator, name, "");
+        if (g.offset != offset or g.composite != .auto or !g.easing.eql(default_easing)) continue;
+        for (missing.items) |name| try g.put(allocator, name, "", .text);
         return null;
     }
     // "Create" it.
     var frame: keyframes_mod.Keyframe = .{ .offset = offset, .computed_offset = offset, .composite = default_composite };
     errdefer frame.deinit(allocator);
-    frame.easing = try parseEasing(allocator, default_easing, "ease");
+    frame.easing = try parseEasing(allocator, default_easing, .{ .text = "ease" });
     for (missing.items) |name| {
-        const owned_name = try allocator.dupe(u8, name);
-        errdefer allocator.free(owned_name);
-        const owned_value = try allocator.dupe(u8, "");
-        errdefer allocator.free(owned_value);
-        try frame.properties.append(allocator, .{ .name = owned_name, .value = owned_value });
+        const implicit: keyframes_mod.Property = try .of(allocator, name, "", .text);
+        errdefer implicit.deinit(allocator);
+        try frame.properties.append(allocator, implicit);
     }
     return frame;
 }
 
-/// A keyframe's easing from its timing function text; the default's when
+/// A keyframe's easing from its timing function; the default's when
 /// it does not parse (a var() in it).
-fn parseEasing(allocator: Allocator, text: []const u8, fallback: []const u8) Allocator.Error!easing_mod.Easing {
-    if (try easing_mod.parse(allocator, text)) |parsed| return parsed;
-    if (try easing_mod.parse(allocator, fallback)) |parsed| return parsed;
+fn parseEasing(allocator: Allocator, given: TimingFunction, fallback: TimingFunction) Allocator.Error!easing_mod.Easing {
+    for ([_]TimingFunction{ given, fallback }) |one| {
+        if (one.value) |value| return easing_mod.ofValue(allocator, value);
+        if (try easing_mod.parse(allocator, one.text)) |parsed| return parsed;
+    }
     return .{};
 }
 
@@ -1289,9 +1313,7 @@ pub fn keyframesForScript(effect: *const model.Effect) Allocator.Error!?keyframe
             defer text.deinit(allocator);
             if (base) |style| if (isGenerated(&list, frame.computed_offset, p.name)) try serializeComputed(allocator, style, p.name, &text);
             if (text.items.len == 0) {
-                const removed = frame.properties.orderedRemove(i);
-                allocator.free(removed.name);
-                allocator.free(removed.value);
+                frame.properties.orderedRemove(i).deinit(allocator);
                 continue;
             }
             const owned = try text.toOwnedSlice(allocator);
