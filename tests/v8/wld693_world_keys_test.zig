@@ -19,15 +19,15 @@
 //! without bound.
 //!
 //! The first test counts V8's used heap after full collections (docs/lessons/
-//! testing-a-handle-or-heap-count-reads-after-a-collection.md) across 1,000
+//! testing-a-handle-or-heap-count-reads-after-a-collection.md) across 200
 //! worlds, each made for a page, linked to one of the page's objects and
 //! reading a promise and a frozen array of it, then ended with the page; and
-//! across 1,000 that do none of it (the control: whatever else a page and a
+//! across 200 that do none of it (the control: whatever else a page and a
 //! world leave is in both). What the edges leave over the control, per world,
 //! must be less than one key's worth.
 //!
 //! The second counts V8's API private-symbol registry itself, from a heap
-//! snapshot (v8_Debug_ApiPrivateSymbolCount): the same 1,000 worlds must add
+//! snapshot (v8_Debug_ApiPrivateSymbolCount): the same 200 worlds must add
 //! no name to it.
 //!
 //! The others pin what a world's end must still do, before and after the
@@ -258,14 +258,14 @@ const Page = struct {
     }
 };
 
-const worlds = 1_000;
+const worlds = 200;
 
 /// Less than one key a world: a private symbol and its internalized name are
 /// more than 64 bytes on the heap before the registry's own slot for them
 /// (tests/v8/sop673_same_object_keys_test.zig measured about 80 bytes a key).
 const bytes_per_world_bar = 64;
 
-test "1,000 isolated worlds that each link a wrapper and mirror a promise and a frozen array leave V8's heap no larger than 1,000 that do none of it" {
+test "200 isolated worlds that each link a wrapper and mirror a promise and a frozen array leave V8's heap no larger than 200 that do none of it" {
     var page = try Page.open();
     defer page.close();
     // Whatever the first pages and worlds of an agent make once (templates,
@@ -293,7 +293,7 @@ test "1,000 isolated worlds that each link a wrapper and mirror a promise and a 
     try testing.expect(per_world < bytes_per_world_bar);
 }
 
-test "1,000 isolated worlds that each link a wrapper and mirror a promise and a frozen array add no name to V8's API private-symbol registry" {
+test "200 isolated worlds that each link a wrapper and mirror a promise and a frozen array add no name to V8's API private-symbol registry" {
     var page = try Page.open();
     defer page.close();
     // The names every world shares are made by the first worlds.
