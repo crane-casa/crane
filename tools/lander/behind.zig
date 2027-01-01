@@ -1052,7 +1052,7 @@ test "the search goes on after main went back, and whoever it does not name come
     const landed = try d.at("main");
     const first = try d.at("main~2");
     const said = "crane-remote: tree {commit} clean\ntest\n+- test tests-dom 3 pass, 1 fail (4 total)\nerror: 'old_test.test.x' failed:\n       FAIL old_test.test.x (first run: fail, batch 0 position 0, seed 0x1; alone: fail fail)\nfailed command: x\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n";
-    const alone = try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "old_test.test.x")))});
+    const alone = try round_.questionName(arena, "old_test.test.x", "0x1");
     // It begins to fail with y. Main does not wait for that.
     d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{
         .{ .name = try std.fmt.allocPrint(arena, "web@{s}", .{landed[0..12]}), .exit = 1, .log = said },
@@ -1091,7 +1091,7 @@ test "who is found while main is about to go back is taken out, and main stays w
     const landed = try d.at("main");
     const first = try d.at("main~1");
     const said = "crane-remote: tree {commit} clean\ntest\n+- test tests-dom 3 pass, 1 fail (4 total)\nerror: 'old_test.test.x' failed:\n       FAIL old_test.test.x (first run: fail, batch 0 position 0, seed 0x1; alone: fail fail)\nfailed command: x\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n";
-    const alone = try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "old_test.test.x")))});
+    const alone = try round_.questionName(arena, "old_test.test.x", "0x1");
     d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{
         .{ .name = try std.fmt.allocPrint(arena, "web@{s}", .{landed[0..12]}), .exit = 1, .log = said },
         .{ .name = try std.fmt.allocPrint(arena, "{s}@{s}", .{ alone, landed[0..12] }), .exit = 1, .log = said },

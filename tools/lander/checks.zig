@@ -266,6 +266,28 @@ test "new and changed tests are repeated in front of a landing by the build that
     try testing.expectEqual(1, in_front);
 }
 
+test "one test is asked for by its name in front of each landing, as the lander asks and as somebody at work does" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for (table) |*c| {
+        const at_name = std.mem.find(u8, c.command, " -Dtest-filter='") orelse continue;
+        try testing.expect(c.stands == .front and std.meta.activeTag(c.when) == .always and std.mem.startsWith(u8, c.command, "zig build test-launch -Dspec="));
+        // The test is there: without one the build fails, and says that no test has the name.
+        const name = c.command[at_name + " -Dtest-filter='".len ..];
+        const file = name[0..std.mem.find(u8, name, ".test.").?];
+        const directory = c.command["zig build test-launch -Dspec=".len..];
+        const path = try std.fmt.allocPrint(arena, "tests/{s}/{s}.zig", .{ directory[0..std.mem.findScalar(u8, directory, ' ').?], file });
+        const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, arena, .unlimited);
+        const title = name[std.mem.find(u8, name, ".test.").? + ".test.".len .. std.mem.findScalar(u8, name, '*').?];
+        try testing.expect(std.mem.find(u8, text, title) != null);
+        // And a file by its path, which is a program of its own.
+        try testing.expect(std.mem.find(u8, c.command, try std.fmt.allocPrint(arena, " && zig build test-launch -Dspec={s} -Dtest-file={s} ", .{ directory[0..std.mem.findScalar(u8, directory, ' ').?], path })) != null);
+        return;
+    }
+    return error.NobodyAsksByName;
+}
+
 test "a check is asked where it has something to do" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
