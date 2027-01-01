@@ -1129,6 +1129,18 @@ pub fn writeIntoBufferSource(realm: Context, value: JSValue, bytes: []const u8) 
     return true;
 }
 
+/// engine.borrowAllowSharedBufferSourceBytes: the same store.
+pub fn borrowAllowSharedBufferSourceBytes(realm: Context, value: JSValue) ?[]u8 {
+    const target = handleOf(value) orelse return null;
+    const entered = enter(realm) catch return null;
+    defer entered.leave();
+    var data: ?*anyopaque = null;
+    var length: usize = 0;
+    if (!ffi.v8_AllowSharedBufferSource_Bytes(target, &data, &length)) return null;
+    if (length == 0 or data == null) return &.{};
+    return @as([*]u8, @ptrCast(data.?))[0..length];
+}
+
 const protocol_conversions = @import("protocol_conversions.zig");
 pub const convertToSequence = protocol_conversions.convertToSequence;
 pub const convertToBigInt = protocol_conversions.convertToBigInt;

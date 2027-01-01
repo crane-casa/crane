@@ -92,11 +92,17 @@ const Tasks = struct {
         _ = try page.browser.runEventLoopBlocking(20);
     }
 
-    /// `count` of them, one after the other: the collections that came, and the most that the page held more than before them.
+    /// `count` of them, one after the other: the collections that came, and the most that waited for one.
+    ///
+    /// What waits for a collection is what no collection has found dead yet (ExternalMemory.live). What the last one found dead waits too, but
+    /// for the event loop, which frees such trees between two tasks for four milliseconds at a time (src/browser/event_loop.zig,
+    /// `deferred_teardown_turn_ns`): a document of this test is 68 KB in 500 nodes, and twelve of them go in that time, or two under the thread
+    /// checker (GitHub #2496). So how much of these there is between two tasks is the host's speed, and says nothing of when collections come. That
+    /// they go is asked of its own (`allDeadGo`).
     fn run(self: *Tasks, count: usize) !Seen {
         const page = self.page;
         const memory = &page.browser.scope.dom_memory;
-        const start = memory.held();
+        const start = memory.live;
         const full = try number(page, "fullCollections()");
         const by_the_clock = try number(page, "fullCollectionsByTheClock()");
         const young = try number(page, "minorCollections()");
@@ -108,7 +114,7 @@ const Tasks = struct {
             try untilDone(page, self.done);
             // The next turn begins with what the last one left.
             _ = try page.browser.runEventLoopBlocking(0);
-            most = @max(most, memory.held() -| start);
+            most = @max(most, memory.live -| start);
         }
         return .{
             .youngs = try number(page, "minorCollections()") - young,
@@ -116,6 +122,15 @@ const Tasks = struct {
             .by_the_clock = try number(page, "fullCollectionsByTheClock()") - by_the_clock,
             .most = most,
         };
+    }
+
+    /// What the collections found dead goes, as soon as the loop has turned for it.
+    fn allDeadGo(self: *Tasks) !void {
+        const deadline = give_up.Deadline.default();
+        while (self.page.browser.scope.dom_memory.dying != 0) {
+            if (!deadline.on("the trees that were found dead")) return error.DeadTreesStay;
+            _ = try self.page.browser.runEventLoopBlocking(0);
+        }
     }
 
     /// Each task's nodes are dropped as it makes them, and the collection comes between two tasks.
@@ -134,6 +149,7 @@ fn droppedInTasks(comptime kind: Kind) !void {
     try tasks.open("{ " ++ kind.make ++ " }");
     defer tasks.page.close();
     try Tasks.expectOneForFour(try tasks.run(40), 40, kind.name);
+    try tasks.allDeadGo();
 }
 
 /// Elements that the page keeps, and then such as it drops.

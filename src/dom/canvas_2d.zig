@@ -983,9 +983,9 @@ pub const TextStyle = struct {
         return made;
     }
 
-    /// The style has the fonts that `set` has now. False: it has others, and whoever holds it keeps those.
-    fn look(self: *TextStyle, fonts: ?Fonts) bool {
-        const now = Fonts.styleOf(fonts, self.computed);
+    /// The style has the fonts that `set` has now, for a text in `language`. False: it has others, and whoever holds it keeps those.
+    fn look(self: *TextStyle, fonts: ?Fonts, language: []const u8) bool {
+        const now = Fonts.styleOf(fonts, self.computed, language);
         if (now.fonts == self.style.fonts and std.mem.eql(u8, now.family(), self.style.family())) return true;
         if (self.references != 1) return false;
         if (now.fonts) |its| its.retain();
@@ -1018,7 +1018,7 @@ pub const Fonts = struct {
     /// The style engine's, which this file does not name: who has no fonts of its own asks for none of it.
     pub const Steps = struct {
         /// How a layout reads a style with those of them that it names.
-        style: *const fn (set: ?*font_loading.Set, style: *const ComputedStyle) platform.LayoutStyle,
+        style: *const fn (set: ?*font_loading.Set, style: *const ComputedStyle, language: []const u8) platform.LayoutStyle,
         /// Those that a text needs and nobody has asked for are asked for.
         select: *const fn (set: *font_loading.Set, style: *const ComputedStyle, text: []const u8) void,
     };
@@ -1033,8 +1033,8 @@ pub const Fonts = struct {
         return .{ .set = set, .steps = &own.steps };
     }
 
-    fn styleOf(fonts: ?Fonts, style: *const ComputedStyle) platform.LayoutStyle {
-        return if (fonts) |its| its.steps.style(its.set, style) else layout_source.installedTextStyle(style);
+    fn styleOf(fonts: ?Fonts, style: *const ComputedStyle, language: []const u8) platform.LayoutStyle {
+        return if (fonts) |its| its.steps.style(its.set, style, language) else layout_source.installedTextStyle(style);
     }
 };
 
@@ -1046,8 +1046,8 @@ pub const Fonts = struct {
 /// width yet, nor does `fontVariantCaps` choose the small capitals that a font of the page's own has.
 ///
 /// `fonts`: those that count beside the installed ones, as they are now (HTML 4.12.5.1.4: a font that is not loaded yet is "treated as if it was an unknown font" when it
-/// is used). Those of them that `text` needs and that nobody has asked for yet are asked for.
-pub fn textStyle(context: *Context2D, fonts: ?Fonts, text: []const u8, direction: enum { ltr, rtl }) Allocator.Error!*const platform.LayoutStyle {
+/// is used). Those of them that `text` needs and that nobody has asked for yet are asked for. `language`: step 4's, of the context or of its canvas.
+pub fn textStyle(context: *Context2D, fonts: ?Fonts, text: []const u8, language: []const u8, direction: enum { ltr, rtl }) Allocator.Error!*const platform.LayoutStyle {
     const drawing = &context.drawing;
     const said: TextStyle.Said = .{
         drawing.font orelse DrawingState.initial_font,
@@ -1061,11 +1061,11 @@ pub fn textStyle(context: *Context2D, fonts: ?Fonts, text: []const u8, direction
     const known = context.text_style;
     const has_own = if (fonts) |its| its.set.members.items.len != 0 else false;
     // (A text that was drawn in it, and has no pixels yet, keeps the fonts that there were.)
-    if (known == null or !known.?.isOf(said) or (has_own or known.?.style.fonts != null) and !known.?.look(fonts)) {
+    if (known == null or !known.?.isOf(said) or (has_own or known.?.style.fonts != null) and !known.?.look(fonts, language)) {
         const made = try TextStyle.create(context.allocator, said);
         if (known) |old| old.release();
         context.text_style = made;
-        made.style = Fonts.styleOf(fonts, made.computed);
+        made.style = Fonts.styleOf(fonts, made.computed, language);
         if (made.style.fonts) |its| its.retain();
     }
     // (Without them the text has the next font of its list.)
@@ -1073,11 +1073,11 @@ pub fn textStyle(context: *Context2D, fonts: ?Fonts, text: []const u8, direction
         const own = context.text_style.?;
         fonts.?.steps.select(fonts.?.set, own.computed, text);
         // One that is at hand is this text's own already, as a box's (GitHub #2334).
-        if (!own.look(fonts)) {
+        if (!own.look(fonts, language)) {
             const made = try TextStyle.create(context.allocator, said);
             own.release();
             context.text_style = made;
-            made.style = Fonts.styleOf(fonts, made.computed);
+            made.style = Fonts.styleOf(fonts, made.computed, language);
             if (made.style.fonts) |its| its.retain();
         }
     }

@@ -4673,18 +4673,17 @@ pub fn replaceDataBoundaryOffset(bp_offset: u32, offset: u32, count: u32, data_l
 ///
 /// Spec: https://dom.spec.whatwg.org/#concept-cd-replace
 ///
-/// The boundary points are read through `range_boundaries` and written
-/// through Range's own setStart/setEnd. A start is written before its end;
-/// the offsets keep their order (the map above never reverses two offsets),
-/// so setStart's "bp is after the range's end" collapse, when an insertion
-/// carries the start past the old end, is undone by the setEnd that follows.
+/// The boundary points are read and written through `range_boundaries`: the
+/// steps set an offset, and no operation of the range's does, of which its
+/// selection would hear as of a page's (dom.selection.ChangedBy). The offsets
+/// keep their order (the map above never reverses two).
 pub fn runLiveRangeReplaceDataSteps(node: *runtime.Instance, offset: u32, count: u32, data_length: u32) void {
     const doc = (interfaces.Node.get_ownerDocument(node) catch null) orelse return;
     const ranges = document_internals.liveRanges(doc) orelse return;
     if (ranges.isEmpty()) return;
     const live = range_boundaries.liveRange() orelse return;
     const places = placesIn(ranges, live, &.{instance_bridge.getNodeBase(node) orelse return}, null) orelse return;
-    // Through a cursor: a setter's engine calls can tear collected ranges
+    // Through a cursor: what a selection does when it is told can tear collected ranges
     // down mid-walk (runLiveRangePreRemoveSteps).
     const hold = holdTeardownsFor(doc);
     defer hold.release();
@@ -4695,11 +4694,11 @@ pub fn runLiveRangeReplaceDataSteps(node: *runtime.Instance, offset: u32, count:
         const bp = range_boundaries.of(range) orelse continue;
         if (bp.start_container == node) {
             const moved = replaceDataBoundaryOffset(bp.start_offset, offset, count, data_length);
-            if (moved != bp.start_offset) interfaces.Range.call_setStart(range, node, moved) catch {};
+            if (moved != bp.start_offset) live.set_start_offset(range, moved);
         }
         if (bp.end_container == node) {
             const moved = replaceDataBoundaryOffset(bp.end_offset, offset, count, data_length);
-            if (moved != bp.end_offset) interfaces.Range.call_setEnd(range, node, moved) catch {};
+            if (moved != bp.end_offset) live.set_end_offset(range, moved);
         }
     }
 }
@@ -4712,8 +4711,6 @@ pub fn runLiveRangeReplaceDataSteps(node: *runtime.Instance, offset: u32, count:
 ///
 /// Spec: https://dom.spec.whatwg.org/#dom-node-normalize
 ///
-/// A start moved into node is before any end still in current or at a later
-/// point of the parent, so setStart never collapses the range here.
 pub fn runLiveRangeNormalizeSteps(node: *runtime.Instance, current: *runtime.Instance, length: u32) void {
     const doc = (interfaces.Node.get_ownerDocument(node) catch null) orelse return;
     const ranges = document_internals.liveRanges(doc) orelse return;
@@ -4743,24 +4740,24 @@ pub fn runLiveRangeNormalizeSteps(node: *runtime.Instance, current: *runtime.Ins
         // Step 6.1: "For each live range whose start node is currentNode: add
         // length to its start offset and set its start node to node."
         if (bp.start_container == current) {
-            interfaces.Range.call_setStart(range, node, bp.start_offset + length) catch {};
+            live.set_start(range, node, bp.start_offset + length);
         }
         // Step 6.2: "For each live range whose end node is currentNode: add
         // length to its end offset and set its end node to node."
         if (bp.end_container == current) {
-            interfaces.Range.call_setEnd(range, node, bp.end_offset + length) catch {};
+            live.set_end(range, node, bp.end_offset + length);
         }
         // Step 6.3: "For each live range whose start node is currentNode's
         // parent and start offset is currentNode's index: set its start node
         // to node and its start offset to length."
         if (parent != null and bp.start_container == parent.? and bp.start_offset == index.?) {
-            interfaces.Range.call_setStart(range, node, length) catch {};
+            live.set_start(range, node, length);
         }
         // Step 6.4: "For each live range whose end node is currentNode's
         // parent and end offset is currentNode's index: set its end node to
         // node and its end offset to length."
         if (parent != null and bp.end_container == parent.? and bp.end_offset == index.?) {
-            interfaces.Range.call_setEnd(range, node, length) catch {};
+            live.set_end(range, node, length);
         }
     }
 }

@@ -280,6 +280,17 @@ pub const BrowserConfig = struct {
     /// worker's), never the process (GH #418). Null, the default: the
     /// engine's own ceiling, which it sizes from the machine's memory.
     js_memory_limit: ?usize = null,
+    /// How many bytes the files that sites write (navigator.storage.getDirectory()) take in memory at most, where the Browser has no profile
+    /// directory to keep them in. Null, the default: a quarter of the memory of the machine, or of the container where that allows less. That is
+    /// this Browser's own quarter: a host that makes many Browsers gives them one `file_memory`, or a number here.
+    file_memory_limit: ?u64 = null,
+    /// The same for several Browsers: what the files of all of them take together. BORROWED, until the last of them has ended. Null: each has
+    /// `file_memory_limit` for itself. Of a Browser with a Profile it is the Profile's that counts (Profile.Options.file_memory).
+    file_memory: ?*@import("storage").files.Bound = null,
+    /// How many bytes a picture or a print of a page may take for what is seen of it
+    /// (a display list, and the PDF file made of it), before the page is called too
+    /// large: for a host with little memory. Null, the default: 1 GB.
+    picture_memory_limit: ?usize = null,
     /// Whether the Browser's window agent has the engine's half from the start, and
     /// not from what first asks for it (engine.AgentOptions.waits). For a process that
     /// is copied for each page, whose copies are to have it.
@@ -771,6 +782,7 @@ pub const Browser = struct {
         // each is made (html.worker_host.AgentMemoryLimit; GH #418); its window
         // agent's is given below.
         if (config.js_memory_limit) |bytes| (try scope.of(@import("html").worker_host.AgentMemoryLimit)).bytes = bytes;
+        if (config.picture_memory_limit) |bytes| (try scope.of(@import("html").page_picture.MemoryLimit)).bytes = bytes;
         // The loop's cross-thread sink, made before the agent so the agent is
         // made with it (GH #469): a task the engine posts for the agent from
         // another thread - the collection a memory-pressure notice asks for
@@ -946,6 +958,11 @@ pub const Browser = struct {
         if (config.away) |away| {
             network.channel = away.network;
             away.cache_storage.serve(try scope.of(@import("service_worker").cache.store.Storage));
+            away.files.serve(try scope.of(@import("storage").FileStore));
+        } else if (config.profile == null and (config.file_memory != null or config.file_memory_limit != null)) {
+            const files = try scope.of(@import("storage").FileStore);
+            files.bound = config.file_memory;
+            files.own_bound.limit = config.file_memory_limit orelse 0;
         }
         if (config.profile == null) try network.configure(networkOptions(config, if (scope.existing(@import("html").platform_state.PlatformState)) |state| state.browser else null));
         // What a response's Clear-Site-Data header clears: this Browser's
@@ -1022,6 +1039,10 @@ pub const Browser = struct {
         if (config.downloads) |own| try downloads.setOwn(own, null);
         // And its file chooser hook (html.navigation.file_chooser).
         navigables.file_chooser = .{ .context = browser, .opening = fileChooserOpening };
+        // And the vibrations that a page plays on the embedder's gamepads (html.gamepads).
+        if (comptime platform.capabilities.gamepad != .unsupported) {
+            if (html_mod.platform_state.in(scope)) |own| platform.hearGamepadEffects(own, &.{ .context = browser, .call = gamepadEffect });
+        }
         // And its first-touch hook for frames on their initial about:blank.
         navigables.frame_touched = .{ .context = browser, .touched = frameTouched };
         // And its fetch observer (fetch.network.observer: this thread's slot
@@ -1153,6 +1174,9 @@ pub const Browser = struct {
         self.awaiting_first_page.deinit(self.allocator);
         self.awaiting_first_page = .empty;
         // What the pages' end tells the host from here on reaches nobody.
+        if (comptime platform.capabilities.gamepad != .unsupported) {
+            if (@import("html").platform_state.in(self.scope)) |own| platform.hearGamepadEffects(own, null);
+        }
         self.listeners.deinit(self.allocator);
         self.listeners = .{};
         // Destroy current context if any
@@ -2767,6 +2791,14 @@ pub const Browser = struct {
         network.setPrivacyControl(asked);
     }
 
+    /// The gamepads that the embedder has for its pages, all of them, as they stand now (GitHub #276): what the list before had and
+    /// this one has not is disconnected. An embedder calls it at the pace at which it reads its devices; a list that says
+    /// nothing new costs its comparison. `host_events.Event.gamepad_effect` is what the pages want of them.
+    /// error.InvalidArgument: a value out of its range, more than there is room for, or a device twice. Any thread, while the Browser lives.
+    pub fn setGamepads(self: *Browser, pads: []const platform.GamepadState) html_mod.gamepads.SupplyError!void {
+        return html_mod.gamepads.supply(self.scope, pads);
+    }
+
     /// What it is now.
     pub fn globalPrivacyControl(self: *Browser) bool {
         const network = self.scope.of(@import("fetch").network.NetworkContext) catch return false;
@@ -3369,6 +3401,12 @@ pub const Browser = struct {
     fn fileChooserOpening(context: *anyopaque, opening: *const html_mod.navigation.file_chooser.Opening) void {
         const self: *Browser = @ptrCast(@alignCast(context));
         self.listeners.emit(.{ .file_chooser_opening = opening });
+    }
+
+    /// platform.GamepadEffectListener: the embedder moves the motors.
+    fn gamepadEffect(context: ?*anyopaque, device: u64, effect: ?*const platform.GamepadEffect) callconv(.c) void {
+        const self: *Browser = @ptrCast(@alignCast(context.?));
+        self.listeners.emit(.{ .gamepad_effect = .{ .device = device, .effect = effect } });
     }
 
     /// The inspector client's runIfWaitingForDebugger: group `group` is a

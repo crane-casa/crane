@@ -157,8 +157,9 @@ fn styleMediaValues(instance: *runtime.Instance) @import("css").media_queries.Me
     const window = (get_defaultView(instance) catch null) orelse {
         var values: @import("css").media_queries.MediaValues = .{};
         values.scripting = .none;
-        // (A drawing in a picture: dom.box_paint.)
+        // (What is printed in the margins of a sheet: html.print_margins; a drawing in a picture: dom.box_paint.)
         if (@import("dom").style.placeOf(instance)) |place| {
+            if (place.is_printed) values.media_type = .print;
             values.width, values.height = .{ place.size.width, place.size.height };
             if (place.is_dark) values.prefers_color_scheme = .dark;
         }
@@ -239,7 +240,7 @@ fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scri
     values.device_width = @floatFromInt(screen.width);
     values.device_height = @floatFromInt(screen.height);
     values.resolution = screen.device_pixel_ratio;
-    values.color_bits = screen.color_depth / 3;
+    values.color_bits = std.math.lossyCast(u8, screen.color_depth / 3);
     if (@import("html").platform_state.of(instance.ctx)) |browser| {
         const preferences = platform.userPreferences(browser);
         values.prefers_color_scheme = if (preferences.color_scheme == .dark) .dark else .light;
@@ -309,6 +310,14 @@ fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scri
             .no_preference => .no_preference,
             .reduce => .reduce,
         };
+    };
+    // A page that is printed is on paper, with all of its frames, whatever the host says of the screen (html.page_print).
+    if (@import("dom").browser_state.browsingContextOf(window)) |bc| if (bc.getTop().printing) |printing| {
+        values.media_type = .print;
+        values.device_width, values.device_height = .{ printing.sheet.width, printing.sheet.height };
+        // (A frame is as large as its element is, and on paper too.)
+        values.sheet = if (bc.parent == null) .{ @floatCast(printing.asked.width), @floatCast(printing.asked.height) } else .{ @max(1, @as(f32, @floatCast(values.width))), @floatCast(values.height) };
+        if (bc.parent == null) values.width, values.height = .{ printing.window.width, printing.window.height };
     };
     // Media Queries 5 12.5: "embedded documents such as iframes automatically match the color scheme of the parent document rather than the user's preference": the scheme that the frame's
     // element is shown in (Chrome 160, Firefox 162 and Safari 27.3; css-color-adjust/rendering/dark-color-scheme/color-scheme-iframe-preferred*.html).
@@ -921,6 +930,8 @@ fn setInitialVisibilityStateFromHook(document: *runtime.Instance, state: @import
         .hidden => ._hidden_,
     };
     internal.hidden = state == .hidden;
+    // A navigable shows it from now on, and nothing is in it yet: what is seen of it first is waited for.
+    @import("dom").paint_timing.begins(document);
 }
 
 /// DOM "clone a single node" step 3.1, for a Document: "set copy's encoding,
@@ -1181,10 +1192,10 @@ pub fn get_documentElement(instance: *runtime.Instance) anyerror!?*runtime.Insta
     return documentElementOf(instance);
 }
 
-/// Getter for fragmentDirective
+/// URL Fragment Text Directives 3.9: an object without members, by which a page sees that text directives are known. ([SameObject] as `get_implementation`'s.)
 pub fn get_fragmentDirective(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    return error.NotImplemented;
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    return interfaces.FragmentDirective.init(internal.allocator, instance.ctx) catch return error.OutOfMemory;
 }
 
 // spec: "return true if this has a prerendering browsing context" (Prerendering Revamped 2.2): no page is loaded before its user asks for it.
@@ -4582,6 +4593,7 @@ fn lifecycleAbort(document: *runtime.Instance) void {
 }
 
 fn lifecycleAbortForNavigation(document: *runtime.Instance) void {
+    @import("dom").document_rendering.leave(document);
     abortDocument(document, true);
 }
 
@@ -6209,6 +6221,8 @@ fn updateVisibilityState(document: *runtime.Instance, state: enums.DocumentVisib
     // Step 6, W3C Geolocation §6.5 step 5: resume position requests suspended while
     // document's visibility state was "hidden".
     @import("html").geolocation.visibilityChanged(document);
+    // Gamepad, "Handling visibility change".
+    if (state == ._hidden_) @import("html").gamepads.hidden(document);
     // Step 7: "Fire an event named visibilitychange at document, with its
     // bubbles attribute initialized to true."
     fireEvent(document, document, "visibilitychange", true);

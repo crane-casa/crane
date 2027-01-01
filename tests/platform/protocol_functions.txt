@@ -136,6 +136,7 @@ genericFontFace
 getCredential
 grantedDevices
 gridTracks
+hearGamepadEffects
 hideVirtualKeyboard
 hitTest
 hkdf
@@ -179,6 +180,7 @@ mediaDecodingInfo
 mediaVideoSize
 monotonicNow
 newPageChannelPair
+noteFallbacks
 okpPublicKey
 openAudioOutput
 openCaptureSource
@@ -186,6 +188,7 @@ openCodec
 openCursor
 openDevice
 openEyeDropper
+openFile
 openMediaDecoder
 openStore
 openTypeFont
@@ -201,6 +204,7 @@ pauseTransfer
 pbkdf2
 platformAuthenticatorAvailable
 platformPermissionState
+playGamepadEffect
 pollEventLoopPort
 pollWebSocketHandshake
 preferredLanguages
@@ -216,6 +220,7 @@ pushUnsubscribe
 queryLocalFonts
 readClipboard
 readFile
+readFileAt
 readFilePrivate
 readPickedFile
 readTrustAnchorsAhead
@@ -240,6 +245,7 @@ requestWakeLock
 requestWindowRect
 reserveAddressSpace
 residentMemory
+resizeFile
 resumeSpeech
 resumeTransfer
 rsaDecrypt
@@ -280,6 +286,7 @@ startSensor
 startTransfer
 stickyBoxes
 stopDeviceOrientation
+stopGamepadEffect
 stopIdleDetection
 stopPressureObserver
 stopRecognition
@@ -289,6 +296,8 @@ storeDeleteRange
 storeGet
 storePut
 storeSize
+supplyGamepads
+syncFile
 systemFont
 systemTrustAnchors
 systemVisibility
@@ -321,6 +330,7 @@ windowRect
 withLetterWriter
 writeAudio
 writeClipboard
+writeFileAt
 writeFileAtomic
 writeFilePrivate
 x25519Derive

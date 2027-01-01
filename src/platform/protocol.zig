@@ -1067,9 +1067,9 @@ pub inline fn tempDirectory(allocator: std.mem.Allocator) Error![]u8 {
     return impl.tempDirectory(allocator);
 }
 
-/// A file open for writing, which `createFile` made: the platform's own number for it.
-/// One thread at a time writes it.
-pub const FileWriter = enum(i64) { _ };
+/// A file that is open: for writing at its end, made by `createFile`, or for reading and writing
+/// at any place, by `openFile`. The platform's own number for it. One thread at a time uses it.
+pub const OpenFile = enum(i64) { _ };
 
 /// Who may read a new file.
 pub const FileReaders = enum(u8) {
@@ -1082,19 +1082,52 @@ pub const FileReaders = enum(u8) {
 /// Make the file `path`, empty, for writing. `error.AlreadyExists` when anything has the
 /// name, a symbolic link among it, wherever it leads (O_EXCL). A download, whose name a
 /// page gives (HTML "handle as a download" step 5.1).
-pub inline fn createFile(path: Str, readers: FileReaders) Error!FileWriter {
+pub inline fn createFile(path: Str, readers: FileReaders) Error!OpenFile {
     return impl.createFile(path, readers);
 }
 
 /// Write all of `bytes` at the end of `file`. On an error some of them may be there.
-pub inline fn appendToFile(file: FileWriter, bytes: Bytes) Error!void {
+pub inline fn appendToFile(file: OpenFile, bytes: Bytes) Error!void {
     return impl.appendToFile(file, bytes);
 }
 
 /// `file` is closed, whatever this answers: an error says that what was written may not
 /// all be there.
-pub inline fn closeFile(file: FileWriter) Error!void {
+pub inline fn closeFile(file: OpenFile) Error!void {
     return impl.closeFile(file);
+}
+
+/// Which file `openFile` opens: one that is there, or a new and empty one.
+pub const FileOpening = enum(u8) { existing, new };
+
+/// Open the file `path` for reading and writing at any place. A new one is its owner's alone (0600),
+/// and `error.AlreadyExists` when anything has the name; an existing one is `error.NotFound` when
+/// nothing has it, and `error.AccessDenied` when a symbolic link has it. A site's own files
+/// (File System, "bucket file system"; GitHub #273).
+pub inline fn openFile(path: Str, opening: FileOpening) Error!OpenFile {
+    return impl.openFile(path, opening);
+}
+
+/// Fill `buffer` with the file's bytes from `offset` on. How many there were: fewer than the
+/// buffer takes only at the file's end, none from there on. What was never written is zeros.
+pub inline fn readFileAt(file: OpenFile, offset: u64, buffer: []u8) Error!usize {
+    return impl.readFileAt(file, offset, buffer);
+}
+
+/// Write all of `bytes` at `offset`, and make the file as long as that takes. On an error some of
+/// them may be there; `error.NoSpace` for a place that no file reaches, too.
+pub inline fn writeFileAt(file: OpenFile, offset: u64, bytes: Bytes) Error!void {
+    return impl.writeFileAt(file, offset, bytes);
+}
+
+/// The file has `size` bytes from now on: what was behind them is gone, and what is new is zeros.
+pub inline fn resizeFile(file: OpenFile, size: u64) Error!void {
+    return impl.resizeFile(file, size);
+}
+
+/// What was written to the file is on the disk when this answers, as a transaction of a store is.
+pub inline fn syncFile(file: OpenFile) Error!void {
+    return impl.syncFile(file);
 }
 
 /// What `renameFile` does with a file that has the new name.
@@ -2560,6 +2593,10 @@ pub const LayoutStyle = extern struct {
     /// `text-box-edge` (6.3), of which `auto` is `text`.
     text_box_over: TextEdge = .text,
     text_box_under: TextEdge = .text,
+    /// `initial-letter` (CSS Inline 3 7.3) of a ::first-letter: as high as so many lines, 0 where it is `normal`; and so many lines go down with it, 0 where that is the same number without its
+    /// fraction (`drop`), 1 for `raise`.
+    initial_size: f32 = 0,
+    initial_sink: u32 = 0,
     /// `overflow-anchor: none` (CSS Scroll Anchoring 1 3): neither the box nor what is in it keeps the place that a scroll container around it is scrolled to, and as a
     /// scroll container it is not held.
     overflow_anchor_none: bool = false,
@@ -2878,6 +2915,11 @@ pub const LayoutAnchors = extern struct {
         area: Area = .{},
         tactics: [5]Tactic = @splat(.flip_block),
         tactic_count: u8 = 0,
+        /// The style of the box by an `@position-try` rule (6.4), which the tactics are of then: of its insets, its margins, its sizes, its self-alignment and its
+        /// `anchors` alone, whose own options say nothing. Null for the box's own style.
+        style: ?*const LayoutStyle = null,
+        /// There is no rule of that name: "the option is skipped", and takes its place in the list alone.
+        is_none: bool = false,
     };
     pub const Tactic = enum(u8) { flip_block, flip_inline, flip_start, flip_x, flip_y };
 
@@ -3569,6 +3611,10 @@ pub const LayoutSource = extern struct {
     ///
     /// Asked for a layout, once the float has its size. That it is another one says the style. Optional: every line goes around the margin box.
     floatShape: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, width: f64, lines: ShapeLines, out: [*]ShapeRow, capacity: u32) callconv(.c) u32 = null,
+    /// What the letters of `text`, as they are shown, cover on a line in `style`: the rectangle around their outlines, from where the text begins on the baseline to the right and down, in `out`; of no size
+    /// where nobody sees any. Asked for an initial letter in a font of the page's own, or of the machine's, whose outlines the layout has not read: it is as large as what is seen of it (CSS Inline 3
+    /// 7.5.5). False, or null: nobody knows it.
+    lettersInk: ?*const fn (context: ?*anyopaque, style: *const LayoutStyle, text: Str, out: *Rect) callconv(.c) bool = null,
     /// The foreignObject elements that the drawing of `svg`, an svg element with a box,
     /// shows, in the order that it paints them in (SVG 2 12.1; GitHub #1117): the count,
     /// as `children` has it. Each is a block container in the box of `svg`, with the
@@ -3610,36 +3656,37 @@ pub const LayoutSource = extern struct {
     fieldHint: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *LayoutStyle) callconv(.c) Str = null,
     /// The file of a page's font (`LayoutFace.font`), as an OpenType one. It stands as long as the font does. Optional, and null for one that has not been kept: its letters are not drawn.
     fontFile: ?*const fn (context: ?*anyopaque, font: *const anyopaque, out: *FontFile) callconv(.c) bool = null,
+    /// What `node`, an element, says of the pages that it is on (CSS Paged Media 3 8.1, `page`): a number for each name, 0 for `auto`. Asked for a layout on paper alone (`printList`). Optional: 0.
+    pageName: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) u32 = null,
 };
 
-/// What is printed on of a sheet of paper, in px, and how far apart that of two is in a list (`printList`).
+/// What is printed on of the sheets of paper, in px, one behind the other in a list (`printList`), as the lines of the page run: "across" is along them and "down" where the next line is, which in a page
+/// with vertical lines is the height of the paper and its width. All of them have lines as long in one list: pages of several widths are several lists.
 pub const PrintSheet = extern struct {
     width: f64,
     height: f64,
-    gap: f64,
+    /// The window, by which viewport lengths and fixed boxes go: as large as what is printed on of the first sheet, also where this list is of others. As the paper lies.
+    window: Size,
+    /// From one to the next: more than the highest of them has.
+    step: f64,
     /// How much larger the sheets may be than they are for a page that is wider: all of it is printed so much smaller then.
     most: f64 = 1,
-    /// How high that of the first sheet is, where that is another height; 0: it is as high as the others.
-    first: f64 = 0,
-
-    /// `times` as large.
-    pub fn larger(self: PrintSheet, times: f64) PrintSheet {
-        return .{ .width = self.width * times, .height = self.height * times, .gap = self.gap * times, .first = self.first * times };
-    }
-
-    pub fn heightOf(self: *const PrintSheet, n: u32) f64 {
-        return if (n == 0 and self.first > 0) self.first else self.height;
-    }
-
-    /// From the top of one to that of the next.
-    pub fn step(self: *const PrintSheet) f64 {
-        return @max(self.height, self.first) + self.gap;
-    }
+    context: ?*anyopaque = null,
+    /// How sheet `n` is, from 0, that `sheet` says so much of. Null: all are as high as `height`.
+    look: ?*const fn (context: ?*anyopaque, n: u32, sheet: *const PrintedSheet, out: *PrintPage) callconv(.c) void = null,
+    /// What sheet `n` has come to, each once, before anything of them is written.
+    tell: ?*const fn (context: ?*anyopaque, n: u32, sheet: *const PrintedSheet) callconv(.c) void = null,
 };
 
-/// How many sheets there are, 0 where nothing is written, and how much larger they are than was asked (`PrintSheet.most`). `is_first_apart`: the second begins where a break is asked for, so that what is on
-/// the first one is the same whatever the others have.
-pub const PrintedSheets = extern struct { count: u32 = 0, times: f64 = 1, is_first_apart: bool = false };
+/// One of them: how high, as `PrintSheet.height` is; how much further the page's own background goes than what is printed on, as the paper lies, from the top one round; and which side of a bound book it is.
+pub const PrintPage = extern struct { height: f64, around: [4]f64 = @splat(0), is_right: bool = true };
+
+/// `name`: of the page that it begins with (`LayoutSource.pageName`), 0 for one without. `begins`: what the first thing on it is, the same number for the same thing in each list of the document as it is; 0 where that began before. `is_blank`: it is
+/// there so that the next one is a left one, or a right one (CSS Paged Media 3 4.2.3). `area`: where what is printed on of it is in the list, known when it is told.
+pub const PrintedSheet = extern struct { name: u32 = 0, begins: u32 = 0, is_blank: bool = false, area: Rect = .{} };
+
+/// How many sheets there are, 0 where nothing is written, how much larger they are than was asked (`PrintSheet.most`), and whether the lines of the page are vertical.
+pub const PrintedSheets = extern struct { count: u32 = 0, times: f64 = 1, is_vertical: bool = false };
 
 /// A box, or one piece of it, that is to be seen (LayoutSource.paint). Everything in it is where the display list has it: in the viewport's coordinates, without what a transform does.
 pub const BoxToPaint = extern struct {
@@ -4257,6 +4304,14 @@ pub inline fn currentLayout(browser: *BrowserPlatform, document: LayoutNode) u32
     return impl.currentLayout(browser, document);
 }
 
+/// A frame of `document` is at the point where its ResizeObservers are told: each box that has fallbacks (`LayoutAnchors.options`) keeps the one that it is placed
+/// by now for its last successful one (CSS Anchor Positioning 1 6.5.1.1; GitHub #2410), which its next layouts try first. What a script reads between two frames
+/// leaves nothing. Lays nothing out.
+pub inline fn noteFallbacks(browser: *BrowserPlatform, document: LayoutNode) void {
+    comptime gate(.layout, "noteFallbacks");
+    return impl.noteFallbacks(browser, document);
+}
+
 /// Whether `document` has the layout `number` still (`currentLayout`), where the caller knows that what nobody reports stands as it did then (LayoutSource.pulledInputs):
 /// what asks once more in a frame for each read of a style there. False where that takes more than a look; `currentLayout` says then.
 pub inline fn layoutStands(browser: *BrowserPlatform, document: LayoutNode, number: u32) bool {
@@ -4367,10 +4422,9 @@ pub inline fn displayList(browser: *BrowserPlatform, document: LayoutNode, canva
     return impl.displayList(browser, document, canvas, to);
 }
 
-/// What there is to be seen of `document` on sheets of paper, written into `to` (`displayList`): how many of them. What is printed on of sheet `n` is
-/// `sheet.width` wide and `sheet.height` high, and begins at 0 across and at `n * (sheet.height + sheet.gap)` down, or all of that as many times larger as the answer says; a box that sticks out of that is in the gap, and what is seen on every sheet is in
-/// the list as often. The document is laid out for that alone, in a window as large as what is printed on, with the styles and the pictures that its source has now: who asks says before
-/// that its media are those of paper.
+/// What there is to be seen of `document` on sheets of paper, written into `to` (`displayList`): how many of them. Where each is `sheet.tell` hears; a box that sticks out of one is between that and
+/// the next, and what is seen on every sheet is in the list as often. The document is laid out for that alone, with the styles and the pictures that its source has now: who asks says before that its
+/// media are those of paper.
 pub inline fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: PrintSheet, to: *display_list.Builder) Error!PrintedSheets {
     comptime gate(.layout, "printList");
     return impl.printList(browser, document, sheet, to);
@@ -5285,7 +5339,21 @@ pub const FontLimits = extern struct {
 };
 
 /// A feature of a font: its four letters, big-endian, and 0 for off, 1 for on, or which of several forms it is to have.
-pub const FontFeature = extern struct { tag: u32, value: u32 };
+///
+/// And one that is none, `of_language`: its value is the tag of the language whose rules the text has, where the font has some of its own for that (`FontLetters.languages`).
+pub const FontFeature = extern struct {
+    tag: u32,
+    value: u32,
+
+    /// (No feature has such a name: that is of letters.)
+    pub const of_language: u32 = 0;
+
+    /// The language that `features` say; 0: what the font does for any.
+    pub fn languageIn(features: []const FontFeature) u32 {
+        for (features) |feature| if (feature.tag == of_language) return feature.value;
+        return 0;
+    }
+};
 
 /// A face's slope, as the font reports it (OS/2 fsSelection ITALIC and
 /// OBLIQUE): CSS Fonts 4 2.4's font-style.
@@ -5412,6 +5480,8 @@ pub const FontLetters = struct {
     has_sizes: bool = false,
     /// It has letters of its own for each of the features of small capitals that were asked for (`smcp`, `c2sc`, `pcap`, `c2pc`, `unic`).
     has_small_capitals: bool = false,
+    /// The languages that it has rules of their own for, by their tags (OpenType 1.9.1, "Language system tags"), whatever script these are of.
+    languages: []const u32 = &.{},
 
     pub const Functions = struct {
         at: *const fn (context: *anyopaque, axes: FontAxes) error{OutOfMemory}!*const FontAdvances,
@@ -6597,15 +6667,82 @@ pub const DeviceResponse = extern struct {
     data: Bytes = .{},
 };
 
+/// One button of a gamepad, as GamepadButton has it: how far it is pressed, from 0 to 1, whether that is pressed - a switch says
+/// so itself, and of an analog one its provider knows from where on - and whether it is touched (as pressed, where nothing
+/// feels a touch).
+pub const GamepadButtonState = extern struct {
+    value: f64 = 0,
+    pressed: bool = false,
+    touched: bool = false,
+};
+
+/// The layout of a gamepad's buttons and axes: GamepadMappingType.
+pub const GamepadMapping = enum(u8) { none, standard };
+
+/// What a gamepad can be asked to do to a hand: GamepadHapticEffectType.
+pub const GamepadEffects = extern struct {
+    dual_rumble: bool = false,
+    trigger_rumble: bool = false,
+};
+
+/// A finger on one of a gamepad's touch surfaces, its place from -1 to 1 across and down.
+pub const GamepadTouch = extern struct {
+    /// The same one for as long as the finger stays.
+    id: u32 = 0,
+    surface: u32 = 0,
+    x: f64 = 0,
+    y: f64 = 0,
+};
+
+/// A touch surface, in units of its device; 0 by 0 where it does not say.
+pub const GamepadTouchSurface = extern struct {
+    width: u32 = 0,
+    height: u32 = 0,
+};
+
+/// A gamepad that is connected, and how it stands now. Its provider has brought it to the specification's terms: buttons and axes
+/// in the order of `mapping`, an axis from -1 to 1 (left and up are -1), a button from 0 to 1.
 pub const GamepadState = extern struct {
-    index: u32,
-    connected: bool,
-    id: [64]u8 = @as([64]u8, @splat(0)),
-    timestamp: Instant = .{ .ns = 0 },
-    axes: [8]f64 = @as([8]f64, @splat(0)),
+    /// Its provider's name for it, the same for as long as it is connected.
+    device: u64,
+    /// What a page reads as its `id`: the product, never the one piece of it (no serial number). UTF-8, `id_length` bytes.
+    id: [256]u8 = @splat(0),
+    id_length: u32 = 0,
+    mapping: GamepadMapping = .none,
+    effects: GamepadEffects = .{},
     axis_count: u32 = 0,
-    buttons: [32]f64 = @as([32]f64, @splat(0)),
     button_count: u32 = 0,
+    /// No page reads the touches yet: no browser has `Gamepad.touches`.
+    touch_count: u32 = 0,
+    touch_surface_count: u32 = 0,
+    axes: [32]f64 = @splat(0),
+    /// A flight stick may say that it has 128.
+    buttons: [128]GamepadButtonState = @splat(.{}),
+    touches: [16]GamepadTouch = @splat(.{}),
+    touch_surfaces: [4]GamepadTouchSurface = @splat(.{}),
+};
+
+/// GamepadHapticEffectType.
+pub const GamepadEffectKind = enum(u8) { dual_rumble, trigger_rumble };
+
+/// A vibration that a page asked for: GamepadEffectParameters. The magnitudes are from 0 to 1.
+pub const GamepadEffect = extern struct {
+    kind: GamepadEffectKind,
+    /// Milliseconds: both together are no more than 5,000.
+    start_delay: u32 = 0,
+    duration: u32 = 0,
+    strong_magnitude: f64 = 0,
+    weak_magnitude: f64 = 0,
+    left_trigger: f64 = 0,
+    right_trigger: f64 = 0,
+};
+
+/// Who moves the motors of the gamepads that the embedder supplies (`hearGamepadEffects`).
+pub const GamepadEffectListener = extern struct {
+    context: ?*anyopaque,
+    /// Play `effect` on `device` from now on, in place of the one that it plays; null: be still. BORROWED for the call. On the
+    /// thread that asked for it, the Browser's.
+    call: *const fn (context: ?*anyopaque, device: u64, effect: ?*const GamepadEffect) callconv(.c) void,
 };
 
 /// The chooser: requestDevice / requestPort / Bluetooth requestDevice.
@@ -6638,10 +6775,36 @@ pub inline fn deviceRequest(handle: *DeviceHandle, request: *const DeviceRequest
     return impl.deviceRequest(handle, request, reply);
 }
 
-/// Gamepad API snapshot into `out`; the count written.
+/// The gamepads that are connected now, as many as `out` has room for; the answer is how many there are. Any thread.
 pub inline fn gamepads(browser: *BrowserPlatform, out: []GamepadState) usize {
     comptime gate(.gamepad, "gamepads");
     return impl.gamepads(browser, out);
+}
+
+/// The embedder's gamepads, all of them, as they are now: what `gamepads` answers from here on. What differs from the last list is
+/// told as `gamepads_changed`. BORROWED for the call. Any thread.
+pub inline fn supplyGamepads(browser: *BrowserPlatform, pads: []const GamepadState) Error!void {
+    comptime gate(.gamepad, "supplyGamepads");
+    return impl.supplyGamepads(browser, pads);
+}
+
+/// Play `effect` on `device`, in place of the one that it plays. False: it has no such device, or nobody moves its motors. Crane
+/// counts the time itself, and says nothing at the end.
+pub inline fn playGamepadEffect(browser: *BrowserPlatform, device: u64, effect: *const GamepadEffect) bool {
+    comptime gate(.gamepad, "playGamepadEffect");
+    return impl.playGamepadEffect(browser, device, effect);
+}
+
+/// `device` is to be still now.
+pub inline fn stopGamepadEffect(browser: *BrowserPlatform, device: u64) void {
+    comptime gate(.gamepad, "stopGamepadEffect");
+    return impl.stopGamepadEffect(browser, device);
+}
+
+/// Who hears of the effects that pages play on the embedder's gamepads; null: nobody. It is copied. The Browser's thread.
+pub inline fn hearGamepadEffects(browser: *BrowserPlatform, listener: ?*const GamepadEffectListener) void {
+    comptime gate(.gamepad, "hearGamepadEffects");
+    return impl.hearGamepadEffects(browser, listener);
 }
 
 // ---- 6.10.10 Payments, credentials, sharing, input and UI ----
@@ -7454,7 +7617,8 @@ pub const PlatformEventKind = enum(u16) {
     sensor_reading,
     orientation,
     device_event,
-    gamepad_connected,
+    /// `gamepads` has a new answer.
+    gamepads_changed,
     battery_changed,
     idle_changed,
     pressure_changed,
@@ -7474,7 +7638,7 @@ pub const NotificationAction = enum(u8) { click, close };
 pub const PlatformEvent = extern struct {
     kind: PlatformEventKind,
     tab: TabId = 0,
-    /// online_changed, capture_muted, gamepad_connected: the new value.
+    /// online_changed, capture_muted: the new value.
     flag: bool = false,
     screen: ScreenInfo = std.mem.zeroes(ScreenInfo),
     preferences: UserPreferences = .{},
@@ -7497,8 +7661,6 @@ pub const PlatformEvent = extern struct {
     sensor: ?*SensorHandle = null,
     /// device_event.
     device: ?*DeviceHandle = null,
-    /// gamepad_connected.
-    index: u32 = 0,
     /// window_rect_changed, virtual_keyboard_geometry.
     rect: Rect = .{},
     /// Readings, messages and payloads (sensor values, push data, key session

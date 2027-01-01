@@ -185,7 +185,7 @@ test "dom.selection: a div is no Selection - binding a document or a range's mut
     const Context = struct { document: *runtime.Instance, range: *runtime.Instance };
     try withPoisonFor(interfaces.Selection.State, div, Context{ .document = page.document, .range = range }, struct {
         fn check(context: Context, el: *runtime.Instance) anyerror!void {
-            dom.selection.rangeMutated(el, context.range, true, .tree);
+            dom.selection.rangeMutated(el, context.range, &dom.range_boundaries.of(context.range).?, .tree);
             dom.selection.bindDocument(el, context.document);
         }
     }.check);

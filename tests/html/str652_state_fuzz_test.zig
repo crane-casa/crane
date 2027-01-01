@@ -169,6 +169,10 @@ test "a walk that once failed: the html element is absolutely positioned, and th
     try onceFailed(2886592852, true, false);
 }
 
+test "a walk that once failed: the mouse comes again to an element that went into a label since (GitHub #2457)" {
+    try onceFailed(466057279, false, false);
+}
+
 const Counts = struct {
     passes: u64,
     full: u64,

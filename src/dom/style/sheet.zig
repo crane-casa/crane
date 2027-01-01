@@ -1017,11 +1017,14 @@ pub const ContainerQueries = struct {
 pub const FontRuleData = struct {
     rule: *Rule,
     condition: ?u32,
+    layer: ?u16,
 };
+
+pub const PageRuleData = struct { rule: *Rule, condition: ?u32, layer: ?u16 };
 
 /// A valid @property and its enclosing media conditions. The rule tree owns
 /// the record; this ordered index borrows it until recompilation.
-pub const PropertyRuleData = struct { rule: *Rule, condition: ?u32 };
+pub const PropertyRuleData = struct { rule: *Rule, condition: ?u32, layer: ?u16 };
 
 /// A @keyframes rule (CSS Animations 1 section 3) with its @media condition
 /// and its layer, an index into `Contents.layers` (null unlayered): the
@@ -1058,21 +1061,33 @@ pub const ImportRule = struct {
     child: ?*SheetRecord,
 };
 
+/// What gives the layers of a tree their order, as it comes in the sheet: a layer where it is named, an index into `Contents.layers`, with its conditions; and an @import, an index into `imports`, whose
+/// own layers stand there.
+pub const LayerUse = union(enum) {
+    layer: struct { index: u16, condition: ?u32 },
+    import: u32,
+};
+
 pub const Contents = struct {
     allocator: Allocator,
     /// The style rules indexed, in order (the tree holds them).
     style_rules: std.ArrayList(*Rule) = .empty,
+    layer_uses: std.ArrayList(LayerUse) = .empty,
     /// CSS Font Loading 3 §4.2: font faces in stylesheet order. Empty
     /// until a font rule is compiled; ordinary sheets allocate nothing.
     font_rules: std.ArrayList(FontRuleData) = .empty,
+    /// Its @page rules (page_rules.zig).
+    page_rules: std.ArrayList(PageRuleData) = .empty,
     /// Its @font-feature-values rules (font_features.zig).
     feature_rules: std.ArrayList(KeyframesRuleData) = .empty,
-    /// Properties and Values §2.1: registration order ignores layer rank.
+    /// Properties and Values §2.1, the @property rules in order of appearance. (Of several for one name that of the last layer wins: Cascade 5 6.4.)
     property_rules: std.ArrayList(PropertyRuleData) = .empty,
     /// CSS Animations 1 §3: the @keyframes rules, in order of appearance.
     keyframes_rules: std.ArrayList(KeyframesRuleData) = .empty,
     /// Its @counter-style rules (CSS Counter Styles 3 2), found by name as those are.
     counter_style_rules: std.ArrayList(KeyframesRuleData) = .empty,
+    /// Its @position-try rules (CSS Anchor Positioning 1 6.4), found by name as those are.
+    position_try_rules: std.ArrayList(KeyframesRuleData) = .empty,
     /// CSS Mixins 1 §2.1: the @function rules, in order of appearance, and
     /// their bodies' declaration runs.
     function_rules: std.ArrayList(FunctionRuleData) = .empty,
@@ -1388,10 +1403,12 @@ pub const Contents = struct {
         const a = self.allocator;
         self.style_rules.deinit(a);
         self.font_rules.deinit(a);
+        self.page_rules.deinit(a);
         self.feature_rules.deinit(a);
         self.property_rules.deinit(a);
         self.keyframes_rules.deinit(a);
         self.counter_style_rules.deinit(a);
+        self.position_try_rules.deinit(a);
         self.function_rules.deinit(a);
         self.function_bodies.deinit(a);
         self.rules.deinit(a);
@@ -1406,6 +1423,7 @@ pub const Contents = struct {
         self.conditions.deinit(a);
         for (self.layers.items) |name| a.free(name);
         self.layers.deinit(a);
+        self.layer_uses.deinit(a);
         self.imports.deinit(a);
         self.scopes.deinit(a);
         self.buckets.deinit(a);
@@ -2024,12 +2042,13 @@ const Compiler = struct {
                 // Cascade 5 2: `layer` puts the imported sheet in a new
                 // anonymous layer, `layer(name)` in that layer.
                 const import_layer: ?u16 = if (import.layer) |name| try self.declareLayer(null, name) else null;
+                try self.contents.layer_uses.append(self.contents.allocator, .{ .import = @intCast(self.contents.imports.items.len) });
                 try self.contents.imports.append(self.contents.allocator, .{ .media = &import.media, .layer = import_layer, .child = import.child });
             },
             .namespace => {}, // URI constraints are already in each parsed selector.
             // A statement declares its layers' order.
             .layer_statement => |l| for (l.names) |name| {
-                _ = try self.declareLayer(layer, name);
+                try self.useLayer(try self.declareLayer(layer, name), condition);
             },
             .media => |*m| {
                 const index: u32 = @intCast(self.contents.conditions.items.len);
@@ -2042,6 +2061,7 @@ const Compiler = struct {
             .supports => |*s| if (s.holds) try self.ruleList(s.children.items, condition, layer),
             .layer_block => |*l| {
                 const sub = try self.declareLayer(layer, l.name orelse "");
+                try self.useLayer(sub, condition);
                 try self.ruleList(l.children.items, condition, sub);
             },
             // CSS Transitions 2 3.3: its style rules cascade "as any other
@@ -2054,11 +2074,16 @@ const Compiler = struct {
                 try self.ruleList(group.children.items, condition, layer);
             },
             // CSS Font Loading 3 §4.2: @font-face is indexed in the same
-            // conditional context, but contributes no selector or layer rank.
-            .font_face => try self.contents.font_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition }),
-            .property => try self.contents.property_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition }),
+            // conditional context, but contributes no selector.
+            .font_face => try self.contents.font_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition, .layer = layer }),
+            .property => try self.contents.property_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition, .layer = layer }),
             // Fonts 4 §6.9: feature maps contribute no element selector.
-            .page, .margin => self.contents.other_global_rules = true,
+            .margin => self.contents.other_global_rules = true,
+            // What it says is asked when the page is printed alone.
+            .page => {
+                self.contents.other_global_rules = true;
+                try self.contents.page_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition, .layer = layer });
+            },
             // Fonts4 §9.2: palette descriptors contribute no selector. (Both are asked for by who shows a text: hooks.zig `visitFeatureValues`.)
             .font_feature_values, .font_palette_values => {
                 self.contents.other_global_rules = true;
@@ -2074,8 +2099,12 @@ const Compiler = struct {
             // which no navigation here starts; it styles nothing.
             .view_transition => self.contents.other_global_rules = true,
             // Anchor Position 1 §6.5 applies these only while trying a
-            // geometry-dependent fallback; they are not author rules.
-            .position_try => self.contents.other_global_rules = true,
+            // geometry-dependent fallback; they are not author rules
+            // (engine.zig `fallbackStyle`).
+            .position_try => {
+                self.contents.other_global_rules = true;
+                try self.contents.position_try_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition, .layer = layer });
+            },
             // CSS Animations 1 §3: a @keyframes rule, for the style engine's
             // animation-name lookup (lane anim1 C2); its keyframe blocks are
             // read from the rule tree when an animation is made from it.
@@ -2131,6 +2160,13 @@ const Compiler = struct {
             },
             else => {},
         };
+    }
+
+    /// The layer `index` is named where `condition` holds, which may give it its place (`Contents.layer_uses`).
+    fn useLayer(self: *Compiler, index: ?u16, condition: ?u32) Allocator.Error!void {
+        const layer = index orelse return;
+        for (self.contents.layer_uses.items) |use| if (use == .layer and use.layer.index == layer and (use.layer.condition == null or use.layer.condition == condition)) return;
+        try self.contents.layer_uses.append(self.contents.allocator, .{ .layer = .{ .index = layer, .condition = condition } });
     }
 
     /// Cascade 5 6.4.2: a layer named `name` inside `parent` - its index,

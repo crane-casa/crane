@@ -2854,9 +2854,19 @@ fn tellsLater(root: *NodeBase) ?*engine_mod.StyleEngine.InvalidationState {
 fn isToldLater(later: *engine_mod.StyleEngine.InvalidationState, node: *NodeBase, state: *const element_style.ElementStyle) bool {
     if ((if (state.cached) |*cached| cached.rendered else return false) != .yes) return false;
     var at = node;
+    var leads = true;
     while (shadowIncludingParentElement(at)) |parent| : (at = parent) {
         const walk = (styleOf(parent) orelse return false).walk;
         if (!walk.descendants and !walk.subtree or details_contents.skips(parent, at)) return false;
+        leads = leads and walk.descendants;
+    }
+    // One that is all to be styled leads an update to what is in it, and may have no mark for what is below (`engine.leftToStyle`), which is what
+    // `tellMarked` goes by. A read of a size that makes no update had the old box then (GitHub #2495).
+    if (!leads) {
+        at = node;
+        while (shadowIncludingParentElement(at)) |parent| : (at = parent) if (styleOf(parent)) |above| {
+            above.walk.descendants = true;
+        };
     }
     if (later.untold == 0) {
         later.last_untold = @max(1, later.last_untold +% 1);

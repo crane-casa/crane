@@ -263,7 +263,7 @@ pub const Gamepad = struct {
         // [SameObject] - Return cached instance
         if (kept_vibrationActuator(state)) |cached| return cached;
         const value = try GamepadImpl.get_vibrationActuator(instance);
-        try @import("dom").same_object_cache.made(instance, value, "vibrationActuator", .impl_keeps);
+        try @import("dom").same_object_cache.made(instance, value, "vibrationActuator", .per_miss);
         state.own.cached_vibrationActuator = value;
         state.own.cached_vibrationActuator_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -289,15 +289,15 @@ pub const Gamepad = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_id = false, // GamepadImpl.get_id is a NotImplemented stub
-        .get_index = false, // GamepadImpl.get_index is a NotImplemented stub
-        .get_connected = false, // GamepadImpl.get_connected is a NotImplemented stub
-        .get_timestamp = false, // GamepadImpl.get_timestamp is a NotImplemented stub
-        .get_mapping = false, // GamepadImpl.get_mapping is a NotImplemented stub
-        .get_axes = false, // GamepadImpl.get_axes is a NotImplemented stub
-        .get_buttons = false, // GamepadImpl.get_buttons is a NotImplemented stub
+        .get_id = @hasDecl(GamepadImpl, "get_id"),
+        .get_index = @hasDecl(GamepadImpl, "get_index"),
+        .get_connected = @hasDecl(GamepadImpl, "get_connected"),
+        .get_timestamp = @hasDecl(GamepadImpl, "get_timestamp"),
+        .get_mapping = @hasDecl(GamepadImpl, "get_mapping"),
+        .get_axes = @hasDecl(GamepadImpl, "get_axes"),
+        .get_buttons = @hasDecl(GamepadImpl, "get_buttons"),
         .get_touches = false, // GamepadImpl.get_touches is a NotImplemented stub
-        .get_vibrationActuator = false, // GamepadImpl.get_vibrationActuator is a NotImplemented stub
+        .get_vibrationActuator = @hasDecl(GamepadImpl, "get_vibrationActuator"),
         .get_hand = false, // GamepadImpl.get_hand is a NotImplemented stub
         .get_hapticActuators = false, // GamepadImpl.get_hapticActuators is a NotImplemented stub
         .get_pose = @hasDecl(GamepadImpl, "get_pose"),

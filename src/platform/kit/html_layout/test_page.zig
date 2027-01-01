@@ -581,6 +581,11 @@ pub const Style = struct {
         } else if (eql(u8, name, "text-box-trim")) {
             out.text_box_trim_start = eql(u8, value, "trim-start") or eql(u8, value, "trim-both");
             out.text_box_trim_end = eql(u8, value, "trim-end") or eql(u8, value, "trim-both");
+        } else if (eql(u8, name, "initial-letter")) {
+            var both = std.mem.splitScalar(u8, value, ' ');
+            out.initial_size = try std.fmt.parseFloat(f32, both.next().?);
+            const sink = both.next() orelse "drop";
+            out.initial_sink = if (eql(u8, sink, "drop")) 0 else if (eql(u8, sink, "raise")) 1 else try std.fmt.parseInt(u32, sink, 10);
         } else if (eql(u8, name, "text-box-edge")) {
             // "If only one value is specified, both edges are assigned that same keyword if possible; else text is assumed as the missing value."
             var edges = std.mem.splitScalar(u8, if (eql(u8, value, "auto")) "text" else value, ' ');

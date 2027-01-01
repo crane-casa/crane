@@ -22,4 +22,5 @@ test {
     _ = @import("node_references.zig");
     _ = @import("retrieval.zig");
     _ = @import("input.zig");
+    _ = @import("printing.zig");
 }

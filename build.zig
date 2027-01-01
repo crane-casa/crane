@@ -3881,10 +3881,11 @@ const picture_parts = [_]struct { name: []const u8, root: []const u8, imports: [
     .{ .name = "glyphs", .root = "src/picture/glyphs/root.zig", .imports = &.{ "sorting", "display_list" } },
     .{ .name = "plain", .root = "src/picture/plain/root.zig", .imports = &.{ "sorting", "display_list", "glyphs" } },
     .{ .name = "raster", .root = "src/picture/raster/root.zig", .imports = &.{ "sorting", "display_list", "glyphs", "plain" } },
+    .{ .name = "pdf", .root = "src/picture/pdf/root.zig", .imports = &.{ "sorting", "display_list", "glyphs", "plain", "raster" } },
     .{ .name = "png_writer", .root = "src/platform/kit/image_encoding/png.zig", .imports = &.{"sorting"} },
     .{ .name = "font_advances", .root = "src/platform/kit/html_layout/font_advances.zig" },
     .{ .name = "built_in_faces", .root = "tools/fonts/make_built_in_faces.zig", .imports = &.{ "glyphs", "font_advances" } },
-    .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "raster", "png_writer" } },
+    .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "raster", "pdf", "png_writer" } },
 };
 
 fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, invariant: *std.Build.Module, box_picture: *std.Build.Module) void {
@@ -3899,9 +3900,11 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
             .optimize = mode,
             .imports = &.{.{ .name = "copied", .module = copiedModule(b, false) }},
         });
+        const dropping = b.createModule(.{ .root_source_file = b.path("src/base/dropping.zig"), .target = target, .optimize = mode, .imports = &.{.{ .name = "invariant", .module = checks }} });
         for (picture_parts, &modules) |part, *module| {
             module.* = b.createModule(.{ .root_source_file = b.path(part.root), .target = target, .optimize = mode });
             module.*.addImport("invariant", checks);
+            module.*.addImport("dropping", dropping);
             for (part.imports) |name| for (picture_parts, modules) |other, its| {
                 if (std.mem.eql(u8, other.name, name)) break module.*.addImport(name, its);
             } else std.debug.panic("src/picture: {s} imports {s}, which is no part before it", .{ part.name, name });
@@ -3935,7 +3938,7 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
 
 /// Give every module reachable from `roots` the parts of a page's picture (`picture_parts`), which `of` has in fields of their names.
 fn importPicture(b: *std.Build, roots: []const *std.Build.Module, of: anytype) void {
-    inline for (.{ "display_list", "glyphs", "plain", "raster" }) |name| importInEveryModule(b, roots, name, @field(of, name));
+    inline for (.{ "display_list", "glyphs", "plain", "raster", "pdf" }) |name| importInEveryModule(b, roots, name, @field(of, name));
 }
 
 /// tools/release/steps.zig: a release's steps in their order, which take from tools/docs_paths.zig what a document is.
@@ -5825,23 +5828,6 @@ pub fn build(b: *std.Build) void {
         };
     }
 
-    // File System Access API tests
-    if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all") or std.mem.eql(u8, spec_filter.?, "fs")) {
-        const fs_tests = b.addTest(.{ .root_module = testing_graph.fs });
-        const run_fs_tests = addSuiteRun(b, launch, fs_tests, "src-fs", null);
-        test_step.dependOn(&run_fs_tests.step);
-
-        // Add dedicated test files from tests/fs/ when they exist
-        const fs_imports = [_]std.Build.Module.Import{
-            .{ .name = "host", .module = testing_graph.host },
-            .{ .name = "clock", .module = testing_graph.clock },
-            .{ .name = "fs", .module = testing_graph.fs },
-        };
-        addTestFilesFromDir(b, test_step, "tests/fs", target, &fs_imports, false, test_selection) catch |err| {
-            std.debug.print("Warning: Failed to add fs test files: {}\n", .{err});
-        };
-    }
-
     // Trusted Types tests (W3C Trusted Types)
     if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all") or std.mem.eql(u8, spec_filter.?, "trusted_types")) {
         const trusted_types_tests = b.addTest(.{ .root_module = testing_graph.trusted_types });
@@ -7147,6 +7133,41 @@ pub fn build(b: *std.Build) void {
     const crane_release_exe = crane_release.exe;
     if (production_c.compilesFull()) crane_release_exe.bundle_ubsan_rt = true;
     platform_build.linkArtifact(crane_release_exe.root_module, target);
+
+    // crane-webdriver of the modules and in the modes of the release crane, and made as that is: what runs while pages
+    // do what pages do is the same in both (GitHub #2475).
+    const webdriver_release = addProgram(b, &engine, .{
+        .name = "crane-webdriver",
+        .modes = production_build.modes,
+        .link = engineRequest(production_build.modes),
+        .apart = &releases,
+        .optimizer = counted_profile_tool,
+        .counts = if (production_build.modes.counted_profile) release_counts else .none,
+        .program = b.createModule(.{
+            .root_source_file = b.path("src/webdriver/main.zig"),
+            .target = target,
+            .optimize = production_build.modes.root,
+            .sanitize_c = production_build.modes.sanitize_c,
+            .strip = strip_programs,
+            .imports = &.{
+                .{ .name = "runtime", .module = production_graph.runtime },
+                .{ .name = "interfaces", .module = production_graph.interfaces },
+                .{ .name = "namespaces", .module = production_graph.namespaces },
+                .{ .name = "browser", .module = production_graph.browser },
+                .{ .name = "fetch", .module = production_graph.fetch },
+                .{ .name = "webdriver", .module = production_graph.webdriver },
+                .{ .name = "devtools", .module = production_graph.devtools },
+                .{ .name = "host", .module = production_graph.host },
+                .{ .name = "engine", .module = production_graph.engine },
+                .{ .name = "platform", .module = production_graph.platform },
+            },
+        }),
+    });
+    if (production_c.compilesFull()) webdriver_release.exe.bundle_ubsan_rt = true;
+    platform_build.linkArtifact(webdriver_release.exe.root_module, target);
+    const webdriver_release_step = b.step("crane-webdriver-release", "Build the WebDriver browser as the release crane is built (zig-out/bin/crane-webdriver)");
+    // (Its link has another name where it is a step of its own, kit_build.zig `linkName`.)
+    webdriver_release_step.dependOn(&b.addInstallArtifact(webdriver_release.exe, .{ .dest_sub_path = "crane-webdriver" }).step);
 
     // The program that a counted profile is recorded in, from the release
     // crane's own compile: zig-out/recording/crane, and the names of its
@@ -10905,6 +10926,7 @@ pub fn build(b: *std.Build) void {
         // The release crane, Crane as it ships, on the production graph in
         // its modes (lane norepl1: the binary the merge smoke proves).
         .{ .exe = crane_release_exe, .program = crane_release.program, .has_lto = crane_release.lto, .root = .root(crane_release_modes), .c = production_c, .lto = crane_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = crane_release_modes.engine_headers_checked, .crane_modules = ownModuleMode(crane_release_modes, system_library), .step = crane_release_step },
+        .{ .exe = webdriver_release.exe, .program = webdriver_release.program, .has_lto = webdriver_release.lto, .root = .root(production_build.modes), .c = production_c, .lto = production_build.modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = production_build.modes.engine_headers_checked, .crane_modules = ownModuleMode(production_build.modes, system_library), .step = webdriver_release_step },
         // The library as it is developed against, and as it ships
         // (libcrane.a), the second on the release crane's graph.
         .{ .name = "libcrane.a (crane-lib)", .exe = crane_lib, .program = crane_lib.root_module, .has_lto = crane_lib.lto, .root = shared_c, .c = shared_c, .lto = null, .engine_headers_checked = true, .crane_modules = optimize, .step = null },
@@ -11310,6 +11332,7 @@ const CraneModules = struct {
     glyphs: *std.Build.Module,
     plain: *std.Build.Module,
     raster: *std.Build.Module,
+    pdf: *std.Build.Module,
     box_picture: *std.Build.Module,
     sorting: *std.Build.Module,
     /// src/base/calculation.zig: the functions of CSS's calculations, which its
@@ -12083,6 +12106,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     const glyphs_mod = graphModule(b, public, "glyphs", .{ .root_source_file = b.path("src/picture/glyphs/root.zig"), .target = target });
     const plain_mod = graphModule(b, public, "plain", .{ .root_source_file = b.path("src/picture/plain/root.zig"), .target = target });
     const raster_mod = graphModule(b, public, "raster", .{ .root_source_file = b.path("src/picture/raster/root.zig"), .target = target });
+    const pdf_mod = graphModule(b, public, "pdf", .{ .root_source_file = b.path("src/picture/pdf/root.zig"), .target = target });
     // (What is seen of a box, from its computed style: Crane's own side of it, and so none of the platform's modules has it.)
     const box_picture_mod = graphModule(b, public, "box_picture", .{ .root_source_file = b.path("src/picture/box/root.zig"), .target = target });
 
@@ -12927,21 +12951,6 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // supplement of the Browser's scope (docs/instances.md).
     dom_mod.addImport("file", file_mod);
 
-    // File System Access API module (WHATWG File System Standard)
-    const fs_mod = graphModule(b, public, "fs", .{
-        .root_source_file = b.path("src/fs/root.zig"),
-        .target = target,
-    });
-    fs_mod.addImport("clock", clock_mod);
-    fs_mod.addImport("host", host_mod);
-    // fs_mod dependencies will be added as implementation progresses:
-    // fs_mod.addImport("storage", storage_mod);
-    // fs_mod.addImport("streams", streams_mod);
-
-    // Add fs to storage module for StorageManager.getDirectory()
-    // Per WHATWG File System spec, navigator.storage.getDirectory() returns FileSystemDirectoryHandle
-    storage_mod.addImport("fs", fs_mod);
-
     // Referrer Policy module (W3C Referrer Policy)
     const referrer_policy_mod = graphModule(b, public, "referrer_policy", .{
         .root_source_file = b.path("src/referrer_policy/root.zig"),
@@ -13319,6 +13328,22 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     service_worker_mod.addImport("storage", storage_mod);
     impls_mod.addImport("service_worker", service_worker_mod);
 
+    // File System (WHATWG): what its interfaces do with a browser context's files, which are storage's (GitHub #273).
+    const fs_mod = graphModule(b, public, "fs", .{
+        .root_source_file = b.path("src/fs/root.zig"),
+        .target = target,
+    });
+    fs_mod.addImport("runtime", runtime_mod);
+    fs_mod.addImport("engine", engine_mod);
+    fs_mod.addImport("platform", platform_mod);
+    fs_mod.addImport("storage", storage_mod);
+    fs_mod.addImport("html", html_mod);
+    fs_mod.addImport("dom", dom_mod);
+    fs_mod.addImport("interfaces", interfaces_mod);
+    fs_mod.addImport("typedefs", typedefs_mod);
+    fs_mod.addImport("enums", enums_mod);
+    impls_mod.addImport("fs", fs_mod);
+
     // Permissions module (W3C Permissions API)
     const permissions_mod = graphModule(b, public, "permissions", .{
         .root_source_file = b.path("src/permissions/root.zig"),
@@ -13567,8 +13592,8 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // before the impls share their imports, so each impl has them too.
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "sorting", sorting_mod);
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "calculation", calculation_mod);
+    importPicture(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, &.{ .display_list = display_list_mod, .glyphs = glyphs_mod, .plain = plain_mod, .raster = raster_mod, .pdf = pdf_mod });
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "dropping", dropping_mod);
-    importPicture(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, &.{ .display_list = display_list_mod, .glyphs = glyphs_mod, .plain = plain_mod, .raster = raster_mod });
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "invariant", invariant_mod);
 
     // Last: every import the impls share is known, so each impl becomes a
@@ -13590,6 +13615,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .glyphs = glyphs_mod,
         .plain = plain_mod,
         .raster = raster_mod,
+        .pdf = pdf_mod,
         .box_picture = box_picture_mod,
         .infra = infra_mod,
         .webidl = webidl_mod,
@@ -13662,8 +13688,8 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     inline for (field_names, &roots) |name, *root| root.* = @field(result, name);
     importInEveryModule(b, &roots, "sorting", sorting_mod);
     importInEveryModule(b, &roots, "calculation", calculation_mod);
-    importInEveryModule(b, &roots, "dropping", dropping_mod);
     importPicture(b, &roots, &result);
+    importInEveryModule(b, &roots, "dropping", dropping_mod);
     importInEveryModule(b, &roots, "invariant", invariant_mod);
     if (config.module_mode) |mode| {
         var seen: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;

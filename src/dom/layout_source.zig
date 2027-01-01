@@ -78,6 +78,7 @@ const svg_lengths = @import("svg_lengths.zig");
 const svg_reflection = @import("svg_reflection.zig");
 const svg_view = @import("svg_view.zig");
 const svg_values = @import("svg_values.zig");
+const canvas_drawing = @import("canvas_drawing.zig");
 const float_shapes = @import("float_shapes.zig");
 const generated_text = @import("style/generated_text.zig");
 const generated_pictures = @import("style/generated_pictures.zig");
@@ -551,6 +552,7 @@ pub const Source = struct {
             .corners = boxCorners,
             .clipPathAt = clipPathAt,
             .floatShape = floatShape,
+            .lettersInk = lettersInk,
             .foreignObjects = foreignObjects,
             .paint = paintBox,
             .textLook = textLook,
@@ -559,6 +561,7 @@ pub const Source = struct {
             .fieldHint = fieldHint,
             .markerOf = markerOf,
             .fontFile = fontFile,
+            .pageName = pageNameOf,
             .wordsIn = wordsIn,
         };
     }
@@ -645,6 +648,37 @@ fn treesOfAnchors(resolved: Resolved, grids: std.mem.Allocator, anchors: *platfo
     }
     anchors.around = around.items.ptr;
     anchors.around_count = @intCast(around.items.len);
+}
+
+/// The styles that the `@position-try` rules make which the fallbacks in `computed` name (6.4), each in its option of `anchors`.
+fn rulesOfAnchors(resolved: Resolved, grids: std.mem.Allocator, zoom: f64, computed: *const ComputedStyle, anchors: *platform.LayoutAnchors) style_engine.Error!void {
+    const said = (Read{ .style = computed }).get(.position_try_fallbacks);
+    if (said != .try_fallbacks or anchors.option_count == 0) return;
+    const pseudo: ?[]const u8 = if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo);
+    for (said.try_fallbacks.list.options, @constCast(anchors.optionsOf())) |*option, *to| {
+        if (option.* != .named) continue;
+        const rule = try css.serialize.serializeIdentifier(grids, option.named.name orelse continue);
+        const held = (try style_engine.fallbackStyle(resolved.node, pseudo, .{ .name = rule, .scope = said.try_fallbacks.scope }, true)) orelse continue;
+        defer held.release();
+        const its = try grids.create(LayoutStyle);
+        its.* = .{};
+        const steps = try grids.create(std.ArrayList(platform.LayoutStep));
+        steps.* = .empty;
+        try fill(held.style, .{ .steps = steps, .allocator = grids, .grids = grids, .zoom = zoom }, its);
+        // (The layout reads of it how large the box is and where it stands.)
+        its.grid = null;
+        its.placement = null;
+        its.fonts = null;
+        its.picture_count = 0;
+        if (its.anchors) |own| {
+            const asked = @constCast(own);
+            asked.options = null;
+            asked.option_count = 0;
+            try treesOfAnchors(resolved, grids, asked);
+        }
+        to.style = its;
+        to.is_none = false;
+    }
 }
 
 /// CSS Anchor Positioning 1 2.4.1: a pseudo-element's "is its originating element"; that of a popover is what has shown it (HTML 6.12.1, "show popover").
@@ -1084,7 +1118,8 @@ pub fn restyled(element: *Instance, node: *NodeBase, moved: bool, below: bool, g
     if (below and (slots.isSlot(node) or details_contents.isDetails(node) and !details_contents.isShown(node))) inheritedChanged(element, node, generated);
 }
 
-fn mayHaveState(node: *const NodeBase) bool {
+/// Whether the box of `node` may take something from its element's state (`elementState`). `pub` for the test that asks it of random elements.
+pub fn mayHaveState(node: *const NodeBase) bool {
     const data = element_data.ofNode(node) orelse return false;
     return data.name.is(.html, "select") or data.name.is(.html, "details") or !cannotBeEditingRoot(node, data);
 }
@@ -1755,7 +1790,7 @@ fn hintStyle(source: *Source, resolved: Resolved, values: *const ComputedStyle, 
     if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
     out.* = .{};
     try fill(values, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, out);
-    if (resolved.nodeBase()) |node| layout_fonts.fill(node, values, out);
+    if (resolved.nodeBase()) |node| layout_fonts.fill(node, values, laidOutLanguage, out);
 }
 
 /// Whether the layout of `document` has a control that is as large as what it shows (`field-sizing: content`): until it has, no text of one is told to it.
@@ -1891,10 +1926,22 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         noteOutOfMemory(source);
         return false;
     };
-    if (out.anchors) |anchors| treesOfAnchors(resolved, source.grids.allocator(), @constCast(anchors)) catch {
-        noteOutOfMemory(source);
-        return false;
-    };
+    if (out.anchors) |anchors| {
+        const its = @constCast(anchors);
+        // (Which of them it is placed by is noted in a frame: html.layout_reads.rememberSizes.)
+        if (its.option_count != 0) if (resolved.nodeBase()) |node| if (node.documentIsLive()) if (node.documentInstance()) |document| {
+            _ = style_engine.rememberSizes(document);
+        };
+        const grids = source.grids.allocator();
+        treesOfAnchors(resolved, grids, its) catch {
+            noteOutOfMemory(source);
+            return false;
+        };
+        rulesOfAnchors(resolved, grids, zoom_of_it, held.style, its) catch {
+            noteOutOfMemory(source);
+            return false;
+        };
+    }
     if (out.fits_contents) if (resolved.nodeBase()) |node| if (documentOf(node)) |document| if (style_hooks.engineOf(document)) |engine| if (engine.ensureRare()) |rare| {
         rare.fits_controls = true;
     } else |_| {};
@@ -1951,12 +1998,14 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.pictures = source.pictures.items.ptr;
         out.picture_count = std.math.cast(u16, source.pictures.items.len) orelse std.math.maxInt(u16);
     }
-    if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, out);
+    if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, laidOutLanguage, out);
     const state = element_style.existingOf(resolved.node);
     // The layout is told of an element that comes to the document by its style only if it has a style state (invalidation.markInserted):
     // any other has no box yet.
     if (builtin.mode == .debug and resolved.pseudo == .none) invariant.assert(state != null, @src());
     if (resolved.pseudo == .backdrop) out.top_layer = true;
+    // A document element that is fullscreen stays where it is, as its style does (css/cascade.zig `adjust`): all else is in it.
+    if (resolved.pseudo == .none and out.top_layer and isDocumentElement(resolved.node)) out.top_layer = false;
     if (resolved.pseudo.itemOf()) |item| {
         // The marker of an inline list item is in its line wherever it is said to be (3.5).
         const of_item = if (item == .none) null else source.readStyleOf(resolved.node, pseudoName(item)) catch {
@@ -2191,7 +2240,8 @@ fn containAtomic(values: *const ComputedStyle, element: *Instance, out: *LayoutS
     out.layout_containment = containment.layout;
 }
 
-fn isDocumentElement(element: *Instance) bool {
+/// Whether `element` is the one that is right in its document.
+pub fn isDocumentElement(element: *Instance) bool {
     const base = bridge.getNodeBase(element) orelse return false;
     const parent = base.parent_node orelse return false;
     return parent.node_type == NodeBase.DOCUMENT_NODE;
@@ -2369,6 +2419,24 @@ fn zoomLook(look: *platform.TextLook, zoom: f64) void {
     };
 }
 
+/// LayoutSource.pageName: `page`, as `pageNameNumber` has it.
+fn pageNameOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
+    const source = sourceOf(context);
+    const resolved = source.resolveRead(id) orelse return 0;
+    if (resolved.pseudo != .none) return 0;
+    const held = (source.heldStyleOf(id, resolved.node) catch return 0) orelse return 0;
+    defer held.release();
+    return switch (held.style.get(.page)) {
+        .text => |own| pageNameNumber(own.bytes),
+        else => 0,
+    };
+}
+
+/// The number that stands for the page name `name`, as CSS writes it, in a layout on paper: never 0. (Two names in one document with the same 32 bits would be one page.)
+pub fn pageNameNumber(its_name: []const u8) u32 {
+    return @max(1, @as(u32, @truncate(std.hash.Wyhash.hash(0, its_name))));
+}
+
 /// The ::marker of a list item (LayoutSource.markerOf).
 fn markerOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
     const source = sourceOf(context);
@@ -2408,7 +2476,7 @@ fn controlLabel(context: ?*anyopaque, id: LayoutNode, out: *platform.ControlLabe
         out.button = .{ .text = .from(@import("control_labels.zig").choose_file) };
         const button = &out.button.?;
         fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, &button.style) catch return false;
-        if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, &button.style);
+        if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, laidOutLanguage, &button.style);
         button.look.color = box_paint.lettersColor(held.style);
         button.look.language = out.look.language;
         button.border = button.style.border;
@@ -2731,6 +2799,17 @@ fn floatShape(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipB
     return @intCast(count orelse 0);
 }
 
+/// What the letters of `shown` cover in `look`, as they are painted (LayoutSource.lettersInk): a canvas is told the same of them.
+fn lettersInk(context: ?*anyopaque, look: *const LayoutStyle, shown: platform.Str, out: *platform.Rect) callconv(.c) bool {
+    const source = sourceOf(context);
+    const browser = source.browser orelse return false;
+    out.* = (canvas_drawing.inkOf(source.allocator, browser, look, shown.slice()) catch {
+        noteOutOfMemory(source);
+        return false;
+    }) orelse return false;
+    return true;
+}
+
 /// The rows of a shape in the px of the page, each from that of its own which it is in.
 fn zoomedRows(of: *const float_shapes.Of, style_values: *const ComputedStyle, boxes: *const platform.ClipBoxes, width: f64, lines: platform.ShapeLines, zoom: f64, out: []platform.ShapeRow) std.mem.Allocator.Error!?usize {
     const allocator = of.source.allocator;
@@ -2813,7 +2892,7 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     defer held.release();
     const now = source.stateOf(id, element, held.style);
     // A filter of the document element holds nothing, and that of any other one what is in it (`Effects.of`).
-    if (Effects.isFiltered(held.style) and isDocumentElement(element)) return 0;
+    if ((Effects.isFiltered(held.style) or held.style.keyword(.overlay) == .auto) and isDocumentElement(element)) return 0;
     // (Nor has one that is laid out by more than its style: `OwnBox`, `hasNoContents`, `skipsNothing`, `containAtomic`, `rememberedSize`, `noteSnapped`.)
     // (How large the lengths of a zoomed one are, what it is in says too: `zoomOf`.)
     if (held.style.flags.zoomed or saysLogical(held.style) or isEmphasizedByLanguage(held.style) or OwnBox.of(element).isAnother(element, held.style) or held.style.display().box == .contents or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style) or source.isSnapped(id, held.style)) return 0;
@@ -3071,16 +3150,17 @@ fn documentOf(node: *NodeBase) ?*Instance {
 }
 
 /// The language of `root`, an element or the Document, and of what is in it and says none of its own is another one: each text whose
-/// `line-break` or `text-transform` goes by its language is told to the layout, and every one once the end of a source line did
+/// `line-break` or `text-transform` goes by its language, or that may have a font with rules of their own for one (font_languages.zig), is told to the layout, and every one once the end of a source line did
 /// (`isTextIdeographic`). Asked only where one was laid out (`StyleEngine.Rare.language_laid_out`).
 pub fn languageMoved(document_base: *NodeBase, root: *NodeBase) void {
     const all = if (document_base.registeredInstance()) |document| if (style_hooks.engineOf(document)) |engine| if (engine.rare) |rare| rare.line_ends_by_language else false else false else false;
+    const by_fonts = if (layout_fonts.setOf(document_base)) |set| set.knowsLanguages() else false;
     var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
     while (walk.next()) |node| {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
         const state = element_style.existingOfNode(node) orelse continue;
         const cached = state.cached orelse continue;
-        var breaks = breaksByLanguage(cached.style) or cached.generated.first_letter;
+        var breaks = by_fonts or breaksByLanguage(cached.style) or cached.generated.first_letter;
         var shows = all or showsByLanguage(cached.style);
         for (state.pseudo.items) |*p| {
             breaks = breaks or breaksByLanguage(p.cached.style);
@@ -3164,14 +3244,15 @@ fn lineIfEmpty(source: *Source, element: *runtime.Instance, node: *NodeBase, dat
     return editingRoot(element);
 }
 
-/// The shortcut's conditions (`lineIfEmpty`) of the element `node`.
-fn cannotBeEditingRoot(node: *const NodeBase, data: element_data.View) bool {
-    if (element_data.mayHaveNamed(node, &editable_attribute)) return false;
+/// The shortcut's conditions (`lineIfEmpty`) of the element `node`, whose data is `data`. `pub` for the same test.
+pub fn cannotBeEditingRoot(node: *const NodeBase, data: element_data.View) bool {
+    const attributes: element_data.Attributes = if (data.data.attrs) |list| .{ .list = list } else .none;
+    if (attributes.mayHaveNamed(node, &editable_attribute)) return false;
     if (isTextControl(data)) return false;
     const above = node.parent_node orelse return false;
-    // Null for a parent that is no element.
-    const parent = element_data.ofNode(above) orelse return retarget.isShadowRoot(above);
-    return !isTextControl(parent);
+    if (above.node_type != NodeBase.ELEMENT_NODE) return retarget.isShadowRoot(above);
+    // Its parent is an element of the same Browser.
+    return !isTextControl(element_data.NodeReader.in(data.scope).viewOf(above));
 }
 
 const editable_attribute: attribute_names.NameSet = .of(&.{"contenteditable"});
@@ -3656,6 +3737,7 @@ pub const layout_longhands = [_]Longhand{
     .row_rule_style,          .font_synthesis_small_caps, .font_variant_emoji,        .ruby_overhang,
     .overflow_anchor,         .anchor_name,               .anchor_scope,              .position_anchor,
     .position_area,           .position_try_fallbacks,    .position_try_order,        .field_sizing,
+    .initial_letter,
 } ++ longhands_of_own_fonts ++ snapping_longhands;
 
 /// Where a scroll container comes to rest (`noteSnapped`): it is snapped anew behind a layout, and so a change of one of these asks for one.
@@ -3665,7 +3747,7 @@ const snapping_longhands = [_]Longhand{
 };
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
-const longhands_of_own_fonts = [_]Longhand{ .font_variation_settings, .font_width, .font_optical_sizing, .font_variant_ligatures, .font_feature_settings, .font_variant_caps, .font_variant_alternates, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning };
+const longhands_of_own_fonts = [_]Longhand{ .font_variation_settings, .font_width, .font_optical_sizing, .font_variant_ligatures, .font_feature_settings, .font_variant_caps, .font_variant_alternates, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_language_override };
 
 comptime {
     @setEvalBranchQuota(20_000);
@@ -4031,15 +4113,17 @@ fn displayOf(display: css.style_values.Display) platform.LayoutDisplay {
 
 /// What `style` says of how its text is measured (platform.measureText): the
 /// part of `fill` that a text of no box is asked with, a drawing's, as it is shown.
-/// `node`: of the document whose fonts it may have; null for none.
+/// `node`: of the document whose fonts it may have, and its text's language; null for none.
 pub fn textStyle(node: ?*NodeBase, style_values: *const ComputedStyle) LayoutStyle {
-    return textStyleIn(if (node) |its| layout_fonts.setOf(its) else null, style_values);
+    var out = installedTextStyle(style_values);
+    if (node) |its| layout_fonts.fill(its, style_values, laidOutLanguage, &out);
+    return out;
 }
 
-/// ... with the fonts of `set`: a document's, or a worker's.
-pub fn textStyleIn(set: ?*@import("style/font_loading.zig").Set, style_values: *const ComputedStyle) LayoutStyle {
+/// ... with the fonts of `set`, a document's or a worker's, for a text in `language`.
+pub fn textStyleIn(set: ?*@import("style/font_loading.zig").Set, style_values: *const ComputedStyle, language: []const u8) LayoutStyle {
     var out = installedTextStyle(style_values);
-    if (set) |its| layout_fonts.fillFrom(its, style_values, &out);
+    if (set) |its| layout_fonts.fillFrom(its, style_values, language, &out);
     return out;
 }
 
@@ -4288,6 +4372,7 @@ fn fillIn(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem
     if (computed.hasOwnIn(rare_groups.inherited)) try fillRareInherited(.{ .read = computed }, calculations, out);
     if (computed.hasOwnIn(rare_groups.own)) try fillRareOwn(.{ .read = computed }, calculations, out);
     if (computed.hasOwn(.text_box_trim) or computed.hasOwn(.text_box_edge)) textBox(computed, out);
+    if (computed.hasOwn(.initial_letter)) initialLetter(computed, out);
     if (calculations.steps.items.len != 0) {
         out.steps = calculations.steps.items.ptr;
         out.step_count = @intCast(calculations.steps.items.len);
@@ -4480,6 +4565,21 @@ fn textBox(computed: Read, out: *LayoutStyle) void {
     out.text_box_under = switch (textEdge(under)) {
         .cap, .ex => .text,
         else => |own| own,
+    };
+}
+
+/// `initial-letter` (CSS Inline 3 7.3): "the first number is the size [...] If the second argument is omitted, the initial letter sink is the initial letter size floored to the nearest positive whole
+/// number", which `drop` is as well; "raise: computes to an initial letter sink of 1".
+fn initialLetter(computed: Read, out: *LayoutStyle) void {
+    const both = switch (computed.get(.initial_letter)) {
+        .text_values => |values| values.items,
+        else => return,
+    };
+    out.initial_size = @floatCast(std.math.clamp(if (both[0] == .number) both[0].number else 1, 1, platform.max_layout_length));
+    if (both.len > 1) out.initial_sink = switch (both[1]) {
+        .integer => |lines| @intCast(std.math.clamp(lines, 1, 1 << 20)),
+        .keyword => |k| if (k == .raise) 1 else 0,
+        else => 0,
     };
 }
 
@@ -5099,9 +5199,8 @@ fn anchorsOf(computed: Read, grids: std.mem.Allocator, questions: []const platfo
         for (computed.get(.position_try_fallbacks).try_fallbacks.list.options) |option| switch (option) {
             .area => |area| try options.append(grids, .{ .area = .of(area.computed().first.name(), area.computed().second.name()) }),
             .named => |named| {
-                // TODO(GitHub #2406): the declarations of an `@position-try` rule (6.4), which the cascade has to add to the element's (6.5.2).
-                if (named.name != null) continue;
-                var its: platform.LayoutAnchors.Option = .{ .tactic_count = named.count };
+                // (The style by a rule is the element's to know: `rulesOfAnchors`.)
+                var its: platform.LayoutAnchors.Option = .{ .tactic_count = named.count, .is_none = named.name != null };
                 for (named.tactics[0..named.count], its.tactics[0..named.count]) |tactic, *to| to.* = switch (tactic) {
                     inline else => |one| @field(platform.LayoutAnchors.Tactic, @tagName(one)),
                 };

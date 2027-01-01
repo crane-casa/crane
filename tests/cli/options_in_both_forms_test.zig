@@ -22,6 +22,9 @@ const Run = struct {
     /// Something that is printed, on either stream, because of it.
     prints: []const u8 = "",
     needs_pictures: bool = false,
+    needs_layout: bool = false,
+    /// What time it is stands in the file, among what is packed.
+    has_clock: bool = false,
 };
 
 const runs = [_]Run{
@@ -30,6 +33,8 @@ const runs = [_]Run{
     .{ .option = "--screenshot", .args = &.{ "--screenshot=*.png", "--window-size=80,60" }, .needs_pictures = true },
     .{ .option = "--screenshot", .args = &.{ "--screenshot=*.jpg", "--window-size=80,60" }, .needs_pictures = true },
     .{ .option = "--screenshot", .args = &.{ "--screenshot=*.webp", "--window-size=80,60" }, .needs_pictures = true },
+    .{ .option = "--print-to-pdf", .args = &.{"--print-to-pdf=*.pdf"}, .needs_layout = true },
+    .{ .option = "--pdf-header-footer", .args = &.{ "--print-to-pdf=*.pdf", "--pdf-header-footer" }, .needs_layout = true, .has_clock = true },
     .{ .option = "--html-dump-selector", .args = &.{ "--html-dump=html", "--html-dump-selector=h1" }, .prints = "<h1>A page</h1>" },
     .{ .option = "--html-dump-selector", .args = &.{ "--html-dump=html", "--html-dump-selector=h6" }, .code = 1, .prints = "no element matches" },
     .{ .option = "--html-dump-max-bytes", .args = &.{ "--html-dump=markdown", "--html-dump-max-bytes=20" }, .prints = "[truncated]" },
@@ -157,12 +162,28 @@ test "each option that crane's help names has a line here" {
     }
 }
 
+/// `file` without what the clock says in it, if it is a PDF file: its dates, and the number that is made of all of it. `has_clock`: and without what is packed, but how many things there are.
+fn timeless(file: []u8, has_clock: bool) []const u8 {
+    if (!std.mem.startsWith(u8, file, "%PDF-")) return file;
+    for ([_][2][]const u8{ .{ "(D:", ")" }, .{ "Date>", "<" }, .{ "/ID[", "]" } }) |ends| {
+        var at: usize = 0;
+        while (std.mem.indexOfPos(u8, file, at, ends[0])) |from| {
+            at = std.mem.indexOfPos(u8, file, from + ends[0].len, ends[1]) orelse break;
+            @memset(file[from + ends[0].len .. at], '0');
+        }
+    }
+    if (!has_clock) return file;
+    const from = std.mem.lastIndexOf(u8, file, "/Size ") orelse return file;
+    return file[from .. std.mem.indexOfPos(u8, file, from, "/Root") orelse file.len];
+}
+
 test "what an option prints or writes of a page is the same with every page in one process and with a process for each" {
     const allocator = testing.allocator;
     const site = try md1_site.Site.start(allocator, &pages);
     defer site.stop();
     for (runs) |run| {
         if (comptime platform.capabilities.layout == .unsupported or platform.capabilities.image_encoding == .unsupported) if (run.needs_pictures) continue;
+        if (comptime platform.capabilities.layout == .unsupported) if (run.needs_layout) continue;
         var arena_state: std.heap.ArenaAllocator = .init(allocator);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
@@ -189,7 +210,7 @@ test "what an option prints or writes of a page is the same with every page in o
             try testing.expectEqual(run.code, its.code);
             const printed = try std.mem.concat(arena, u8, &.{ its.out.written(), its.err.written() });
             try testing.expect(std.mem.indexOf(u8, printed, run.prints) != null);
-            const written = if (file) |name| try tmp.dir.readFileAlloc(testing.io, name, arena, .unlimited) else "";
+            const written = if (file) |name| timeless(try tmp.dir.readFileAlloc(testing.io, name, arena, .unlimited), run.has_clock) else "";
             try testing.expect(printed.len + written.len != 0);
             const before = first orelse {
                 first = .{ printed, written };
