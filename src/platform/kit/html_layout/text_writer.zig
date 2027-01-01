@@ -1998,7 +1998,7 @@ test "nothing of a syllable is seen while the font of its letters is on its way 
     }, [_]usize{ 2, 4, 5 }) |case, count| {
         var to: dl.Builder = .init(allocator);
         defer to.deinit();
-        var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+        var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .kept = arena.allocator(), .files = &files };
         var text: page_text.Drawn = try .writtenBothWays("a\u{915}\u{94D}\u{937}\u{93F}\u{924}\u{947}b", &style, 0, 0, false, arena.allocator());
         try writer.write(&text, &font, &style, &.{ .waits = case[0].ptr, .wait_count = @intCast(case[0].len) });
         var made = try to.finish(.{ .x = 1, .y = 1 });
