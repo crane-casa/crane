@@ -1100,6 +1100,9 @@ pub const Tree = struct {
     grid_lines: std.AutoArrayHashMapUnmanaged(Index, grid_mod.Kept) = .empty,
     /// What the grid around has told each subgrid, and the other way round (subgrid.zig).
     subgrids: std.AutoArrayHashMapUnmanaged(Index, subgrid_mod.Kept) = .empty,
+    /// The tables that said how wide their contents are at the most to one around them, where the percentages of their columns are a part of that, or would be: whether they are, which is of
+    /// what is around the table (`table.isInContainer`).
+    percent_tables: std.AutoArrayHashMapUnmanaged(Index, bool) = .empty,
     /// The lines of each flex container that has rules between its items (gaps.zig).
     flex_lines: std.AutoArrayHashMapUnmanaged(Index, gaps_mod.Lines) = .empty,
     /// The rows of columns of each multi-column container, whose contents were laid out in one
@@ -1387,6 +1390,7 @@ pub const Tree = struct {
         self.flex_lines.deinit(allocator);
         for (self.subgrids.values()) |*kept| kept.deinit(allocator);
         self.subgrids.deinit(allocator);
+        self.percent_tables.deinit(allocator);
         self.clearColumns(allocator);
         self.columns.deinit(allocator);
         self.line_boxes.deinit(allocator);
@@ -1483,6 +1487,7 @@ pub const Tree = struct {
         self.flex_lines.clearRetainingCapacity();
         for (self.subgrids.values()) |*kept| kept.deinit(allocator);
         self.subgrids.clearRetainingCapacity();
+        self.percent_tables.clearRetainingCapacity();
         self.text_cuts.clearRetainingCapacity();
         self.dropFirstLines(allocator);
         self.has_first_lines = false;
@@ -1958,6 +1963,7 @@ pub const Tree = struct {
         self.dropLineTops(allocator, index);
         self.dropGridLines(allocator, index);
         self.dropSubgrid(allocator, index);
+        if (self.percent_tables.count() != 0) _ = self.percent_tables.swapRemove(index);
         if (self.has_columns) {
             if (self.columns.contains(index)) self.containers_moved = true;
             self.dropColumns(allocator, index);

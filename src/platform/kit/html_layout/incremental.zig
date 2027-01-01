@@ -147,6 +147,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: *const
     try pass.markAcross();
     if (pass.tree.containers_moved) try pass.markNested();
     if (pass.tree.has_turned and pass.rooms_moved) try pass.markRooms();
+    if (pass.tree.percent_tables.count() != 0 and pass.rooms_moved) try pass.markPercentTables();
     try pass.layOutRoots();
     try block.layoutPositioned(&pass.ctx);
     rechecks.placed += pass.ctx.placed;
@@ -2544,6 +2545,17 @@ const Pass = struct {
         tree.containers_moved = false;
         for (tree.columns.keys(), tree.columns.values()) |index, *kept| {
             if (columns.countAround(tree, index) != kept.around) try self.markLayout(index);
+        }
+    }
+
+    /// What is around a table that was laid out may be another box now, or one of another kind: where the percentages of its columns count because of that, or count no more, how wide it is at
+    /// the most is asked again, and what is around it up to who asked is laid out again (`table.isByPercent`).
+    noinline fn markPercentTables(self: *Pass) Error!void {
+        const tree = self.tree;
+        for (tree.percent_tables.keys(), tree.percent_tables.values()) |index, *is_inside| {
+            if (table.isInContainer(tree, index) == is_inside.*) continue;
+            is_inside.* = !is_inside.*;
+            try self.markLayout(index);
         }
     }
 
