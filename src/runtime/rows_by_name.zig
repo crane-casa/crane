@@ -2,7 +2,7 @@
 //!
 //! Each table is a list of names, or of rows that begin with one, and each of some fifteen thousand members asks a dozen of them. Walking a list costs the compiler
 //! half a million instructions for each name of the same length that begins alike (`get_`, `set_on`, `call_`), since it runs `std.mem.eql` byte by byte: the
-//! questions were most of its work on the bindings (GitHub #2616). The names of an enum it has in a hash of its own, and `@hasField` is one look there. So a table
+//! questions were about half of its work on a member (GitHub #2616). The names of an enum it has in a hash of its own, and `@hasField` is one look there. So a table
 //! is made an enum's names once, and is asked as such.
 //!
 //! All of it is gone before any code is made.
