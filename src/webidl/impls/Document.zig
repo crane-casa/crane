@@ -930,6 +930,8 @@ fn setInitialVisibilityStateFromHook(document: *runtime.Instance, state: @import
         .hidden => ._hidden_,
     };
     internal.hidden = state == .hidden;
+    // A navigable shows it from now on, and nothing is in it yet: what is seen of it first is waited for.
+    @import("dom").paint_timing.begins(document);
 }
 
 /// DOM "clone a single node" step 3.1, for a Document: "set copy's encoding,
@@ -4591,6 +4593,7 @@ fn lifecycleAbort(document: *runtime.Instance) void {
 }
 
 fn lifecycleAbortForNavigation(document: *runtime.Instance) void {
+    @import("dom").document_rendering.leave(document);
     abortDocument(document, true);
 }
 

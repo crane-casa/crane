@@ -8,17 +8,8 @@
 //! strictly read-only when no frame timing info is active (zero allocations and
 //! zero clock reads on idle frames).
 //!
-//! Sub-steps that require a renderer (`needs-renderer`) or unexposed WebIDL:
-//! - Paint Timing §5.3.2 steps 3–6 and 10.1–10.4 (`paintedImages`,
-//!   `paintedTextNodes`, `first-paint`, `first-contentful-paint`, Largest
-//!   Contentful Paint, Element Timing): require a renderer to compute paintable
-//!   bounding rects (`getBoundingClientRect()` clipped to the scrolling area,
-//!   Paint Timing §2), non-default background paint, and font block period for
-//!   painted text. Per the integrator's ruling of 2026-11-18
-//!   (`tools/wpt_gate_exemptions.txt`, `performance-timeline/getEntriesByName-sort.html`),
-//!   `"paint"` stays out of `PerformanceObserver.supportedEntryTypes` and
-//!   `PerformancePaintTiming` stays a stub until a renderer reports painted
-//!   content.
+//! Paint Timing 10.1 and 10.2, `first-paint` and `first-contentful-paint`, are dom.paint_timing's. Sub-steps that are not there yet:
+//! - Paint Timing 5.3.2 steps 3-6, 10.3 and 10.4 (`paintedImages`, `paintedTextNodes`, Largest Contentful Paint, Element Timing; GitHub #2460).
 //! - Long Animation Frames (`TODO(loaf)`): `recordRenderingTime` (step 20) and
 //!   its handoff to `markPaintTiming` (step 21 steps 8–9, 10.5, 11) implement
 //!   the full rendering-time algorithm without layout/geometry; full LoAF
@@ -42,6 +33,7 @@ const document_activity = @import("document_activity.zig");
 const document_origin = @import("document_origin.zig");
 const origin_record = @import("origin_record.zig");
 const global_settings = @import("global_settings.zig");
+const paint_timing = @import("paint_timing.zig");
 const performance_timeline = @import("performance_timeline.zig");
 const update_the_rendering = @import("update_the_rendering.zig");
 const agent_hosts = @import("agent_hosts.zig");
@@ -560,7 +552,7 @@ pub fn nearestSameOriginRoot(document: *Instance) *Instance {
 /// The document `document`'s frame is in: its navigable's container's node
 /// document. Null for a document of a top-level navigable, and for one with no
 /// window.
-fn parentDocument(document: *Instance) ?*Instance {
+pub fn parentDocument(document: *Instance) ?*Instance {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return null;
     const container = navigable_container.of(window) orelse return null;
     const parent = (interfaces.Node.get_ownerDocument(container) catch null) orelse return null;
@@ -601,11 +593,12 @@ pub fn documentsSameOrigin(a: *Instance, b: *Instance) bool {
 }
 
 /// Paint Timing §2: whether `document`'s browsing context is paint-timing
-/// eligible. A top-level browsing context is eligible; nested browsing
-/// contexts are not configured to report paint timing in Crane.
+/// eligible: each is. A top-level one always, and "the user agent has configured"
+/// every nested one, whatever its origin, as the other browsers have (paint-timing/
+/// first-paint-only/child-painting-first-image.html): a frame is told of its own
+/// paints, and its page of none of them.
 pub fn isPaintTimingEligible(document: *Instance) bool {
-    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
-    return navigable_container.of(window) == null;
+    return (interfaces.Document.get_defaultView(document) catch null) != null;
 }
 
 /// Long Animation Frames §3.2.1: "record task start time" given
@@ -836,17 +829,17 @@ pub fn recordRenderingTime(document: *Instance, frame: update_the_rendering.Fram
 }
 
 /// HTML 8.1.7.3 step 21: Paint Timing §5.3.2 "mark paint timing" for `document`.
-/// Read-only when no frame timing info is active (0 allocations, 0 clock reads).
+/// Read-only when no frame timing info is active and the document has its first
+/// content (0 allocations, 0 clock reads).
 pub fn markPaintTiming(document: *Instance, frame: update_the_rendering.Frame) void {
     _ = frame;
     // Step 1: If document's browsing context is not paint-timing eligible, return.
     if (!isPaintTimingEligible(document)) return;
 
-    // Steps 3–6 and 10.1–10.4 (paintedImages, paintedTextNodes, first-paint,
-    // first-contentful-paint, report largest contentful paint, report element
-    // timing): needs-renderer. Crane paints no boxes/pixels and keeps "paint"
-    // out of PerformanceObserver.supportedEntryTypes (integrator ruling
-    // 2026-11-18, tools/wpt_gate_exemptions.txt).
+    // Steps 3-6, 10.3 and 10.4 (GitHub #2460).
+
+    // Steps 2, 7, 10.1 and 10.2. (A document that has its first content asks no clock.)
+    if (paint_timing.waits(document)) paint_timing.mark(document, @intCast(update_the_rendering.loopClock(document.ctx).monotonicNow().ns));
 
     // Steps 8–9: Let frameTimingInfo be document's current frame timing info;
     // set document's current frame timing info to null.
@@ -1173,9 +1166,10 @@ pub fn recordPseudoTaskEndTime(document: *Instance, unsafe_task_end_ns: i64) voi
 
 /// The relative high resolution coarse time of `moment_ns`, a moment of the unsafe
 /// shared current time, for `realm`'s global (ms): what an entry's getters answer.
-/// The unsafe ms where the realm has no Performance.
+/// 0 where the realm has no Performance (there is no memory for one): the machine's
+/// clock is not for a page (GitHub #2500).
 pub fn relativeTimeMs(realm: runtime.Context, moment_ns: i64) f64 {
-    return relativeMs(realm, moment_ns);
+    return performance_timeline.relativeCoarseTime(realm, @as(f64, @floatFromInt(moment_ns)) / std.time.ns_per_ms) orelse 0;
 }
 
 /// A duration between two coarsened moments, in ms: exact, as their grid is a binary

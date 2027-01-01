@@ -1380,6 +1380,14 @@ pub const StyleEngine = struct {
         return self.active != null;
     }
 
+    /// Whether `document`, whose engine this is, has no style sheet but the browser's own, and no style of it was read: what is hidden in it its markup says
+    /// (dom.paint_timing).
+    pub fn isUnstyled(self: *const StyleEngine, document: *runtime.Instance) bool {
+        if (self.active != null or self.owners.items.len != 0) return false;
+        if (self.rare) |rare| if (rare.adopting.count() != 0 or rare.inspector_sheet != null) return false;
+        return if (hooks.adoptedSheetsOf(document)) |adopted| adopted.records.items.len == 0 else true;
+    }
+
     /// Whether the document was in quirks mode at its last read of a style.
     pub fn inQuirksMode(self: *const StyleEngine) callconv(hot) bool {
         return if (self.active) |*active| active.quirks else false;
@@ -1752,16 +1760,16 @@ pub const StyleEngine = struct {
         // outer context, as normal declarations cascade (Cascade 5 6.1).
         var trees = try active.scopesWith(self.allocator, .properties);
         defer trees.deinit(self.allocator);
-        for (trees.items) |scope| for (scope.sheets.items) |sheet| for (sheet.contents.property_rules.items) |entry| {
-            if (sheet.contents.conditionHolds(entry.condition, &active.media))
-                try declared.add(entry.rule.data.property);
-        };
-        // §2.1: the last rule in document stylesheet order wins. Imports are
-        // already substituted by ensureActive; layer precedence is irrelevant.
-        for (active.sheets.items) |sheet| for (sheet.contents.property_rules.items) |entry| {
-            if (sheet.contents.conditionHolds(entry.condition, &active.media))
-                try declared.add(entry.rule.data.property);
-        };
+        var in_order: std.ArrayList(LayeredRule) = .empty;
+        defer in_order.deinit(self.allocator);
+        for (trees.items) |scope| {
+            try rulesByLayer(self.allocator, scope.sheets.items, .property_rules, &active.media, &in_order);
+            for (in_order.items) |entry| try declared.add(entry.rule.data.property);
+        }
+        // §2.1: the last rule in document stylesheet order wins, in the last
+        // of the layers. Imports are already substituted by ensureActive.
+        try rulesByLayer(self.allocator, active.sheets.items, .property_rules, &active.media, &in_order);
+        for (in_order.items) |entry| try declared.add(entry.rule.data.property);
         active.property_rules = .of(declared.entries.count() != 0);
         const existing = if (self.rare) |rare| rare.property_registry else null;
         if (existing == null and declared.entries.count() == 0) return null;
@@ -3295,7 +3303,7 @@ pub const StyleEngine = struct {
         for (pending.items, 0..) |p, index| {
             const map = try self.allocator.alloc(u16, p.contents.layers.items.len);
             errdefer self.allocator.free(map);
-            for (p.layer_nodes, 0..) |node, i| map[i] = layers.nodes.items[node].rank;
+            for (p.layer_nodes, map) |node, *rank| rank.* = if (node) |its| layers.nodes.items[its].rank else 0;
             self.allocator.free(p.layer_nodes);
             try out.ensureUnusedCapacity(self.allocator, 1);
             p.record.ref();
@@ -3329,7 +3337,8 @@ pub const StyleEngine = struct {
     const Pending = struct {
         record: *SheetRecord,
         contents: *Contents,
-        layer_nodes: []usize,
+        /// Null for one that is named only where a condition does not hold: no rule in it applies.
+        layer_nodes: []?usize,
         import_layer_node: ?usize,
     };
 
@@ -3341,23 +3350,49 @@ pub const StyleEngine = struct {
         var url_context = record.urlContext(document);
         const contents = try record.contentsOf(record.parseOptions(&url_context));
         try contents.fileFor(media, isQuirks(document));
-        // The sheet's layer declarations, in order, under `parent_layer`.
-        const layer_nodes = try self.allocator.alloc(usize, contents.layers.items.len);
+        // The sheet's layer declarations, in order, under `parent_layer`, the ones of an @import where that stands. "Layers that are defined inside of a conditional group rule do not contribute to the
+        // layer order unless the condition is true", and that of an @import counts "even if the import fails to load, but is subject to any import conditions" (Cascade 5 6.4.3 and 2).
+        const layer_nodes = try self.allocator.alloc(?usize, contents.layers.items.len);
+        @memset(layer_nodes, null);
         var layer_nodes_owned = true;
         defer if (layer_nodes_owned) self.allocator.free(layer_nodes);
         layers.sheets += 1;
         const sheet = layers.sheets;
-        for (contents.layers.items, 0..) |name, i| layer_nodes[i] = try layers.declare(parent_layer, name, sheet);
-        for (contents.imports.items) |import_rule| {
-            const child = import_rule.child orelse continue;
-            if (!import_rule.media.matches(media)) continue;
-            const child_layer: ?usize = if (import_rule.layer) |l| layer_nodes[l] else parent_layer;
-            try self.addSheet(document, child, child_layer, media, layers, pending, depth + 1);
-        }
+        for (contents.layer_uses.items) |use| switch (use) {
+            .layer => |layer| if (layer_nodes[layer.index] == null and contents.conditionHolds(layer.condition, media)) {
+                layer_nodes[layer.index] = try layers.declare(parent_layer, contents.layers.items[layer.index], sheet);
+            },
+            .import => |index| {
+                const import_rule = &contents.imports.items[index];
+                if (!import_rule.media.matches(media)) continue;
+                if (import_rule.layer) |l| if (layer_nodes[l] == null) {
+                    layer_nodes[l] = try layers.declare(parent_layer, contents.layers.items[l], sheet);
+                };
+                const child = import_rule.child orelse continue;
+                const child_layer: ?usize = if (import_rule.layer) |l| layer_nodes[l] else parent_layer;
+                try self.addSheet(document, child, child_layer, media, layers, pending, depth + 1);
+            },
+        };
         try pending.append(self.allocator, .{ .record = record, .contents = contents, .layer_nodes = layer_nodes, .import_layer_node = parent_layer });
         layer_nodes_owned = false;
     }
 };
+
+const LayeredRule = struct { rule: *style_rules.Rule, layer: u16 };
+
+/// The rules of one kind that one tree's `sheets` have and whose conditions hold, into `out`: in the order of their layers, and of one layer as they come, so that of two for one name the last one wins (Cascade 5
+/// 6.4: at-rules that define a name "use the layer order when resolving collisions").
+fn rulesByLayer(allocator: Allocator, sheets: []const ActiveSheet, comptime kind: enum { font_rules, property_rules }, media: *const MediaValues, out: *std.ArrayList(LayeredRule)) Error!void {
+    dropping.all(out);
+    for (sheets) |*s| for (@field(s.contents, @tagName(kind)).items) |entry| {
+        if (!s.contents.conditionHolds(entry.condition, media)) continue;
+        const layer: u16 = if (entry.layer) |l| s.layer_order[l] else s.import_layer orelse css.cascade.unlayered;
+        // (Most sheets have no layers, and each rule comes last.)
+        var at = out.items.len;
+        while (at != 0 and out.items[at - 1].layer > layer) at -= 1;
+        try out.insert(allocator, at, .{ .rule = entry.rule, .layer = layer });
+    };
+}
 
 /// Cascade 5 6.4.3's layer order as a tree: layers sorted by first
 /// declaration, nested layers grouped within their parent, and a parent's
@@ -6326,7 +6361,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             };
             if (resolved.transitions_changed) animation_reader = animations.effect_stack.reader(element);
             const component = if (resolved.transitions_changed) animation_reader.component(e, null) else animated;
-            var serial: u32 = @truncate(animations.effect_stack.nextStyleSerial(document.ctx));
+            var serial: u32 = nextStyleSerial(prepared.registry, document);
             var base_serial: u32 = if (event != null) serial else if (state.cached) |c| c.base_serial else serial;
             // The style it had, computed again (inheritedEqual and
             // nonInheritedEqual, the custom properties and the other
@@ -7038,7 +7073,7 @@ const Known = struct {
             kept.node = null;
         };
         const event = styleChangeEvent(engine, old, prepared.key, false, above.parent_base_serial, false);
-        var serial: u32 = @truncate(animations.effect_stack.nextStyleSerial(prepared.document.ctx));
+        var serial: u32 = nextStyleSerial(prepared.registry, prepared.document);
         var base_serial = if (event != null) serial else before.base_serial;
         // (`readStyleIn` has the same three: its children read the same, they alone hear of it, or all that is below has another number above it. None of the elements
         // that are known is the root.)
@@ -7132,7 +7167,7 @@ const Known = struct {
         const own = &state.cached.?;
         const before = state.pseudoCached(name).?.cached;
         const event = styleChangeEvent(prepared.engine, &before, prepared.key, false, own.base_serial, false);
-        const serial: u32 = @truncate(animations.effect_stack.nextStyleSerial(prepared.document.ctx));
+        const serial: u32 = nextStyleSerial(prepared.registry, prepared.document);
         if (outcome.parent_non_inherited) own.child_explicit_inheritance = true;
         const laid_out = prepared.isLaidOut();
         if (laid_out and !outcome.layout_same) noteCounted(engine, node, before.style, outcome.style, false);
@@ -7408,6 +7443,15 @@ fn preparedGeneration(p: *const Prepared) u64 {
     const generation = p.engine.generation +% animations.effect_stack.beginStyleReadOn(p.registry);
     if (builtin.mode == .debug) invariant.assert(generation == readGeneration(p.engine, p.document), @src());
     return generation;
+}
+
+/// The serial of a style that was just made in `document` (effect_stack.nextStyleSerial), as a cached style keeps it: on `found`, the
+/// registry that was found for the read. An update makes a style for each element that it comes to, and each of them looked the registry
+/// up through the realm's tab (GitHub #2333). Debug builds find it again and check that the two agree.
+fn nextStyleSerial(found: ?*animations.registry.Registry, document: *runtime.Instance) u32 {
+    const registry = found orelse animations.registry.of(document.ctx);
+    if (builtin.mode == .debug) invariant.assert(registry == animations.registry.of(document.ctx), @src());
+    return @truncate(animations.effect_stack.nextStyleSerialOn(registry));
 }
 
 /// effect_stack.component of (`element`, `pseudo`) on the resolution's
@@ -7936,7 +7980,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     };
     if (resolved.transitions_changed) animation_reader.* = animations.effect_stack.reader(element);
     const component = if (resolved.transitions_changed) animations.effect_stack.component(element, p) else pseudo_animated;
-    const serial: u32 = @truncate(animations.effect_stack.nextStyleSerial(res.document.ctx));
+    const serial: u32 = nextStyleSerial(res.registry, res.document);
     const base_serial: u32 = if (event != null) serial else if (had) |prev| prev.base_serial else serial;
     const deps: element_style.SingletonDeps = .{
         .any_focus = reads.any_focus,
@@ -8948,10 +8992,10 @@ const KeyframesLookup = struct {
 /// (GH #609; CSS Mixins 1 §3's <dashed-function>s).
 fn findKeyframes(res: *Resolution, node: *NodeBase, declaring_scope: u64, name: []const u8) ?animations.css_animations.Keyframes.Found {
     // The document's own sheets declare in scope 0: nothing is outside them.
-    if (declaring_scope == 0) return .{ .rule = keyframesIn(res, res.active.sheets.items, name) orelse return null };
+    if (declaring_scope == 0) return .{ .rule = keyframesIn(res, res.active.sheets.items, name) orelse userAgentKeyframes(res, name) orelse return null };
     var root = declaringTree(res, node, declaring_scope);
     while (true) {
-        if (root.node_type == NodeBase.DOCUMENT_NODE) return .{ .rule = keyframesIn(res, res.active.sheets.items, name) orelse return null };
+        if (root.node_type == NodeBase.DOCUMENT_NODE) return .{ .rule = keyframesIn(res, res.active.sheets.items, name) orelse userAgentKeyframes(res, name) orelse return null };
         if (res.active.scopeOf(root)) |scope| if (keyframesIn(res, scope.sheets.items, name)) |rule| return .{ .rule = rule, .tree_scope = scopeSerial(root) };
         if (!isShadowRoot(root)) return null;
         const host = interfaces.ShadowRoot.get_host(instanceOf(root) orelse return null) catch return null;
@@ -8959,6 +9003,15 @@ fn findKeyframes(res: *Resolution, node: *NodeBase, declaring_scope: u64, name: 
         while (next.parent_node) |p| next = p;
         root = next;
     }
+}
+
+/// A @keyframes rule of the user agent's: those of view transitions (CSS View Transitions 2 7, and the one that a transition writes for each of its groups), which any page may name too. Each
+/// name begins with `-ua-`.
+fn userAgentKeyframes(res: *Resolution, name: []const u8) ?*style_rules.Rule {
+    if (!std.mem.startsWith(u8, name, "-ua-")) return null;
+    if (res.engine.rare) |rare| if (rare.view_transition_sheet) |dynamic| for (dynamic.keyframes_rules.items) |entry| if (std.mem.eql(u8, entry.rule.prelude, name)) return entry.rule;
+    for ((ua_sheet.get() orelse return null).rules.keyframes_rules.items) |entry| if (std.mem.eql(u8, entry.rule.prelude, name)) return entry.rule;
+    return null;
 }
 
 /// The root of the tree whose scope serial is `declaring_scope`, which declares
@@ -13287,6 +13340,8 @@ pub fn setViewTransitionSheet(document: *runtime.Instance, text: ?[]const u8) Er
     const made: ?*Contents = if (text) |t| try Contents.parse(engine.allocator, t, .{ .user_agent = true }) else null;
     if (rare.view_transition_sheet) |old| old.destroy();
     rare.view_transition_sheet = made;
+    // Its rules have animations, which begin with no read.
+    if (made != null) engine.noteAnimationDeclaration(document);
     engine.moveGeneration(.view_transition);
 }
 
@@ -14061,8 +14116,10 @@ fn visitFontSheets(engine: *StyleEngine, document: *runtime.Instance, active: *A
     const generation = engine.generation;
     const sheets_version = engine.sheets_version;
     const tree_version = if (builtin.mode == .debug) refcount.treeVersion(document) else null;
-    for (sheets) |sheet| for (sheet.contents.font_rules.items) |entry| {
-        if (!sheet.contents.conditionHolds(entry.condition, &active.media)) continue;
+    var in_order: std.ArrayList(LayeredRule) = .empty;
+    defer in_order.deinit(engine.allocator);
+    try rulesByLayer(engine.allocator, sheets, .font_rules, &active.media, &in_order);
+    for (in_order.items) |entry| {
         try callback.visit(entry.rule, root);
         if (builtin.mode == .debug) {
             // Check before reading the next borrowed index entry: a callback
@@ -14071,7 +14128,7 @@ fn visitFontSheets(engine: *StyleEngine, document: *runtime.Instance, active: *A
             std.debug.assert(refcount.treeVersion(document) == tree_version);
             std.debug.assert(active.contentsCurrent());
         }
-    };
+    }
 }
 
 /// `document`, which no window shows and nobody has read a style of, is for paper of `size` (what is printed in the margins of a sheet: html.print_margins): its media queries and its lengths of

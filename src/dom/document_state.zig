@@ -473,6 +473,8 @@ pub const InternalState = struct {
     /// html's script processing model through dom.document_scripts, which
     /// this impl installs.
     scripts: dom_document_scripts.Scripts,
+    /// Paint Timing: when something of it was first seen (dom.paint_timing). OWNED; null for a document that no navigable shows.
+    paints: ?*@import("paint_timing.zig").Paints = null,
     /// HTML 3.1.6: ordered set of elements blocking rendering.
     render_blocking_elements: @import("document_rendering.zig").ElementSet,
     /// The document's style engine (dom.style): its sheets and its
@@ -799,6 +801,8 @@ pub const InternalState = struct {
         // Script execution lists (don't own the script elements, just the list storage)
         self.scripts.deinit();
         self.render_blocking_elements.deinit();
+        if (self.paints) |paints| paints.destroy();
+        self.paints = null;
         self.style_engine.deinit();
         self.adopted_style_sheets.deinit();
 

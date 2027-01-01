@@ -168,7 +168,7 @@ fn height(from: ?*Instance, above: Above, layer: ?*top_layer.State) usize {
 fn move(document: *Instance, base: *NodeBase, state: Designation, was: ?*Instance, is: ?*Instance, above: Above) void {
     var moving = Moving.begin(base, state) orelse return;
     walk(&moving, document, state, was, is, above);
-    if (moving.reached) @import("../update_the_rendering.zig").changed(document);
+    if (moving.reached) @import("../update_the_rendering.zig").stateChanged(document);
 }
 
 fn walk(moving: *Moving, document: *Instance, state: Designation, was: ?*Instance, is: ?*Instance, above: Above) void {
@@ -299,7 +299,7 @@ fn waysMoved(document: *Instance, place: usize) void {
     counted(document);
     const engine = invalidation.engineOfNode(documentNode(document) orelse return) orelse return;
     engine.designationWaysMoved(place);
-    @import("../update_the_rendering.zig").changed(document);
+    @import("../update_the_rendering.zig").stateChanged(document);
 }
 
 /// Whether the pointer's states go up from `element`, which may have left the document with

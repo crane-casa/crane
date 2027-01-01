@@ -1987,7 +1987,7 @@ const Moving = struct {
             if (holder) |own| {
                 try self.taken.put(self.scratch, index, 0);
                 if (filling.partedAround(own)) |across| if (try self.goesOnAcross(index, own, across)) continue;
-                if (!filling.isInAcross(index, own) and self.isInFlow(own)) if (try filling.unitAround(own)) |around_it| {
+                if (!filling.isInAcross(index, own) and self.isInFlow(own) and !self.isInTall(own)) if (try filling.unitAround(own)) |around_it| {
                     try self.goesOn(index, own, around_it);
                     continue;
                 };
@@ -2020,6 +2020,15 @@ const Moving = struct {
     fn isInFlow(self: *const Moving, index: Index) bool {
         if (self.filling.rows.items.len == 0) return false;
         return if (self.positionedAround(index)) |at| self.taken.contains(at) else true;
+    }
+
+    /// Whether box `index` is one that is on several sheets of paper as it is, parted by none, or is in such a one: what it holds goes on there with it (sheets.zig `Copies`).
+    fn isInTall(self: *const Moving, index: Index) bool {
+        const sheets = self.tree.sheets orelse return false;
+        if (sheets.tall.count() == 0) return false;
+        var at = index;
+        while (at != box_tree.none) : (at = self.tree.containingBlock(at)) if (sheets.tall.contains(at)) return true;
+        return false;
     }
 
     /// The nearest positioned box around box `index` in the container, or that itself.

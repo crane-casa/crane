@@ -209,6 +209,7 @@ pub fn installHooks() void {
         .run_load_event_steps = &contentNavigableLoadEventSteps,
         .stop_loading = &stopLoadingDocument,
         .is_navigating = &documentIsNavigating,
+        .is_leaving = &documentIsLeaving,
         .load_delay_may_have_ended = &childLoadDelayMayHaveEnded,
         .load_stopped = &contentDocumentLoadStopped,
     });
@@ -3604,6 +3605,14 @@ fn startFetch(record: *Navigation) void {
     // program's address, as every other of the scheme is (`handOff` below).
     if (navigate_steps.isNewTabPage(url) and (record.browser_initiated or record.traversal_entry != 0) and record.integration.iframe_element == null) {
         record.response = htmlResponse(allocator, url, "") catch navigation_fetch.networkErrorResult(allocator, url) catch return endNavigation(record.navigables, record.id);
+        return queueCommit(record);
+    }
+    // Another page of the browser's own, which it has not: there is no such address, and whoever went there is told so by the error page. So
+    // does Chrome 160 with a name of this scheme that it has no page for. (Lighthouse leaves the page that it measures for `chrome://terms`, to
+    // see whether it comes back from the back/forward cache, and waits for the load event of what stands there; GitHub #2460.)
+    if (navigate_steps.isOwnPage(url) and (record.browser_initiated or record.traversal_entry != 0) and record.integration.iframe_element == null) {
+        record.response = navigation_fetch.networkErrorResult(allocator, url) catch return endNavigation(record.navigables, record.id);
+        record.response.?.net_error = .invalid_url;
         return queueCommit(record);
     }
 
@@ -8410,6 +8419,12 @@ fn stopNavigation(integration: *IFrameIntegration, by: dom_module.content_naviga
         .none => if (stopped.any) if (integration.browsing_context) |bc| reloadEnded(@ptrCast(bc), stopped.ended_navigation),
         .traversal => {},
     }
+}
+
+/// dom.content_navigables.isLeaving, but for a reload that waits.
+fn documentIsLeaving(document: *runtime.Instance) bool {
+    const integration = navigableOfDocument(document) orelse return false;
+    return integration.ongoing_navigation != .none;
 }
 
 /// Document.open step 8's condition, independent of Window.stop.

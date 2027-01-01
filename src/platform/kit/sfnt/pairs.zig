@@ -123,9 +123,9 @@ pub const Moves = struct {
 
 /// The kerning of `face`, whose `characters` are those that may make a pair, in their order: of all of them, or of the European ones, where all would take too
 /// much. None of a face that says of it what cannot be. `axes`: how many a variable font has, 0 for none.
-pub fn read(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_glyphs: u16, characters: []const Character, axes: usize) error{OutOfMemory}!Kerning {
+pub fn read(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_glyphs: u16, characters: []const Character, axes: usize, language: u32) error{OutOfMemory}!Kerning {
     if (characters.len == 0 or face.find(tag("GPOS")) == null and face.find(tag("kern")) == null) return .{};
-    if (readOf(arena, gpa, face, units, num_glyphs, characters, axes, most_bytes)) |kerning| return kerning else |err| switch (err) {
+    if (readOf(arena, gpa, face, units, num_glyphs, characters, axes, language, most_bytes)) |kerning| return kerning else |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Corrupt => return .{},
         error.TooMuch => {},
@@ -139,7 +139,7 @@ pub fn read(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_g
     // Where these take too much to read with what the axes do to them, they are taken as the font is drawn itself.
     for ([_]usize{ axes, 0 }, 0..) |by_axes, i| {
         if (i == 1 and axes == 0) break;
-        if (readOf(arena, gpa, face, units, num_glyphs, european.items, by_axes, most_european_bytes)) |kerning| return kerning else |err| switch (err) {
+        if (readOf(arena, gpa, face, units, num_glyphs, european.items, by_axes, language, most_european_bytes)) |kerning| return kerning else |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Corrupt => break,
             error.TooMuch => {},
@@ -157,7 +157,7 @@ fn storeOf(face: sfnt.Face, axes: usize) ?[]const u8 {
     return if (at == 0) null else from(table, at) catch null;
 }
 
-fn readOf(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_glyphs: u16, characters: []const Character, axes: usize, most: usize) Error!Kerning {
+fn readOf(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_glyphs: u16, characters: []const Character, axes: usize, language: u32, most: usize) Error!Kerning {
     var room: std.heap.ArenaAllocator = .init(gpa);
     defer room.deinit();
     var reader: Reader = try .init(room.allocator(), units, num_glyphs, characters, most);
@@ -167,7 +167,7 @@ fn readOf(arena: Allocator, gpa: Allocator, face: sfnt.Face, units: u16, num_gly
             reader.moves_of = try room.allocator().alloc(u16, characters.len);
             @memset(reader.moves_of, 0);
         }
-        if (reader.readGpos(table)) |found| {
+        if (reader.readGpos(table, language)) |found| {
             if (found) {
                 const pairs = try reader.finish(arena);
                 if (pairs.moves.len == 0) return .{ .pairs = pairs };
@@ -385,12 +385,12 @@ const Reader = struct {
     const Rules = struct { first: u32 = 0, last: u32 = 0, name: u64 = 0 };
 
     /// Whether the font has the feature at all.
-    fn readGpos(self: *Reader, table: []const u8) Error!bool {
+    fn readGpos(self: *Reader, table: []const u8, language: u32) Error!bool {
         if (try u16At(table, 0) != 1) return false;
         var of_script: std.EnumArray(Script, std.ArrayList(u16)) = .initFill(.empty);
         var any = false;
         for (Script.all) |script| {
-            try lookups.ofFeature(self.room, table, script.name(), tag("kern"), of_script.getPtr(script));
+            try lookups.ofFeature(self.room, table, script.name(), language, tag("kern"), of_script.getPtr(script));
             any = any or of_script.get(script).items.len != 0;
         }
         if (!any) return false;

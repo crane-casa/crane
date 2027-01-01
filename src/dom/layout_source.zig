@@ -1116,7 +1116,8 @@ pub fn restyled(element: *Instance, node: *NodeBase, moved: bool, below: bool, g
     if (below and (slots.isSlot(node) or details_contents.isDetails(node) and !details_contents.isShown(node))) inheritedChanged(element, node, generated);
 }
 
-fn mayHaveState(node: *const NodeBase) bool {
+/// Whether the box of `node` may take something from its element's state (`elementState`). `pub` for the test that asks it of random elements.
+pub fn mayHaveState(node: *const NodeBase) bool {
     const data = element_data.ofNode(node) orelse return false;
     return data.name.is(.html, "select") or data.name.is(.html, "details") or !cannotBeEditingRoot(node, data);
 }
@@ -1787,7 +1788,7 @@ fn hintStyle(source: *Source, resolved: Resolved, values: *const ComputedStyle, 
     if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
     out.* = .{};
     try fill(values, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, out);
-    if (resolved.nodeBase()) |node| layout_fonts.fill(node, values, out);
+    if (resolved.nodeBase()) |node| layout_fonts.fill(node, values, laidOutLanguage, out);
 }
 
 /// Whether the layout of `document` has a control that is as large as what it shows (`field-sizing: content`): until it has, no text of one is told to it.
@@ -1995,7 +1996,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.pictures = source.pictures.items.ptr;
         out.picture_count = std.math.cast(u16, source.pictures.items.len) orelse std.math.maxInt(u16);
     }
-    if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, out);
+    if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, laidOutLanguage, out);
     const state = element_style.existingOf(resolved.node);
     // The layout is told of an element that comes to the document by its style only if it has a style state (invalidation.markInserted):
     // any other has no box yet.
@@ -2470,7 +2471,7 @@ fn controlLabel(context: ?*anyopaque, id: LayoutNode, out: *platform.ControlLabe
         out.button = .{ .text = .from(@import("control_labels.zig").choose_file) };
         const button = &out.button.?;
         fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, &button.style) catch return false;
-        if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, &button.style);
+        if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, laidOutLanguage, &button.style);
         button.look.color = box_paint.lettersColor(held.style);
         button.look.language = out.look.language;
         button.border = button.style.border;
@@ -3133,16 +3134,17 @@ fn documentOf(node: *NodeBase) ?*Instance {
 }
 
 /// The language of `root`, an element or the Document, and of what is in it and says none of its own is another one: each text whose
-/// `line-break` or `text-transform` goes by its language is told to the layout, and every one once the end of a source line did
+/// `line-break` or `text-transform` goes by its language, or that may have a font with rules of their own for one (font_languages.zig), is told to the layout, and every one once the end of a source line did
 /// (`isTextIdeographic`). Asked only where one was laid out (`StyleEngine.Rare.language_laid_out`).
 pub fn languageMoved(document_base: *NodeBase, root: *NodeBase) void {
     const all = if (document_base.registeredInstance()) |document| if (style_hooks.engineOf(document)) |engine| if (engine.rare) |rare| rare.line_ends_by_language else false else false else false;
+    const by_fonts = if (layout_fonts.setOf(document_base)) |set| set.knowsLanguages() else false;
     var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
     while (walk.next()) |node| {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
         const state = element_style.existingOfNode(node) orelse continue;
         const cached = state.cached orelse continue;
-        var breaks = breaksByLanguage(cached.style) or cached.generated.first_letter;
+        var breaks = by_fonts or breaksByLanguage(cached.style) or cached.generated.first_letter;
         var shows = all or showsByLanguage(cached.style);
         for (state.pseudo.items) |*p| {
             breaks = breaks or breaksByLanguage(p.cached.style);
@@ -3226,14 +3228,15 @@ fn lineIfEmpty(source: *Source, element: *runtime.Instance, node: *NodeBase, dat
     return editingRoot(element);
 }
 
-/// The shortcut's conditions (`lineIfEmpty`) of the element `node`.
-fn cannotBeEditingRoot(node: *const NodeBase, data: element_data.View) bool {
-    if (element_data.mayHaveNamed(node, &editable_attribute)) return false;
+/// The shortcut's conditions (`lineIfEmpty`) of the element `node`, whose data is `data`. `pub` for the same test.
+pub fn cannotBeEditingRoot(node: *const NodeBase, data: element_data.View) bool {
+    const attributes: element_data.Attributes = if (data.data.attrs) |list| .{ .list = list } else .none;
+    if (attributes.mayHaveNamed(node, &editable_attribute)) return false;
     if (isTextControl(data)) return false;
     const above = node.parent_node orelse return false;
-    // Null for a parent that is no element.
-    const parent = element_data.ofNode(above) orelse return retarget.isShadowRoot(above);
-    return !isTextControl(parent);
+    if (above.node_type != NodeBase.ELEMENT_NODE) return retarget.isShadowRoot(above);
+    // Its parent is an element of the same Browser.
+    return !isTextControl(element_data.NodeReader.in(data.scope).viewOf(above));
 }
 
 const editable_attribute: attribute_names.NameSet = .of(&.{"contenteditable"});
@@ -3727,7 +3730,7 @@ const snapping_longhands = [_]Longhand{
 };
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
-const longhands_of_own_fonts = [_]Longhand{ .font_variation_settings, .font_width, .font_optical_sizing, .font_variant_ligatures, .font_feature_settings, .font_variant_caps, .font_variant_alternates, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning };
+const longhands_of_own_fonts = [_]Longhand{ .font_variation_settings, .font_width, .font_optical_sizing, .font_variant_ligatures, .font_feature_settings, .font_variant_caps, .font_variant_alternates, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_language_override };
 
 comptime {
     @setEvalBranchQuota(20_000);
@@ -4093,15 +4096,17 @@ fn displayOf(display: css.style_values.Display) platform.LayoutDisplay {
 
 /// What `style` says of how its text is measured (platform.measureText): the
 /// part of `fill` that a text of no box is asked with, a drawing's, as it is shown.
-/// `node`: of the document whose fonts it may have; null for none.
+/// `node`: of the document whose fonts it may have, and its text's language; null for none.
 pub fn textStyle(node: ?*NodeBase, style_values: *const ComputedStyle) LayoutStyle {
-    return textStyleIn(if (node) |its| layout_fonts.setOf(its) else null, style_values);
+    var out = installedTextStyle(style_values);
+    if (node) |its| layout_fonts.fill(its, style_values, laidOutLanguage, &out);
+    return out;
 }
 
-/// ... with the fonts of `set`: a document's, or a worker's.
-pub fn textStyleIn(set: ?*@import("style/font_loading.zig").Set, style_values: *const ComputedStyle) LayoutStyle {
+/// ... with the fonts of `set`, a document's or a worker's, for a text in `language`.
+pub fn textStyleIn(set: ?*@import("style/font_loading.zig").Set, style_values: *const ComputedStyle, language: []const u8) LayoutStyle {
     var out = installedTextStyle(style_values);
-    if (set) |its| layout_fonts.fillFrom(its, style_values, &out);
+    if (set) |its| layout_fonts.fillFrom(its, style_values, language, &out);
     return out;
 }
 

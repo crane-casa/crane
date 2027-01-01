@@ -64,15 +64,16 @@ const Reader = struct {
 
     fn readTable(self: *Reader, table: []const u8, advances: anytype, features: []const platform.FontFeature) (bytes.Error || error{ OutOfMemory, TooMuch })!void {
         if (try u16At(table, 0) != 1) return;
+        const language = platform.FontFeature.languageIn(features);
         var required: std.ArrayList(u16) = .empty;
         defer required.deinit(self.gpa);
-        try lookups.ofFeature(self.gpa, table, tag("latn"), tag("rlig"), &required);
+        try lookups.ofFeature(self.gpa, table, tag("latn"), language, tag("rlig"), &required);
         var all: std.ArrayList(u16) = .empty;
         defer all.deinit(self.gpa);
         try all.appendSlice(self.gpa, required.items);
-        for ([_]u32{ tag("liga"), tag("clig") }) |feature| if (!isOff(features, feature)) try lookups.ofFeature(self.gpa, table, tag("latn"), feature, &all);
+        for ([_]u32{ tag("liga"), tag("clig") }) |feature| if (!isOff(features, feature)) try lookups.ofFeature(self.gpa, table, tag("latn"), language, feature, &all);
         // (`dlig`, `hlig`: "discretionary-ligatures", "historical-ligatures"; and whatever else one asks for by its name.)
-        for (features) |feature| if (feature.value != 0 and !isOff(features, feature.tag) and feature.tag != tag("rlig") and feature.tag != tag("liga") and feature.tag != tag("clig")) try lookups.ofFeature(self.gpa, table, tag("latn"), feature.tag, &all);
+        for (features) |feature| if (feature.value != 0 and !isOff(features, feature.tag) and feature.tag != tag("rlig") and feature.tag != tag("liga") and feature.tag != tag("clig")) try lookups.ofFeature(self.gpa, table, tag("latn"), language, feature.tag, &all);
         // (They are applied by their numbers, whichever feature each is of.)
         sorting.stable(u16, all.items, {}, std.sort.asc(u16));
         for (all.items) |number| {

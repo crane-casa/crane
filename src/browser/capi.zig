@@ -257,8 +257,8 @@ fn navigationEvent(out: *Event, strings: *CallStrings, milestone: *const host_ev
         // The request's start is DevTools' (its command hold), and so are the
         // end of a restored page's pageshow, a popup that stays at the
         // document it was made with, the unload of a closing tab and what a
-        // page is about to do, no C event.
-        .navigable_created, .navigable_destroyed, .request_started, .reactivated, .stayed, .unloading, .unloaded, .refresh_scheduled, .refresh_given_up, .script_address => return false,
+        // page is about to do, no C event; nor is what a page first shows, which a host asks its page for.
+        .painted, .navigable_created, .navigable_destroyed, .request_started, .reactivated, .stayed, .unloading, .unloaded, .refresh_scheduled, .refresh_given_up, .script_address => return false,
     }
     return true;
 }
