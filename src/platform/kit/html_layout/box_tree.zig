@@ -83,6 +83,8 @@ const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
 const moved_mod = @import("moved.zig");
 const foreign = @import("foreign.zig");
+const math = @import("math.zig");
+const text_writer = @import("text_writer.zig");
 const turn_mod = @import("turn.zig");
 pub const Turn = turn_mod.Turn;
 const builtin = @import("builtin");
@@ -453,7 +455,7 @@ pub const Box = struct {
     /// an option or a picture whose contents are its label, or the root of a drawing.
     pub fn isChildless(self: *const Box) bool {
         // (But for a select whose popup is shown: `Builder.selectChildren`.)
-        return self.replaced != .no and !(self.replaced == .select and self.style.picker_open) or self.html_role == .input_button or self.html_role == .option or self.html_role == .alternative or self.html_role == .drawing;
+        return self.replaced != .no and !(self.replaced == .select and self.style.picker_open) or self.html_role == .input_button or self.html_role == .option or self.html_role == .alternative or self.html_role == .drawing or self.html_role == .space;
     }
 
     /// Whether nothing in its element has a box: it `isChildless`, or `isBarren`.
@@ -524,7 +526,7 @@ pub const Box = struct {
             .button, .input_button, .alternative, .ticked, .drawing, .frameset, .foreign_object, .list_box => return .none,
             // ("The 'display' value is expected to behave as if its computed value was blockified", HTML 15.3.12.)
             .legend => if (self.out_of_flow == .legend and self.style.display.box == .internal) return .none,
-            .other, .root, .body, .table, .cell, .column, .word_break, .fieldset, .option, .drawn_option, .option_group, .group_label, .turned => {},
+            .other, .root, .body, .table, .cell, .column, .word_break, .fieldset, .option, .drawn_option, .option_group, .group_label, .turned, .formula, .space => {},
         }
         return .ofDisplay(&self.style.display);
     }
@@ -568,7 +570,8 @@ pub const Box = struct {
         return self.replaced == .svg or self.html_role == .drawing;
     }
 
-    /// Whether it is in the top layer (CSS Position 4 3): nothing of the page is around it.
+    /// Whether it is in the top layer (CSS Position 4 3): nothing of the page is around it, holds it or moves it. A `<br>` and a `<wbr>` there have no box of their own, and stand on their line all the
+    /// same; and a text has the style of its element.
     pub fn isTopLayer(self: *const Box) bool {
         return self.style.top_layer and self.isFrame();
     }
@@ -584,9 +587,14 @@ pub const Box = struct {
         return self.style.display.inner == .grid and self.holdsItems();
     }
 
-    /// Whether its children are items: it is one of the two.
+    /// Whether its children are items: it is one of the two, or an element of a formula that has each in its place (math.zig).
     pub fn isItemContainer(self: *const Box) bool {
-        return (self.style.display.inner == .flex or self.style.display.inner == .grid) and self.holdsItems();
+        return self.style.display.inner.holdsItems() and self.holdsItems();
+    }
+
+    /// Whether its contents are neither lines nor blocks that it lays out as any block does: it is one of those, or a token of a formula.
+    pub fn laysOutItself(self: *const Box) bool {
+        return self.style.display.inner.isNoFlow() and self.holdsItems();
     }
 
     fn holdsItems(self: *const Box) bool {
@@ -766,6 +774,10 @@ pub const HtmlRole = enum(u8) {
     legend,
     /// A box of nobody with all that an element holds whose lines do not run as those around it (turn.zig).
     turned,
+    /// An element of a formula (`Tree.formulas`; math.zig).
+    formula,
+    /// An `<mspace>`, which is one too: what is in it has no box ("empty element", MathML Core 3.2.5).
+    space,
 
     /// Whether the element uses HTML 15.5.3's button layout (block.zig).
     pub fn isButton(self: HtmlRole) bool {
@@ -1185,6 +1197,10 @@ pub const Tree = struct {
     /// The room between floats of each box that was laid out in one (block.zig
     /// `besideFloats`; `Flags.beside_floats`): it is laid out again when that is another one.
     rooms: std.AutoArrayHashMapUnmanaged(Index, RoomBeside) = .empty,
+    /// What is known of each element of a formula, by its box (math.zig); null in a tree that never had one.
+    formulas: ?*math.Formulas = null,
+    /// The built-in fonts of who has this tree, for what a formula asks of them: its own where nobody said them.
+    font_files: ?*text_writer.Files = null,
     /// The rooms beside floats that a box was too high for (block.zig `offeredLess`), in a document with size containers: what is in one is of its size, and may be low
     /// again in the room that it has then, so that there would be room for it in the first one once more. No box is offered such a room again as long as the pass goes on, nor
     /// after it until something in the box is another one (`tooHighFor`; GitHub #2074).
@@ -1246,6 +1262,13 @@ pub const Tree = struct {
     /// The elements whose animations make stacking contexts of their boxes (LayoutSource.animatedLayers), and those boxes, as `paint_order` has them.
     animated: std.ArrayList(LayoutNode) = .empty,
     animated_boxes: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
+    /// What LayoutSource.captured answered then, and the boxes of those elements; the first of them has no place among these, and is `shows_captured`.
+    captured: std.ArrayList(LayoutNode) = .empty,
+    captured_boxes: std.AutoArrayHashMapUnmanaged(Index, []const Index) = .empty,
+    shows_captured: Index = none,
+    /// `paint_order` once more, where any is captured: first what is not (`uncaptured`), and then what each of them has in it, which `captured_boxes` has.
+    parted_order: []Index = &.{},
+    uncaptured: []const Index = &.{},
     /// How many boxes are size containers (LayoutStyle.size_container).
     containers: u32 = 0,
     /// Whether the contents of one are read after the source was told how large
@@ -1373,6 +1396,7 @@ pub const Tree = struct {
         self.content_ends.deinit(allocator);
         self.content_shifts.deinit(allocator);
         self.legend_rooms.deinit(allocator);
+        if (self.formulas) |formulas| formulas.deinit(allocator);
         self.rooms.deinit(allocator);
         self.too_high.deinit(allocator);
         self.trimmed.deinit(allocator);
@@ -1428,6 +1452,9 @@ pub const Tree = struct {
         self.top_order.deinit(allocator);
         self.animated.deinit(allocator);
         self.animated_boxes.deinit(allocator);
+        self.captured.deinit(allocator);
+        self.captured_boxes.deinit(allocator);
+        allocator.free(self.parted_order);
         self.waiting.deinit(allocator);
         self.unsaid.deinit(allocator);
         self.sized.deinit(allocator);
@@ -1459,6 +1486,7 @@ pub const Tree = struct {
         self.content_ends.clearRetainingCapacity();
         self.content_shifts.clearRetainingCapacity();
         self.legend_rooms.clearRetainingCapacity();
+        if (self.formulas) |formulas| formulas.clear(allocator);
         self.rooms.clearRetainingCapacity();
         self.trimmed.clearRetainingCapacity();
         self.line_areas.clearRetainingCapacity();
@@ -1553,6 +1581,7 @@ pub const Tree = struct {
             "markers",        "spans",        "collapsing", "node_styles", "captions",   "drawings",    "initials",
         };
         inline for (by_place) |name| for (@field(self, name).keys()) |index| if (!self.isBox(index)) return name;
+        if (self.formulas) |formulas| for (formulas.records.keys()) |index| if (!self.isBox(index)) return "formulas";
         var nodes = self.by_node.iterator();
         while (nodes.next()) |entry| if (!self.isBox(entry.value)) return "by_node";
         return null;
@@ -1836,12 +1865,62 @@ pub const Tree = struct {
         dropping.all(&self.top_order);
         dropping.all(&self.animated);
         dropping.all(&self.animated_boxes);
+        dropping.all(&self.captured);
+        dropping.all(&self.captured_boxes);
+        self.shows_captured = none;
+        allocator.free(self.parted_order);
+        self.parted_order = &.{};
+        self.uncaptured = &.{};
     }
 
-    /// Whether what is in box `index` is one picture, for its style or for what is animated on its element.
+    /// `parted_order` of `paint_order`, which is made.
+    pub fn partOrder(self: *Tree, allocator: Allocator) Allocator.Error!void {
+        const all = self.captured_boxes.count();
+        if (all == 0) return;
+        const order = self.paint_order.?;
+        // Of each box whose it is, 0 for the page's own; and how many each has.
+        const owners = try allocator.alloc(u32, order.len);
+        defer allocator.free(owners);
+        const ends = try allocator.alloc(usize, all + 1);
+        defer allocator.free(ends);
+        @memset(ends, 0);
+        for (order, owners) |index, *owner| {
+            owner.* = if (self.capturedAround(index)) |at| @intCast(at + 1) else 0;
+            ends[owner.*] += 1;
+        }
+        const out = try allocator.alloc(Index, order.len);
+        allocator.free(self.parted_order);
+        self.parted_order = out;
+        var from: usize = 0;
+        for (ends, 0..) |*end, i| {
+            const some = out[from..][0..end.*];
+            if (i == 0) self.uncaptured = some else self.captured_boxes.values()[i - 1] = some;
+            from += end.*;
+            end.* = from - end.*;
+        }
+        for (order, owners) |index, owner| {
+            out[ends[owner]] = index;
+            ends[owner] += 1;
+        }
+    }
+
+    /// Which of `captured_boxes` box `index` is shown in, by its place there.
+    fn capturedAround(self: *const Tree, index: Index) ?usize {
+        var at = index;
+        while (at != none and at != self.shows_captured) : (at = self.get(at).parent) if (self.captured_boxes.getIndex(at)) |i| return i;
+        return null;
+    }
+
+    /// Whether what is in box `index` is one picture, for its style, for what is animated on its element or for where that is shown.
     pub fn isLayered(self: *const Tree, index: Index) bool {
         const box = self.get(index);
-        return box.kind != .text and (box.style.stacks or (self.animated_boxes.count() != 0 and self.animated_boxes.contains(index)));
+        if (box.kind == .text) return false;
+        return box.style.stacks or (self.animated_boxes.count() != 0 and self.animated_boxes.contains(index)) or (self.captured_boxes.count() != 0 and self.captured_boxes.contains(index));
+    }
+
+    /// Whether box `index` is shown in a picture, and not here: it is of an element that is captured, or in one (LayoutSource.captured).
+    pub fn isCaptured(self: *const Tree, index: Index) bool {
+        return self.captured_boxes.count() != 0 and self.capturedAround(index) != null;
     }
 
     /// Append `child` (unlinked) as `parent`'s last child.
@@ -1960,7 +2039,15 @@ pub const Tree = struct {
         if (box.flags.offset) _ = self.offsets.swapRemove(index);
         if (box.flags.block_line) self.dropLineArea(allocator, index);
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
-        if (box.html_role == .fieldset or box.html_role == .turned) _ = self.legend_rooms.swapRemove(index);
+        switch (box.html_role) {
+            .fieldset => _ = self.legend_rooms.swapRemove(index),
+            .turned => {
+                _ = self.legend_rooms.swapRemove(index);
+                self.dropFormula(allocator, index);
+            },
+            .formula, .space => self.dropFormula(allocator, index),
+            else => {},
+        }
         if (box.kind == .text and self.text_cuts.count() != 0) _ = self.text_cuts.swapRemove(index);
         if (box.node_kind == .first_letter) _ = self.initials.swapRemove(index);
         if (self.hasArranged() and arranges(box.style)) self.arranged +%= 1;
@@ -2009,6 +2096,29 @@ pub const Tree = struct {
         box.* = .{ .node = .none, .node_kind = .none, .kind = .text, .style = undefined, .flags = .{ .free = true } };
         // `add` made room for every slot.
         self.free.appendAssumeCapacity(index);
+    }
+
+    /// What is known of `index`, an element of a formula; null for any other box. (For as long as no box is made.)
+    pub fn formulaOf(self: *const Tree, index: Index) ?*math.Record {
+        return (self.formulas orelse return null).records.getPtr(index);
+    }
+
+    /// Box `index` is that of an element of a formula which says `facts`.
+    pub noinline fn keepFormula(self: *Tree, allocator: Allocator, index: Index, facts: *const platform.LayoutMath) Allocator.Error!void {
+        try (try self.formulasHere(allocator)).records.put(allocator, index, .{ .facts = facts.* });
+    }
+
+    /// `formulas`, from now on.
+    pub fn formulasHere(self: *Tree, allocator: Allocator) Allocator.Error!*math.Formulas {
+        if (self.formulas) |formulas| return formulas;
+        const made = try allocator.create(math.Formulas);
+        made.* = .{};
+        self.formulas = made;
+        return made;
+    }
+
+    fn dropFormula(self: *Tree, allocator: Allocator, index: Index) void {
+        if (self.formulas) |formulas| formulas.remove(allocator, index);
     }
 
     /// What is kept beside a table and its parts goes with their boxes.
@@ -2357,7 +2467,7 @@ pub const Tree = struct {
     pub fn textOn(self: *const Tree, index: Index) ?Index {
         return switch (self.get(index).node_kind) {
             .text => index,
-            .before, .after, .marker, .checkmark, .picker_icon => self.textIn(index),
+            .before, .after, .marker, .checkmark, .picker_icon, .legend => self.textIn(index),
             else => null,
         };
     }
@@ -3076,7 +3186,7 @@ pub const StyleStore = struct {
         pub const Rare = packed struct(u16) {
             /// Something in it makes a block a formatting context of its own (block.zig `isApart`).
             is_apart: bool,
-            /// One of its sizes is `stretch`, or its width is by what is in the box (block.zig `isHeldByContents`).
+            /// One of its sizes is `stretch`, or its width is by what is in the box (block.zig `isHeldByContents`; math.zig `widthsBefore`).
             stretches: bool,
             held_by_contents: bool,
             /// It asks for columns (columns.zig `asksFor`).
@@ -3092,7 +3202,7 @@ pub const StyleStore = struct {
                 .style = style.*,
                 .font = font,
                 .metrics = inline_layout.metricsOf(style, font),
-                .rare = .{ .is_apart = block_layout.isApart(style), .stretches = style_mod.stretches(style), .held_by_contents = block_layout.isHeldByContents(style), .columns = columns_mod.asksFor(style), .holds_height = style_mod.holdsHeight(style) },
+                .rare = .{ .is_apart = block_layout.isApart(style), .stretches = style_mod.stretches(style), .held_by_contents = block_layout.isHeldByContents(style) or style.display.inner.isInFormula(), .columns = columns_mod.asksFor(style), .holds_height = style_mod.holdsHeight(style) },
             };
         }
 
@@ -3424,7 +3534,7 @@ pub const Builder = struct {
     pub fn turnsInside(style: *const LayoutStyle, role: HtmlRole, replaced: Replaced) bool {
         if (style.writing_mode == .horizontal_tb or replaced != .no) return false;
         switch (role) {
-            .other, .root, .body, .table, .cell, .column, .button, .input_button, .alternative, .ticked, .fieldset, .legend => {},
+            .other, .root, .body, .table, .cell, .column, .button, .input_button, .alternative, .ticked, .fieldset, .legend, .formula, .space => {},
             .list_box => return true,
             .drawing, .word_break, .frameset, .foreign_object, .option, .drawn_option, .option_group, .group_label, .turned => return false,
         }
@@ -3456,6 +3566,10 @@ pub const Builder = struct {
         const kept = try self.tree.styles.intern(self.allocator, &value);
         const made = try self.append(index, .{ .node = .none, .node_kind = .none, .kind = .block, .style = kept, .html_role = .turned });
         try self.tree.hearColumns(self.allocator, made, kept);
+        if (kept.display.inner.isNoFlow()) if (self.tree.formulaOf(index)) |record| {
+            const facts = record.facts;
+            try self.tree.keepFormula(self.allocator, made, &facts);
+        };
         self.tree.has_turned = true;
         if (kept.display.inner == .table and kept.border_collapse) try self.tree.collapsing.put(self.allocator, made, true);
         try self.tree.keepNear(self.allocator, true, true);
@@ -3790,12 +3904,14 @@ pub const Builder = struct {
         errdefer if (is_held) self.tree.styles.release(self.allocator, own_style);
         var local: []const u8 = "";
         var html = false;
+        var space: platform.LayoutNamespace = .other;
         // (Nothing else has a box there: `foreignIn`.)
         const is_foreign = parent != none and self.tree.get(parent).isDrawing();
         if (node_kind == .element) {
             const name = self.reader.name(node);
             local = name[0];
-            html = name[1] == .html and !is_foreign;
+            space = name[1];
+            html = space == .html and !is_foreign;
         }
         // `local` is borrowed until the next read: what it decides, first.
         const named: ?Named = if (html) std.meta.stringToEnum(Named, local) else null;
@@ -3804,10 +3920,13 @@ pub const Builder = struct {
         const is_select = named == .select;
         const in_list: HtmlRole = if (html and (self.tree.list_boxes != 0 or self.tree.has_top_layer)) self.roleInList(parent, local) else .other;
         var role: HtmlRole = if (html and parent == none) .root else roleNamed(named);
-        const svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg");
+        const svg = space == .svg and std.mem.eql(u8, local, "svg");
         const foreign_svg = svg and parent != none;
         if (svg and parent == none) role = .drawing;
-        const reads_attributes = readsAttributes(named) or foreign_svg or role == .cell or role == .column or in_list != .other;
+        // (Its facts are read once more when it has its box: a record that is none would be a wide gap on the stack of every element of every page.)
+        const part_of_formula: ?platform.LayoutMath.Kind = if (space == .mathml) self.formulaKind(node, own_style) else null;
+        if (part_of_formula) |which| role = if (which == .space) .space else .formula;
+        const reads_attributes = readsAttributes(named) or foreign_svg or role == .cell or role == .column or in_list != .other or part_of_formula != null;
         // (Everything in a set that has a box is one, or a set itself: `isFramed`. A frame that is in none shows nothing, HTML 15.6.)
         const framed = role != .frameset and parent != none and self.tree.get(parent).html_role == .frameset;
         // How many rows a list box shows (HTML 15.5.16), which lays out its children, as a
@@ -3838,7 +3957,9 @@ pub const Builder = struct {
         if (is_seated) style = try self.seat(own_style, self.space, role, replaced);
         defer if (is_seated) self.tree.styles.release(self.allocator, own_style);
         is_held = false;
-        const kind, var out_of_flow = kindOf(style, replaced, if (named == .br) .line_break else if (role == .word_break) .word_break else if (role.isButton() or role == .alternative or role == .ticked) .button else if (role == .legend and self.isRendered(parent, style)) .legend else .other, floats);
+        var kind, var out_of_flow = kindOf(style, replaced, if (named == .br) .line_break else if (role == .word_break) .word_break else if (role.isButton() or role == .alternative or role == .ticked) .button else if (role == .legend and self.isRendered(parent, style)) .legend else .other, floats);
+        // (Each child of an element of a formula stands in its place there, as a flex item does whose display the source has said so of: CSS Display 3 2.7.)
+        if (!floats and kind == .atomic_inline and self.tree.get(parent).style.display.inner == .math) kind = .block;
         if (style.top_layer) self.tree.has_top_layer = true;
         if (style.clip_path) self.tree.has_clip_paths = true;
         if (style.transformed) self.tree.any_moved = true;
@@ -3863,7 +3984,8 @@ pub const Builder = struct {
         try self.tree.hearColumns(self.allocator, index, style);
         try self.tree.by_node.put(self.allocator, node.id, index);
         self.passesNoneOn(node);
-        if (role == .cell or role == .column) _ = try self.readSpan(index);
+        if (role == .cell or role == .column or part_of_formula == .cell) _ = try self.readSpan(index);
+        if (part_of_formula != null) try self.keepFacts(index, node, own_style);
         const part = self.tree.get(index).part();
         if (part == .table and style.border_collapse) try self.tree.collapsing.put(self.allocator, index, true);
         if ((part == .column or part == .column_group) and style.visibility == .collapse) self.tree.hides_columns = true;
@@ -3887,7 +4009,7 @@ pub const Builder = struct {
             return index;
         }
         if (self.tree.get(index).more.waits) return index;
-        if (self.tree.skips(style) or self.tree.get(index).isBarren()) return index;
+        if (self.tree.skips(style) or self.tree.get(index).isBarren() or role == .space) return index;
         const turns = turnsInside(style, role, replaced);
         const holder = if (turns) try self.turnedInside(index, own_style) else index;
         if (role == .alternative) try self.signIn(holder, self.tree.get(holder).style);
@@ -3906,6 +4028,24 @@ pub const Builder = struct {
         }
         inside.* = if (base_select) .select else if (role == .option_group) .group else .children;
         return index;
+    }
+
+    noinline fn formulaKind(self: *const Builder, node: LayoutNode, style: *const LayoutStyle) ?platform.LayoutMath.Kind {
+        return if (self.formulaIn(node, style)) |facts| facts.kind else null;
+    }
+
+    noinline fn keepFacts(self: *Builder, index: Index, node: LayoutNode, style: *const LayoutStyle) Allocator.Error!void {
+        if (self.formulaIn(node, style)) |*facts| try self.tree.keepFormula(self.allocator, index, facts);
+    }
+
+    /// What element `node` says of its layout, whose `style` has `math` in its display; null for one that is none of MathML's.
+    pub fn formulaIn(self: *const Builder, node: LayoutNode, style: *const LayoutStyle) ?platform.LayoutMath {
+        const inner = style.display.inner;
+        if (inner != .math and inner != .math_text and !(style.display.box == .normal and inner == .table)) return null;
+        if (self.reader.name(node)[1] != .mathml) return null;
+        const facts = self.reader.math(node);
+        // (Any other element with `display: table` is as one of HTML's.)
+        return if ((inner == .table) == (facts.kind == .table)) facts else null;
     }
 
     /// The box of the text that `node` says it shows (LayoutSource.text), if any, in box `parent`
@@ -3973,7 +4113,7 @@ pub const Builder = struct {
     pub noinline fn write(self: *Builder, index: Index) Allocator.Error!void {
         const tree = self.tree;
         const its = tree.get(index);
-        if (its.style.display.list_item and (its.node_kind == .before or its.node_kind == .after)) try self.markerIn(tree.insideOf(index), its.node);
+        if (its.style.display.list_item and (its.node_kind == .before or its.node_kind == .after or its.node_kind == .legend)) try self.markerIn(tree.insideOf(index), its.node);
         const content = self.reader.text(tree.get(index).node);
         return self.writeIn(tree.insideOf(index), content, style_mod.picturesOf(tree.nodeStyle(index)));
     }
@@ -4016,11 +4156,13 @@ pub const Builder = struct {
     pub fn readSpan(self: *Builder, index: Index) Allocator.Error!bool {
         const tree = self.tree;
         const node = tree.get(index).node;
-        const is_cell = tree.get(index).html_role == .cell;
+        // (3.5.3: of an `mtd` "always reading colspan as columnspan".)
+        const of_formula = tree.get(index).html_role == .formula;
+        const is_cell = tree.get(index).html_role == .cell or of_formula;
         const span: Span = .{
-            .columns = try self.countIn(node, if (is_cell) "colspan" else "span", 1, 1000),
+            .columns = try self.countIn(node, if (of_formula) "columnspan" else if (is_cell) "colspan" else "span", 1, 1000),
             .rows = if (is_cell) try self.countIn(node, "rowspan", 0, 65534) else 1,
-            .nowrap = is_cell and self.quirks == .quirks and try self.reader.attribute(node, "nowrap") != null,
+            .nowrap = is_cell and !of_formula and self.quirks == .quirks and try self.reader.attribute(node, "nowrap") != null,
         };
         const was = tree.spanOf(index);
         if (std.meta.eql(span, was)) return false;
@@ -4197,7 +4339,7 @@ pub const Builder = struct {
     }
 
     /// A details element's children (HTML 15.5.5), in the two slots of its shadow tree: its first summary child - a line for "its own
-    /// legend", which the user agent provides where there is none - and the rest in a block of its own, whose contents a closed
+    /// legend" where there is none, by the source's word (`LayoutNodeKind.legend`) or an empty one - and the rest in a block of its own, whose contents a closed
     /// one skips as `content-visibility: hidden` does. `run` is what comes before that block from here on; that block's contents and
     /// what comes after it are the two runs that it interrupts.
     ///
@@ -4208,10 +4350,15 @@ pub const Builder = struct {
         var holder: LayoutNode = .none;
         const children = if (style.details_own) try self.withoutHolder(run.children, &holder) else run.children;
         const parts = try self.reader.scratch.alloc(LayoutNode, children.len);
-        // ::marker and ::before stand first, ::after last (LayoutSource.children).
+        // ::marker and ::before stand first, and the legend behind them; ::after last (LayoutSource.children).
+        var has_legend = false;
         var first: usize = 0;
         while (first < children.len) : (first += 1) switch (self.reader.kind(children[first])) {
             .backdrop, .marker, .before => parts[first] = children[first],
+            .legend => {
+                parts[first] = children[first];
+                has_legend = true;
+            },
             else => break,
         };
         const last = if (children.len > first and self.reader.kind(children[children.len - 1]) == .after) children.len - 1 else children.len;
@@ -4232,7 +4379,7 @@ pub const Builder = struct {
         try outer.ensureUnusedCapacity(self.reader.scratch, 2);
         // The last to end holds the style.
         outer.appendAssumeCapacity(.{ .parent = run.parent, .style = style, .children = children[last..], .holds = run.holds });
-        outer.appendAssumeCapacity(.{ .parent = run.parent, .style = style, .children = if (skipped) &.{} else contents, .contents = .to_enter, .legend = summary == null, .holder = holder });
+        outer.appendAssumeCapacity(.{ .parent = run.parent, .style = style, .children = if (skipped) &.{} else contents, .contents = .to_enter, .legend = summary == null and !has_legend, .holder = holder });
         run.holds = false;
         run.children = parts[0..first];
     }
@@ -4419,7 +4566,7 @@ pub const Builder = struct {
                 const index = try self.append(holder, .{ .node = child, .node_kind = .text, .kind = .text, .style = own_style });
                 try self.tree.by_node.put(self.allocator, child.id, index);
             },
-            .element, .backdrop, .before, .after, .marker, .checkmark, .picker_icon => |kind| {
+            .element, .backdrop, .before, .after, .marker, .checkmark, .picker_icon, .legend => |kind| {
                 if (self.depth >= max_depth) {
                     self.noBox(child);
                     return .passed;
@@ -4498,6 +4645,13 @@ pub const Builder = struct {
         return .passed;
     }
 
+    /// Whether `box`, a block, is one only for the formula that it is in (`kindOf`).
+    fn wouldBeOnLine(box: *const Box) bool {
+        if (box.out_of_flow != .no) return false;
+        const display = &box.style.display;
+        return if (display.box == .internal) box.replaced != .no or box.html_role.isButton() else display.outer == .inline_;
+    }
+
     /// `child`'s box in the level that is generated again, to be linked under
     /// `parent` as it is; null when it has none there, or none that would be
     /// the same made here.
@@ -4507,6 +4661,9 @@ pub const Builder = struct {
         const kept = self.tree.get(offered.entries.items[at].box);
         const around = self.tree.get(parent);
         if (kept.style.float != .none and !kept.out_of_flow.isPositioned() and kept.out_of_flow.isFloat() == around.isItemContainer()) return null;
+        // What would be on a line is a block in an element of a formula alone.
+        const in_formula = around.style.display.inner == .math;
+        if (kept.kind == .atomic_inline and in_formula or kept.kind == .block and !in_formula and wouldBeOnLine(kept)) return null;
         // So a foreignObject is one in a drawing alone, and a frame in a frameset.
         if ((kept.html_role == .foreign_object) != around.isDrawing()) return null;
         if ((kept.replaced == .frame) != (around.html_role == .frameset and kept.html_role != .frameset)) return null;

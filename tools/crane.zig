@@ -220,6 +220,9 @@ pub const usage =
     \\  --disable-features=ThirdPartyStoragePartitioning
     \\                                   Give a frame of another site the storage that
     \\                                   its site has in a tab of its own
+    \\  --third-party-cookies=allow|block
+    \\                                   Whether a frame of another site has its site's
+    \\                                   cookies without asking (default: allow)
     \\  --ip-address-space-overrides=<list>
     \\                                   Say whether addresses are loopback, local or
     \\                                   public: <ip>:<port>=<space>,<ip>/<bits>=<space>

@@ -6,6 +6,7 @@
 //! An ideograph is an em wide in every font (`text_metrics.unitsPast`), so it needs no table, and the font may go by the language of its text, which the measure does not know.
 
 const std = @import("std");
+const math_letters = @import("math_letters.zig");
 const glyphs = @import("glyphs");
 const builtin = @import("builtin");
 const emoji = @import("emoji.zig");
@@ -136,6 +137,7 @@ fn unitsIn(advance: f32) u16 {
 pub fn isAskedFor(face: *const Face, character: u21) bool {
     if (!asks or character <= 0xFF or face.square) return false;
     if (emoji.isPictureAlone(character)) return true;
+    if (math_letters.of(character)) |letter| if (letter.is_alike) return false;
     return !text_metrics.isZeroWidth(character) and font_advances.of(face.past, face.instead, character) == null;
 }
 

@@ -84,6 +84,7 @@ const generated_text = @import("style/generated_text.zig");
 const generated_pictures = @import("style/generated_pictures.zig");
 const svg_geometry = @import("svg_geometry.zig");
 const top_layer = @import("top_layer.zig");
+const view_transitions = @import("view_transitions.zig");
 const effect_stack = @import("animations/effect_stack.zig");
 
 const Instance = runtime.Instance;
@@ -95,7 +96,7 @@ const ComputedStyle = css.computed_style.ComputedStyle;
 const Value = css.style_values.Value;
 
 /// Which box of a node an id names.
-pub const Pseudo = enum(u4) {
+pub const Pseudo = enum(u5) {
     none = 0,
     before = 1,
     after = 2,
@@ -113,6 +114,13 @@ pub const Pseudo = enum(u4) {
     picker_icon = 11,
     /// No pseudo-element: the text that such a select shows in its button by itself (`taken`).
     label = 12,
+    /// ::view-transition, which is there while the document shows a transition (CSS View Transitions 1 3.2), and what is in it: which of those a box is, is said where the generation of the element stands
+    /// for any other (`TransitionPart`).
+    view_transition = 13,
+    transition_part = 14,
+    /// A pseudo-element of the user agent's sheet alone, `-internal-legend`: what a details element without a summary shows in its place (HTML 4.11.1), and the marker of that.
+    legend = 15,
+    legend_marker = 16,
 
     pub fn isMarker(self: Pseudo) bool {
         return self.itemOf() != null;
@@ -124,7 +132,8 @@ pub const Pseudo = enum(u4) {
             .marker => .none,
             .before_marker => .before,
             .after_marker => .after,
-            .none, .before, .after, .backdrop, .first_letter, .details_content, .picker, .checkmark, .picker_icon, .label => null,
+            .legend_marker => .legend,
+            .none, .before, .after, .backdrop, .first_letter, .details_content, .picker, .checkmark, .picker_icon, .label, .legend, .view_transition, .transition_part => null,
         };
     }
 
@@ -133,7 +142,8 @@ pub const Pseudo = enum(u4) {
             .none => .marker,
             .before => .before_marker,
             .after => .after_marker,
-            .marker, .backdrop, .first_letter, .details_content, .before_marker, .after_marker, .picker, .checkmark, .picker_icon, .label => null,
+            .legend => .legend_marker,
+            .marker, .backdrop, .first_letter, .details_content, .before_marker, .after_marker, .picker, .checkmark, .picker_icon, .label, .legend_marker, .view_transition, .transition_part => null,
         };
     }
 };
@@ -164,9 +174,109 @@ pub fn idOf(node: *Instance, pseudo: Pseudo) LayoutNode {
     return .{ .id = (index << 32) | (@as(u64, @backingInt(pseudo)) << generation_bits) | generation };
 }
 
+/// One box in ::view-transition: which part of which captured element, by its place among those, and of which transition, so that the next one's is another.
+pub const TransitionPart = packed struct(u27) {
+    part: view_transitions.Part,
+    serial: u8,
+    index: u16,
+
+    /// The parts of one captured element of `tree`, that at `index`; null past the 65,536 that an id has room for: nothing is shown of such a one.
+    fn of(tree: view_transitions.Shown, index: usize, part: view_transitions.Part) ?TransitionPart {
+        return .{ .part = part, .serial = tree.serial(), .index = std.math.cast(u16, index) orelse return null };
+    }
+
+    /// The same captured element's.
+    fn other(self: TransitionPart, part: view_transitions.Part) TransitionPart {
+        return .{ .part = part, .serial = self.serial, .index = self.index };
+    }
+
+    /// Of `root`, the document element of a document that shows a transition with such a part now.
+    fn captured(self: TransitionPart, root: *Instance) ?*const view_transitions.Captured {
+        const base = bridge.getNodeBase(root) orelse return null;
+        const document = documentOfRoot(base) orelse return null;
+        const tree = view_transitions.shown(document) orelse return null;
+        const all = tree.captured();
+        if (self.index >= all.len or self.serial != tree.serial()) return null;
+        const one = &all[self.index];
+        return if (one.has(self.part)) one else null;
+    }
+
+    pub fn idOn(self: TransitionPart, root: *Instance) LayoutNode {
+        const own = idOf(root, .transition_part);
+        return .{ .id = (own.id & ~generation_mask) | @as(u27, @bitCast(self)) };
+    }
+};
+
+test "a captured element past as many as an id has room for has no part in the tree, and never another one's" {
+    var state: std.meta.Child(@FieldType(view_transitions.Shown, "state")) = undefined;
+    state.trees = 255;
+    const tree: view_transitions.Shown = .{ .transition = undefined, .state = &state };
+    const last = std.math.maxInt(@FieldType(TransitionPart, "index"));
+    try std.testing.expectEqual(65535, last);
+    for (std.enums.values(view_transitions.Part)) |part| {
+        const its = TransitionPart.of(tree, last, part).?;
+        try std.testing.expectEqual(last, its.index);
+        try std.testing.expectEqual(255, its.serial);
+        // (It fits beside the number of the pseudo-element.)
+        try std.testing.expect(@as(u27, @bitCast(its)) <= generation_mask);
+        for ([_]usize{ last + 1, last + 2, 2 * (last + 1), std.math.maxInt(usize) }) |index| try std.testing.expectEqual(null, TransitionPart.of(tree, index, part));
+    }
+}
+
+/// The document whose document element `base` is; null for any other node.
+fn documentOfRoot(base: *const NodeBase) ?*Instance {
+    const up = base.parent_node orelse return null;
+    return if (base.node_type == NodeBase.ELEMENT_NODE and up.node_type == NodeBase.DOCUMENT_NODE) up.registeredInstance() else null;
+}
+
+/// The box of the pseudo-element that is called `its` of `element`; null for one that a layout has none of.
+pub fn boxNamed(element: *Instance, its: []const u8) ?LayoutNode {
+    const pseudo = pseudoNamed(its);
+    if (pseudo != .none) return idOf(element, pseudo);
+    const document = documentOfRoot(bridge.getNodeBase(element) orelse return null) orelse return null;
+    const tree = view_transitions.shown(document) orelse return null;
+    const index, const part = tree.placeOf(its) orelse return null;
+    return (TransitionPart.of(tree, index, part) orelse return null).idOn(element);
+}
+
+/// The box of `element`, or of its pseudo-element that is called `pseudo`.
+pub fn boxOf(element: *Instance, pseudo: ?[]const u8) ?LayoutNode {
+    return if (pseudo) |its| boxNamed(element, its) else idOf(element, .none);
+}
+
+/// Every box that the transition which `document` shows has: nothing else tells the layout of one.
+pub const TransitionBoxes = struct {
+    root: *Instance,
+    tree: view_transitions.Shown,
+    at: usize = 0,
+
+    /// Those of `node`, if it is the document element, for a change of all of them; null where the layout has been told of it already.
+    pub fn of(document: *Instance, node: *Instance, is_style: bool) ?TransitionBoxes {
+        const around = documentOfRoot(bridge.getNodeBase(node) orelse return null) orelse return null;
+        if (around != document) return null;
+        const tree = view_transitions.shown(document) orelse return null;
+        // (Each of fifty animations that ends may say so of the document element, and a place that moves is heard at once.)
+        return if (!is_style or tree.tellsStyles()) .{ .root = node, .tree = tree } else null;
+    }
+
+    pub fn next(self: *TransitionBoxes) ?LayoutNode {
+        const parts = std.enums.values(view_transitions.Part);
+        const all = self.tree.captured();
+        while (true) {
+            defer self.at += 1;
+            if (self.at == 0) return idOf(self.root, .view_transition);
+            const index, const part = .{ (self.at - 1) / parts.len, parts[(self.at - 1) % parts.len] };
+            if (index >= all.len) return null;
+            if (all[index].has(part)) return (TransitionPart.of(self.tree, index, part) orelse return null).idOn(self.root);
+        }
+    }
+};
+
 pub const Resolved = struct {
     node: *Instance,
     pseudo: Pseudo,
+    /// Of a `transition_part`.
+    part: TransitionPart = undefined,
     /// The node, where the read looked it up already (`Source.resolveRead`).
     base: ?*NodeBase = null,
 
@@ -195,8 +305,13 @@ fn resolveIn(base: u64, id: LayoutNode) ?Resolved {
     const node: *Instance = @ptrFromInt(@as(usize, @intCast(address)));
     const generation = runtime.SlabAllocator.generationOf(node);
     if (generation == runtime.SlabAllocator.dead_generation) return null;
-    if ((generation & generation_mask) != (id.id & generation_mask)) return null;
     const pseudo: Pseudo = @fromBackingInt(@as(@typeInfo(Pseudo).@"enum".tag_type, @truncate(id.id >> generation_bits)));
+    if (pseudo == .transition_part) {
+        @branchHint(.unlikely);
+        const part: TransitionPart = @bitCast(@as(u27, @truncate(id.id)));
+        return if (part.captured(node) != null) .{ .node = node, .pseudo = pseudo, .part = part } else null;
+    }
+    if ((generation & generation_mask) != (id.id & generation_mask)) return null;
     return .{ .node = node, .pseudo = pseudo };
 }
 
@@ -220,6 +335,8 @@ pub const Source = struct {
     scope: *runtime.BrowserScope,
     /// What `text` answers for a pseudo-element: valid until the next read.
     scratch: std.ArrayList(u8) = .empty,
+    /// What `nameOf` answered last.
+    part_name: std.ArrayList(u8) = .empty,
     /// What `shownText` answered last.
     shown: shown_text.Shown = .{},
     /// The steps of the calculations in what `style` answered last.
@@ -297,6 +414,27 @@ pub const Source = struct {
         return resolved;
     }
 
+    /// What the style engine calls the pseudo-element that `resolved` is, without its "::"; null for an element. Until the next question.
+    fn nameOf(self: *Source, resolved: Resolved) std.mem.Allocator.Error!?[]const u8 {
+        return switch (resolved.pseudo) {
+            .none => null,
+            .transition_part => try self.nameOfPart(resolved),
+            else => |pseudo| pseudoName(pseudo),
+        };
+    }
+
+    noinline fn nameOfPart(self: *Source, resolved: Resolved) std.mem.Allocator.Error![]const u8 {
+        const captured_ = resolved.part.captured(resolved.node) orelse return "";
+        dropping.all(&self.part_name);
+        try self.part_name.print(self.allocator, "{s}{s})", .{ resolved.part.part.prefix(), captured_.name });
+        return self.part_name.items;
+    }
+
+    /// The style of what `id` names, which is `resolved`.
+    fn styleOfBox(self: *Source, id: LayoutNode, resolved: Resolved) style_engine.Error!?style_engine.HeldStyle {
+        return if (resolved.pseudo == .none) self.heldStyleOf(id, resolved.node) else self.readStyleOf(resolved.node, try self.nameOf(resolved));
+    }
+
     /// The element that `element` is in, in the flat tree; null for the root.
     pub fn elementAround(self: *Source, element: *Instance) ?*Instance {
         const around = self.resolveRead(parentOf(self, idOf(element, .none))) orelse return null;
@@ -317,6 +455,7 @@ pub const Source = struct {
         self.line.layers.deinit(self.allocator);
         self.line.styles.deinit(self.allocator);
         self.scratch.deinit(self.allocator);
+        self.part_name.deinit(self.allocator);
         self.shown.deinit(self.allocator);
         self.steps.deinit(self.allocator);
         self.grids.deinit();
@@ -399,7 +538,7 @@ pub const Source = struct {
     pub fn styleAnywhere(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
         if (pseudo) |pseudo_name| {
             if (self.letters.count() != 0 and std.mem.eql(u8, pseudo_name, pseudoName(.first_letter))) return self.styleOfLetter(element);
-            for ([_]Pseudo{ .before_marker, .after_marker }) |nested| if (std.mem.eql(u8, pseudo_name, pseudoName(nested))) return self.styleOfNested(element, nested);
+            for ([_]Pseudo{ .before_marker, .after_marker, .legend_marker }) |nested| if (std.mem.eql(u8, pseudo_name, pseudoName(nested))) return self.styleOfNested(element, nested);
         }
         const reader = self.passReader() orelse {
             return style_engine.computedStyle(element, pseudo);
@@ -413,7 +552,7 @@ pub const Source = struct {
         return held_style.hold(element.ctx, (try reader.walkStyle(element)) orelse return null);
     }
 
-    /// The style of the marker of a ::before or an ::after, which inherits from that.
+    /// The style of the marker of a ::before, an ::after or a legend, which inherits from that.
     noinline fn styleOfNested(self: *Source, element: *Instance, marker: Pseudo) style_engine.Error!?style_engine.HeldStyle {
         const above = (try self.styleAnywhere(element, pseudoName(marker.itemOf().?))) orelse return null;
         defer above.release();
@@ -546,6 +685,7 @@ pub const Source = struct {
             .heldBack = heldBack,
             .topLayer = topLayer,
             .animatedLayers = animatedLayers,
+            .captured = captured,
             .containerSized = containerSized,
             .passEnds = passEnds,
             .transform = boxTransforms,
@@ -561,6 +701,7 @@ pub const Source = struct {
             .fieldHint = fieldHint,
             .markerOf = markerOf,
             .fontFile = fontFile,
+            .math = mathOf,
             .pageName = pageNameOf,
             .wordsIn = wordsIn,
         };
@@ -693,9 +834,19 @@ fn implicitAnchorOf(resolved: Resolved) LayoutNode {
 /// LayoutSource.topLayer), those that wait to leave it among them (CSS Position 4
 /// 3.3): they are rendered there while their `overlay` is auto. One that is in
 /// it twice - a popover that is made fullscreen - is where it came last.
+///
+/// What shows a transition comes behind all of them (CSS View Transitions 1 4, "view transition layer").
 fn topLayer(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 {
-    const resolved = sourceOf(context).resolveRead(id) orelse return 0;
-    const layer = (top_layer.ofDocument(resolved.node, false) catch null) orelse return 0;
+    const document = (sourceOf(context).resolveRead(id) orelse return 0).node;
+    const count = elementsOnTop(document, out, capacity);
+    if (view_transitions.shown(document) == null) return count;
+    const root = (interfaces.Document.get_documentElement(document) catch null) orelse return count;
+    if (count < capacity) out[count] = idOf(root, .view_transition);
+    return count + 1;
+}
+
+fn elementsOnTop(document: *Instance, out: [*]LayoutNode, capacity: u32) u32 {
+    const layer = (top_layer.ofDocument(document, false) catch null) orelse return 0;
     const entries = layer.entries.items;
     var count: u32 = 0;
     for (entries, 0..) |entry, i| {
@@ -725,6 +876,17 @@ fn animatedLayers(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capa
         count += 1;
     }
     return count;
+}
+
+/// LayoutSource.captured.
+fn captured(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 {
+    const document = (sourceOf(context).resolveRead(id) orelse return 0).node;
+    var list: Collector = .{ .out = out, .capacity = capacity };
+    var elements = view_transitions.capturedIn(document) orelse return 0;
+    const root = interfaces.Document.get_documentElement(document) catch null;
+    list.add(if (root != null and view_transitions.shown(document) != null) idOf(root.?, .view_transition) else .none);
+    while (elements.next()) |element| list.add(idOf(element, .none));
+    return list.count;
 }
 
 /// The most passes `Source` keeps a reader for at once: a document's, and
@@ -865,6 +1027,7 @@ fn openPassOf(self: *Source, document: LayoutNode) void {
     pass.containers = style_engine.asksForContainers(resolved.node);
     pass.remembered = style_engine.rememberedSizes(resolved.node);
     pass.snaps = style_engine.scrollSnaps(resolved.node);
+    if (view_transitions.shown(resolved.node)) |tree| tree.read();
 }
 
 /// A read about to read a style: the innermost pass's scope, opened now if
@@ -1007,6 +1170,17 @@ pub fn changed(node: *Instance, reason: platform.InvalidationReason) void {
     const document = document_base.registeredInstance() orelse return;
     if (!refcount.layoutWatched(document)) return;
     tell(document, base, node, reason, null);
+}
+
+/// `changed` of `element` for its pseudo-element that is called `pseudo`, which most are told of with the element. One in the tree of a view transition has a box that its element knows nothing of, and is
+/// told of by itself: with fifty of these each would be looked at for each of the others.
+pub fn pseudoChanged(element: *Instance, pseudo: []const u8, reason: platform.InvalidationReason) void {
+    if (!view_transitions.isViewTransitionPseudoElement(pseudo)) return changed(element, reason);
+    const box = boxNamed(element, pseudo) orelse return;
+    const base = bridge.getNodeBase(element) orelse return;
+    const document = documentOf(base) orelse return;
+    if (!refcount.layoutWatched(document)) return;
+    (style_hooks.layoutBoxChanged() orelse return)(document, box, reason);
 }
 
 /// `changed` for a caller that has the node's document, which is laid out: its
@@ -1206,10 +1380,13 @@ fn sourceOf(context: ?*anyopaque) *Source {
 fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return 0;
-    if (resolved.pseudo != .none) return 0;
     const node = resolved.node;
     const base = resolved.nodeBase() orelse return 0;
     var list: Collector = .{ .out = out, .capacity = capacity };
+    if (resolved.pseudo != .none) {
+        transitionChildren(&list, resolved, base);
+        return list.count;
+    }
     if (base.node_type == NodeBase.ELEMENT_NODE) {
         openPassScope(source);
         // A read that ran out of memory answers no pseudo-element boxes and
@@ -1226,6 +1403,7 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
         if (pseudos.marker) list.add(idOf(node, .marker));
         if (pseudos.checkmark) list.add(idOf(node, .checkmark));
         if (pseudos.before) list.add(idOf(node, .before));
+        if (pseudos.legend) list.add(idOf(node, .legend));
         if (hasContentStyle(node, base)) list.add(idOf(node, .details_content));
         if (pseudos.label) list.add(idOf(node, .label));
         if (hasPicker(source, id, node, base)) list.add(idOf(node, .picker));
@@ -1236,12 +1414,41 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
         }
         if (pseudos.after) list.add(idOf(node, .after));
         if (pseudos.picker_icon) list.add(idOf(node, .picker_icon));
+        // "It is a child of the document element" (CSS View Transitions 1 3.2), and the last one of it.
+        if (documentOfRoot(base)) |document| if (view_transitions.shown(document) != null) list.add(idOf(node, .view_transition));
     } else if (base.node_type == NodeBase.DOCUMENT_FRAGMENT_NODE or (base.node_type == NodeBase.DOCUMENT_NODE and style_engine.documentHasBoxes(node))) {
         // (A document that nobody sees, as its frame has no box, has none to lay
         // out: `windowInputs`.)
         list.childNodes(base);
     }
     return list.count;
+}
+
+/// What is in a part of the tree of a transition (CSS View Transitions 1 3.2): a group for each captured element in ::view-transition, in that its image pair, and in that the old and the new image, as
+/// far as it has them; behind the image pair what the groups are in that are in this one (Level 2 3.3).
+fn transitionChildren(list: *Collector, resolved: Resolved, base: *const NodeBase) void {
+    switch (resolved.pseudo) {
+        .view_transition => {
+            const tree = view_transitions.shown(documentOfRoot(base) orelse return) orelse return;
+            transitionGroups(list, tree, null, resolved.node);
+        },
+        .transition_part => {
+            const one = resolved.part.captured(resolved.node) orelse return;
+            const parts: []const view_transitions.Part = switch (resolved.part.part) {
+                .group => &.{ .image_pair, .group_children },
+                .image_pair => &.{ .old, .new },
+                .old, .new => &.{},
+                .group_children => return transitionGroups(list, view_transitions.shown(documentOfRoot(base) orelse return) orelse return, resolved.part.index, resolved.node),
+            };
+            for (parts) |part| if (one.has(part)) list.add(resolved.part.other(part).idOn(resolved.node));
+        },
+        else => {},
+    }
+}
+
+/// The groups that are in those of the captured element at `group`, or in none.
+fn transitionGroups(list: *Collector, tree: view_transitions.Shown, group: ?usize, root: *Instance) void {
+    for (tree.captured(), 0..) |*one, index| if (one.group == group) list.add((TransitionPart.of(tree, index, .group) orelse return).idOn(root));
 }
 
 /// What the flat tree has under an element: a host's shadow tree, a slot's
@@ -1302,7 +1509,7 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
     switch (resolved.pseudo) {
         .before => return .before,
         .after => return .after,
-        .marker, .before_marker, .after_marker => return .marker,
+        .marker, .before_marker, .after_marker, .legend_marker => return .marker,
         .backdrop => return .backdrop,
         .first_letter => return .first_letter,
         .details_content => return .details_content,
@@ -1310,6 +1517,9 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
         .checkmark => return .checkmark,
         .picker_icon => return .picker_icon,
         .label => return .label,
+        // (A box with its style, and with others in it or a picture: as an element's.)
+        .view_transition, .transition_part => return .element,
+        .legend => return .legend,
         .none => {},
     }
     const base = resolved.nodeBase() orelse return .none;
@@ -1357,9 +1567,9 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
             noteAttributesRead(resolved);
             return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse alternativeText(resolved.node) orelse rowLabel(source, resolved) orelse optionLabels(source, resolved));
         },
-        .backdrop, .first_letter, .details_content, .picker => return .empty,
+        .backdrop, .first_letter, .details_content, .picker, .view_transition, .transition_part => return .empty,
         .label => return platform.Str.from(taken(source, resolved)),
-        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon => {},
+        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon, .legend, .legend_marker => {},
     }
     return platform.Str.from(generatedText(source, id, resolved) catch {
         noteOutOfMemory(source);
@@ -1835,14 +2045,18 @@ pub fn pseudoName(pseudo: Pseudo) []const u8 {
         .picker => "picker",
         .checkmark => "checkmark",
         .picker_icon => "picker-icon",
-        .label => "",
+        // (Each of these has a name of its own: `Source.nameOf`.)
+        .label, .transition_part => "",
+        .view_transition => "view-transition",
+        .legend => "-internal-legend",
+        .legend_marker => "-internal-legend::marker",
         .before_marker => "before::marker",
         .after_marker => "after::marker",
         .none => "",
     };
 }
 
-/// Which one `pseudoName` has that name for; `.none` for any other.
+/// Which one `pseudoName` has that name for; `.none` for any other (`boxNamed` knows the parts of a transition).
 pub fn pseudoNamed(its: []const u8) Pseudo {
     return for (std.enums.values(Pseudo)) |one| {
         if (std.mem.eql(u8, pseudoName(one), its)) break one;
@@ -1885,7 +2099,8 @@ fn noteAttributesRead(resolved: Resolved) void {
 /// How many times as large the lengths of a box are used as its style `style_values` says them (CSS Viewport 1 4, `zoom`): the layout, and the picture, have all of them so, and what a script reads
 /// of a box is divided by it again (html.layout_reads).
 fn zoomOf(resolved: Resolved, style_values: *const ComputedStyle) f64 {
-    if (!style_values.flags.zoomed) return 1;
+    // (Its sizes are those that its element is seen in: that is zoomed already.)
+    if (!style_values.flags.zoomed or resolved.pseudo == .view_transition or resolved.pseudo == .transition_part) return 1;
     if (resolved.nodeBase()) |node| if (node.documentBase()) |document| {
         document.documentBits().zoom_laid_out = true;
     };
@@ -1914,7 +2129,7 @@ pub fn zoomMoved(document_base: *NodeBase, root: *NodeBase) void {
 fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) bool {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return false;
-    const held = ((if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) catch {
+    const held = (source.styleOfBox(id, resolved) catch {
         noteOutOfMemory(source);
         return false;
     }) orelse return false;
@@ -1967,7 +2182,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     };
     dropping.all(&source.pictures);
     switch (resolved.pseudo) {
-        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon => picturesIn(source, id, resolved, held.style) catch {
+        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon, .legend, .legend_marker => picturesIn(source, id, resolved, held.style) catch {
             noteOutOfMemory(source);
             return false;
         },
@@ -1988,7 +2203,15 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
             };
             out.list_style_none = picture == null;
         },
-        .backdrop, .first_letter, .details_content, .picker, .label => {},
+        // What an image is as large as by itself is noted with its element, and no question to where that is laid out: nothing in the page is laid out for it.
+        .transition_part => if (transitionImage(resolved)) |size| {
+            source.pictures.append(source.allocator, .{ .at = 0, .size = size }) catch {
+                noteOutOfMemory(source);
+                return false;
+            };
+            out.is_picture = true;
+        },
+        .backdrop, .first_letter, .details_content, .picker, .label, .view_transition => {},
     }
     if (zoom_of_it != 1) for (source.pictures.items) |*picture| {
         picture.size.width *= @floatCast(zoom_of_it);
@@ -2004,6 +2227,11 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     // any other has no box yet.
     if (builtin.mode == .debug and resolved.pseudo == .none) invariant.assert(state != null, @src());
     if (resolved.pseudo == .backdrop) out.top_layer = true;
+    if (resolved.pseudo == .view_transition) {
+        // 3.2.1: "its containing block is the snapshot containing block", which is the window.
+        out.top_layer = true;
+        out.position = .fixed;
+    }
     // A document element that is fullscreen stays where it is, as its style does (css/cascade.zig `adjust`): all else is in it.
     if (resolved.pseudo == .none and out.top_layer and isDocumentElement(resolved.node)) out.top_layer = false;
     if (resolved.pseudo.itemOf()) |item| {
@@ -2034,6 +2262,12 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.details_own = now.details_own;
         out.line_break_ideographic = now.line_break_ideographic;
         out.size_container = source.isContainer(resolved.node, held.style);
+        // A box to tick that has the browser's look has no border and no padding, whatever the page says of them (Chrome 160, Firefox 162 and Safari 27.3; GitHub #2571). By
+        // CSS UI 4 7.2 it "is laid out like a regular replaced element" (docs/deviations.md).
+        if (!out.appearance_none and isTicked(resolved.node)) {
+            out.padding = @splat(.fixed(0));
+            out.border = @splat(0);
+        }
         if (out.appearance_none and isTicked(resolved.node)) {
             // (A rule makes them for few of the boxes that a page draws in another way.)
             const pseudos = source.generatedPseudos(id, resolved.node) catch blk: {
@@ -2082,6 +2316,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         .embed => if (representsNothing(resolved.node)) {
             out.display.box = .none;
         },
+        .math => asMath(resolved.node, out),
     }
     if (out.display.box == .contents and hasNoContents(resolved.node)) out.display.box = .none;
     if ((own == .img or own == .input) and showsItsText(resolved.node)) asItsText(resolved.node, out);
@@ -2135,7 +2370,7 @@ fn turnLogical(context: ?*anyopaque, id: LayoutNode, computed: *const ComputedSt
     const is_turned = while (true) {
         holder = parentOf(context, holder);
         const around = source.resolveRead(holder) orelse return;
-        const held = (try source.readStyleOf(around.node, if (around.pseudo == .none) null else pseudoName(around.pseudo))) orelse return;
+        const held = (try source.readStyleOf(around.node, try source.nameOf(around))) orelse return;
         defer held.release();
         const display = held.style.display();
         if (display.box == .contents or display.box == .normal and display.outer == .inline_ and display.inner == .flow) continue;
@@ -2251,7 +2486,7 @@ pub fn isDocumentElement(element: *Instance) bool {
 fn boxTransforms(context: ?*anyopaque, id: LayoutNode, box: *const platform.TransformBox, out: *platform.BoxTransforms) callconv(.c) bool {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return false;
-    const held = ((if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) catch {
+    const held = (source.styleOfBox(id, resolved) catch {
         noteOutOfMemory(source);
         return false;
     }) orelse return false;
@@ -2342,7 +2577,7 @@ noinline fn motionOf(source: *Source, resolved: Resolved, style_values: *const C
 fn boxCorners(context: ?*anyopaque, id: LayoutNode, width: f64, height: f64, out: *platform.BoxCorners) callconv(.c) bool {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return false;
-    const held = ((if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) catch {
+    const held = (source.styleOfBox(id, resolved) catch {
         noteOutOfMemory(source);
         return false;
     }) orelse return false;
@@ -2364,13 +2599,18 @@ fn paintBox(context: ?*anyopaque, id: LayoutNode, what: *const platform.BoxToPai
     const source = sourceOf(context);
     const picturing = source.picturing orelse return 0;
     const resolved = source.resolveRead(id) orelse return 0;
-    const pseudo = if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo);
+    const pseudo = source.nameOf(resolved) catch return -1;
     const held = ((if (pseudo == null) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudo)) catch return -1) orelse return 0;
     defer held.release();
     var arena: std.heap.ArenaAllocator = .init(source.allocator);
     defer arena.deinit();
-    const opened = box_paint.paint(&.{ .source = source, .picturing = picturing, .node = resolved.node, .pseudo = pseudo, .what = what, .to = to, .scratch = arena.allocator(), .zoom = zoomOf(resolved, held.style) }, held.style) catch return -1;
+    const opened = box_paint.paint(&.{ .source = source, .picturing = picturing, .node = resolved.node, .pseudo = pseudo, .what = what, .to = to, .scratch = arena.allocator(), .image = if (resolved.pseudo == .transition_part) capturedImage(resolved) else null, .zoom = zoomOf(resolved, held.style) }, held.style) catch return -1;
     return @intCast(opened);
+}
+
+noinline fn capturedImage(resolved: Resolved) ?box_paint.Captured {
+    if (resolved.part.part != .old and resolved.part.part != .new) return null;
+    return .{ .of = resolved.part.captured(resolved.node) orelse return null, .part = resolved.part.part };
 }
 
 /// The caret of `document` (LayoutSource.caret).
@@ -2557,8 +2797,10 @@ fn wordsIn(context: ?*anyopaque, data: platform.Str, out: [*]u32, capacity: u32)
 }
 
 /// The file of a page's font (LayoutSource.fontFile): layout_fonts.zig has the font's address in its faces.
-pub fn fontFile(_: ?*anyopaque, font: *const anyopaque, out: *platform.FontFile) callconv(.c) bool {
-    return font_loading.fileOf(@ptrCast(@alignCast(@constCast(font))), out);
+pub fn fontFile(context: ?*anyopaque, font: *const anyopaque, out: *platform.FontFile) callconv(.c) bool {
+    const own: *font_loading.LoadedFont = @ptrCast(@alignCast(@constCast(font)));
+    if (context != null) if (sourceOf(context).picturing) |picturing| if (picturing.held) |held| held.holdFont(own) catch return false;
+    return font_loading.fileOf(own, out);
 }
 
 /// The foreignObject elements that the drawing of an svg element shows (LayoutSource.foreignObjects; SVG 2 12.1, GitHub #1117), and of a document whether it
@@ -2671,6 +2913,7 @@ const OwnBox = enum {
     embed,
     /// The root of a drawing that an object or an embed element shows.
     embedded_drawing,
+    math,
 
     fn of(element: *Instance) OwnBox {
         const data = element_data.of(element) orelse return .its_styles;
@@ -2684,6 +2927,7 @@ const OwnBox = enum {
                 else => .its_styles,
             },
             .svg => if (name_of_it.is(.svg, "foreignObject")) .foreign else if (name_of_it.is(.svg, "svg") and isEmbeddedRoot(bridge.getNodeBase(element) orelse return .its_styles)) .embedded_drawing else .its_styles,
+            .mathml => .math,
             else => .its_styles,
         };
     }
@@ -2692,7 +2936,7 @@ const OwnBox = enum {
     fn isAnother(self: OwnBox, element: *Instance, computed: *const ComputedStyle) bool {
         return switch (self) {
             .its_styles => false,
-            .foreign, .fieldset, .list_box, .embedded_drawing => true,
+            .foreign, .fieldset, .list_box, .embedded_drawing, .math => true,
             .button => isPartOfTable(displayOf(computed.display())),
             // (A file's is as large as its button, whose style is no part of its own: GitHub #2414.)
             .input => isPartOfTable(displayOf(computed.display())) or isFile(element) or showsItsText(element),
@@ -2722,6 +2966,108 @@ fn asListBox(out: *LayoutStyle) void {
     out.column_height = std.math.nan(f64);
     out.line_clamp = 0;
 }
+
+/// `out`, the style of an element of MathML's, as its box has it: a token holds lines and no parts of a formula, and the cell of an `mtable` such parts.
+fn asMath(element: *Instance, out: *LayoutStyle) void {
+    const name_of_it = (element_data.of(element) orelse return).name;
+    const display = &out.display;
+    switch (display.box) {
+        .normal => if (display.inner == .math and mathKindOf(name_of_it.local_name).isToken()) {
+            display.inner = .math_text;
+        },
+        // (3.5.3: "The <mtd> element generates an anonymous <mrow> box.")
+        .internal => if (display.internal == .table_cell and std.mem.eql(u8, name_of_it.local_name, "mtd")) {
+            display.inner = .math;
+        },
+        .none, .contents => {},
+    }
+    // 2.2.2: "white-space is treated as nowrap on all MathML elements." (That is of the layout of a formula: one that the page has made a box of another kind breaks its lines as that does, as in
+    // Chrome 159 and in WPT mathml/relations/css-styling/display-2.html. Safari 27.3 breaks none in it.)
+    if (display.inner.isInFormula()) out.text_wrap_mode = .nowrap;
+}
+
+/// How the element of MathML that is called `local` is laid out.
+fn mathKindOf(local: []const u8) platform.LayoutMath.Kind {
+    const kinds = std.StaticStringMap(platform.LayoutMath.Kind).initComptime(.{
+        .{ "math", .math },              .{ "mpadded", .padded }, .{ "mspace", .space },          .{ "mtext", .text },
+        .{ "mi", .token },               .{ "mn", .token },       .{ "ms", .token },              .{ "annotation", .token },
+        .{ "annotation-xml", .token },   .{ "mo", .operator },    .{ "mfrac", .fraction },        .{ "msqrt", .square_root },
+        .{ "mroot", .root },             .{ "msub", .sub },       .{ "msup", .super },            .{ "msubsup", .sub_super },
+        .{ "munder", .under },           .{ "mover", .over },     .{ "munderover", .under_over }, .{ "mmultiscripts", .multiscripts },
+        .{ "mprescripts", .prescripts }, .{ "mtd", .cell },       .{ "mtable", .table },
+    });
+    return kinds.get(local) orelse .row;
+}
+
+/// Protocol 6.9 LayoutSource.math.
+fn mathOf(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutMath) callconv(.c) bool {
+    const resolved = sourceOf(context).resolveRead(id) orelse return false;
+    if (resolved.pseudo != .none) return false;
+    const data = element_data.of(resolved.node) orelse return false;
+    if (data.name.namespace != .mathml) return false;
+    noteAttributesRead(resolved);
+    out.* = .{ .kind = mathKindOf(data.name.local_name) };
+    const asked: MathAttributes = .{ .element = resolved.node };
+    switch (out.kind) {
+        .operator => {
+            out.form = asked.form();
+            inline for (.{ "stretchy", "symmetric", "largeop", "movablelimits" }) |name_of_it| @field(out, name_of_it) = asked.said(name_of_it);
+            out.lspace = asked.length("lspace", .with_percentages);
+            out.rspace = asked.length("rspace", .with_percentages);
+            out.min_size = asked.length("minsize", .with_percentages);
+            out.max_size = asked.length("maxsize", .with_percentages);
+        },
+        .padded => {
+            out.lspace = asked.length("lspace", .without);
+            out.voffset = asked.length("voffset", .without);
+            out.height = asked.length("height", .without);
+            out.depth = asked.length("depth", .without);
+        },
+        .space => out.height = asked.length("height", .without),
+        .fraction => out.line_thickness = asked.length("linethickness", .with_percentages),
+        // (3.4.2: "If these attributes are absent or invalid, they are treated as equal to false.")
+        .under => out.accent_under = asked.said("accentunder") == .yes,
+        .over => out.accent = asked.said("accent") == .yes,
+        .under_over => {
+            out.accent_under = asked.said("accentunder") == .yes;
+            out.accent = asked.said("accent") == .yes;
+        },
+        else => {},
+    }
+    return true;
+}
+
+/// The attributes of a formula's element that no property has.
+const MathAttributes = struct {
+    element: *Instance,
+
+    fn value(self: MathAttributes, name_of_it: []const u8) ?[]const u8 {
+        return a11y.attribute(self.element, name_of_it);
+    }
+
+    /// MathML Core 2.1.2, a "boolean": "an ASCII case-insensitive match to true or false".
+    fn said(self: MathAttributes, name_of_it: []const u8) platform.LayoutMath.Said {
+        const own = self.value(name_of_it) orelse return .unsaid;
+        return if (std.ascii.eqlIgnoreCase(own, "true")) .yes else if (std.ascii.eqlIgnoreCase(own, "false")) .no else .unsaid;
+    }
+
+    fn form(self: MathAttributes) platform.LayoutMath.Form {
+        const own = self.value("form") orelse return .unsaid;
+        inline for (.{ .infix, .prefix, .postfix }) |one| if (std.ascii.eqlIgnoreCase(own, @tagName(one))) return one;
+        return .unsaid;
+    }
+
+    /// A <length-percentage> in px, or that percentage. (TODO: a calculation is none here.)
+    fn length(self: MathAttributes, name_of_it: []const u8, percentages: enum { with_percentages, without }) LayoutLength {
+        const parsed = svg_values.parseLength(self.value(name_of_it) orelse return .{}) orelse return .{};
+        switch (parsed.unit) {
+            .percentage => return if (percentages == .with_percentages) .percentage(bounded(parsed.value)) else .{},
+            // (A length without a unit is 0 or none: CSS Values 4 6.)
+            .number => return if (parsed.value == 0) .fixed(0) else .{},
+            else => return .fixed(bounded(svg_lengths.toUserUnits64(parsed, .{ .element = self.element }) * @import("zoom.zig").used(self.element))),
+        }
+    }
+};
 
 /// HTML 15.3.12: the `display` of a fieldset acts as `inline-block` where it is an inline one, and as `flow-root` else, a part of a table and a list item too, which has no
 /// marker so; what is in it is in a flex or a grid container where it says so (the "anonymous fieldset content box").
@@ -2785,7 +3131,7 @@ fn skipsNothing(out: *LayoutStyle) void {
 fn floatShape(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipBoxes, width: f64, lines: platform.ShapeLines, out: [*]platform.ShapeRow, capacity: u32) callconv(.c) u32 {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return 0;
-    const held = ((if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) catch {
+    const held = (source.styleOfBox(id, resolved) catch {
         noteOutOfMemory(source);
         return 0;
     }) orelse return 0;
@@ -2836,7 +3182,7 @@ fn clipPathAt(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipB
 }
 
 fn clipPathOf(source: *Source, id: LayoutNode, resolved: Resolved, given: *const platform.ClipBoxes, at: canvas_path.Point) std.mem.Allocator.Error!platform.ClipPathAt {
-    const held = (try if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) orelse return .shown;
+    const held = (try source.styleOfBox(id, resolved)) orelse return .shown;
     defer held.release();
     const value = held.style.get(.clip_path);
     if (value == .keyword) return .shown;
@@ -2952,7 +3298,7 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
                 if (state.pseudo.items.len != 0 or (state.cached orelse return true).generated != element_style.Generated{}) changed(element, .inherited);
                 return state.layout.own or source.stateOf(id, element, held.style).bits() != state.layout.state;
             }
-            inline for (.{ "before", "after", "marker", "backdrop", "checkmark", "picker-icon" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
+            inline for (.{ "before", "after", "marker", "backdrop", "checkmark", "picker-icon", "-internal-legend" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
                 const pseudo = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
             };
@@ -2968,8 +3314,8 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
             if (source.stateOf(id, element, held.style).picker_open) return true;
             return mayDiffer(state, held.style) or source.stateOf(id, element, held.style).bits() != state.layout.state;
         },
-        else => |pseudo| {
-            const pseudo_name = pseudoName(pseudo);
+        else => {
+            const pseudo_name = (source.nameOf(resolved) catch return true).?;
             if (state.pseudoCached(pseudo_name) == null) return true;
             const pseudo_held = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
             defer pseudo_held.release();
@@ -3279,6 +3625,7 @@ fn editingRoot(element: *runtime.Instance) bool {
 /// pictures, on the thread that runs script).
 fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.NaturalSize {
     const resolved = sourceOf(context).resolveRead(id) orelse return .{};
+    if (resolved.pseudo == .transition_part) return transitionImage(resolved) orelse .{};
     var size = shown: {
         if (resolved.pseudo == .none) if (sourceOf(context).heldStyleOf(id, resolved.node) catch null) |held| {
             defer held.release();
@@ -3291,6 +3638,13 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
     size.width *= @floatCast(zoom);
     size.height *= @floatCast(zoom);
     return size;
+}
+
+/// How large the old or the new image of a captured element is by itself: its border box, as it was noted (CSS View Transitions 1 7.7). Null for what is no image.
+fn transitionImage(resolved: Resolved) ?platform.NaturalSize {
+    if (resolved.part.part != .old and resolved.part.part != .new) return null;
+    const box = (resolved.part.captured(resolved.node) orelse return null).imageBox(resolved.part.part);
+    return .{ .has_width = true, .has_height = true, .width = box.width, .height = box.height, .ratio = ratioOf(box.width, box.height) };
 }
 
 /// Another number for another value, and not 0.
@@ -3656,6 +4010,16 @@ fn combine(hash: u64, value: u64) u64 {
 /// fallback while it has assigned nodes, and for a detached tree's root.
 fn parentOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
     const resolved = sourceOf(context).resolveRead(id) orelse return .none;
+    if (resolved.pseudo == .transition_part) return switch (resolved.part.part) {
+        .group => around: {
+            const document = documentOfRoot(bridge.getNodeBase(resolved.node) orelse return .none) orelse return .none;
+            const tree = view_transitions.shown(document) orelse return .none;
+            const group = tree.captured()[resolved.part.index].group orelse break :around idOf(resolved.node, .view_transition);
+            break :around (TransitionPart.of(tree, group, .group_children) orelse return .none).idOn(resolved.node);
+        },
+        .image_pair, .group_children => resolved.part.other(.group).idOn(resolved.node),
+        .old, .new => resolved.part.other(.image_pair).idOn(resolved.node),
+    };
     if (resolved.pseudo != .none) return idOf(resolved.node, .none);
     const base = bridge.getNodeBase(resolved.node) orelse return .none;
     // A shadow root stands for its host's flat-tree children: what changes
@@ -3737,7 +4101,7 @@ pub const layout_longhands = [_]Longhand{
     .row_rule_style,          .font_synthesis_small_caps, .font_variant_emoji,        .ruby_overhang,
     .overflow_anchor,         .anchor_name,               .anchor_scope,              .position_anchor,
     .position_area,           .position_try_fallbacks,    .position_try_order,        .field_sizing,
-    .initial_letter,          .position_visibility,
+    .math_style,              .math_shift,                .initial_letter,            .position_visibility,
 } ++ longhands_of_own_fonts ++ snapping_longhands;
 
 /// Where a scroll container comes to rest (`noteSnapped`): it is snapped anew behind a layout, and so a change of one of these asks for one.
@@ -3830,7 +4194,8 @@ pub const Effects = packed struct(u15) {
             // (While an animation of it runs its value may be `none` for some frames, of which the layout hears that it is seen somewhere else.)
             .transformed = moves or seen_through or style_values.about.animated.moves,
             // The used value is `flat` where what is in the box is drawn as one picture ("grouping property values", CSS Transforms 2 4.1).
-            .preserves_3d = in_space and !is_one_picture and isKeyword(style_values, .clip, .auto),
+            // (So is one with a name, which is captured as one: CSS View Transitions 1 3.1.)
+            .preserves_3d = in_space and !is_one_picture and isKeyword(style_values, .clip, .auto) and isKeyword(style_values, .view_transition_name, .none),
             .hides_back = isKeyword(style_values, .backface_visibility, .hidden),
             .clips = clips,
             .blends = !isKeyword(style_values, .mix_blend_mode, .normal),
@@ -4146,7 +4511,7 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
     if (adjust == .font_size_adjust) if (adjust.font_size_adjust.aspect) |aspect| if (aspect == .number) {
         out.font_size_adjust = aspect.number;
         out.font_size_adjust_by = switch (adjust.font_size_adjust.metric) {
-            .ch_height => invariant.fail(@src(), "no style says how high a zero is"),
+            .ch_height, .script_scale, .script_script_scale => invariant.fail(@src(), "no style says how high a zero is, nor how large a script"),
             inline else => |metric| @field(platform.LayoutFontMeasure, @tagName(metric)),
         };
     };
@@ -4162,7 +4527,7 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
     out.letter_spacing = spacingOf(computed.get(.letter_spacing), out.font_size);
     out.word_spacing = spacingOf(computed.get(.word_spacing), out.font_size);
     const transform = computed.textTransform();
-    out.text_transform = if (transform.full_width or transform.full_size_kana) .other else switch (transform.case) {
+    out.text_transform = if (transform.full_width or transform.full_size_kana or transform.math_auto) .other else switch (transform.case) {
         .uppercase => .uppercase,
         .lowercase => .lowercase,
         .capitalize => .capitalize,
@@ -4382,6 +4747,8 @@ fn fillIn(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem
 /// `fill` of the inherited longhands that few styles say anything of: a style without a group of its own of them has the initial values of all, which are `LayoutStyle`'s.
 noinline fn fillRareInherited(computed: RareRead(true), calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
     out.pointer_events_none = computed.keyword(.pointer_events) == .none;
+    out.math_compact = computed.keyword(.math_style) == .compact;
+    out.math_cramped = computed.keyword(.math_shift) == .compact;
     out.pictures_as_stored = computed.keyword(.image_orientation) == .none;
     out.text_align_last = switch (computed.keyword(.text_align_last)) {
         .start => .start,
@@ -5522,5 +5889,15 @@ test "every longhand the layout reads is compared at a resolution: a change of a
         defer other.release();
         try other.set(l, otherValue(base.get(l)));
         try std.testing.expect(!layoutValuesDiffer(base, other));
+    }
+}
+
+test "a layout reads no group of values for what formulas alone have: each that it reads is a word in the key of every element's style" {
+    const own = [_]Longhand{ .math_style, .math_shift };
+    for (own) |longhand| {
+        const group = css.computed_style.groups.location[@backingInt(longhand)].group;
+        try std.testing.expect(for (layout_longhands) |other| {
+            if (std.mem.indexOfScalar(Longhand, &own, other) == null and css.computed_style.groups.location[@backingInt(other)].group == group) break true;
+        } else false);
     }
 }

@@ -1187,6 +1187,10 @@ pub const Contents = struct {
         pseudo: std.ArrayList(u32) = .empty,
         /// Those of them for the marker of a ::before or of an ::after (`styledPseudoElementOf`), which a request for one reads alone.
         nested: std.ArrayList(u32) = .empty,
+        /// Those of them for the pseudo-elements of a view transition (CSS View Transitions 1 3.2), which a request for one reads alone: the ones that say one name by that, and the others. The sheet that a
+        /// transition of fifty names makes has three hundred, and one pseudo-element in two hundred takes each.
+        transition: std.ArrayList(u32) = .empty,
+        transition_named: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
         /// Rules whose subject compound has ::slotted() (CSS Scoping 3.2.2),
         /// matched against the elements assigned to the sheet's slots.
         slotted: std.ArrayList(u32) = .empty,
@@ -1214,6 +1218,8 @@ pub const Contents = struct {
         /// Rules for elements of SVG's namespace with no other key: the user
         /// agent's `*:not(svg)`, which every HTML element was asked for.
         svg: std.ArrayList(u32) = .empty,
+        /// The same for MathML's: the user agent's `mfrac > :nth-child(2)` and its like.
+        mathml: std.ArrayList(u32) = .empty,
         /// The ::before, ::after and ::marker rules (also in `pseudo`),
         /// filed by their subject compound's ID, class, attribute name or
         /// type as an element's rules are: a request for one of those
@@ -1300,6 +1306,12 @@ pub const Contents = struct {
             self.universal.deinit(allocator);
             self.pseudo.deinit(allocator);
             self.nested.deinit(allocator);
+            self.transition.deinit(allocator);
+            {
+                var it = self.transition_named.valueIterator();
+                while (it.next()) |list| list.deinit(allocator);
+                self.transition_named.deinit(allocator);
+            }
             self.slotted.deinit(allocator);
             self.part.deinit(allocator);
             self.autofill.deinit(allocator);
@@ -1308,6 +1320,16 @@ pub const Contents = struct {
             self.link.deinit(allocator);
             self.heading.deinit(allocator);
             self.svg.deinit(allocator);
+            self.mathml.deinit(allocator);
+        }
+
+        /// The rules for elements of a namespace with no other key.
+        fn ofForeign(self: *const Buckets, foreign: Foreign) *const std.ArrayList(u32) {
+            return switch (foreign) {
+                .none => invariant.fail(@src(), "an element of no such namespace is asked for no rule of one"),
+                .svg => &self.svg,
+                .mathml => &self.mathml,
+            };
         }
     };
 
@@ -1704,7 +1726,7 @@ pub const Contents = struct {
         if (element.is_root and !out.add(self.buckets.root.items)) return false;
         if (element.is_link and !out.add(self.buckets.link.items)) return false;
         if (element.is_heading and !out.add(self.buckets.heading.items)) return false;
-        if (element.is_svg and !out.add(self.buckets.svg.items)) return false;
+        if (element.foreign != .none and !out.add(self.buckets.ofForeign(element.foreign).items)) return false;
         const f = &self.buckets.filters;
         if (element.id.len != 0) if (getFiltered(&self.buckets.id, &f.id, element.id, element.id_hash)) |list| if (!out.add(list.items)) return false;
         if (self.buckets.class.count() != 0) {
@@ -1735,6 +1757,14 @@ pub const Contents = struct {
         const by_name = self.findsByName(element, quirks);
         if (pseudo) |name| {
             if (isGenerated(name)) return self.buckets.generated.collect(element, by_name, out, allocator);
+            if (std.ascii.startsWithIgnoreCase(name, transition_prefix)) {
+                try out.appendSlice(allocator, self.buckets.transition.items);
+                if (self.buckets.transition_named.count() == 0) return;
+                const open = std.mem.indexOfScalar(u8, name, '(') orelse return;
+                if (name[name.len - 1] != ')') return;
+                if (self.buckets.transition_named.getPtr(name[open + 1 .. name.len - 1])) |list| try out.appendSlice(allocator, list.items);
+                return;
+            }
             return out.appendSlice(allocator, self.pseudoRules(name));
         }
         try out.appendSlice(allocator, self.buckets.universal.items);
@@ -1748,7 +1778,7 @@ pub const Contents = struct {
         if (element.is_root and self.buckets.root.items.len != 0) try out.appendSlice(allocator, self.buckets.root.items);
         if (element.is_link and self.buckets.link.items.len != 0) try out.appendSlice(allocator, self.buckets.link.items);
         if (element.is_heading and self.buckets.heading.items.len != 0) try out.appendSlice(allocator, self.buckets.heading.items);
-        if (element.is_svg and self.buckets.svg.items.len != 0) try out.appendSlice(allocator, self.buckets.svg.items);
+        if (element.foreign != .none) try out.appendSlice(allocator, self.buckets.ofForeign(element.foreign).items);
         if (!by_name) {
             inline for (.{ &self.buckets.id, &self.buckets.class }) |map| {
                 var it = map.valueIterator();
@@ -1762,6 +1792,9 @@ pub const Contents = struct {
         try element.collectAttributes(&self.buckets.attribute, &self.buckets.filters.attribute, out, allocator);
     }
 };
+
+/// What the names of all pseudo-elements of a view transition begin with.
+const transition_prefix = "view-transition";
 
 /// The bucket lists an element's candidates are read from in place (lane
 /// sel667, GitHub #667, [ruling sel667-3] B3c; Blink's ElementRuleCollector::
@@ -1846,6 +1879,26 @@ pub const KeyFilter = struct {
     }
 };
 
+/// The namespaces whose elements have rules of the user agent's that name nothing else (`Buckets.svg`).
+pub const Foreign = enum(u8) {
+    none,
+    svg,
+    mathml,
+
+    pub fn in(namespace: @import("../element_name.zig").Namespace) Foreign {
+        return switch (namespace) {
+            .svg => .svg,
+            .mathml => .mathml,
+            else => .none,
+        };
+    }
+
+    fn of(uri: []const u8) Foreign {
+        const namespaces = @import("infra").namespaces;
+        return if (std.mem.eql(u8, uri, namespaces.SVG_NAMESPACE)) .svg else if (std.mem.eql(u8, uri, namespaces.MATHML_NAMESPACE)) .mathml else .none;
+    }
+};
+
 /// A probe of `map` for `bytes` by its hash (`keyHash`, given or made here)
 /// after `filter`: a key the filter does not hold is in no list.
 inline fn getFiltered(map: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), filter: *const KeyFilter, bytes: []const u8, hash: ?u64) ?std.ArrayList(u32) {
@@ -1888,8 +1941,8 @@ pub const ElementKeys = struct {
     is_link: bool = false,
     /// An HTML h1-h6 element: the heading bucket's rules are candidates.
     is_heading: bool = false,
-    /// An element in SVG's namespace.
-    is_svg: bool = false,
+    /// An element in SVG's namespace, or in MathML's.
+    foreign: Foreign = .none,
     /// What the element allows bucket coverage to take (`Cover.allows`).
     cover_allows: u8 = 0,
     /// The keys' hashes (`keyHash`), made once for the element's whole
@@ -2323,6 +2376,16 @@ const Filing = struct {
         }
     };
 
+    /// Rule `index`, whose subject `compound` has a pseudo-element of a view transition, under the name that it says.
+    fn fileOfTransition(a: Allocator, b: *Contents.Buckets, compound: *const selector.CompoundSelector, index: u32) Allocator.Error!void {
+        for (compound.simple_selectors) |*simple| if (simple.* == .PseudoElement) if (simple.PseudoElement.name_argument) |name| {
+            const entry = try b.transition_named.getOrPut(a, name);
+            if (!entry.found_existing) entry.value_ptr.* = .empty;
+            return entry.value_ptr.append(a, index);
+        };
+        return b.transition.append(a, index);
+    }
+
     /// File rule `index` under its subject compound's most selective simple
     /// selector: dedicated pseudo-class buckets (:autofill, :focus/:focus-visible,
     /// :root) first (at most one element per document matches them, matching
@@ -2338,6 +2401,7 @@ const Filing = struct {
             if (std.mem.eql(u8, name, "part")) return b.part.append(a, index);
             try b.pseudo.append(a, index);
             if (isNested(rule.pseudo.?)) try b.nested.append(a, index);
+            if (std.mem.startsWith(u8, name, transition_prefix)) return fileOfTransition(a, b, &complex.compound, index);
             if (!isGenerated(name)) return;
             // The subject compound's most selective key, in the element
             // rules' order: ID, class, attribute name, type.
@@ -2377,7 +2441,7 @@ const Filing = struct {
         var has_root = false;
         var has_link = false;
         var has_heading = false;
-        var in_svg = false;
+        var foreign: Foreign = .none;
         for (complex.compound.simple_selectors) |*simple| switch (simple.*) {
             .Id => |s| id = id orelse s.id,
             .Class => |s| class.meet(contents, &b.class, s.class_name),
@@ -2392,11 +2456,11 @@ const Filing = struct {
                 .Link, .Visited, .AnyLink => has_link = true,
                 .Heading => has_heading = true,
                 // A shadow host is asked the rules with no key (engine.matchHostRules).
-                .Host => in_svg = false,
+                .Host => foreign = .none,
                 else => {},
             },
             // (A compound's namespace is its first part.)
-            .NamespaceURI => |constraint| in_svg = std.mem.eql(u8, constraint.uri, "http://www.w3.org/2000/svg"),
+            .NamespaceURI => |constraint| foreign = .of(constraint.uri),
             else => {},
         };
         if (has_focus) return b.focus.append(a, index);
@@ -2418,7 +2482,11 @@ const Filing = struct {
                 return;
             }
             if (rule.scope == null) rule.cover = Cover.needsOf(&complex.compound, null, "");
-            return (if (in_svg) &b.svg else &b.universal).append(a, index);
+            return (switch (foreign) {
+                .none => &b.universal,
+                .svg => &b.svg,
+                .mathml => &b.mathml,
+            }).append(a, index);
         };
         if (rule.scope == null and t.kind != .attribute) rule.cover = Cover.needsOf(&complex.compound, t.kind, t.key);
         const slot = try t.map.getOrPut(a, switch (t.kind) {
@@ -2517,6 +2585,16 @@ const KeySet = struct {
         return null;
     }
 };
+
+/// The names of which each element has one that `compound`, a rule's subject, matches; none where it names nothing, and any element may be one.
+pub fn keysOfSubject(compound: *const selector.CompoundSelector) KeySet {
+    var keys: KeySet = .{};
+    compoundKeys(compound, 0, &keys);
+    const best = keys.best() orelse return argumentTypes(compound);
+    keys = .{};
+    keys.add(best);
+    return keys;
+}
 
 /// How deep :is() and :where() lists nested in each other are read for a
 /// shared key; a deeper one gives none.
@@ -2901,6 +2979,32 @@ fn styledPseudoElementOf(compound: *const selector.CompoundSelector) ?[]const u8
 // ============================================================================
 
 const testing = std.testing;
+
+test "a request for a pseudo-element of a view transition reads the rules of its own name and those of any (GitHub #2506)" {
+    const contents = try Contents.parse(testing.allocator,
+        \\::view-transition { color: red }
+        \\::view-transition-group(a) { color: red }
+        \\:root::view-transition-old(b) { color: red }
+        \\::view-transition-new(*) { color: red }
+        \\::view-transition-group(.c) { color: red }
+        \\::view-transition-group(a.c) { color: red }
+        \\::before { color: red }
+    , .{});
+    defer contents.destroy();
+    const keys: ElementKeys = .{ .id = "", .class_name = "", .local_name_lower = "html", .attribute_names = &.{} };
+    for ([_]struct { []const u8, []const u32 }{
+        .{ "view-transition", &.{ 0, 3, 4 } },
+        .{ "view-transition-group(a)", &.{ 0, 3, 4, 1, 5 } },
+        .{ "VIEW-TRANSITION-OLD(b)", &.{ 0, 3, 4, 2 } },
+        .{ "view-transition-new(B)", &.{ 0, 3, 4 } },
+        .{ "view-transition-new()", &.{ 0, 3, 4 } },
+    }) |asked| {
+        var out: std.ArrayList(u32) = .empty;
+        defer out.deinit(testing.allocator);
+        try contents.collectCandidates(&keys, asked[0], false, &out, testing.allocator);
+        try testing.expectEqualSlices(u32, asked[1], out.items);
+    }
+}
 
 test "compiling: rules bucketed by their subject, invalid selectors dropped, conditions kept" {
     const contents = try Contents.parse(testing.allocator,

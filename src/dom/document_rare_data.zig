@@ -148,6 +148,9 @@ pub const DocumentRareData = struct {
     /// The images that may take another file in another environment, weak links (dom.environment_images).
     environment_images: @import("environment_images.zig").Images = .{},
 
+    /// Storage Access API 3.1, "has storage access", of its relevant settings object.
+    has_storage_access: bool = false,
+
     /// SVG Animations 2: the document's outermost svg elements with a
     /// timeline, and its animated values (dom.smil.document_animations).
     /// Empty for a document with no SVG animation.

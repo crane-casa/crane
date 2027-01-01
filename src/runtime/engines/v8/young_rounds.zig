@@ -261,31 +261,32 @@ pub const Hooks = extern struct {
 /// What an agent's objects that are no nodes hold which were made since the last collection, of an agent that nobody counts them for.
 pub const none_counted: usize = 0;
 
-/// What an agent's array buffers hold (v8_wrapper.cpp CraneBufferCount, field for field; GitHub #1942): its allocator counts them, on whatever thread one is made or
-/// freed. V8 counts their bytes toward its next full collection alone, and a page that reads a body as a stream makes 4 MB of them for 4 MB of it: a full collection
+/// What array buffers an agent makes (v8_wrapper.cpp CraneBufferCount, field for field; GitHub #1942): its allocator counts them, on whatever thread one is made.
+/// V8 counts their bytes toward its next full collection alone, and a page that reads a body as a stream makes 4 MB of them for 4 MB of it: a full collection
 /// came for every 12 MB, for buffers that were dead since the turn after their making. A young one finds them as well.
 ///
-/// THEIR OWN JUDGEMENT. V8 frees the dead ones beside the page, so that right after a collection nobody knows how many there were. When the next begins that is
-/// long over, and says whether the last was worth it: where less than half of what was new then has gone, the page keeps its buffers, and the next is due at
-/// twice as much, up to `most_due`. Any collection says it, a full one of V8's as well: that finds what the page kept for a while and then dropped.
+/// What was made since the last collection is what the next one is for, and not by how much there is more: V8 gives the dead ones back beside the page, on a thread
+/// that has its turn when it has. Where other work kept it waiting they went in the middle of what the page made next, which was taken for none then, and full
+/// collections came in place of the young (GitHub #2563). What goes without any collection, as a buffer whose page detaches it, is counted as the others.
+///
+/// THEIR OWN JUDGEMENT. What a collection found dead V8 takes from its own count at once, in its pause (16.0.141.32 src/heap/array-buffer-sweeper.cc, RequestSweep:
+/// a fact). Where that is less than half of what was new, the page keeps its buffers, and the next is due at twice as much, up to `most_due`. Any collection says it, a
+/// full one of V8's as well: that finds what the page kept for a while and then dropped.
 pub const Buffers = extern struct {
-    held: usize = 0,
-    /// The least that they held since the last collection.
-    after: usize = 0,
-    /// What they held when the last one began, and what of that was new.
+    made: usize = 0,
+    /// What had been made at the last collection.
+    seen: usize = 0,
+    /// What V8 counted of the memory outside of its heap when the one under way began.
     before: usize = 0,
-    new: usize = 0,
-    /// By how much they may grow until the next; 0: `most_grown`.
+    /// How much may be made until the next; 0: `most_grown`.
     due: usize = 0,
 
     const most_due = 16 * most_grown;
     const least_judged = most_grown / 4;
 
-    /// By how much they have grown since the last collection.
-    fn grown(self: *Buffers) callconv(hot) usize {
-        const held = @atomicLoad(usize, &self.held, .monotonic);
-        self.after = @min(self.after, held);
-        return held - self.after;
+    /// What was made since the last collection.
+    fn grown(self: *const Buffers) callconv(hot) usize {
+        return @atomicLoad(usize, &self.made, .monotonic) -% self.seen;
     }
 
     fn mostGrown(self: *const Buffers) callconv(hot) usize {
@@ -293,21 +294,24 @@ pub const Buffers = extern struct {
     }
 
     /// Whether they call for a collection.
-    fn isDue(self: *Buffers) callconv(hot) bool {
+    fn isDue(self: *const Buffers) callconv(hot) bool {
         return self.grown() >= self.mostGrown();
     }
 
-    /// One begins, for whatever: whether the last was worth it, and what this one has before it. (After one that had little new nothing is known.)
-    fn begins(self: *Buffers) void {
-        const new = self.grown();
-        if (self.new >= least_judged) self.due = if (self.before -| self.after >= self.new / 2) most_grown else @min(2 * self.mostGrown(), most_due);
-        self.new = new;
-        self.before = @atomicLoad(usize, &self.held, .monotonic);
+    /// One begins, for whatever. `bytes`: what V8 counts of the memory outside of its heap.
+    fn begins(self: *Buffers, bytes: usize) void {
+        self.before = bytes;
     }
 
-    /// A collection is over: what is there now is what it left, until it is known what of that was dead.
-    fn collected(self: *Buffers) void {
-        self.after = @atomicLoad(usize, &self.held, .monotonic);
+    /// It is over: whether it was worth it. (Of one that had little new nothing is known.)
+    fn over(self: *Buffers, bytes: usize) void {
+        const new = self.grown();
+        if (new >= least_judged) self.due = if (self.before -| bytes >= new / 2) most_grown else @min(2 * self.mostGrown(), most_due);
+        self.countsFromHere();
+    }
+
+    fn countsFromHere(self: *Buffers) void {
+        self.seen = @atomicLoad(usize, &self.made, .monotonic);
     }
 };
 
@@ -322,13 +326,18 @@ pub fn uninstall(isolate: *ffi.Isolate) void {
     _ = ffi.v8_Isolate_SetRoundHooks(isolate, null, null);
 }
 
+/// What V8 counts of the memory outside of its heap, in a collection: its isolate is the current one.
+fn outside() usize {
+    return ffi.v8_Isolate_GetExternalMemory(ffi.v8_Isolate_GetCurrent() orelse return 0);
+}
+
 fn beginsHook(raw: ?*anyopaque, collection: u32, full: bool, live: usize) callconv(.c) void {
     const storage: *isolate_templates.IsolateTemplates = @ptrCast(@alignCast(raw.?));
     // (Is one due for those that wait still? The agent's next engine-task step says so: protocol_agents.payNavigationCollection.)
     if (full and storage.let_go.collected()) if (storage.external_isolate) |isolate| ffi.v8_Isolate_OweNavigationCollection(@ptrCast(isolate));
     const memory = storage.external_memory;
     const grown = storage.young_others.* + if (memory) |m| m.grown() else 0;
-    if (storage.buffers) |buffers| buffers.begins();
+    if (storage.buffers) |buffers| buffers.begins(outside());
     storage.young_pace.begins(collection, full, if (memory) |m| m.live else 0, live, grown);
 }
 
@@ -337,7 +346,7 @@ fn overHook(raw: ?*anyopaque, live: usize) callconv(.c) void {
     // Of a page whose nodes have no wrappers no collection finds any dead, and no safe point says that it was here. What the dead of any
     // other hold goes at the next one (`ExternalMemory.collected`).
     if (storage.external_memory) |memory| memory.countsFromHere();
-    if (storage.buffers) |buffers| buffers.collected();
+    if (storage.buffers) |buffers| buffers.over(outside());
     storage.young_pace.over(live);
 }
 
@@ -356,7 +365,7 @@ pub fn betweenTasks(isolate: *ffi.Isolate) callconv(hot) void {
         if (!buffers.isDue()) return ffi.v8_Isolate_YoungCollectionWhenFull(isolate);
         // (What it finds dead of the objects says nothing of whether these are worth one. While V8 marks for a full one its task does nothing.)
         const last = pace.collection;
-        if (ffi.v8_Isolate_RunYoungCollection(isolate, nodes + buffers.grown(), 1) and pace.collection == last) buffers.collected();
+        if (ffi.v8_Isolate_RunYoungCollection(isolate, nodes + buffers.grown(), 1) and pace.collection == last) buffers.countsFromHere();
         return;
     }
     const before = pace.collection;

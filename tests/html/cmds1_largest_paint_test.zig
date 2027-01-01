@@ -72,8 +72,8 @@ const Page = struct {
 };
 
 const observer = "globalThis.heard = []; globalThis.observe = (buffered) => new PerformanceObserver((list) => heard.push(...list.getEntries())).observe({ type: 'largest-contentful-paint', buffered });";
-/// Of each entry the element, and whether all that it says is as the element is.
-const said = "heard.map((entry) => { const { element, id, size, url, name, entryType, duration, startTime, renderTime, loadTime, paintTime } = entry; const box = element?.getBoundingClientRect(); return [id, element?.id === id && name === '' && entryType === 'largest-contentful-paint' && duration === 0 && startTime >= 0 && renderTime === startTime && paintTime === startTime && (url ? loadTime >= 0 && loadTime <= startTime : loadTime === 0) && size <= (box.width + 1) * (box.height + 2) && size >= 0.75 * box.width * box.height ? '' : ' ' + JSON.stringify(entry) + box?.width + 'x' + box?.height].join(''); }).join()";
+/// Of each entry the element, and whether all that it says is as the element is. (A token of a formula is as high as its letters are, and its text as high as a line: MathML Core 3.2.1.1.)
+const said = "heard.map((entry) => { const { element, id, size, url, name, entryType, duration, startTime, renderTime, loadTime, paintTime } = entry; const range = new Range(); if (element?.localName === 'mi') range.selectNodeContents(element); const box = (element?.localName === 'mi' ? range : element)?.getBoundingClientRect(); return [id, element?.id === id && name === '' && entryType === 'largest-contentful-paint' && duration === 0 && startTime >= 0 && renderTime === startTime && paintTime === startTime && (url ? loadTime >= 0 && loadTime <= startTime : loadTime === 0) && size <= (box.width + 1) * (box.height + 2) && size >= 0.75 * box.width * box.height ? '' : ' ' + JSON.stringify(entry) + box?.width + 'x' + box?.height].join(''); }).join()";
 
 const Step = struct { act: []const u8 = "", turns_wheel: bool = false, then: []const u8 };
 const Case = struct { what: []const u8, body: []const u8 = "", first: []const u8, steps: []const Step = &.{}, late: []const u8, has_picture: bool = false, grows: bool = false };

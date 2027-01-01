@@ -81,6 +81,8 @@ test "a letter's mask stands at a quarter of a pixel, is made once, and the olde
 
 test "the built-in faces open, and have the letters that a page's text has" {
     for (std.enums.values(glyphs.builtin.Face)) |face| {
+        // (It has signs alone: tools/fonts/make_built_in_faces.zig looks at it.)
+        if (face == .math) continue;
         const data = try glyphs.builtin.data(testing.allocator, face);
         defer testing.allocator.free(data);
         var font: glyphs.Font = try .open(testing.allocator, data, 0, &.{});

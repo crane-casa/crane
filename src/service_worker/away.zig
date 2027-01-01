@@ -892,6 +892,8 @@ pub const ServiceWorkerRelay = struct {
     shared: *SharedWorkerRelay,
     ports: *PortLink,
     channel: *ipc.Channel,
+    /// As fetch.network.NetworkRelay's: a tab's next page is another process's to ask for.
+    is_left: std.atomic.Value(bool) = .init(false),
     /// The process's environments, by its own numbers for them. (Its realms and its reserved clients have their numbers from one count.)
     environments: std.AutoArrayHashMapUnmanaged(Number, *There) = .empty,
     reserved: std.AutoArrayHashMapUnmanaged(Number, *ReservedClient) = .empty,
@@ -1268,7 +1270,9 @@ pub const ServiceWorkerRelay = struct {
             .reserved => |number| reserved = self.reserved.get(number) orelse return strange("a reserved client that it has not"),
         }
         request.?.reserved_client = reserved;
-        var decision = try manager.decideFetch(request.?, client);
+        // (The network has none of it either.)
+        const is_refused = new.request.destination == .document and self.is_left.load(.acquire);
+        var decision: Manager.Decision = if (is_refused) .network else try manager.decideFetch(request.?, client);
         var cached: ?Call.Response = null;
         switch (decision) {
             .network => {},

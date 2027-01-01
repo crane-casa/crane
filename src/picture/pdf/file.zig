@@ -7,8 +7,8 @@ const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const flate = std.compress.flate;
 
-/// error.TooLarge: the file would be larger than `File.most`.
-pub const Error = Allocator.Error || std.Io.Writer.Error || error{TooLarge};
+/// error.TooLarge: the file would be larger than `File.most`. error.GivenUp: nobody waits for it any more (`File.given_up`).
+pub const Error = Allocator.Error || std.Io.Writer.Error || error{ TooLarge, GivenUp };
 
 /// The number of an object.
 pub const Ref = u32;
@@ -19,6 +19,7 @@ pub const File = struct {
     /// How much is written, and how much may be.
     at: u64 = 0,
     most: u64,
+    given_up: ?*const std.atomic.Value(bool) = null,
     /// Where each object begins, that of object 1 first. 0: not written yet.
     places: std.ArrayList(u64) = .empty,
     /// What `ID` is made of: the bytes that are written.
@@ -62,6 +63,7 @@ pub const File = struct {
 
     fn begin(self: *File, ref: Ref) Error!void {
         invariant.assert(self.places.items[ref - 1] == 0, @src());
+        if (self.given_up) |given_up| if (given_up.load(.monotonic)) return error.GivenUp;
         self.places.items[ref - 1] = self.at;
         var buffer: [24]u8 = undefined;
         try self.raw(std.fmt.bufPrint(&buffer, "{d} 0 obj\n", .{ref}) catch |err| invariant.unexpected(err, @src()));

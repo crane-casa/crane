@@ -13,7 +13,8 @@
 //! its tab, as in all three browsers (Blink's DownloadManagerImpl has the URLLoader; Gecko's
 //! nsExternalHelperAppService and WebKit's DownloadProxy are not the page's either). A page
 //! often starts one and goes on to its next page. It ends with the Browser, and nothing is
-//! left of its file then.
+//! left of its file then. Where its page is a process of its own the browser's has the rest of
+//! its body as soon as there is some (downloads/carried.zig), and that process may go.
 //!
 //! A hyperlink's request has the mode and the destination of the spec, not one browser's
 //! (golden rule 2, mechanism by mechanism): for <a download> Chrome 157 sends
@@ -42,6 +43,9 @@ pub const Keeper = @import("downloads/keeper.zig").Keeper;
 /// The two ends of the downloads of a page that is a process of its own (GitHub #691).
 pub const DownloadChannel = @import("downloads/away.zig").DownloadChannel;
 pub const DownloadRelay = @import("downloads/away.zig").DownloadRelay;
+/// The downloads that the browser's process brings to their end without a page's.
+pub const Carrier = @import("downloads/carried.zig").Carrier;
+const isWorthTelling = @import("downloads/carried.zig").isWorthTelling;
 
 const events = html_core.navigation.download_events;
 const fetch_integration = html_core.navigation.fetch_integration;
@@ -96,13 +100,22 @@ pub const Response = struct {
 
 /// "Handle as a download" `response`, which `asker` asked for.
 pub fn handle(asker: Asker, response: Response) void {
+    _ = handleAs(newGuid(), asker, response);
+}
+
+/// The same for the download `guid`. Whether there is one now, or was.
+fn handleAs(guid: Guid, asker: Asker, response: Response) bool {
     var body = response.body;
-    begin(asker, response, &body) catch |err| log.warn("nothing is saved of {s}: {t}", .{ response.url, err });
-    if (body == .arriving) body.arriving.release();
+    defer if (body == .arriving) body.arriving.release();
+    begin(guid, asker, response, &body) catch |err| {
+        log.warn("nothing is saved of {s}: {t}", .{ response.url, err });
+        return false;
+    };
+    return true;
 }
 
 /// `body` is `.none` once the download has it.
-fn begin(asker: Asker, response: Response, body: *Response.Body) !void {
+fn begin(guid: Guid, asker: Asker, response: Response, body: *Response.Body) !void {
     const live = try asker.scope.of(Live);
     const allocator = live.allocator;
     // 1.
@@ -120,7 +133,7 @@ fn begin(asker: Asker, response: Response, body: *Response.Body) !void {
         errdefer allocator.free(url);
         try live.list.ensureUnusedCapacity(allocator, 1);
         self = try allocator.create(Download);
-        self.* = .{ .live = live, .scope = asker.scope, .loop = asker.loop, .guid = newGuid(), .navigable = asker.navigable, .tab = asker.tab, .url = url, .suggested = suggested, .total = response.length orelse if (response.body == .whole) response.body.whole.len else 0 };
+        self.* = .{ .live = live, .scope = asker.scope, .loop = asker.loop, .guid = guid, .navigable = asker.navigable, .tab = asker.tab, .url = url, .suggested = suggested, .total = response.length orelse if (response.body == .whole) response.body.whole.len else 0 };
         live.list.appendAssumeCapacity(self);
     }
     // 2. The host's, in the place of WebDriver BiDi's.
@@ -147,7 +160,9 @@ pub fn isOf(allocator: Allocator, origin: []const u8, url: []const u8) Allocator
 }
 
 /// A UUID, version 4 (RFC 9562 5.4).
-fn newGuid() [36]u8 {
+const Guid = [36]u8;
+
+fn newGuid() Guid {
     var bytes: [16]u8 = undefined;
     platform.fillRandom(&bytes);
     bytes[6] = bytes[6] & 0x0f | 0x40;
@@ -172,6 +187,9 @@ const Hyperlink = struct {
     /// Its strings are in the arena.
     asker: Asker,
     fetch: ?*AsyncFetch = null,
+    /// The download's that comes of it.
+    guid: Guid,
+    is_download: bool = false,
 
     fn start(window: *runtime.Instance, asker: Asker, url: []const u8, referrer_policy: fetch.internal.ReferrerPolicy) !void {
         const live = try asker.scope.of(Live);
@@ -196,7 +214,7 @@ const Hyperlink = struct {
         //     and null."
         try live.requests.ensureUnusedCapacity(allocator, 1);
         const self = try allocator.create(Hyperlink);
-        self.* = .{ .live = live, .arena = .init(allocator), .asker = asker };
+        self.* = .{ .live = live, .arena = .init(allocator), .asker = asker, .guid = newGuid() };
         live.requests.appendAssumeCapacity(self);
         errdefer self.destroy();
         const arena = self.arena.allocator();
@@ -205,6 +223,19 @@ const Hyperlink = struct {
         // The fetch owns the request from here, failure included.
         owned = null;
         self.fetch = try AsyncFetch.startStreaming(allocator, request, .{}, dom.agent_fetches.of(window.ctx), .{ .context = self, .done = done, .alive = alive, .gone = gone });
+        // It goes on though its tab closes in this very task, and its Browser with the last one (GitHub #2196).
+        self.tell(.asked);
+    }
+
+    fn tell(self: *const Hyperlink, state: events.Change.State) void {
+        events.tell(self.asker.scope.existingTable(.navigables, Navigables), &.{
+            .guid = &self.guid,
+            .navigable = self.asker.navigable,
+            .tab = self.asker.tab,
+            .url = "",
+            .suggested_filename = "",
+            .state = state,
+        });
     }
 
     /// The document that `request` was made for may go, and is told nothing of it. So the
@@ -271,7 +302,7 @@ const Hyperlink = struct {
                 };
             }
         }
-        handle(self.asker, said);
+        self.is_download = handleAs(self.guid, self.asker, said);
     }
 
     /// The fetch has ended without a word: its agent has.
@@ -283,6 +314,7 @@ const Hyperlink = struct {
     fn destroy(self: *Hyperlink) void {
         const requests = &self.live.requests;
         _ = requests.swapRemove(std.mem.indexOfScalar(*Hyperlink, requests.items, self).?);
+        if (self.fetch != null and !self.is_download) self.tell(.given_up);
         const allocator = self.live.allocator;
         self.arena.deinit();
         allocator.destroy(self);
@@ -374,6 +406,10 @@ const Download = struct {
     /// Its file, until all of it is there.
     file: ?Keeper = null,
     body: ?*StreamedBody = null,
+    /// The browser's process takes the rest of its body: how much of it is this one's to write (Keeper.carry).
+    until: ?u64 = null,
+    /// That one has it now, and tells of it too: there is nothing more to do here.
+    is_carried: bool = false,
     /// No more of its body is written: what came could not be.
     broken: bool = false,
     refused: ?events.Change.Limit = null,
@@ -405,6 +441,7 @@ const Download = struct {
                 arriving.handTo(.{ .context = self, .alive = alive });
                 const pipe = arriving.reader() orelse return error.NetworkError;
                 pipe.consumer = .{ .context = self, .notify = arrived };
+                if (arriving.transferAway()) |transfer| self.until = self.file.?.carry(transfer, self.total);
                 self.read();
             },
         }
@@ -425,9 +462,16 @@ const Download = struct {
 
     fn read(self: *Download) void {
         const pipe = self.body.?.reader() orelse return;
+        if (self.is_carried) return;
         if (!self.broken and pipe.hasBytes()) self.take(pipe) catch |err| {
             log.debug("a download of {s} is canceled: {t}", .{ self.url, err });
             self.broken = true;
+        };
+        if (!self.broken) if (self.until) |until| if (self.received >= until) {
+            self.is_carried = true;
+            self.file.?.carried();
+            self.file = null;
+            return self.endSoon();
         };
         if (self.broken or pipe.state != .open) self.endSoon();
     }
@@ -436,10 +480,7 @@ const Download = struct {
         const bytes = try pipe.take();
         defer pipe.allocator.free(bytes);
         try self.write(bytes);
-        // Some two hundred times for one that says its length, and ever more seldom for one
-        // that does not.
-        const step = @max(16 * 1024, if (self.total != 0) self.total / 200 else self.received / 20);
-        if (self.received - self.told >= step) self.tell(.in_progress, null);
+        if (isWorthTelling(self.received, self.told, self.total)) self.tell(.in_progress, null);
     }
 
     fn write(self: *Download, bytes: []const u8) !void {
@@ -466,6 +507,7 @@ const Download = struct {
             const task: *EndTask = @ptrCast(@alignCast(context.?));
             defer drop(context);
             const self = task.live.find(&task.guid) orelse return;
+            if (self.is_carried) return self.destroy();
             const pipe = self.body.?.reader();
             if (self.broken or pipe == null or pipe.?.state != .closed) return self.cancel();
             self.complete();
@@ -493,6 +535,7 @@ const Download = struct {
 
     /// Step 5.2. Nothing is left of its file when the host hears of it.
     fn cancel(self: *Download) void {
+        if (self.is_carried) return self.destroy();
         if (self.file) |*file| file.discard();
         self.file = null;
         self.received = 0;

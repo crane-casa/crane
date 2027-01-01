@@ -13,6 +13,7 @@ const devtools = @import("devtools");
 const platform = @import("platform");
 const NetworkContext = @import("fetch").network.NetworkContext;
 const give_up = @import("give_up");
+const page_ways = @import("page_ways.zig");
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 
@@ -53,7 +54,7 @@ const Fixture = struct {
         // (A host that is short of memory for a moment takes no process away from a test.)
         const profile = try browser.Profile.create(allocator, .{ .profile_dir = profile_dir, .watches_memory = false });
         errdefer profile.release();
-        const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = program, .default_profile = profile, .renderer_limit = most });
+        const server = try devtools.Server.start(allocator, page_ways.patient(.{ .port = 0, .page_processes = program, .default_profile = profile, .renderer_limit = most }));
         errdefer server.stop();
         self.* = .{ .allocator = allocator, .profile = profile, .server = server, .client = undefined };
         self.client = try self.connect();
@@ -1223,7 +1224,7 @@ test "what a page's thread stands in is answered in its process: a held request,
     try popup.expect(client, loaded ++ "document.body.textContent + (opener !== null))", "a popuptrue");
 }
 
-test "what a page downloads is the browser's to save: its client hears of it, cancels it, and hears of its end when the process goes" {
+test "what a page downloads is the browser's to save: its client hears of it, and cancels it" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
     const site = try events.Site.start(allocator, &.{ .{ "/", "a page", "" }, .{ "/long.bin", "twenty bytes and more of them", "Content-Disposition: attachment\r\n" } });
@@ -1258,20 +1259,16 @@ test "what a page downloads is the browser's to save: its client hears of it, ca
     defer allocator.free(saved);
     try testing.expectEqualStrings("hello", saved);
 
-    // Two that are on their way: a client cancels the one, and the other ends with its process.
+    // One that is on its way, which a client cancels. (procs691_downloads_test.zig has those whose process goes.)
     site.holdHalf("/long.bin", false);
-    for ([_]bool{ true, false }) |cancels| {
-        try tab.expect(client, "save('/long.bin', ''), 'clicked'", "clicked");
-        const long = try client.waitEvent("Browser.downloadWillBegin");
-        defer long.deinit();
-        const its = cdp.stringAt(long.value, "params.guid").?;
-        var buffer: [96]u8 = undefined;
-        if (cancels) {
-            (try send(client, "Browser.cancelDownload", try std.fmt.bufPrint(&buffer, "{{\"guid\":\"{s}\"}}", .{its}), "")).deinit();
-        } else platform.killPageProcess(try processOf(fixture.server, tab.target));
-        (try waitDownload(client, its, "canceled")).deinit();
-    }
-    // Nothing is left of either.
+    try tab.expect(client, "save('/long.bin', ''), 'clicked'", "clicked");
+    const long = try client.waitEvent("Browser.downloadWillBegin");
+    defer long.deinit();
+    const its = cdp.stringAt(long.value, "params.guid").?;
+    var buffer: [96]u8 = undefined;
+    (try send(client, "Browser.cancelDownload", try std.fmt.bufPrint(&buffer, "{{\"guid\":\"{s}\"}}", .{its}), "")).deinit();
+    (try waitDownload(client, its, "canceled")).deinit();
+    // Nothing is left of it.
     var files: usize = 0;
     var entries = tmp.dir.iterate();
     while (try entries.next(testing.io)) |_| files += 1;
@@ -1327,6 +1324,8 @@ test "a tab whose script hangs in a microtask closes, or goes elsewhere, and the
         var buffer: [320]u8 = undefined;
         try client.sendText(try tab.commandText(&buffer, 9001, "Runtime.evaluate", "{\"expression\":\"Promise.resolve().then(() => { console.log('hangs'); for (;;); })\"}"));
         (try client.waitEventOn("Runtime.consoleAPICalled", tab.session)).deinit();
+        page_ways.setLimits(fixture.server, .short);
+        defer page_ways.setLimits(fixture.server, .{});
         if (closes) {
             (try send(client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{tab.target}), "")).deinit();
         } else {
@@ -2015,7 +2014,7 @@ test "V8's optimizing compiler makes code for a page's hot functions in the thir
         const host: ?*browser.BrowserHost = if (processes) null else try .start(allocator, .{ .profile = profile });
         defer if (host) |its| its.stop();
         if (host) |its| _ = try its.createTab(.{});
-        const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host, .page_processes = if (processes) .{ .keeps_one_ready = true } else null, .default_profile = profile });
+        const server = try devtools.Server.start(allocator, page_ways.patient(.{ .port = 0, .default_host = host, .page_processes = if (processes) .{ .keeps_one_ready = true } else null, .default_profile = profile }));
         defer server.stop();
         var path_buffer: [96]u8 = undefined;
         const client = try cdp.Client.openWebSocket(allocator, server.port, try std.fmt.bufPrint(&path_buffer, "/devtools/browser/{s}", .{server.browser_id.slice()}), null);

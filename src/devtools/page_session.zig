@@ -70,6 +70,8 @@ pub const PageSession = struct {
     /// with the tab - a script it would start cannot hold the close back
     /// (GH #130).
     closing: std.atomic.Value(bool) = .init(false),
+    /// Nobody waits any more for what the page is making for this session: its client has gone, or its tab closes. Any thread.
+    gives_up: std.atomic.Value(bool) = .init(false),
     /// Its client has sent Page.disable, which may wait behind the page's dialog: it hears of no dialog from then on (`hearsDialogs`).
     disables_page: std.atomic.Value(bool) = .init(false),
     /// Its tab is being closed and unloads its documents (the navigation
@@ -211,6 +213,7 @@ pub const PageSession = struct {
         self.states = .{};
         self.fetch_enabled.store(false, .release);
         self.closing.store(false, .release);
+        self.gives_up.store(false, .release);
     }
 
     /// Browser thread: attach to `side`'s Browser. Each handler module's

@@ -479,17 +479,15 @@ pub fn noteChange(document: *runtime.Instance) void {
 /// style sheet, an image's size. Noted as a mutation is, when the document is
 /// watched.
 pub fn changed(document: *runtime.Instance) void {
-    paint_timing.looksOtherwise(document);
-    mayLookOtherwise(document);
+    style_engine.resource_loading.stale(document);
+    const counts = refcount.documentCounts(document) orelse return;
+    counts.looks_otherwise = true;
+    noteIfWatched(document, counts);
 }
 
 /// `changed`, where it is a state that selectors read: the focus, or where the pointer is.
 pub fn stateChanged(document: *runtime.Instance) void {
     paint_timing.stateMoved(document);
-    mayLookOtherwise(document);
-}
-
-fn mayLookOtherwise(document: *runtime.Instance) void {
     style_engine.resource_loading.stale(document);
     boxesMayMove(document);
 }
@@ -497,7 +495,10 @@ fn mayLookOtherwise(document: *runtime.Instance) void {
 /// `changed` where no other image or font is asked for: an animation of
 /// something in `document` has other values (dom.animations.registry).
 pub fn boxesMayMove(document: *runtime.Instance) void {
-    const counts = refcount.documentCounts(document) orelse return;
+    noteIfWatched(document, refcount.documentCounts(document) orelse return);
+}
+
+fn noteIfWatched(document: *runtime.Instance, counts: *refcount.DocumentCounts) void {
     if (!counts.version.rendering_watch) return;
     counts.version.rendering_watch = false;
     noteChange(document);

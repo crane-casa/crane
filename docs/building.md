@@ -270,6 +270,7 @@ A dynamically linked `crane` loads those libraries from the V8 directory it was 
 
 ```bash
 zig build crane -j2                  # the CLI at -Doptimize (zig-out/bin/crane)
+zig build check-crane-whole -j2      # that program's compile alone, as one piece and without LLVM: with -Doptimize=ReleaseSafe the errors that a build from source meets, in minutes
 zig build crane-release -j2          # the release CLI: ReleaseSafe, debug information kept (and crane.dSYM on macOS)
 zig build crane-release crane-smoke -j2  # and starts it as its users do: a page, evaluations as Puppeteer and an MCP client send them, Ctrl-C; one line, crane-smoke: PASS or FAIL
 zig build crane-release -j2 -Dcounted-profile=none  # without the count of how often each block of Crane runs: either side of a comparison of two builds (docs/releasing.md, "The counted profile")

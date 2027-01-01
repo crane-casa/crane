@@ -3,7 +3,7 @@
 //! lighting-color) and 2 §3 (backdrop-filter), Compat §3.4.6 (the
 //! -webkit-text-stroke family and -webkit-text-fill-color), Text Size
 //! Adjust 1 §2 (text-size-adjust), View Transitions 2 §§3.1, 4.1
-//! (view-transition-name, view-transition-class) and Viewport 1 §3.1
+//! (view-transition-name, view-transition-class, view-transition-group) and Viewport 1 §3.1
 //! (zoom): grammar, specified and computed serialization, initial value,
 //! inheritance.
 const std = @import("std");
@@ -148,7 +148,7 @@ test "text-size-adjust: auto | none | <percentage [0,inf]>, none computing to 10
     try testing.expect((try lookup("text-size-adjust")).longhand.inherited());
 }
 
-test "view-transition-name and view-transition-class: custom idents and keywords" {
+test "view-transition-name, view-transition-class and view-transition-group: custom idents and keywords" {
     try valid("view-transition-name", "none", "none", "none");
     try valid("view-transition-name", "foo", "foo", "foo");
     try valid("view-transition-name", "maTch-element", "match-element", "match-element");
@@ -165,7 +165,9 @@ test "view-transition-name and view-transition-class: custom idents and keywords
     try invalid("view-transition-class", "default");
     try invalid("view-transition-class", "foo 12px");
     try invalid("view-transition-class", "#fff");
-    for ([_][]const u8{ "view-transition-name", "view-transition-class" }) |name|
+    for ([_][]const u8{ "normal", "contain", "nearest", "none", "foo" }) |own| try valid("view-transition-group", own, own, own);
+    for ([_][]const u8{ "default", "foo none", "foo foo", "12px", "#fff" }) |own| try invalid("view-transition-group", own);
+    for ([_][]const u8{ "view-transition-name", "view-transition-class", "view-transition-group" }) |name|
         try testing.expect(!(try lookup(name)).longhand.inherited());
 }
 

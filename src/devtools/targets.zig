@@ -127,6 +127,9 @@ pub const Context = struct {
     /// Its process is one of a site's shared and service workers (html.worker_processes, whose number
     /// for it this is), which takes no tab and ends when they have; 0: no such one.
     workers: u64 = 0,
+    /// Its page was left while a script ran, and goes to its end where nobody sees it (Server.leaveUnseen): the tab that it was of, whose target shows the page
+    /// of another renderer. It takes no tab, no client hears of it, and it goes with its process. 0: no such one.
+    unseen: host_bridge.TabId = 0,
 
     /// The context's first renderer, which keeps the context's own state.
     pub fn group(self: *Context) *Context {
@@ -436,6 +439,9 @@ pub const Session = struct {
     /// ends with it, and whether it hears of downloads. Devtools thread; OWNED.
     download_contexts: std.ArrayListUnmanaged(ids.Token) = .empty,
     download_events: bool = false,
+    /// It has enabled Crane's own domain (domains/crane_webdriver.zig). Devtools thread; its page's half
+    /// knows it on its own (`States.Crane`).
+    hears_of_crane: bool = false,
     /// Of a session of the browser target, in a page's process (renderer_process.zig): where it holds
     /// requests there. BORROWED for the command.
     holds: ?*const @import("fetch_interception.zig").BrowserHolds = null,

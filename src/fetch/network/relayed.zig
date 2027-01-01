@@ -12,6 +12,7 @@ const backend = @import("backend.zig");
 const cookies = @import("../algorithms/cookies.zig");
 const relay_passwords = @import("relay_passwords.zig");
 const Cached = @import("relay_cache.zig").Cached;
+const Taker = @import("relay.zig").Taker;
 const InternalRequest = @import("../internal/request.zig").InternalRequest;
 const NetworkContext = @import("network_context.zig").NetworkContext;
 const NetworkRequest = backend.NetworkRequest;
@@ -48,6 +49,10 @@ pub const Relayed = struct {
     has_head: bool = false,
     /// The page has a stored response for it, and hears nothing more of this.
     is_answered: bool = false,
+    /// Under the exchange's `mutex`: what of the answer the page's process was sent, or is being sent.
+    said: struct { head: bool = false, bytes: u64 = 0, end: bool = false } = .{},
+    /// Under that lock too: who has the rest of the body in that process's place (`NetworkRelay.divert`).
+    taker: ?Taker = null,
     /// When nobody waits for it any longer (the monotonic clock, ns). 0: somebody does.
     give_up_at_ns: std.atomic.Value(u64) = .init(0),
     /// The network thread's: whose it is, once that thread keeps the time
@@ -73,6 +78,7 @@ pub const Relayed = struct {
         if (self.cached) |cached| cached.unref();
         if (self.preflight) |request| request.deinit();
         if (self.then) |bytes| self.allocator.free(bytes);
+        if (self.taker) |taker| taker.release(taker.context);
         self.arena.deinit();
         self.allocator.destroy(self);
     }

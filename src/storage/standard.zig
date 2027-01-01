@@ -39,6 +39,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const infra = @import("infra");
 const platform = @import("platform");
 const session_away = @import("session_away.zig");
@@ -474,8 +475,14 @@ pub const StorageProxyMap = struct {
 
     const Self = @This();
 
+    /// What another process of the tab has written is here, where the map is a page's copy. Before each read; a write comes behind one.
+    fn renew(self: Self) callconv(hot) void {
+        if (self.told) |told| told.renew(self.backing_map, self.allocator);
+    }
+
     /// Get a value from the map
     pub fn get(self: Self, key: []const u8) ?[]const u8 {
+        self.renew();
         return self.backing_map.get(key);
     }
 
@@ -526,18 +533,20 @@ pub const StorageProxyMap = struct {
 
     /// Check if a key exists
     pub fn has(self: Self, key: []const u8) bool {
+        self.renew();
         return self.backing_map.contains(key);
     }
 
     /// Get the number of entries
     pub fn count(self: Self) usize {
+        self.renew();
         return self.backing_map.count();
     }
 
     /// Clear all entries
     pub fn clear(self: Self) void {
         if (self.area) |area| area.recordClear();
-        if (self.told) |told| if (self.backing_map.count() != 0) told.tell(null, null);
+        if (self.told) |told| if (self.count() != 0) told.tell(null, null);
         const memory = self.writeMemory();
         var iter = self.backing_map.iterator();
         while (iter.next()) |entry| {
@@ -1410,7 +1419,7 @@ pub fn obtainSessionStorageBottleMap(
     if (!is_new) return map;
     // (Not heard of, nor asked for: the tab has no such area, and it is tried again.)
     errdefer shed.removeShelf(storage_key);
-    if (shed.asks) try away.load(shed.tab, storage_key, map.backing_map, map.allocator);
+    if (shed.asks or away.is_shared.load(.acquire)) try away.load(shed.tab, storage_key, map.backing_map, map.allocator);
     shelf.getDefaultBucket().?.getBottle(identifier).?.told = try .create(shed.allocator, away, shed.tab, storage_key);
     return bottleMapOf(shed.allocator, shelf, identifier);
 }

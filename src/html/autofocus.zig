@@ -14,8 +14,9 @@ pub fn inserted(element: *runtime.Instance) void {
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
     if (!dom.document_activity.fullyActive(document, runtime.SlabAllocator.generationOf(document))) return;
     if (dom.document_scripts.activeSandboxingFlags(document).automatic_features) return;
-    // Step 5: HTML allow focus (self-origin default and transient activation).
-    if (!focus.allowFocusSteps(document)) return;
+    // Step 5: "allow focus steps". In a frame of another origin nobody has asked for it: the page around that, or its user, has to
+    // (Chrome, Firefox and Safari: intercept-cross-origin-focus-without-user-activation.html).
+    if (!isOfPage(document) and !hasActivation(document) or !focus.allowFocusSteps(document)) return;
     // Steps 6–7. Candidate order is insertion history, not tree order:
     // WebKit Document::appendAutofocusCandidate likewise removes then appends
     // (Source/WebCore/dom/Document.cpp). first-reconnected.html passes in
@@ -25,6 +26,21 @@ pub fn inserted(element: *runtime.Instance) void {
     if (state.processed) return;
     state.append(top_document.ctx.allocator, top_document, element) catch return;
     dom.window_documents.requestRendering(top_document);
+}
+
+/// Whether every document around `document` has its origin.
+fn isOfPage(document: *runtime.Instance) bool {
+    var current = document;
+    while (focus.containerOf(current)) |container| {
+        current = (interfaces.Node.get_ownerDocument(container) catch null) orelse return false;
+        if (!sameOrigin(document, current)) return false;
+    }
+    return true;
+}
+
+fn hasActivation(document: *runtime.Instance) bool {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    return @import("user_activation.zig").hasTransientActivation(window);
 }
 
 /// HTML "flush autofocus candidates", called at update-rendering step 7.

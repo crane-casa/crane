@@ -953,8 +953,7 @@ fn parentCorresponds(hit: *MatchedPropertiesCache.Correspondence, parent: *const
         cached.flags.in_forced_colors_mode != parent.flags.in_forced_colors_mode or
         cached.flags.forced_color != parent.flags.forced_color or
         cached.flags.box_context != parent.flags.box_context or
-        cached.flags.holds_inline != parent.flags.holds_inline) return false;
-    if (css.cascade.blockifiesChildren(cached) != css.cascade.blockifiesChildren(parent)) return false;
+        cached.flags.holds != parent.flags.holds) return false;
     // Align 3 7.1: every element's justify-items `legacy` reads its parent's.
     if (!cached.identicalAt(parent, justify_items)) return rejectedAt(hit, justify_items);
     // What is inherited, then - where the cascade read one by an explicit
@@ -1003,7 +1002,7 @@ pub fn differenceBetween(allocator: Allocator, style: *const ComputedStyle, fres
     // what the fetch layer requests (lane style1 b4).
     if (try style.firstObservableDifference(fresh, allocator)) |l| return .{ .longhand = l };
     if (style.flags.used_color_scheme != fresh.flags.used_color_scheme or style.flags.box_context != fresh.flags.box_context or
-        style.flags.holds_items != fresh.flags.holds_items or style.flags.holds_inline != fresh.flags.holds_inline or style.flags.zoomed != fresh.flags.zoomed or style.flags.has_own_look != fresh.flags.has_own_look or style.flags.is_item != fresh.flags.is_item or
+        style.flags.holds != fresh.flags.holds or style.flags.zoomed != fresh.flags.zoomed or style.flags.has_own_look != fresh.flags.has_own_look or style.flags.is_item != fresh.flags.is_item or
         style.flags.subgrid_ineligible != fresh.flags.subgrid_ineligible or style.flags.in_base_appearance != fresh.flags.in_base_appearance or
         style.font_size_origin != fresh.font_size_origin or
         style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or

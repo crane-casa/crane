@@ -537,6 +537,7 @@ pub const WptBrowser = struct {
         // Each test file starts with an empty cookie jar, no permission
         // override and an empty clipboard, as runTest's do.
         self.cookies().clear();
+        self.cookies().control(null, null, .allow) catch {};
         self.dropPermissions();
         emptyClipboard(self.browser.scope);
 
@@ -646,6 +647,7 @@ pub const WptBrowser = struct {
 
         self.closeOldWindows();
         self.cookies().clear();
+        self.cookies().control(null, null, .allow) catch {};
         self.dropPermissions();
         emptyClipboard(self.browser.scope);
         try self.browser.navigateWithOptions(test_url, .window, .{ .skip_load = true });
