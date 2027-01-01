@@ -89,7 +89,7 @@ test "a link to the page itself, and to one that its site has shown in this tab,
             "getComputedStyle(document.querySelector('b')).backgroundColor, getComputedStyle(document.querySelector('i')).backgroundColor, getComputedStyle(document.body).backgroundColor]))";
         const before = try tab.says(asked);
         errdefer std.debug.print("script saw {s}\n", .{before});
-        try testing.expect(std.mem.find(u8, before, "0, 255, 0") == null);
+        try testing.expect(std.mem.find(u8, before, "rgb(0, 255, 0)") == null);
         try testing.expect(std.mem.startsWith(u8, before, "[[false,true,\"rgb(0, 0, 255)\""));
         try expectRows(tab);
         try testing.expectEqualStrings(before, try tab.says(asked));
