@@ -36,6 +36,8 @@ const Heights = struct {
 const Printed = struct {
     page: test_page.Page,
     asks_links: bool = false,
+    /// The borders of tables that collapse are written in the place of boxes, each as one of the box whose it is.
+    asks_edges: bool = false,
     begun: usize = 0,
     /// The gaps between columns are written in the place of boxes, of a named container.
     asks_gaps: bool = false,
@@ -69,7 +71,7 @@ const Printed = struct {
             return 0;
         }
         // (Of a link its boxes are written in the same way, where a test asks for them, and nothing else is.)
-        if (if (self.asks_links) what.part != .link else what.part != .box and what.part != .contents) return 0;
+        if (if (self.asks_edges) what.part != .edge else if (self.asks_links) what.part != .link else what.part != .box and what.part != .contents) return 0;
         if (self.asks_links and what.begins) self.begun += 1;
         for (self.page.names.items, 0..) |*one, n| if (one.node == node.id) {
             to.add(.fill_rect, .{
@@ -270,6 +272,25 @@ test "what is behind an element of the top layer is on every sheet once, where t
         var out: std.Io.Writer = .fixed(&buffer);
         try printed.say(&out, sheet);
         try testing.expectEqualStrings(try std.fmt.allocPrint(arena.allocator(), "a=0:0,0,200,100 a=1:0,0,200,100 a=2:0,0,200,50 b=0:0,0,200,100 b=1:0,0,200,100 b=2:0,0,200,100 {s} 3", .{own}), out.buffered());
+    }
+}
+
+test "the borders of a table that collapse are on each sheet once, where the last box in it is in a footer that is on all of them" {
+    const row = "<tr style=\"break-inside:avoid\"><td style=\"padding:0;height:30px\"></td></tr>";
+    const inner = "<table style=\"border-collapse:collapse;width:100px\"><tbody>" ++ row ++ row ++ row ++ "</tbody><tfoot><tr><td t=f style=\"padding:0;height:20px;border:2px solid\"></td></tr></tfoot></table>";
+    for ([_]struct { []const u8, []const u8 }{
+        .{ inner, "f=0:0,60,2,22 f=0:98,60,2,22 f=0:0,59,100,2 f=0:0,81,100,2 f=1:0,31,2,22 f=1:98,31,2,22 f=1:0,30,100,2 f=1:0,52,100,2 2" },
+        // Those of a table around it, whose last box is the same one.
+        .{ "<table style=\"border-collapse:collapse;width:100px\"><tr><td t=o style=\"padding:0;border:2px solid\">" ++ inner ++ "</td></tr></table>", "f=0:2,62,2,22 f=0:100,62,2,22 f=0:2,61,100,2 f=0:2,83,100,2 f=1:2,31,2,22 f=1:100,31,2,22 f=1:2,30,100,2 f=1:2,52,100,2 o=0:0,1,2,99 o=0:102,1,2,99 o=1:0,0,2,55 o=1:102,0,2,55 o=0:0,0,104,2 o=1:0,54,104,2 2" },
+    }) |one| {
+        const html, const wanted = one;
+        var printed: Printed = try .init(html, "");
+        defer printed.deinit();
+        printed.asks_edges = true;
+        var buffer: [4096]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&buffer);
+        try printed.say(&out, sheet);
+        try testing.expectEqualStrings(wanted, out.buffered());
     }
 }
 
