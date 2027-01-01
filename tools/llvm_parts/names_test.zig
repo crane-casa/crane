@@ -439,6 +439,34 @@ test "a function that says another text changes its own part, and no other" {
     try testing.expectEqual(1, changed);
 }
 
+test "where a check stands in the source, which its text says, is not in the names of its functions" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const functions = [_]Function{
+        .{ .name = "invariant.failed__func_7", .says = "a tree without a root at dom:tree.zig:98:13 in remove" },
+        .{ .name = "invariant.failed__func_8", .says = "a tree without a root at dom:tree.zig:107:9 in remove" },
+        .{ .name = "invariant.failed__func_9", .says = "a tree without a root at dom:tree.zig:98:13 in insert" },
+        .{ .name = "tree.remove", .calls = 0 },
+        .{ .name = "tree.take", .calls = 1 },
+        .{ .name = "tree.insert", .calls = 2 },
+    };
+    var lower = functions;
+    lower[0].says = "a tree without a root at dom:tree.zig:101:13 in remove";
+    lower[1].says = "a tree without a root at dom:tree.zig:110:9 in remove";
+    lower[2].says = "a tree without a root at dom:tree.zig:101:13 in insert";
+    const before: Made = try .of(arena, &functions, 100, 1);
+    const after: Made = try .of(arena, &lower, 100, 1);
+    for (before.names, after.names) |a, b| try testing.expectEqualStrings(a, b);
+    // They are three all the same, and each says its own.
+    for (before.names, 0..) |name, i| for (before.names[0..i]) |other| try testing.expect(!std.mem.eql(u8, name, other));
+    for (lower[0..3]) |f| {
+        for (after.texts) |text| {
+            if (std.mem.find(u8, text, f.says.?) != null) break;
+        } else return error.NotSaid;
+    }
+}
+
 test "one line more in a file changes the parts of what stands below it, and not of those that call it" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
