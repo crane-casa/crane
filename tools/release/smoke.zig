@@ -24,6 +24,10 @@
 //! program that is built with one process for every page has to refuse that instead, and to
 //! say why (`runOneProcess`, GitHub #2149).
 //!
+//! And it draws: a fourth start takes a picture of a page, and a fifth prints one on
+//! two sheets (`runDrawn`, GitHub #2553). What reads fonts and what writes pictures and
+//! PDFs is in the program, and no other part of this looks at it.
+//!
 //! `zig build crane-smoke` does all of it with the release crane that the build
 //! makes, and says what did not pass. By hand, on any program:
 //! `zig run -lc --dep cdp_ws -Mroot=tools/release/smoke.zig -Mcdp_ws=tools/perf_bench/cdp.zig -- <crane>`.
@@ -214,7 +218,7 @@ pub const Result = struct {
     }
 
     pub fn passed(r: Result) bool {
-        return r.ran and r.evaluated_by_devtools and r.evaluated_by_mcp and r.snapshot and r.exit_status != null and r.exit_status.? == 0 and r.foreign_libraries.len == 0;
+        return r.ran and r.evaluated_by_devtools and r.evaluated_by_mcp and r.pictured and r.printed and r.snapshot and r.exit_status != null and r.exit_status.? == 0 and r.foreign_libraries.len == 0;
     }
 };
 
@@ -453,7 +457,9 @@ pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u
     defer gpa.free(mcp_log);
     const program = try Io.Dir.cwd().readFileAlloc(io, binary, gpa, .limited(4 << 30));
     defer gpa.free(program);
-    const drawn = try runDrawn(gpa, io, prefix, binary, log_path);
+    const drawn_log = try std.fmt.allocPrint(gpa, "{s}.drawn", .{log_path});
+    defer gpa.free(drawn_log);
+    const drawn = try runDrawn(gpa, io, prefix, binary, drawn_log);
     return .{
         .pictured = drawn.pictured,
         .printed = drawn.printed,
@@ -470,21 +476,135 @@ pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u
 /// What the program made of two pages (GitHub #2553).
 pub const Drawn = struct { pictured: bool, printed: bool };
 
-// TODO: nobody looks yet.
-pub fn runDrawn(_: Allocator, _: Io, _: []const []const u8, _: []const u8, _: []const u8) !Drawn {
-    return .{ .pictured = false, .printed = false };
+/// Red on its left half, white on the other.
+const picture_size: [2]u32 = .{ 200, 100 };
+const pictured_page = "data:text/html,<body style='margin:0;background:white'><div style='width:100px;height:100px;background:rgb(200,30,40)'></div>";
+/// A word on each of two sheets.
+const printed_page = "data:text/html,<p>One<p style='break-before:page'>Two";
+
+/// Has the program take a picture of a page and print another. It ends by itself after each. Its log is left as `log_path`; the two files are not.
+pub fn runDrawn(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8, log_path: []const u8) !Drawn {
+    const window = std.fmt.comptimePrint("--window-size={d},{d}", .{ picture_size[0], picture_size[1] });
+    const png = try made(gpa, io, prefix, binary, "--screenshot=", ".png", &.{ window, pictured_page }, log_path);
+    defer if (png) |file| gpa.free(file);
+    const pdf = try made(gpa, io, prefix, binary, "--print-to-pdf=", ".pdf", &.{printed_page}, log_path);
+    defer if (pdf) |file| gpa.free(file);
+    return .{
+        .pictured = if (png) |file| isRightPicture(gpa, file) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => false,
+        } else false,
+        .printed = if (pdf) |file| isRightPrint(file) else false,
+    };
 }
 
-pub fn colourAt(_: Allocator, _: []const u8, _: usize, _: usize) !struct { size: [2]u32, colour: [3]u8 } {
-    return error.NoPng;
+/// The file that the program writes for `switch_`, OWNED; null where it wrote none or did not end well.
+fn made(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8, switch_: []const u8, ending: []const u8, rest: []const []const u8, log_path: []const u8) !?[]u8 {
+    const path = try std.mem.concat(gpa, u8, &.{ log_path, ending });
+    defer gpa.free(path);
+    defer Io.Dir.cwd().deleteFile(io, path) catch {};
+    const asks = try std.mem.concat(gpa, u8, &.{ switch_, path });
+    defer gpa.free(asks);
+    const argv = try std.mem.concat(gpa, []const u8, &.{ &.{ binary, asks }, rest });
+    defer gpa.free(argv);
+    const ended = try runToItsEnd(gpa, io, prefix, argv, log_path);
+    defer gpa.free(ended.text);
+    if (ended.status == null or ended.status.? != 0) return null;
+    return Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20)) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => return err,
+    };
 }
 
-pub fn isRightPrint(_: []const u8) bool {
-    return false;
+fn isRightPicture(gpa: Allocator, file: []const u8) !bool {
+    const left = try colourAt(gpa, file, 50, 50);
+    const right = try colourAt(gpa, file, 150, 50);
+    return std.mem.eql(u32, &left.size, &picture_size) and std.mem.eql(u8, &left.colour, &.{ 200, 30, 40 }) and std.mem.eql(u8, &right.colour, &.{ 255, 255, 255 });
 }
 
-pub fn sheetsOf(_: []const u8) usize {
-    return 0;
+/// The size of a PNG, and the colour of one of its pixels. It is read here and not by Crane's own reader: what both had wrong would not be seen.
+/// Of the kinds that there are it knows the two that Crane writes: eight bits for each of three colours, with alpha or without, no row before its turn.
+pub fn colourAt(gpa: Allocator, file: []const u8, x: usize, y: usize) !struct { size: [2]u32, colour: [3]u8 } {
+    const start = "\x89PNG\r\n\x1a\n";
+    if (!std.mem.startsWith(u8, file, start)) return error.NoPng;
+    var size: ?[2]u32 = null;
+    var channels: usize = 0;
+    var packed_rows: std.ArrayList(u8) = .empty;
+    defer packed_rows.deinit(gpa);
+    var at: usize = start.len;
+    while (true) {
+        if (file.len - at < 12) return error.CutOff;
+        const len = std.mem.readInt(u32, file[at..][0..4], .big);
+        if (len > file.len - at - 12) return error.CutOff;
+        const kind = file[at + 4 ..][0..4];
+        const data = file[at + 8 ..][0..len];
+        at += 12 + len;
+        if (std.mem.eql(u8, kind, "IHDR")) {
+            if (len != 13 or data[8] != 8 or data[12] != 0) return error.OtherKind;
+            channels = switch (data[9]) {
+                2 => 3,
+                6 => 4,
+                else => return error.OtherKind,
+            };
+            size = .{ std.mem.readInt(u32, data[0..4], .big), std.mem.readInt(u32, data[4..8], .big) };
+        } else if (std.mem.eql(u8, kind, "IDAT")) try packed_rows.appendSlice(gpa, data) else if (std.mem.eql(u8, kind, "IEND")) break;
+    }
+    const found = size orelse return error.NoSize;
+    if (x >= found[0] or y >= found[1]) return error.NoSuchPlace;
+    const wide = std.math.mul(usize, found[0], channels) catch return error.OtherKind;
+    const row = try gpa.alloc(u8, wide);
+    defer gpa.free(row);
+    const above = try gpa.alloc(u8, wide);
+    defer gpa.free(above);
+    @memset(above, 0);
+    const window = try gpa.alloc(u8, std.compress.flate.max_window_len);
+    defer gpa.free(window);
+    var in: Io.Reader = .fixed(packed_rows.items);
+    var inflate: std.compress.flate.Decompress = .init(&in, .zlib, window);
+    for (0..y + 1) |_| {
+        const filter = inflate.reader.takeByte() catch return error.CutOff;
+        inflate.reader.readSliceAll(row) catch return error.CutOff;
+        // PNG 9.2: what was taken off each byte, by the one on its left, the one above and the one on the left of that.
+        for (row, 0..) |*byte, i| {
+            const a: i32 = if (i >= channels) row[i - channels] else 0;
+            const b: i32 = above[i];
+            const c: i32 = if (i >= channels) above[i - channels] else 0;
+            const guess: i32 = switch (filter) {
+                0 => 0,
+                1 => a,
+                2 => b,
+                3 => @divTrunc(a + b, 2),
+                4 => paeth: {
+                    const p = a + b - c;
+                    const from = [3]u32{ @abs(p - a), @abs(p - b), @abs(p - c) };
+                    break :paeth if (from[0] <= from[1] and from[0] <= from[2]) a else if (from[1] <= from[2]) b else c;
+                },
+                else => return error.OtherKind,
+            };
+            byte.* +%= @intCast(guess);
+        }
+        @memcpy(above, row);
+    }
+    return .{ .size = found, .colour = above[x * channels ..][0..3].* };
+}
+
+/// A whole PDF of two sheets with the letters that are on them.
+pub fn isRightPrint(file: []const u8) bool {
+    return std.mem.startsWith(u8, file, "%PDF-") and std.mem.endsWith(u8, std.mem.trimEnd(u8, file, "\r\n"), "%%EOF") and sheetsOf(file) == 2 and std.mem.indexOf(u8, file, "/FontFile") != null;
+}
+
+/// How many sheets a PDF has, by the objects that say that they are one. Crane writes those as they are.
+pub fn sheetsOf(file: []const u8) usize {
+    var n: usize = 0;
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, file, at, "/Type")) |i| {
+        at = i + "/Type".len;
+        const rest = std.mem.trimStart(u8, file[at..], " ");
+        if (!std.mem.startsWith(u8, rest, "/Page")) continue;
+        const next = if (rest.len > "/Page".len) rest["/Page".len] else ' ';
+        n += @intFromBool(!std.ascii.isAlphanumeric(next));
+    }
+    return n;
 }
 
 /// The program with a process for each page (GitHub #691).
@@ -604,11 +724,13 @@ fn evaluatesOverMcp(gpa: Allocator, io: Io, prefix: []const []const u8, binary: 
 
 /// What a smoke found, in a line.
 pub fn words(gpa: Allocator, r: Result) ![]u8 {
-    return std.fmt.allocPrint(gpa, "{s}, {s}; an evaluation with arguments over the DevTools port {s}, over MCP {s}; exit status after SIGINT: {?d}{s}{s}", .{
+    return std.fmt.allocPrint(gpa, "{s}, {s}; an evaluation with arguments over the DevTools port {s}, over MCP {s}; {s}, {s}; exit status after SIGINT: {?d}{s}{s}", .{
         if (r.ran) "ran 42" else "NO ran 42",
         if (r.snapshot) "from its built-in snapshot" else "WITHOUT its snapshot",
         if (r.evaluated_by_devtools) "answered right" else "NOT ANSWERED RIGHT",
         if (r.evaluated_by_mcp) "answered right" else "NOT ANSWERED RIGHT",
+        if (r.pictured) "a picture of a page" else "NO RIGHT PICTURE of a page",
+        if (r.printed) "one printed on two sheets" else "NONE PRINTED RIGHT",
         r.exit_status,
         if (r.foreign_libraries.len == 0) "" else "; ",
         std.mem.trimEnd(u8, r.foreign_libraries, "\n"),
@@ -641,7 +763,7 @@ pub fn main(init: std.process.Init) !u8 {
         break :each .{ processes.passed(), try wordsOfProcesses(arena, processes) };
     };
     const passed = result.passed() and passes;
-    if (!passed) for ([_][]const u8{ "", ".mcp", ".processes" }) |which| {
+    if (!passed) for ([_][]const u8{ "", ".mcp", ".drawn", ".processes" }) |which| {
         const text = try readLog(arena, io, try std.fmt.allocPrint(arena, "{s}{s}", .{ log_path, which }));
         std.debug.print("{s}\n", .{text[text.len -| 4000..]});
     };
