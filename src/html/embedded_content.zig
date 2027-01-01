@@ -39,9 +39,10 @@
 //!   layout, so every connected element counts as rendered (WPT's
 //!   indexed-browsing-contexts files put their objects in a display:none
 //!   div and still count their navigables, as browsers do).
-//! - An ancestor object element is "not showing its fallback content" when
-//!   it has a content navigable; an ancestor object showing an image counts
-//!   as showing its fallback content.
+//! - An ancestor object element is "not showing its fallback content" while
+//!   its own resource is on its way: what is in it waits, and is loaded when
+//!   it is known that the object shows it (`waits`; docs/deviations.md;
+//!   GitHub #2493).
 //! - An image is not decoded: a response with an image type that loaded is
 //!   an image that "can be rendered".
 //! - Removing the element destroys its child navigable at once, as Blink
@@ -130,6 +131,8 @@ pub const Content = struct {
     /// has asked again since: a move of the element does not fetch again
     /// (`inserted`). Blink's HTMLObjectElement use_fallback_content_.
     load_failed: bool = false,
+    /// An object around it does not show what is in it, or that is not known yet: it is processed again when that does (`nowShown`).
+    waits: bool = false,
     /// The current processing: every (re)queue takes the next number, and a
     /// task or fetch of an older one is superseded ("if another task has
     /// since been queued").
@@ -289,6 +292,7 @@ pub fn removed(content: *Content) void {
     advanceProcessing(content);
     terminateFetch(content);
     destroyNavigable(content);
+    content.waits = false;
     // One that showed its resource asks for it again where it is put next.
     if (content.represents != .fallback) content.decided = false;
     setRepresents(content, if (content.kind == .object) .fallback else .nothing);
@@ -496,7 +500,13 @@ fn queueTask(content: *Content, step: Step, id: u64, response: ?ResponseSummary)
 fn queueProcessing(content: *Content) void {
     advanceProcessing(content);
     terminateFetch(content);
+    content.waits = false;
     queueTask(content, .process, content.current, null);
+}
+
+/// An object around the element shows what is in it from now on.
+pub fn nowShown(content: *Content) void {
+    if (content.waits) queueProcessing(content);
 }
 
 fn advanceProcessing(content: *Content) void {
@@ -583,8 +593,10 @@ fn processObject(content: *Content, id: u64) void {
     // still in the stack of open elements of an HTML parser or XML parser,
     // or if the element is not being rendered, then jump to the step below
     // labeled fallback."
-    if (content.parser_open or !isConnected(element) or !documentHasBrowsingContext(element) or hasInactiveAncestor(element) or !isBeingRendered(element)) {
-        return fallback(content);
+    if (content.parser_open or !isConnected(element) or !documentHasBrowsingContext(element) or !isBeingRendered(element)) return fallback(content);
+    if (hasInactiveAncestor(element)) {
+        content.waits = true;
+        return showChildren(content);
     }
     // Step 3: "If the data attribute is present and its value is not the
     // empty string".
@@ -612,8 +624,7 @@ fn processObject(content: *Content, id: u64) void {
     // labeled fallback. The task that is queued by the networking task
     // source once the resource is available must restart this algorithm
     // from this step."
-    fallback(content);
-    content.decided = false;
+    showChildren(content);
 }
 
 /// Steps 7-11, in the networking task the fetch's response queued.
@@ -697,7 +708,15 @@ fn loadFailed(content: *Content) void {
 /// children. This is the element's fallback content. Destroy a child
 /// navigable given the element."
 fn fallback(content: *Content) void {
+    showChildren(content);
     content.decided = true;
+    // What is in it may be loaded now.
+    if (dom.instance_bridge.getNodeBase(content.element)) |node| dom.embedded_rendering.nestedContentShown(node);
+}
+
+/// The element's children, for as long as nobody knows what comes.
+fn showChildren(content: *Content) void {
+    content.decided = false;
     setRepresents(content, .fallback);
     destroyNavigable(content);
 }
@@ -711,7 +730,11 @@ fn setupEmbed(content: *Content, id: u64) void {
     const element = content.element;
     // "Potentially active": in a document that is fully active, with no
     // ancestor media element or object element not showing its fallback.
-    if (!isConnected(element) or !documentHasBrowsingContext(element) or hasInactiveAncestor(element) or !isBeingRendered(element)) return displayNoPlugin(content);
+    if (!isConnected(element) or !documentHasBrowsingContext(element) or !isBeingRendered(element)) return displayNoPlugin(content);
+    if (hasInactiveAncestor(element)) {
+        content.waits = true;
+        return displayNoPlugin(content);
+    }
     // Step 2: "If element has a src attribute set".
     const src = attributeValue(element, "src") orelse {
         // Step 3, with a type alone: CSP 6.1.9 first, then no plugin.
@@ -723,6 +746,9 @@ fn setupEmbed(content: *Content, id: u64) void {
     // If url is failure, then return."
     const url = (encoding_parse.encodingParseAndSerialize(element, src) catch null) orelse return;
     defer element.ctx.allocator.free(url);
+    // By 2.4.2 a network error fires load, and the fetch of a javascript: URL is one. Chrome 159, Firefox 162 and Safari 27.3 fire nothing
+    // for it (embed-javascript-url.html; docs/deviations.md).
+    if (navigate_steps.isJavascript(url)) return displayNoPlugin(content);
     // 2.3-2.4: the request, fetched.
     startFetch(content, id, url) catch |err| {
         log.debug("embed fetch of {s} not started: {}", .{ url, err });
@@ -1164,13 +1190,13 @@ fn documentIsFullyActive(element: *runtime.Instance) bool {
 }
 
 /// Whether the element has an ancestor media element, or an ancestor object
-/// element that is not showing its fallback content (one with a content
-/// navigable, stated).
+/// element that is not showing its fallback content, or is not known to (stated:
+/// the module comment).
 fn hasInactiveAncestor(element: *runtime.Instance) bool {
     var node = interfaces.Node.get_parentNode(element) catch return false;
     while (node) |current| {
         if (current.stateAs(interfaces.HTMLMediaElement.State) != null) return true;
-        if (current.stateAs(interfaces.HTMLObjectElement.State) != null and showsNavigable(current)) return true;
+        if (current.stateAs(interfaces.HTMLObjectElement.State) != null and !dom.embedded_rendering.showsNestedContent(current)) return true;
         node = interfaces.Node.get_parentNode(current) catch return false;
     }
     return false;
@@ -1234,24 +1260,6 @@ fn inlineDisplayIsNone(allocator: std.mem.Allocator, style: []const u8) bool {
     }
     const v = value orelse return false;
     return std.ascii.eqlIgnoreCase(std.mem.trim(u8, v, " \t\n\r\x0c"), "none");
-}
-
-/// Whether `object` has a content navigable: one of its node document's
-/// child navigables has it as its container - in a shadow tree as well as in
-/// the document tree (dom.navigables.childNavigablesInAllTreesOf): an object
-/// element showing its content navigable is not showing its fallback content
-/// wherever it is. With the document-tree child navigables alone, an object
-/// in a shadow tree read as showing its fallback, and an embed inside it
-/// loaded (lane unload1; tests/html/unload1_shadow_frames_test.zig).
-fn showsNavigable(object: *runtime.Instance) bool {
-    const document = (interfaces.Node.get_ownerDocument(object) catch null) orelse return false;
-    const allocator = runtime.allocatorOf(document);
-    var children = dom.navigables.childNavigablesInAllTreesOf(document, allocator);
-    defer children.deinit(allocator);
-    for (children.items) |child| {
-        if (child.container == object) return true;
-    }
-    return false;
 }
 
 fn globalOf(realm: runtime.Context) ?*runtime.Instance {
