@@ -120,8 +120,7 @@ pub fn getDirectory(manager: *runtime.Instance) !runtime.JSValue {
 
 /// The storage key of `realm`'s global, serialized. OWNED (`realm.allocator`).
 fn siteOf(realm: runtime.Context) ![]u8 {
-    const record = realm.getRealm() orelse return error.InvalidStateError;
-    const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return error.InvalidStateError));
+    const global = globalOf(realm) orelse return error.InvalidStateError;
     const key = (try dom.global_settings.storageKeyOf(global)) orelse return error.SecurityError;
     return key.serialize(realm.allocator);
 }
@@ -141,6 +140,61 @@ pub fn isSameEntry(handle: *runtime.Instance, other: *runtime.Instance) !runtime
     const mine = locatorOf(handle) orelse return error.InvalidStateError;
     const its = locatorOf(other) orelse return error.InvalidStateError;
     return (try engine.createResolvedPromise(handle.ctx, .fromBoolean(mine.equals(its)))).take();
+}
+
+/// The serialization steps (2.2), of both heirs: the origin, and the locator, whose root is the site.
+pub fn serialize(handle: *runtime.Instance, serialized: *runtime.SerializationRecord) !void {
+    const locator = locatorOf(handle) orelse return error.DataCloneError;
+    const origin = try originOf(handle.ctx);
+    defer handle.ctx.allocator.free(origin);
+    try serialized.writeString(origin);
+    try serialized.writeString(locator.site);
+    try serialized.writeUint32(@backingInt(locator.kind));
+    try serialized.writeUint32(@intCast(locator.path.len));
+    for (locator.path) |name| try serialized.writeString(name);
+}
+
+/// The deserialization steps, for `handle`, a new one of `kind`.
+pub fn deserialize(serialized: *runtime.DeserializationRecord, handle: *runtime.Instance, kind: Kind, target_realm: runtime.Context) !void {
+    // HTML StructuredDeserialize step 22.2: where the interface is not exposed. It is [SecureContext].
+    if (!isSecureContext(target_realm)) return error.DataCloneError;
+    // 1. Another origin's.
+    const origin = try originOf(target_realm);
+    defer target_realm.allocator.free(origin);
+    if (!std.mem.eql(u8, try serialized.readString(), origin)) return error.DataCloneError;
+    // 2.
+    const site = try serialized.readString();
+    if (try serialized.readUint32() != @backingInt(kind)) return error.DataCloneError;
+    const length = try serialized.readUint32();
+    if (length > serialized.remaining().len) return error.DataCloneError;
+    const path = try target_realm.allocator.alloc([]const u8, length);
+    defer target_realm.allocator.free(path);
+    for (path) |*name| {
+        name.* = try serialized.readString();
+        // (The record may come from another process, or from a database.)
+        if (!files.calls.isValidName(name.*)) return error.DataCloneError;
+    }
+    var locator = try Locator.init(target_realm.allocator, site, kind, path, null);
+    (slots.create(handle) catch |err| {
+        locator.deinit();
+        return err;
+    }).* = locator;
+}
+
+fn isSecureContext(realm: runtime.Context) bool {
+    const global = globalOf(realm) orelse return false;
+    return (dom.global_settings.of(global) orelse return false).is_secure_context(global);
+}
+
+/// The serialized origin of `realm`'s settings object. OWNED (`realm.allocator`).
+fn originOf(realm: runtime.Context) ![]const u8 {
+    const global = globalOf(realm) orelse return error.DataCloneError;
+    return (dom.global_settings.of(global) orelse return error.DataCloneError).origin(global);
+}
+
+fn globalOf(realm: runtime.Context) ?*runtime.Instance {
+    const record = realm.getRealm() orelse return null;
+    return @ptrCast(@alignCast(record.global_object orelse return null));
 }
 
 // ----------------------------------------------------------------------

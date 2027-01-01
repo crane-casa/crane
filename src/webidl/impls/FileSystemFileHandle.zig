@@ -25,3 +25,13 @@ pub fn call_createWritable(instance: *runtime.Instance, options: webidl.Opt(dict
 pub fn call_createSyncAccessHandle(instance: *runtime.Instance) anyerror!runtime.JSValue {
     return handles.createSyncAccessHandle(instance);
 }
+
+/// The serialization steps (2.2).
+pub fn serializationSteps(value: *runtime.Instance, serialized: *runtime.SerializationRecord) !void {
+    return handles.serialize(value, serialized);
+}
+
+/// The deserialization steps (2.2).
+pub fn deserializationSteps(serialized: *runtime.DeserializationRecord, value: *runtime.Instance, target_realm: runtime.Context) !void {
+    return handles.deserialize(serialized, value, .file, target_realm);
+}

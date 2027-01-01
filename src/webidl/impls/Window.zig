@@ -3383,7 +3383,7 @@ fn deliverPostedMessage(data: ?*anyopaque) void {
 
     // Steps 8.4-8.5. A value that will not deserialize is a messageerror.
     const message = posted.message.deserialize(target.ctx) catch {
-        fireMessageEvent(target, "messageerror", runtime.JSValue.jsUndefined, posted.origin, posted.origin_record, source);
+        fireMessageEvent(target, "messageerror", runtime.JSValue.jsNull, posted.origin, posted.origin_record, source);
         return;
     };
 
@@ -3409,12 +3409,12 @@ fn deliverWithTransfer(target: *runtime.Instance, message: *@import("dom").port_
     const holders = message.takeHolders();
     defer message.allocator.free(holders);
     var received = dom.transferables.receiveAll(target.ctx, holders, allocator) catch {
-        fireTransferEvent(target, "messageerror", runtime.JSValue.jsUndefined, origin, source, &.{});
+        fireTransferEvent(target, "messageerror", runtime.JSValue.jsNull, origin, source, &.{});
         return;
     };
     defer received.deinit();
     const data = engine.structuredDeserializeWithOptions(target.ctx, message.serialized, .{ .array_buffers = message.array_buffers, .transferred = received.values, .shared_memory = message.shared_memory, .attachments = message.attachments }) catch {
-        fireTransferEvent(target, "messageerror", runtime.JSValue.jsUndefined, origin, source, &.{});
+        fireTransferEvent(target, "messageerror", runtime.JSValue.jsNull, origin, source, &.{});
         return;
     };
     defer data.release();
