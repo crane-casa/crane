@@ -1081,6 +1081,11 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
     return error.NotSupported;
 }
 
+pub fn startDrivenBrowser(options: *const platform.DrivenBrowserOptions) Error!platform.DrivenBrowser {
+    _ = options;
+    return error.NotSupported;
+}
+
 pub fn holdOwnProgram() platform.OwnProgram {
     return .{};
 }

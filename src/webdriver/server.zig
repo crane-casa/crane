@@ -9,11 +9,11 @@ const Allocator = std.mem.Allocator;
 // which main adopts from std.start.
 const net = std.Io.net;
 const host = @import("host");
-const devtools = @import("devtools");
 const platform = @import("platform");
-const protocol = @import("webdriver_remote").protocol;
+const protocol = @import("webdriver_wire").protocol;
 const commands = @import("commands.zig");
 const SessionManager = @import("session.zig").SessionManager;
+const Starter = @import("browser.zig").Starter;
 
 /// The largest request head this server reads before giving up.
 const max_head_bytes = 8192;
@@ -41,6 +41,18 @@ pub const Config = struct {
     /// `--process-per-tab` (Chrome's switch, GitHub #691): every window is a process of its own, so
     /// that one that ends takes no other window's with it, nor another session's.
     process_per_tab: bool = false,
+    /// `--crane=<path>`: the browser that each session gets one of. A name without a folder is the program that lies beside this one.
+    crane: []const u8 = "crane",
+
+    /// What of the command line is the browser's, as `crane` has it. They stand in `arena`.
+    pub fn browserArguments(self: *const Config, arena: Allocator) Allocator.Error![]const []const u8 {
+        var all: std.ArrayList([]const u8) = .empty;
+        if (self.enable_test_utils) try all.append(arena, "--enable-test-utils");
+        if (!self.system_fonts) try all.append(arena, "--no-system-fonts");
+        if (self.process_per_tab) try all.append(arena, "--process-per-tab");
+        if (self.ca_bundle) |path| try all.append(arena, try std.fmt.allocPrint(arena, "--ca-bundle={s}", .{path}));
+        return all.items;
+    }
 
     /// What `parse` makes of a command line.
     pub const Parsed = union(enum) {
@@ -79,6 +91,8 @@ pub const Config = struct {
                 config.system_fonts = false;
             } else if (std.mem.startsWith(u8, arg, "--ca-bundle=")) {
                 config.ca_bundle = arg["--ca-bundle=".len..];
+            } else if (std.mem.startsWith(u8, arg, "--crane=")) {
+                config.crane = arg["--crane=".len..];
             } else if (platform.capabilities.page_processes != .unsupported and std.mem.eql(u8, arg, "--process-per-tab")) {
                 config.process_per_tab = true;
             } else if (std.mem.eql(u8, arg, "--help")) {
@@ -89,14 +103,15 @@ pub const Config = struct {
     }
 
     pub const usage =
-        \\Usage: crane [OPTIONS]
+        \\Usage: crane-webdriver [OPTIONS]
         \\
-        \\Crane WebDriver Browser - W3C WebDriver compatible browser for testing
+        \\Crane's WebDriver server: W3C WebDriver over HTTP, with a crane started for each session
         \\
         \\Options:
         \\  -p, --port PORT        Port to listen on (default: 9515)
         \\  -h, --host HOST        Host to bind to (default: 127.0.0.1)
         \\  -v, --verbose          Enable verbose logging
+        \\      --crane=<path>     The browser (default: the crane that lies beside this program)
         \\      --enable-test-utils
         \\                         Expose the TestUtils namespace (TestUtils.gc()) in
         \\                         every session's windows and workers, for running
@@ -108,9 +123,8 @@ pub const Config = struct {
         \\      --help             Show this help message
         \\
         \\Examples:
-        \\  crane                    Start with defaults
-        \\  crane --port 4444        Start on port 4444
-        \\  crane --verbose          Start with debug logging
+        \\  crane-webdriver                    Start with defaults
+        \\  crane-webdriver --port 4444        Start on port 4444
         \\
         \\WPT Usage:
         \\  cd tests/wpt
@@ -132,16 +146,9 @@ pub const Server = struct {
     others: std.ArrayList(platform.Thread) = .empty,
     waiting: usize = 0,
 
-    /// Initialize the WebDriver server
-    pub fn init(allocator: Allocator, config: Config) Server {
-        var sessions = SessionManager.init(allocator);
-        // Every session's Browser takes the command line's TestUtils switch.
-        sessions.enable_test_utils = config.enable_test_utils;
-        sessions.ca_bundle = config.ca_bundle;
-        if (comptime platform.capabilities.page_processes != .unsupported) if (config.process_per_tab) {
-            sessions.page_processes = .{ .arguments = devtools.renderer_process.argumentsOf(config.system_fonts) };
-        };
-        return .{ .allocator = allocator, .config = config, .sessions = sessions };
+    /// `starter` starts the browser of each session.
+    pub fn init(allocator: Allocator, config: Config, starter: Starter) Server {
+        return .{ .allocator = allocator, .config = config, .sessions = .init(allocator, starter) };
     }
 
     /// The end of a server that has stopped (`stop`), or never ran.

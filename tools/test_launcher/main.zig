@@ -357,6 +357,12 @@ const Args = struct {
         return if (a.sanitize_thread) a.timeout_s *| tsan_timeout_factor else a.timeout_s;
     }
 
+    /// Whether its report goes to the error output, which the build shows as a step ends. In server mode the other one is the
+    /// protocol; of a step that repeats tests, which expects an exit code alone, the build does not read the other one at all.
+    fn saysOnStderr(self: Args) bool {
+        return self.listen or self.verify.len != 0;
+    }
+
     /// The seed spec in force: `--launch-seed=` first; then, outside server
     /// mode, `--seed=`; then the mode's default (server: digest; by hand:
     /// random).
@@ -607,6 +613,14 @@ test "args: verify mode - prefixes, run counts, and never in server mode" {
     try std.testing.expectEqual(@as(u32, 1), v.verify_batched);
     try std.testing.expectEqual(@as(u32, 0), v.verify_alone);
     try std.testing.expectError(error.VerifyInServerMode, Args.parse(arena, &.{ "x", "--verify=a.", "--listen=-" }));
+}
+
+test "args: what a repetition says goes to the error output, which the build collects from a step that runs beside others" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expect((try Args.parse(arena, &.{ "x", "--verify=a.test." })).saysOnStderr());
+    try testing.expect(!(try Args.parse(arena, &.{"x"})).saysOnStderr());
 }
 
 test "args: --verify-may-miss, for a src/ module root's executable, is off unless asked and needs --verify" {
@@ -928,9 +942,7 @@ pub fn main(init: std.process.Init) !void {
         try w.flush();
         std.process.exit(2);
     };
-    // In server mode stdout is the protocol; the report goes to stderr,
-    // which the build runner shows.
-    const out = if (args.listen) &stderr_writer.interface else &stdout_writer.interface;
+    const out = if (args.saysOnStderr()) &stderr_writer.interface else &stdout_writer.interface;
     defer out.flush() catch {};
 
     const exe = args.exe.?;

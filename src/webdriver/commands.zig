@@ -4,12 +4,11 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const build_options = @import("build_options");
 const platform = @import("platform");
 const capabilities = @import("capabilities.zig");
-const protocol = @import("webdriver_remote").protocol;
+const protocol = @import("webdriver_wire").protocol;
 const Session = @import("session.zig").Session;
-const remote_end = @import("webdriver_remote").remote_end;
+const Command = @import("webdriver_wire").Command;
 const SessionManager = @import("session.zig").SessionManager;
 const SessionError = @import("session.zig").Error;
 
@@ -195,7 +194,7 @@ fn handleWebAuthn(ctx: CommandContext, session: *Session, rest: []const []const 
     const authenticator_id = route.authenticator_id;
     const credential_id = route.credential_id;
     return handleRemoteWith(ctx, session, switch (which) {
-        inline else => |tag| @field(remote_end.Command, @tagName(tag)),
+        inline else => |tag| @field(Command, @tagName(tag)),
     }, authenticator_id, credential_id);
 }
 
@@ -270,16 +269,29 @@ fn handleNewSession(ctx: CommandContext) !CommandResult {
     var arena_state: std.heap.ArenaAllocator = .init(ctx.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const itself: capabilities.Itself = .{ .version = build_options.crane_version, .platform = platformName() };
+    // (A client may ask for a version: the browser's, which this knows once it has started one. They are made together, and are one.)
+    var version: [64]u8 = undefined;
+    var itself: capabilities.Itself = .{ .version = ctx.sessions.browserVersion(&version), .platform = platformName() };
     const matched = switch (try capabilities.process(arena, ctx.body, itself)) {
         .matched => |its| its,
         .not_matched => |why| return errorResponse(ctx.allocator, .session_not_created, why),
         .invalid => |why| return errorResponse(ctx.allocator, .invalid_argument, why),
     };
-    const session = ctx.sessions.createSessionWith(matched.wanted) catch |err| {
-        std.log.err("Failed to create session: {}", .{err});
-        return errorResponse(ctx.allocator, .session_not_created, "Failed to create browser session");
+    var why: @import("browser.zig").Why = .{};
+    const session = ctx.sessions.createSessionWith(matched.wanted, &why) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        return errorResponse(ctx.allocator, .session_not_created, why.text);
     };
+    if (!std.mem.eql(u8, itself.version, session.version)) {
+        itself.version = try arena.dupe(u8, session.version);
+        switch (try capabilities.process(arena, ctx.body, itself)) {
+            .matched => {},
+            .not_matched, .invalid => |words| {
+                ctx.sessions.endSession(session);
+                return errorResponse(ctx.allocator, .session_not_created, words);
+            },
+        }
+    }
     var out: std.Io.Writer.Allocating = .init(ctx.allocator);
     errdefer out.deinit();
     var json: std.json.Stringify = .{ .writer = &out.writer };
@@ -314,7 +326,7 @@ fn writeSession(json: *std.json.Stringify, session: *Session, itself: capabiliti
         .{ "timeouts", wanted.timeouts },
         .{ "proxy", said.get("proxy") orelse std.json.Value{ .object = .empty } },
         .{ "unhandledPromptBehavior", said.get("unhandledPromptBehavior") orelse std.json.Value{ .string = "dismiss and notify" } },
-        .{ "userAgent", session.server.options.user_agent },
+        .{ "userAgent", session.user_agent },
     }) |its| {
         try json.objectField(its[0]);
         try json.write(its[1]);
@@ -323,12 +335,10 @@ fn writeSession(json: *std.json.Stringify, session: *Session, itself: capabiliti
     // (chromedriver): the session's pages over the Chrome DevTools Protocol, as
     // Playwright's SELENIUM_REMOTE_URL route takes them (playwright-core
     // chromium.ts launchWithSeleniumHub).
-    var url_buffer: [160]u8 = undefined;
     try json.objectField("se:cdp");
-    try json.write(session.server.browserUrl(&url_buffer));
-    var address_buffer: [32]u8 = undefined;
+    try json.write(session.browser.address);
     try json.objectField("goog:chromeOptions");
-    try json.write(.{ .debuggerAddress = std.fmt.bufPrint(&address_buffer, "127.0.0.1:{d}", .{session.server.port}) catch return error.WriteFailed });
+    try json.write(.{ .debuggerAddress = session.browser.listensAt() });
     // WebAuthn 11.1: the endpoint node supports every Virtual
     // Authenticators command.
     try json.objectField("webauthn:virtualAuthenticators");
@@ -502,16 +512,16 @@ fn privacyAnswer(allocator: Allocator, session: *Session, said: SessionError!boo
 }
 
 /// The WebAuthn extension commands, as the remote end names them.
-const WebAuthnCommand = @import("webdriver_remote").state_commands.WebAuthnCommand;
+const WebAuthnCommand = @import("webdriver_wire").WebAuthnCommand;
 
 /// A remote end command (remote_end.zig): run on the session's Browser
 /// thread, its answer as the response - success data as "value", or the
 /// error.
-fn handleRemote(ctx: CommandContext, session: *Session, command: remote_end.Command, id: []const u8) !CommandResult {
+fn handleRemote(ctx: CommandContext, session: *Session, command: Command, id: []const u8) !CommandResult {
     return handleRemoteWith(ctx, session, command, id, "");
 }
 
-fn handleRemoteWith(ctx: CommandContext, session: *Session, command: remote_end.Command, id: []const u8, id2: []const u8) !CommandResult {
+fn handleRemoteWith(ctx: CommandContext, session: *Session, command: Command, id: []const u8, id2: []const u8) !CommandResult {
     const answer = session.run(ctx.allocator, command, id, id2, ctx.body) catch |err| return refusal(ctx.allocator, session, err);
     defer answer.deinit(ctx.allocator);
     return switch (answer) {
@@ -521,7 +531,7 @@ fn handleRemoteWith(ctx: CommandContext, session: *Session, command: remote_end.
 }
 
 const RemoteRoute = struct {
-    command: remote_end.Command,
+    command: Command,
     /// The template's URL variable: an element id, a shadow id or a cookie's name.
     id: []const u8 = "",
     /// The name of an attribute, a property or a style's.
@@ -583,7 +593,7 @@ fn routeRemote(method: std.http.Method, rest: []const []const u8) ?RemoteRoute {
                 if (method == .POST and is(u8, rest[2], "clear")) return .{ .command = .element_clear, .id = id };
                 if (method == .POST and is(u8, rest[2], "value")) return .{ .command = .element_send_keys, .id = id };
                 if (method == .GET and is(u8, rest[2], "screenshot")) return .{ .command = .take_element_screenshot, .id = id };
-                const states: std.StaticStringMap(remote_end.Command) = comptime .initComptime(.{
+                const states: std.StaticStringMap(Command) = comptime .initComptime(.{
                     .{ "selected", .is_element_selected },
                     .{ "enabled", .is_element_enabled },
                     .{ "text", .get_element_text },
@@ -610,7 +620,7 @@ fn routeRemote(method: std.http.Method, rest: []const []const u8) ?RemoteRoute {
 }
 
 test "the remote end commands' URI templates route (W3C WebDriver 11.6-11.7, 12.3, 13.2)" {
-    const Case = struct { method: std.http.Method, rest: []const []const u8, command: ?remote_end.Command, id: []const u8 = "", id2: []const u8 = "" };
+    const Case = struct { method: std.http.Method, rest: []const []const u8, command: ?Command, id: []const u8 = "", id2: []const u8 = "" };
     const cases = [_]Case{
         .{ .method = .POST, .rest = &.{"frame"}, .command = .switch_to_frame },
         .{ .method = .POST, .rest = &.{ "frame", "parent" }, .command = .switch_to_parent_frame },

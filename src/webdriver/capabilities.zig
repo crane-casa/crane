@@ -5,11 +5,19 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 const ObjectMap = std.json.ObjectMap;
-const Proxy = @import("browser").BrowserConfig.Proxy;
-const protocol = @import("webdriver_remote").protocol;
+const protocol = @import("webdriver_wire").protocol;
 const Timeouts = protocol.Timeouts;
 
 pub const max_safe_integer = (1 << 53) - 1;
+
+/// Where the session's requests go (7.1).
+pub const Proxy = union(enum) {
+    /// The system's settings.
+    system,
+    direct,
+    /// A proxy for each scheme as a URL, and the hosts that have none, with commas between them. Null: none.
+    manual: struct { http: ?[]const u8 = null, https: ?[]const u8 = null, no_proxy: ?[]const u8 = null },
+};
 
 /// What the navigation commands wait for (10): nothing, the page's DOMContentLoaded, its load.
 pub const PageLoadStrategy = enum { none, eager, normal };

@@ -281,6 +281,7 @@ speak
 speechVoices
 startBackgroundFetch
 startDeviceOrientation
+startDrivenBrowser
 startIdleDetection
 startPageProcess
 startPresentation
