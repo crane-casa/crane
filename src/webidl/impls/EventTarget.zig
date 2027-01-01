@@ -2384,11 +2384,15 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
         state.related_target = last.related_target;
     }
 
-    // (Before the path is emptied: who may have something to do with the click, in step 12.)
+    // (Before the path is emptied: who is farther out than activationTarget, and may have something to do with the click in step 12.)
     var way: dom_module.activation.Way = .{};
     defer way.release();
-    if (is_activation_event and !state.canceled_flag) for (visited) |*item| {
-        if (bubbles or item.has_shadow_adjusted_target) way.add(item.invocation_target);
+    if (activation_target) |at| if (!state.canceled_flag) {
+        var is_behind = false;
+        for (visited) |*item| {
+            if (is_behind and (bubbles or item.has_shadow_adjusted_target)) way.add(item.invocation_target);
+            is_behind = is_behind or item.invocation_target == at.target;
+        }
     };
 
     // Steps 7-11: eventPhase NONE, currentTarget null, the path empty, the
@@ -2403,12 +2407,10 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
     // defaultPrevented is the canceled flag ("return true if this's canceled
     // flag is set").
     // Deviation (docs/deviations.md): not activationTarget alone, but each element outward until one has done something (dom.activation.Way).
-    if (!state.canceled_flag) {
-        // (The way has it.)
-        activation_hold.release();
-        way.run(event, target);
-    } else if (activation_target) |at| {
-        if (at.behavior.legacy_canceled_activation) |canceled| canceled(at.target);
+    if (activation_target) |at| {
+        if (!state.canceled_flag) {
+            if (!at.behavior.run(at.target, event, target)) way.run(event, target);
+        } else if (at.behavior.legacy_canceled_activation) |canceled| canceled(at.target);
     }
 
     // Step 13: return false if event's canceled flag is set; otherwise true.

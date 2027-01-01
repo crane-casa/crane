@@ -6,9 +6,21 @@
 
 /// The commands, and a session's part of them.
 pub const remote_end = @import("remote_end.zig");
-/// The error codes, the timeouts and the forms of the answers.
-pub const protocol = @import("protocol.zig");
-/// The WebAuthn extension commands, by name.
+pub const RemoteEnd = remote_end.RemoteEnd;
+/// What the two ends of a session say to each other. Its names are this module's too, for whoever has both ends in one program and
+/// imports it as `webdriver_wire`.
+pub const wire = @import("wire.zig");
+pub const protocol = wire.protocol;
+pub const ErrorCode = wire.ErrorCode;
+pub const Command = wire.Command;
+pub const WebAuthnCommand = wire.WebAuthnCommand;
+pub const Failure = wire.Failure;
+pub const Read = wire.Read;
+pub const Event = wire.Event;
+pub const method = wire.method;
+pub const enable = wire.enable;
+pub const disable = wire.disable;
+/// The cookies' and the permissions' commands, by what they are about.
 pub const state_commands = @import("state_commands.zig");
 /// The keyboard tables (15.6.2).
 pub const keys = @import("keys.zig");
@@ -17,6 +29,7 @@ pub const bidi = @import("bidi.zig");
 pub const bidi_log = @import("bidi_log.zig");
 
 test {
+    _ = wire;
     _ = protocol;
     _ = keys;
     _ = @import("node_references.zig");

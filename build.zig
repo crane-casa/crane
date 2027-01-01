@@ -288,21 +288,57 @@ fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step,
     }
 }
 
-/// Has the lints run beside one another. A run that has more than its output for a result holds the build's own output
-/// for as long as it takes, and each other such run waits: the lints were one after another, two minutes of each proof
-/// of a change (GitHub #2035). So each is run by tools/quietly.zig, which says what one said if it fails. The run of a
-/// lint by its own name, which may write (`-- --update`), is another step and stays as it is; one that takes the words of
-/// the command line and is under `lints` all the same fails it.
-fn lintsSideBySide(b: *std.Build, lints: *std.Build.Step, quietly: *std.Build.Step.Compile) void {
-    const under = stepsUnder(b.allocator, lints);
+/// Has the checks under `top`, the lints and the build's checks of itself, run beside one another. A run that has more
+/// than its output for a result holds the build's own output for as long as it takes, and each other such run waits: the
+/// lints were one after another, two minutes of each proof of a change (GitHub #2035), and so were fourteen checks of
+/// `test`, while every test that had ended waited for the same output (GitHub #2627). So each is run by
+/// tools/quietly.zig, which says what one said if it fails. The run of a lint by its own name, which may write
+/// (`-- --update`), is another step and stays as it is; one that takes the words of the command line and is under `top`
+/// all the same fails it.
+fn checksSideBySide(b: *std.Build, top: *std.Build.Step, quietly: *std.Build.Step.Compile) void {
+    const under = stepsUnder(b.allocator, top);
     var steps = under.keyIterator();
     while (steps.next()) |step| {
         const run = step.*.cast(std.Build.Step.Run) orelse continue;
         if (!run.has_side_effects or run.stdio != .infer_from_args or run.captured_stdout != null or run.captured_stderr != null) continue;
-        for (run.argv.items) |arg| if (arg == .passthru) lints.dependOn(&b.addFail(b.fmt("build.zig: `lints` has a step that takes the words of the command line, and could write: {s}. Give `lints` a run of its own", .{run.step.name})).step);
+        for (run.argv.items) |arg| if (arg == .passthru) top.dependOn(&b.addFail(b.fmt("build.zig: `{s}` has a step that takes the words of the command line, and could write: {s}. Give `{s}` a run of its own", .{ top.name, run.step.name, top.name })).step);
         run.addArtifactArg(quietly);
         run.argv.insert(b.allocator, 0, run.argv.pop().?) catch @panic("OOM");
         run.expectExitCode(0);
+    }
+}
+
+/// `run` is done when its program ends with 0, and what it says is collected and shown then, whether it passes or fails, as
+/// a suite's is: it holds the build's output no longer than that takes (`nothingHoldsTheOutput`). Its error output, that
+/// is: what such a program writes to the other one nobody reads (tools/test_launcher/main.zig `saysOnStderr`).
+fn saysAsItEnds(run: *std.Build.Step.Run) void {
+    run.expectExitCode(0);
+}
+
+/// Fails each of `tops` that has a run under it which holds the build's own output for as long as it takes (GitHub #2035):
+/// every other step that has a word to say waits for that at its end, and gives back its share of the memory, and lets go
+/// what depends on it, only then. One that writes to the output itself is such a run, and one that says nothing of its
+/// output and is never a cache hit; a run that expects an exit code is not: what it says is collected, and shown as it ends.
+///
+/// A step may be there with an option alone: `check`, which `check-configure-cache` builds under each of its flag sets,
+/// fails with them too.
+fn nothingHoldsTheOutput(b: *std.Build, tops: []const *std.Build.Step, check: *std.Build.Step) void {
+    for (tops) |top| {
+        const under = stepsUnder(b.allocator, top);
+        var steps = under.keyIterator();
+        while (steps.next()) |step| {
+            const run = step.*.cast(std.Build.Step.Run) orelse continue;
+            if (run.captured_stdout != null or run.captured_stderr != null) continue;
+            const holds = switch (run.stdio) {
+                .inherit => true,
+                .infer_from_args => run.has_side_effects,
+                else => false,
+            };
+            if (!holds) continue;
+            const fail = b.addFail(b.fmt("build.zig: the step `{s}` under `{s}` holds the build's output while it runs, and every other step waits: expect its exit code (`expectExitCode(0)`), and what it says is shown as it ends", .{ run.step.name, top.name }));
+            top.dependOn(&fail.step);
+            check.dependOn(&fail.step);
+        }
     }
 }
 
@@ -2519,6 +2555,7 @@ fn checkTestFilters(b: *std.Build, launch: *const TestLaunch) void {
         // It looks for the files that the patterns may mean.
         check.setCwd(b.path("."));
         check.has_side_effects = true;
+        saysAsItEnds(check);
         top.step.dependOn(&check.step);
     }
 }
@@ -2777,7 +2814,7 @@ fn testVerifySelection(b: *std.Build, build_probe: *std.Build.Step.Compile) *Tes
         run.setCwd(b.path("."));
         // A verification is a run, never a cache hit.
         run.has_side_effects = true;
-        run.stdio = .inherit;
+        saysAsItEnds(run);
         v.step.dependOn(&run.step);
     }
     v.files = files.items;
@@ -2834,7 +2871,7 @@ fn addTestVerifyIn(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     run.setCwd(b.path("."));
     // A verification is a run, never a cache hit.
     run.has_side_effects = true;
-    run.stdio = .inherit;
+    saysAsItEnds(run);
     v.step.dependOn(&run.step);
 }
 
@@ -2887,7 +2924,7 @@ fn addSrcTestVerify(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Bui
     run.setCwd(b.path("."));
     // A verification is a run, never a cache hit.
     run.has_side_effects = true;
-    run.stdio = .inherit;
+    saysAsItEnds(run);
     v.step.dependOn(&run.step);
 }
 
@@ -2968,7 +3005,7 @@ fn addVerifyRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.S
     run.setCwd(b.path("."));
     // A verification is a run, never a cache hit.
     run.has_side_effects = true;
-    run.stdio = .inherit;
+    saysAsItEnds(run);
     launch.verify.step.dependOn(&run.step);
 }
 
@@ -3652,6 +3689,26 @@ const CraneProgram = struct {
 /// compiles the engine adapter's own sources, but links nothing: no archive
 /// of the engine, no system library is read. For a check (check-target,
 /// crane-check), never installed.
+/// crane-webdriver's program (GitHub #2610), of `graph`'s platform. Where that starts no other program (`has_browser`), the browser is in it, which the
+/// caller links.
+fn webdriverProgram(b: *std.Build, target: std.Build.ResolvedTarget, optimize: ?std.builtin.OptimizeMode, strip: ?bool, graph: *const CraneModules, has_browser: bool) *std.Build.Module {
+    const program = b.createModule(.{
+        .root_source_file = b.path("src/webdriver/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "webdriver", .module = if (has_browser) graph.webdriver else graph.webdriver_apart },
+            // main adopts std.start's Io as the process Io (src/platform/host.zig).
+            .{ .name = "host", .module = graph.host },
+            .{ .name = "platform", .module = graph.platform },
+        },
+    });
+    if (has_browser) program.addImport("webdriver_in_process", graph.webdriver_in_process);
+    return program;
+}
+
 fn addCompileCheck(
     b: *std.Build,
     name: []const u8,
@@ -4709,7 +4766,6 @@ pub fn build(b: *std.Build) void {
     const html_mod = crane_graph.html;
     const permissions_mod = crane_graph.permissions;
     const browser_mod = crane_graph.browser;
-    const webdriver_mod = crane_graph.webdriver;
     const intl_mod = crane_graph.intl;
 
     // ========================================================================
@@ -5728,11 +5784,10 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run_browser_tests.step);
     }
 
-    // src/webdriver's own tests (lane core1, 2026-11-24): no step rooted the
-    // module. Nothing imports it but the crane executable, and its tests are
-    // pure Zig, so it is its own executable's root, not engine-linked.
+    // src/webdriver's own tests (lane core1, 2026-11-24), as crane-webdriver has
+    // the module, without a browser: its own executable's root, not engine-linked.
     if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all") or std.mem.eql(u8, spec_filter.?, "webdriver")) {
-        const webdriver_tests = b.addTest(.{ .root_module = testing_graph.webdriver });
+        const webdriver_tests = b.addTest(.{ .root_module = testing_graph.webdriver_apart });
         test_step.dependOn(&addSuiteRun(b, launch, webdriver_tests, "src-webdriver", null).step);
         const webdriver_remote_tests = b.addTest(.{ .root_module = testing_graph.webdriver_remote });
         test_step.dependOn(&addSuiteRun(b, launch, webdriver_remote_tests, "src-webdriver_remote", null).step);
@@ -5743,6 +5798,8 @@ pub fn build(b: *std.Build) void {
         // Engine-linked: each test starts a Browser.
         const webdriver_test_imports = [_]std.Build.Module.Import{
             .{ .name = "webdriver", .module = testing_graph.webdriver },
+            .{ .name = "webdriver_remote", .module = testing_graph.webdriver_remote },
+            .{ .name = "webdriver_in_process", .module = testing_graph.webdriver_in_process },
             // This program again is each page's process of a session (tests/test_runner/runner.zig).
             .{ .name = "devtools", .module = testing_graph.devtools },
             .{ .name = "platform", .module = testing_graph.platform },
@@ -6821,44 +6878,11 @@ pub fn build(b: *std.Build) void {
         m.addCSourceFiles(.{ .root = b.path("tests/c_abi"), .files = &c_api_test_sources, .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers" } });
     }
 
-    // ---- Crane WebDriver Executable (crane-webdriver) ----
-    // WebDriver browser for wptrunner integration
-    const crane_webdriver_exe = b.addExecutable(.{
-        .name = "crane-webdriver",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/webdriver/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .strip = if (strip_debug) true else null,
-        }),
-    });
-
-    // Add all imports to crane-webdriver executable
-    // (crane_check compiles it and crane as one program, in which each file is of one module.)
-    const error_order = errorOrder(b, target, optimize);
-    const crane_webdriver_imports = [_]std.Build.Module.Import{
-        error_order,
-        .{ .name = "runtime", .module = runtime_mod },
-        .{ .name = "interfaces", .module = interfaces_mod },
-        .{ .name = "namespaces", .module = namespaces_mod },
-        .{ .name = "browser", .module = browser_mod },
-        .{ .name = "fetch", .module = fetch_mod },
-        .{ .name = "webdriver", .module = webdriver_mod },
-        // Whether this build has the server that a session is a client of.
-        .{ .name = "devtools", .module = crane_graph.devtools },
-        // main adopts std.start's Io as the process Io (src/platform/host.zig).
-        .{ .name = "host", .module = host_mod },
-        // main's first step: engine.initializeBeforeThreadCreation.
-        .{ .name = "engine", .module = engine_mod },
-        // main attaches the main thread's alternate signal stack
-        // (platform.attachSignalStack: std_options sets std's own off).
-        .{ .name = "platform", .module = platform_mod },
-    };
-    for (crane_webdriver_imports) |import| crane_webdriver_exe.root_module.addImport(import.name, import.module);
-
-    // The engine: its adapter's sources, its archives and their C++ runtime.
-    engine.link(b, crane_webdriver_exe.root_module, .ofProgram(optimize));
-
+    // ---- Crane's WebDriver server (crane-webdriver) ----
+    // No browser is in it: it starts the crane beside it for each session
+    // (src/webdriver/child.zig, GitHub #2610).
+    const crane_webdriver_exe = b.addExecutable(.{ .name = "crane-webdriver", .root_module = webdriverProgram(b, target, optimize, if (strip_debug) true else null, &crane_graph, one_process) });
+    if (one_process) engine.link(b, crane_webdriver_exe.root_module, .ofProgram(optimize));
     platform_build.linkArtifact(crane_webdriver_exe.root_module, target);
 
     // Build step
@@ -6869,7 +6893,7 @@ pub fn build(b: *std.Build) void {
 
     browser_step.dependOn(&install_crane_lib.step);
 
-    const crane_webdriver_step = b.step("crane-webdriver", "Build Crane WebDriver browser (zig-out/bin/crane-webdriver)");
+    const crane_webdriver_step = b.step("crane-webdriver", "Build Crane's WebDriver server (zig-out/bin/crane-webdriver), which starts the crane beside it");
     crane_webdriver_step.dependOn(&install_crane_webdriver.step);
 
     // The cross-target checks the platform adapters offer (each its facts'
@@ -7120,7 +7144,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     const crane_cli_imports = [_]std.Build.Module.Import{
-        error_order,
+        errorOrder(b, target, optimize),
         .{ .name = "engine", .module = crane_graph.engine },
         .{ .name = "browser", .module = crane_graph.browser },
         .{ .name = "console", .module = crane_graph.console },
@@ -7163,8 +7187,17 @@ pub fn build(b: *std.Build) void {
     // out the Zig 0.16 migration.
     const crane_check = addCompileCheck(b, "crane_check", "tools/crane_check.zig", target, optimize, &.{
         .{ .name = "crane_main", .module = b.createModule(.{ .root_source_file = b.path("tools/crane.zig"), .target = target, .imports = &crane_cli_imports }) },
-        .{ .name = "crane_webdriver_main", .module = b.createModule(.{ .root_source_file = b.path("src/webdriver/main.zig"), .target = target, .imports = &crane_webdriver_imports }) },
     }, &engine);
+    // crane-webdriver, which has no browser in it but where it may start none.
+    const crane_webdriver_check = b.addExecutable(.{ .name = "crane_webdriver_check", .root_module = webdriverProgram(b, target, optimize, null, &crane_graph, one_process) });
+    if (one_process) {
+        var request: engine_build.LinkRequest = .ofProgram(optimize);
+        request.link = false;
+        engine.link(b, crane_webdriver_check.root_module, request);
+    }
+    platform_build.addStandIns(b, crane_webdriver_check.root_module, target);
+    crane_check_step.dependOn(&crane_webdriver_check.step);
+    check_target_step.dependOn(&crane_webdriver_check.step);
     crane_check_step.dependOn(&crane_check.step);
     check_target_step.dependOn(&crane_check.step);
     // Part of the whole test run (the integrator, 2026-10-23: about 78 s and
@@ -7235,41 +7268,12 @@ pub fn build(b: *std.Build) void {
     if (production_c.compilesFull()) crane_release_exe.bundle_ubsan_rt = true;
     platform_build.linkArtifact(crane_release_exe.root_module, target);
 
-    // crane-webdriver of the modules and in the modes of the release crane, and made as that is: what runs while pages
-    // do what pages do is the same in both (GitHub #2475).
-    const webdriver_release = addProgram(b, &engine, .{
-        .name = "crane-webdriver",
-        .modes = production_build.modes,
-        .link = engineRequest(production_build.modes),
-        .apart = &releases,
-        .optimizer = counted_profile_tool,
-        .counts = if (production_build.modes.counted_profile) release_counts else .none,
-        .program = b.createModule(.{
-            .root_source_file = b.path("src/webdriver/main.zig"),
-            .target = target,
-            .optimize = production_build.modes.root,
-            .sanitize_c = production_build.modes.sanitize_c,
-            .strip = strip_programs,
-            .imports = &.{
-                errorOrder(b, target, production_build.modes.crane_modules),
-                .{ .name = "runtime", .module = production_graph.runtime },
-                .{ .name = "interfaces", .module = production_graph.interfaces },
-                .{ .name = "namespaces", .module = production_graph.namespaces },
-                .{ .name = "browser", .module = production_graph.browser },
-                .{ .name = "fetch", .module = production_graph.fetch },
-                .{ .name = "webdriver", .module = production_graph.webdriver },
-                .{ .name = "devtools", .module = production_graph.devtools },
-                .{ .name = "host", .module = production_graph.host },
-                .{ .name = "engine", .module = production_graph.engine },
-                .{ .name = "platform", .module = production_graph.platform },
-            },
-        }),
-    });
-    if (production_c.compilesFull()) webdriver_release.exe.bundle_ubsan_rt = true;
-    platform_build.linkArtifact(webdriver_release.exe.root_module, target);
-    const webdriver_release_step = b.step("crane-webdriver-release", "Build the WebDriver browser as the release crane is built (zig-out/bin/crane-webdriver)");
-    // (Its link has another name where it is a step of its own, kit_build.zig `linkName`.)
-    webdriver_release_step.dependOn(&b.addInstallArtifact(webdriver_release.exe, .{ .dest_sub_path = "crane-webdriver" }).step);
+    // crane-webdriver as it ships: a small program, in the release crane's modes, that drives the crane beside it.
+    const webdriver_release = b.addExecutable(.{ .name = "crane-webdriver", .root_module = webdriverProgram(b, target, production_build.modes.root, strip_programs, &production_graph, one_process) });
+    if (one_process) engine.link(b, webdriver_release.root_module, engineRequest(production_build.modes));
+    platform_build.linkArtifact(webdriver_release.root_module, target);
+    const webdriver_release_step = b.step("crane-webdriver-release", "Build the WebDriver server as the release crane is built (zig-out/bin/crane-webdriver); it starts the crane beside it");
+    webdriver_release_step.dependOn(&b.addInstallArtifact(webdriver_release, .{}).step);
 
     // The program that a counted profile is recorded in, from the release
     // crane's own compile: zig-out/recording/crane, and the names of its
@@ -7351,7 +7355,7 @@ pub fn build(b: *std.Build) void {
     const error_order_step = b.step("error-order", "Say which errors of the release crane have no place in src/base/error_names.zig, whose values come first; -- --update writes the list again, on the day when a counted profile is recorded");
     const error_order_exe = b.addExecutable(.{ .name = "error_order", .root_module = error_order_module });
     const lint_error_order = b.addRunArtifact(error_order_exe);
-    for ([_][]const u8{ "tools/crane.zig", "src/webdriver/main.zig", "tests/wpt_runner/main.zig" }) |root| lint_error_order.addPrefixedFileArg("--root=", b.path(root));
+    for ([_][]const u8{ "tools/crane.zig", "tests/wpt_runner/main.zig" }) |root| lint_error_order.addPrefixedFileArg("--root=", b.path(root));
     lint_error_order.expectExitCode(0);
     lints_step.dependOn(&lint_error_order.step);
     b.step("lint-error-order", "Fail when the root file of a program does not give Crane's errors their values first (src/base/error_order.zig)").dependOn(&lint_error_order.step);
@@ -7978,7 +7982,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "service_worker", .module = testing_graph.service_worker },
             .{ .name = "credentials", .module = testing_graph.credentials },
             // The runner's testdriver local end drives the shipped remote end.
-            .{ .name = "webdriver", .module = testing_graph.webdriver },
+            .{ .name = "webdriver_remote", .module = testing_graph.webdriver_remote },
         };
         if (test_selection.file == null or std.mem.eql(u8, test_selection.file.?, command_lifetime_test)) {
             _ = addTestRoot(b, test_step, command_lifetime_test, "ar3-command-lifetime", null, target, &command_test_imports, true, launch, tests_engine_link);
@@ -8809,7 +8813,7 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
     }) }), "tools-lint_steps", null).step);
 
-    // tools/quietly.zig: runs each lint of `lints` (lintsSideBySide), std-only.
+    // tools/quietly.zig: runs each check of `lints` and of `test` (checksSideBySide), std-only.
     const quietly_module = b.createModule(.{ .root_source_file = b.path("tools/quietly.zig"), .target = b.graph.host, .optimize = .Debug });
     const quietly = b.addExecutable(.{ .name = "quietly", .root_module = quietly_module });
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = quietly_module }), "tools-quietly", null).step);
@@ -9152,9 +9156,12 @@ pub fn build(b: *std.Build) void {
     // each flag set, a sub-build of this root with `--cache-poison=disallowed`
     // - under which the configure panics at the first poisoning call, naming
     // it - builds check-configure-environment, which fails on any Run step
-    // that carries an environment of its own. Nothing else is built.
+    // that carries an environment of its own, and on a step of the tests or
+    // the lints that holds the build's output while it runs
+    // (nothingHoldsTheOutput): one that an option alone brings is in no
+    // other configuration (GitHub #2624). Nothing else is built.
     const configure_cache_step = b.step("check-configure-cache", "Check that no configure of this build poisons Zig's configure cache or copies the configure-time environment into a Run step: a sub-build per flag set with --cache-poison=disallowed (nothing is compiled)");
-    const configure_environment_step = b.step("check-configure-environment", "Fail on any Run step this configuration gives an environment of its own (check-configure-cache builds it under each flag set)");
+    const configure_environment_step = b.step("check-configure-environment", "Fail on any Run step this configuration gives an environment of its own, or that holds the build's output while it runs (check-configure-cache builds it under each flag set)");
     // The flag sets: the gates' own, and each one under which the configure
     // used to read the checkout or ask the machine (the one-binary layout's
     // module roots, git, the system network library's features), with this build's
@@ -9167,6 +9174,8 @@ pub fn build(b: *std.Build) void {
         &.{ engine_flag, "-Dsanitize-thread" },
         &.{ engine_flag, "-Dverify-base=HEAD" },
         &.{ engine_flag, kit_build.system_library_flag },
+        // And what brings steps of its own: the checks of a filter, the compilers that stay.
+        &.{ engine_flag, "-Dtest-filter=basic_parser*", "-Dstay" },
     }) |flags| {
         const sub_build = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "check-configure-environment", "--cache-poison=disallowed" });
         sub_build.setName(b.fmt("configure this build with --cache-poison=disallowed {s}", .{std.mem.join(b.allocator, " ", flags) catch @panic("OOM")}));
@@ -11042,7 +11051,6 @@ pub fn build(b: *std.Build) void {
         // The release crane, Crane as it ships, on the production graph in
         // its modes (lane norepl1: the binary the merge smoke proves).
         .{ .exe = crane_release_exe, .program = crane_release.program, .has_lto = crane_release.lto, .root = .root(crane_release_modes), .c = production_c, .lto = crane_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = crane_release_modes.engine_headers_checked, .crane_modules = ownModuleMode(crane_release_modes, system_library), .step = crane_release_step },
-        .{ .exe = webdriver_release.exe, .program = webdriver_release.program, .has_lto = webdriver_release.lto, .root = .root(production_build.modes), .c = production_c, .lto = production_build.modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = production_build.modes.engine_headers_checked, .crane_modules = ownModuleMode(production_build.modes, system_library), .step = webdriver_release_step },
         // The library as it is developed against, and as it ships
         // (libcrane.a), the second on the release crane's graph.
         .{ .name = "libcrane.a (crane-lib)", .exe = crane_lib, .program = crane_lib.root_module, .has_lto = crane_lib.lto, .root = shared_c, .c = shared_c, .lto = null, .engine_headers_checked = true, .crane_modules = optimize, .step = null },
@@ -11211,7 +11219,9 @@ pub fn build(b: *std.Build) void {
         for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, &module_graph, launch, step);
     }
 
-    lintsSideBySide(b, lints_step, quietly);
+    for ([_]*std.Build.Step{ lints_step, test_step }) |top| checksSideBySide(b, top, quietly);
+
+    nothingHoldsTheOutput(b, &.{ launch.step, launch.verify.step, test_step, lints_step }, configure_environment_step);
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
@@ -11519,6 +11529,9 @@ const CraneModules = struct {
     browser: *std.Build.Module,
     webdriver_remote: *std.Build.Module,
     webdriver: *std.Build.Module,
+    webdriver_in_process: *std.Build.Module,
+    /// `webdriver` for a program that has no browser in it.
+    webdriver_apart: *std.Build.Module,
     devtools: *std.Build.Module,
     intl: *std.Build.Module,
 };
@@ -11609,7 +11622,7 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
         // Crane's shipped WebDriver remote end, which the runner drives as
         // wptrunner's executor drives a browser's (testdriver_client.zig;
         // lane vendor1, GH #283).
-        .{ .name = "webdriver", .module = graph.webdriver },
+        .{ .name = "webdriver_remote", .module = graph.webdriver_remote },
         // The bounded fatal path (tools/crash_handler.zig BoundedStdHandler;
         // lane infra1, queue 254).
         .{ .name = "crash_handler", .module = b.createModule(.{ .root_source_file = b.path("tools/crash_handler.zig"), .target = ctx.target, .optimize = config.modes.root }) },
@@ -13615,17 +13628,35 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .root_source_file = b.path("src/webdriver/root.zig"),
         .target = target,
     });
-    webdriver_mod.addImport("webdriver_remote", webdriver_remote_mod);
-    // What the browser's process has for the pages of a session that are
-    // processes of their own.
-    webdriver_mod.addImport("cookiestore", cookiestore_mod);
-    webdriver_mod.addImport("permissions", permissions_mod);
-    webdriver_mod.addImport("devtools", devtools_mod);
-    webdriver_mod.addImport("browser", browser_mod);
+    // What it has of a browser's: the words that the two ends say to each other,
+    // and a client of the DevTools protocol. A file is in one module of a program
+    // alone, so a program with a browser in it has the browser's own modules there.
+    webdriver_mod.addImport("webdriver_wire", webdriver_remote_mod);
+    webdriver_mod.addImport("devtools_client", devtools_mod);
     webdriver_mod.addImport("host", host_mod);
     webdriver_mod.addImport("platform", platform_mod);
-    webdriver_mod.addImport("runtime", runtime_mod);
     webdriver_mod.addImport("build_options", config.build_options_module);
+    // And a session's browser in that program itself (in_process.zig).
+    const webdriver_in_process_mod = graphModule(b, public, "webdriver_in_process", .{
+        .root_source_file = b.path("src/webdriver/in_process.zig"),
+        .target = target,
+    });
+    webdriver_in_process_mod.addImport("webdriver", webdriver_mod);
+    webdriver_in_process_mod.addImport("devtools", devtools_mod);
+    webdriver_in_process_mod.addImport("browser", browser_mod);
+    webdriver_in_process_mod.addImport("engine", engine_mod);
+    // The same server for a program without a browser, crane-webdriver (GitHub
+    // #2610): it starts one for each session.
+    const webdriver_apart_mod = b.createModule(.{ .root_source_file = b.path("src/webdriver/root.zig"), .target = target });
+    const webdriver_wire_mod = b.createModule(.{ .root_source_file = b.path("src/webdriver/wire.zig"), .target = target });
+    webdriver_wire_mod.addImport("platform", platform_mod);
+    const devtools_client_mod = b.createModule(.{ .root_source_file = b.path("src/devtools/client_side.zig"), .target = target });
+    devtools_client_mod.addImport("platform", platform_mod);
+    webdriver_apart_mod.addImport("webdriver_wire", webdriver_wire_mod);
+    webdriver_apart_mod.addImport("devtools_client", devtools_client_mod);
+    webdriver_apart_mod.addImport("host", host_mod);
+    webdriver_apart_mod.addImport("platform", platform_mod);
+    webdriver_apart_mod.addImport("build_options", config.build_options_module);
 
     // Intl module - ECMA-402 Internationalization APIs (pure Zig ICU replacement)
     const intl_mod = graphModule(b, public, "intl", .{
@@ -13801,6 +13832,8 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .browser = browser_mod,
         .webdriver_remote = webdriver_remote_mod,
         .webdriver = webdriver_mod,
+        .webdriver_in_process = webdriver_in_process_mod,
+        .webdriver_apart = webdriver_apart_mod,
         .devtools = devtools_mod,
         .intl = intl_mod,
     };

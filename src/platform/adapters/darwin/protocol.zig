@@ -597,6 +597,7 @@ pub const protocol = struct {
     pub const devtoolsTlsWrite = devtools_transport.devtoolsTlsWrite;
     pub const devtoolsTlsClose = devtools_transport.devtoolsTlsClose;
     pub const startPageProcess = page_processes.startPageProcess;
+    pub const startDrivenBrowser = page_processes.startDrivenBrowser;
     pub const holdOwnProgram = page_processes.holdOwnProgram;
     pub const letOwnProgramGo = page_processes.letOwnProgramGo;
     pub const pageProcessRoom = page_processes.pageProcessRoom;
