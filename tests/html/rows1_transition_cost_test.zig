@@ -26,7 +26,7 @@ fn open(more: []const u8) !Page {
     const source = try std.mem.concat(testing.allocator, u8, &.{
         "document.head.innerHTML = `<style>li { border: 1px solid } label { color: rgb(0, 0, 0); transition: color 100s linear } .on label { color: rgb(200, 100, 0) }",
         more,
-        "</style>`; document.body.innerHTML = '<ul id=l>' + '<li><label>a <b>row</b></label></li>'.repeat(40) + '</ul>'; globalThis.labels = [...document.querySelectorAll('label')]; globalThis.styles = (e) => { const s = getComputedStyle(e); return [s.color, s.borderTopColor, s.textDecorationColor, s.backgroundColor].join(' ') }; l.offsetHeight;",
+        "</style>`; document.body.innerHTML = '<ul id=l>' + '<li><label>a <b>row</b></label></li>'.repeat(40) + '</ul>'; globalThis.list = l; globalThis.labels = [...document.querySelectorAll('label')]; globalThis.styles = (e) => { const s = getComputedStyle(e); return [s.color, s.borderTopColor, s.textDecorationColor, s.backgroundColor].join(' ') }; l.offsetHeight;",
     });
     defer testing.allocator.free(source);
     try page.run(source);
@@ -59,8 +59,8 @@ fn whatGoesByTheColor() !void {
         .{ "label { transition: color 100s linear, background-color 100s linear } .on label { background-color: currentcolor }", "rgb(100, 50, 0) rgb(100, 50, 0) rgb(100, 50, 0) rgba(100, 50, 0, 0.5)|rgb(100, 50, 0) rgb(100, 50, 0) rgb(100, 50, 0) rgba(0, 0, 0, 0)" },
         // An important rule goes before no transition (CSS Transitions 2 4.2).
         .{ ".on label { color: rgb(200, 100, 0) !important }", "rgb(100, 50, 0) rgb(100, 50, 0) rgb(100, 50, 0) rgba(0, 0, 0, 0)|rgb(100, 50, 0) rgb(100, 50, 0) rgb(100, 50, 0) rgba(0, 0, 0, 0)" },
-        // And an animation of the color before its transition.
-        .{ "@keyframes k { to { color: rgb(0, 0, 50) } } label { animation: k 100s linear }", "rgb(0, 0, 25) rgb(0, 0, 25) rgb(0, 0, 25) rgba(0, 0, 0, 0)|rgb(0, 0, 25) rgb(0, 0, 25) rgb(0, 0, 25) rgba(0, 0, 0, 0)" },
+        // And an animation of the color before its transition: from what the rules say, where it has no beginning of its own.
+        .{ "@keyframes k { to { color: rgb(0, 0, 50) } } label { animation: k 100s linear }", "rgb(100, 50, 25) rgb(100, 50, 25) rgb(100, 50, 25) rgba(0, 0, 0, 0)|rgb(100, 50, 25) rgb(100, 50, 25) rgb(100, 50, 25) rgba(0, 0, 0, 0)" },
     }) |case| {
         const page = try open(case[0]);
         defer page.close();
@@ -103,7 +103,7 @@ fn goesUnseen() !void {
     try twoFrames(page);
     try testing.expectEqual(@as(u64, 2 * rows), counts.transitions_unseen);
     // A script that no frame interrupts holds no more of them than there is room for.
-    try page.run("document.body.append(l); for (let i = 0; i < 100; i++) { l.className = ''; l.offsetHeight; l.className = 'on'; l.offsetHeight }");
+    try page.run("document.body.append(list); for (let i = 0; i < 100; i++) { list.className = ''; list.offsetHeight; list.className = 'on'; list.offsetHeight }");
     try testing.expect(counts.transitions_unseen >= 90 * rows);
     try testing.expectEqual(@as(u64, 0), counts.transitions_shown);
 }
@@ -143,8 +143,16 @@ fn eventsBringIt() !void {
     try page.run(
         \\globalThis.heard = []; document.addEventListener('transitionrun', (e) => { const a = e.animation; if (e.target !== labels[2]) return; globalThis.held = a; a.addEventListener('cancel', () => heard.push('cancel')); heard.push([e.type, a instanceof CSSTransition, a.playState, a.effect.target === e.target, a.effect.getKeyframes()[1].color].join(' ')); });
         \\labels[2].addEventListener('transitioncancel', (e) => heard.push([e.type, e.animation === held, e.animation.playState, e.propertyName, e.pseudoElement].join(' ')));
-        \\l.className = 'on'; l.offsetHeight; labels[2].style.transition = 'none'; l.offsetHeight;
+        \\// It starts in a frame, whose end has the first event wait for the next one, and is ended before that.
+        \\globalThis.ended = false; requestAnimationFrame(() => { l.className = 'on'; setTimeout(() => { labels[2].style.transition = 'none'; l.offsetHeight; ended = true }) });
     );
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the end of it")) {
+        const got = try page.evaluate("ended");
+        defer testing.allocator.free(got);
+        if (std.mem.eql(u8, got, "true")) break;
+        _ = try page.browser.runEventLoopBlocking(5);
+    }
     try twoFrames(page);
     try expect(page, "heard.join('; ')", "transitionrun true idle true rgb(200, 100, 0); cancel; transitioncancel true idle color ");
 }
@@ -155,7 +163,7 @@ test "an event of a transition brings the transition, and what it is listened to
 
 fn pagesGo() !void {
     // (Nothing is left of them: the allocator of these tests says so.)
-    const page = try open("label::before { content: 'x'; margin-left: 0; --w: 1; transition: all 100s } .on label::before { margin-left: 9px; --w: 2; display: inline-block }");
+    const page = try open("label::before { content: 'x'; margin-left: 0; --w: 1; transition: margin-left 100s, --w 100s allow-discrete } .on label::before { margin-left: 9px; --w: 2; display: inline-block }");
     defer page.close();
     try page.run("l.className = 'on'; l.offsetHeight; const f = document.createElement('iframe'); f.id = 'f'; f.srcdoc = '<style>p { color: red; transition: color 9s } .on p { color: blue }</style><p>a<p>b<p>c'; document.body.append(f); f.onload = () => { const d = f.contentDocument; d.body.offsetHeight; d.body.className = 'on'; d.body.offsetHeight; globalThis.loaded = true }");
     const waiting: give_up.Deadline = .default();
