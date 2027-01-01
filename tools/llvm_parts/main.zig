@@ -610,7 +610,8 @@ fn dropUnused(arena: Allocator, io: Io, directory: []const u8, now: Io.Timestamp
     var objects: std.ArrayList(Object) = .empty;
     var it = dir.iterate();
     while (try it.next(io)) |entry| {
-        if (!std.mem.endsWith(u8, entry.name, ".o")) continue;
+        // And what a copy left that was ended before it had its name (`giveAnotherName`).
+        if (!std.mem.endsWith(u8, entry.name, ".o") and std.mem.find(u8, entry.name, ".o.") == null) continue;
         // Another build may be at this too.
         const is = dir.statFile(io, entry.name, .{}) catch |err| if (err == error.FileNotFound) continue else return err;
         try objects.append(arena, .{ .name = try arena.dupe(u8, entry.name), .size = is.size, .taken = is.ctime });
@@ -980,7 +981,7 @@ test "an object goes that no build took for a week, and nothing else" {
     const io = testing.io;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    for ([_][]const u8{ "a.o", "b.o", "notes" }) |name| try tmp.dir.writeFile(io, .{ .sub_path = name, .data = "x" });
+    for ([_][]const u8{ "a.o", "b.o", "b.o.0f3a", "notes" }) |name| try tmp.dir.writeFile(io, .{ .sub_path = name, .data = "x" });
     const path = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
     defer testing.allocator.free(path);
     const now: Io.Timestamp = .now(io, .real);
@@ -992,6 +993,7 @@ test "an object goes that no build took for a week, and nothing else" {
     try dropUnused(arena.allocator(), io, path, .{ .nanoseconds = now.nanoseconds + kept_for + std.time.ns_per_hour }, most_kept);
     try testing.expectError(error.FileNotFound, tmp.dir.access(io, "a.o", .{}));
     try testing.expectError(error.FileNotFound, tmp.dir.access(io, "b.o", .{}));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "b.o.0f3a", .{}));
     try tmp.dir.access(io, "notes", .{});
 }
 
