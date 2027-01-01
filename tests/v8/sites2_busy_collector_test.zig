@@ -33,6 +33,7 @@ test "the array buffers that a page drops bring a young collection for every 4 M
     defer page.end();
     while (engine.runEngineTasks(page.agent)) {}
     for (0..20) |_| _ = try collects(&page);
+    // counted wait: it waits for nothing by the number of its rounds, each of which has one collection while V8's threads are busy.
     for (0..5) |round| {
         var with_dead: u64 = 0;
         const workers = ffi.v8_test_Platform_OccupyWorkers();
@@ -46,9 +47,9 @@ test "the array buffers that a page drops bring a young collection for every 4 M
             for (0..3) |_| if (try collects(&page)) return error.TheNextCameTooSoon;
         }
         // Three are new, and the dead ones go now.
-        const deadline = give_up.Deadline.default();
+        const waiting: give_up.Deadline = .default();
         while (try held() > with_dead) {
-            if (deadline.expired()) return error.TestConditionNeverCame;
+            if (!waiting.on("V8 to give back what its collection found dead")) return error.TestConditionNeverCame;
             try std.Thread.yield();
         }
         errdefer std.debug.print("round {d}: no collection at the fourth buffer\n", .{round});
