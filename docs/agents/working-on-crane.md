@@ -163,7 +163,7 @@ A change waited ten hours for a landing after it was proven. A program lands now
 
 A nightly is made from the newest commit that has passed everything: the branch `proven` of the repository names it, and the program moves that. At 8 PM ET it chooses main's newest commit for the night, which every check takes next (docs/releasing.md, "Which commit a nightly is made from"). The integrator may name it earlier in the day (`night.json` of the program's state, with that day's date), and it stays.
 
-- A change whose work is speed or memory is measured by itself. All others share a pair; up to ten landings of the week are measured alone on Sunday (`lander single`), and two hidden losses on two Sundays in a row bring back a pair for each change.
+- A change whose work is speed or memory is measured by itself. For the night's commit the pairs take everything in one step; the landings that they step over are measured by themselves behind the nightly, from 4:15 to 8 AM ET, the oldest first, and what is over its bar there is told (`hidden_loss`), not taken out. All others share a pair; up to ten landings of the week are measured alone on Sunday (`lander single`), and two hidden losses on two Sundays in a row bring back a pair for each change.
 - A change of V8 handles, lifetimes or teardown still owes the regression protocol before it is handed in (tests/AGENTS.md).
 
 **A test that fails once and then passes twenty times** is a CHANCE: the round goes on, and the test gets an issue the first time. The same test again within seven days, without a repair, holds the landing until its owner has said why (`lander explain '<test>' '<why>'`).

@@ -2362,8 +2362,8 @@ fn checkTopLevelSize(instance: *runtime.Instance, internal: *InternalState, size
 /// child's LocalFrameView from its LayoutEmbeddedContent, Gecko the
 /// subdocument frame from its nsSubDocumentFrame, WebKit the child's
 /// FrameView from its RenderWidget) [ruling lazy635-11]. Read from the
-/// renderer each time (html.layout_reads on the parent document), never
-/// kept: the parent's next layout moves it, and the child's layout input
+/// renderer (html.layout_reads on the parent document), and kept for no longer
+/// than that stands: the parent's next layout moves it, and the child's layout input
 /// revision reads innerWidth and innerHeight, so the child is laid out again
 /// when its container resizes. 0 by 0 where that has no box - `display:
 /// none`, or so is the frame around it: "zero if there is no viewport" (GitHub
@@ -2403,13 +2403,20 @@ fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
 /// `.unplaced` is the default size, above, and `.unknown` a box that could not be
 /// read (html.layout_reads.BoxRead.unknown: its layout ran out of memory part way).
 ///
-/// Once in a read, whoever asks in it: each of the questions here has the document
+/// Once in a read, whoever asks in it, and not again in the next while the page
+/// around stands still (GitHub #2292): each of the questions here has the document
 /// of the container laid out for its own window, which asks the container of that
 /// (dom.frame_reads; GitHub #1373).
 fn containerRead(window: *runtime.Instance, container: *runtime.Instance) Viewport {
     const read: @import("dom").frame_reads.Read = .begin(window);
     defer read.end();
-    if (read.viewport()) |known| return known;
+    if (read.viewport()) |known| {
+        if (read.check(.viewport)) |checking| {
+            defer checking.end();
+            invariant.assert(std.meta.eql(known, readContainer(container)), @src());
+        }
+        return known;
+    }
     const found = readContainer(container);
     read.keepViewport(found);
     return found;
