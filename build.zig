@@ -1572,7 +1572,7 @@ fn makeWithLlvm(b: *std.Build) void {
 /// the programs' modules: it changes what they are made from. Fails `check` with the names
 /// of the programs that say in their own code where the startup data is
 /// (src/runtime/engine_startup_of_tests.zig); the engine adapter's own tests may.
-fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath, tool: *std.Build.Step.Compile, parts: u32, kept: ?std.Build.LazyPath, stay: bool, check: *std.Build.Step) void {
+fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath, tool: *std.Build.Step.Compile, parts: u32, kept: *const program_in_parts.Programs, stay: bool, check: *std.Build.Step) void {
     const makers = startupDataMakers(b, startup_inputs);
     var programs: std.ArrayList(*std.Build.Step.Compile) = .empty;
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
@@ -1596,7 +1596,7 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
     const bare: Memory = .{ .analysis = 6_300_000_000, .of_four = 4_000_000_000, .of_many = 900_000_000 };
     const with_names: Memory = .{ .analysis = 8_000_000_000, .of_four = 6_100_000_000, .of_many = 1_800_000_000 };
     const thread_checked: Memory = .{ .analysis = 8_000_000_000, .of_four = 5_800_000_000, .of_many = 1_800_000_000 };
-    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = tool, .parts = parts, .kept = kept };
+    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = tool, .parts = parts, .kept = kept.kept, .kept_gb = kept.kept_gb };
     var waiting: std.ArrayList(u8) = .empty;
     for (programs.items) |program| {
         const root = program.root_module;
@@ -1628,7 +1628,7 @@ fn compileReleasesApart(b: *std.Build, graph: *ModuleGraph, engine: *const engin
         if (program.generated_bin == .none or !engine.isLinkedInto(root)) continue;
         if (copied.contains(graph.moduleAt(root, "src/base/invariant.zig") orelse continue)) programs.append(b.allocator, program) catch @panic("OOM");
     }
-    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = releases.tool, .parts = 1, .analysis_memory = releases.analysis_memory, .llvm_memory = releases.llvm_memory, .kept = releases.kept };
+    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = releases.tool, .parts = 1, .analysis_memory = releases.analysis_memory, .llvm_memory = releases.llvm_memory, .kept = releases.kept, .kept_gb = releases.kept_gb };
     for (programs.items) |program| {
         // One with debug information - the library, which ships - is in one part, as an embedder's linker gets it.
         made.kept_parts = if (program.root_module.strip == true) releases.kept_parts else 1;
@@ -7123,6 +7123,7 @@ pub fn build(b: *std.Build) void {
     // learned of the release build's memory stays the release build's.
     releases.kept_parts = b.option(u32, "quick-parts", "In how many parts LLVM gets such a program (default 128; 1: in one)") orelse 128;
     releases.kept = if (b.option([]const u8, "kept-objects", "Where the objects of a program in parts are kept, a quick build's and a Debug one's, for every tree of this machine (default: in this tree's own cache)")) |path| .{ .cwd_relative = path } else null;
+    releases.kept_gb = b.option(u16, "kept-objects-gb", "How many GB of objects that directory holds at most: above it those go that no build took for the longest time (default 16)");
     const crane_release_modes = if (quick_release) runner_build_mode.quickBuild(production_build.modes) else production_build.modes;
     const crash_handler_release_mod = b.createModule(.{
         .root_source_file = b.path("tools/crash_handler.zig"),
@@ -11138,7 +11139,7 @@ pub fn build(b: *std.Build) void {
     makeWithLlvm(b);
     compileReleasesApart(b, &module_graph, &engine, &copied_by_llvm, &releases);
     if (llvm_parts > 0) {
-        compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts, releases.kept, programs_stay, llvm_parts_check);
+        compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts, &releases, programs_stay, llvm_parts_check);
         checkNoneIsWhole(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_check);
     }
     claimMemory(b, &module_graph, &engine, engine_startup_inputs.items);

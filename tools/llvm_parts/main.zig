@@ -49,7 +49,7 @@
 //! program too, and puts a change into the program that it made before; and a file of the build at the
 //! place where such programs read it (patched.zig).
 //!
-//!   llvm_parts object [--copied=<file>] --kept=<directory> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>... -cflags <argument of clang>...
+//!   llvm_parts object [--copied=<file>] --kept=<directory> [--most=<GB>] --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>... -cflags <argument of clang>...
 //!
 //! One part through LLVM. The object is kept in the directory under a name that is made
 //! of the part's sum, the arguments and the compiler, and taken from there the next
@@ -158,6 +158,7 @@ pub fn main(init: std.process.Init) !void {
     var data: std.ArrayList([]const u8) = .empty;
     var least: usize = default_least;
     var kept: ?[]const u8 = null;
+    var most: u64 = most_kept;
     var object_path: ?[]const u8 = null;
     while (args.next()) |a| {
         if (std.mem.eql(u8, a, "--")) {
@@ -204,6 +205,9 @@ pub fn main(init: std.process.Init) !void {
             try programs.append(arena, a["--program=".len..]);
         } else if (std.mem.startsWith(u8, a, "--least=")) {
             least = @max(1, std.fmt.parseInt(usize, a["--least=".len..], 10) catch fail("{s} is no number", .{a}));
+        } else if (std.mem.startsWith(u8, a, "--most=")) {
+            const gb = std.fmt.parseInt(u16, a["--most=".len..], 10) catch fail("{s}: no number of GB", .{a});
+            most = @as(u64, gb) << 30;
         } else if (std.mem.startsWith(u8, a, "--kept=")) {
             kept = a["--kept=".len..];
         } else if (std.mem.startsWith(u8, a, "--copied=")) {
@@ -267,9 +271,9 @@ pub fn main(init: std.process.Init) !void {
     if (parts.items.len == 0 or sums.items.len != parts.items.len or (lists.items.len != 0 and lists.items.len != parts.items.len) or argv.items.len < 2) fail("usage: llvm_parts --inputs=<file> (--part=<file> --sum=<file>)... -- <zig> <build-exe|test> <argument>...", .{});
 
     if (object) {
-        if (parts.items.len != 1 or lists.items.len > 1 or directory == null or kept == null or object_path == null) fail("usage: llvm_parts object [--copied=<file>] --kept=<directory> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>... -cflags <argument of clang>...", .{});
+        if (parts.items.len != 1 or lists.items.len > 1 or directory == null or kept == null or object_path == null) fail("usage: llvm_parts object [--copied=<file>] --kept=<directory> [--most=<GB>] --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>... -cflags <argument of clang>...", .{});
         const sum = try Io.Dir.cwd().readFileAlloc(io, sums.items[0], arena, .limited(1024));
-        return compilePart(arena, io, sum, try std.fs.path.join(arena, &.{ directory.?, parts.items[0] }), if (lists.items.len > 0) lists.items[0] else null, object_path.?, kept.?, argv.items);
+        return compilePart(arena, io, sum, try std.fs.path.join(arena, &.{ directory.?, parts.items[0] }), if (lists.items.len > 0) lists.items[0] else null, object_path.?, kept.?, most, argv.items);
     }
     if (optimized) {
         if (parts.items.len != 1 or lists.items.len != 1 or directory == null or object_path == null) fail("usage: llvm_parts optimized --copied=<file> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> clang <argument>...", .{});
@@ -503,7 +507,7 @@ const default_least = 1 << 20;
 
 /// Gives `part` to LLVM as `argv` says, or takes what it made of the same bytes before. `sum`:
 /// of the part's bytes. `list`: the file of the functions that LLVM copies into their callers.
-fn compilePart(arena: Allocator, io: Io, sum: []const u8, part: []const u8, list: ?[]const u8, out: []const u8, kept: []const u8, argv: []const []const u8) !void {
+fn compilePart(arena: Allocator, io: Io, sum: []const u8, part: []const u8, list: ?[]const u8, out: []const u8, kept: []const u8, most: u64, argv: []const []const u8) !void {
     // Its place is another one each time, and says nothing of what is in it.
     const of = if (list) |path| &sumOf(try std.mem.concat(arena, u8, &.{ sum, try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 30)) })) else sum;
     const known = try std.fmt.allocPrint(arena, "{s}/{s}.o", .{ kept, try nameOf(arena, io, of, try withoutPlaces(arena, argv)) });
@@ -519,7 +523,7 @@ fn compilePart(arena: Allocator, io: Io, sum: []const u8, part: []const u8, list
     if (term != .exited or term.exited != 0) fail("LLVM made nothing of {s}: {f}", .{ part, term });
     // One file under two names. Another build may have made it meanwhile.
     giveAnotherName(arena, io, out, known) catch |err| if (err != error.PathAlreadyExists) return err;
-    try dropUnused(arena, io, kept, .now(io, .real), most_kept);
+    try dropUnused(arena, io, kept, .now(io, .real), most);
 }
 
 /// `argv` without the directories of this tree and of its caches.
@@ -553,6 +557,8 @@ fn copyTo(arena: Allocator, io: Io, from: []const u8, to: []const u8) !void {
     const beside = try std.fmt.allocPrint(arena, "{s}.{x}", .{ to, own });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = beside, .data = text });
     try Io.Dir.rename(.cwd(), beside, .cwd(), to, io);
+    // A second name is noted by the system (`dropUnused`), a copy is not.
+    Io.Dir.cwd().setTimestampsNow(io, from, .{}) catch |err| if (err != error.FileNotFound) return err;
 }
 
 /// Has LLVM optimize `code` as `argv` says, clang's arguments. `list`: the file of the functions
@@ -578,8 +584,8 @@ fn writeQuoted(w: *std.Io.Writer, argument: []const u8) !void {
 /// a hundred megabytes each.
 const kept_for = 7 * std.time.ns_per_day;
 
-/// How many bytes of objects a directory holds at most: those of some hundred changes of a program in parts. It may be that of
-/// all trees of a machine (build.zig, -Dkept-objects).
+/// How many bytes of objects a directory holds at most, without `--most`: those of some hundred changes of a program in parts.
+/// It may be that of all trees of a machine (build.zig, -Dkept-objects and -Dkept-objects-gb).
 const most_kept = 16 << 30;
 
 /// One of the objects of a directory, and when a build took it last.

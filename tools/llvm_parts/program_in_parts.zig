@@ -57,6 +57,8 @@ pub const Programs = struct {
     kept_parts: usize = 1,
     /// Where the objects are kept for the next build, and for other trees'. Null: in this build's own cache.
     kept: ?LazyPath = null,
+    /// How many GB of them that directory holds at most. Null: what main.zig says, `most_kept`.
+    kept_gb: ?u16 = null,
     /// A counted profile, which says what of a release runs (what_runs.zig). Null: a release is
     /// one part.
     runs: ?LazyPath = null,
@@ -275,6 +277,7 @@ pub const Programs = struct {
             llvm.step.max_rss = self.llvm_memory;
             llvm.addArg("object");
             llvm.addDirectoryArg2(self.kept orelse .{ .relative = .{ .base = .local_cache, .sub_path = "llvm-parts" } }, .{ .prefix = "--kept=" });
+            if (self.kept_gb) |gb| llvm.addArg(b.fmt("--most={d}", .{gb}));
             // The build reads what is an input to know whether it is another one. The sum says it.
             llvm.addFileArg2(sum, .{ .prefix = "--sum=" });
             llvm.addDirectoryArg2(file.dirname(), .{ .prefix = "--in=" });
