@@ -1487,3 +1487,147 @@ test "a daily check begins once a day, on the commit that the others have passed
     try testing.expect(std.mem.find(u8, try d.told(), "goes_back") == null);
     try testing.expectEqualStrings("4", (try d.world.repository.git.run(arena, &.{ "show", "main:src/d.zig" })).?);
 }
+
+/// How often `check` was begun.
+fn beganOf(d: *const land.Desk, check: []const u8) usize {
+    var n: usize = 0;
+    for (d.fake.started.items) |a| n += @intFromBool(std.mem.eql(u8, a.name, check));
+    return n;
+}
+
+test "a check of twice a day begins at noon and for the night's commit, and a nightly waits for it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    d.lander.checks = &(Trial.table ++ [_]Check{.{ .name = "arm", .command = "arm tests", .stands = .behind, .within = 12, .twice = true, .minutes = 9 }});
+    // December 31, 2026, 10:00 AM ET.
+    const ten = 1_798_765_200 - 10 * std.time.s_per_hour;
+    d.lander.now = ten;
+    _ = try step(&d.lander, arena);
+    const before = try d.at("main");
+    try d.handIn("one", "main", "src/a.zig", "1", 5);
+    try t.work(arena);
+    try testing.expectEqual(0, beganOf(d, "arm"));
+    // Not proven: a nightly has every check behind it.
+    try testing.expectEqualStrings(before, (try good(&d.lander, arena)).?);
+    d.lander.now = ten + 2 * std.time.s_per_hour;
+    try t.work(arena);
+    try testing.expectEqual(1, beganOf(d, "arm"));
+    try testing.expectEqualStrings(try d.at("main"), (try good(&d.lander, arena)).?);
+    // No second one in the afternoon.
+    try d.handIn("two", "main", "src/b.zig", "2", 6);
+    d.lander.now += 3 * std.time.s_per_hour;
+    try t.work(arena);
+    try testing.expectEqual(1, beganOf(d, "arm"));
+    // Eight o'clock: the night's commit, and nothing that lands later.
+    const night = try d.at("main");
+    d.lander.now = ten + 10 * std.time.s_per_hour;
+    try t.work(arena);
+    try testing.expectEqual(2, beganOf(d, "arm"));
+    try testing.expectEqualStrings(night, (try good(&d.lander, arena)).?);
+    try d.handIn("three", "main", "src/c.zig", "3", 7);
+    try t.work(arena);
+    d.lander.now = ten + std.time.s_per_day;
+    try t.work(arena);
+    try testing.expectEqual(2, beganOf(d, "arm"));
+    d.lander.now += 2 * std.time.s_per_hour;
+    try t.work(arena);
+    try testing.expectEqual(3, beganOf(d, "arm"));
+}
+
+test "what a check of twice a day finds is taken out, and the check looks at once whether that was all" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    d.lander.checks = &(Trial.table ++ [_]Check{.{ .name = "arm", .command = "arm tests", .stands = .behind, .within = 12, .twice = true, .minutes = 9 }});
+    const noon = 1_798_765_200 - 8 * std.time.s_per_hour;
+    d.lander.now = noon - 60;
+    _ = try step(&d.lander, arena);
+    try d.handIn("good", "main", "src/a.zig", "1", 5);
+    try t.work(arena);
+    try d.handIn("bad", "main", "src/b.zig", "2", 6);
+    try t.work(arena);
+    const landed = try d.at("main");
+    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{.{ .name = try std.fmt.allocPrint(arena, "arm@{s}", .{landed[0..12]}), .exit = 1, .log = try Trial.log(arena, "src/b.zig") }});
+    d.lander.now = noon;
+    try t.work(arena);
+    try testing.expectEqual(1, std.mem.count(u8, try d.told(), "takes_out bad\n"));
+    try testing.expectEqual(null, try d.world.repository.git.run(arena, &.{ "show", "main:src/b.zig" }));
+    // At the landing, and at the one that took it out.
+    try testing.expectEqual(2, beganOf(d, "arm"));
+    try testing.expectEqualStrings(try d.at("main"), (try good(&d.lander, arena)).?);
+    try d.handIn("later", "main", "src/c.zig", "3", 7);
+    try t.work(arena);
+    try testing.expectEqual(2, beganOf(d, "arm"));
+}
+
+test "main does not go back for a check of twice a day, nor to its last commit for another one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    d.lander.checks = &(Trial.table ++ [_]Check{.{ .name = "arm", .command = "arm tests", .stands = .behind, .within = 12, .twice = true, .minutes = 9 }});
+    const noon = 1_798_765_200 - 8 * std.time.s_per_hour;
+    d.lander.now = noon;
+    _ = try step(&d.lander, arena);
+    const nameless = "crane-remote: tree {commit} clean\nSegmentation fault\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n";
+    d.fake.ends = &.{.{ .name = "arm", .exit = 1, .log = nameless }};
+    try d.handIn("one", "main", "src/a.zig", "1", 5);
+    try t.work(arena);
+    try testing.expect(beganOf(d, "arm") > 0);
+    d.lander.now += 2 * std.time.s_per_hour;
+    try t.work(arena);
+    try testing.expect(std.mem.find(u8, try d.told(), "goes_back") == null);
+    // The others passed `one`. What one of them cannot name afterwards sends main back to that, and not to this morning's.
+    const all = try d.at("main");
+    const fails = try arena.dupe(jobs_.Fake.End, &.{ .{ .name = "arm", .exit = 1, .log = nameless }, .{ .name = "web", .exit = 1, .log = try Trial.log(arena, "src/nobody.zig") }, .{ .name = try std.fmt.allocPrint(arena, "web@{s}", .{all[0..12]}) } });
+    d.fake.ends = fails;
+    try d.handIn("two", "main", "src/b.zig", "2", 6);
+    try t.work(arena);
+    d.lander.now += 2 * std.time.s_per_hour;
+    for (0..20) |_| _ = try step(&d.lander, arena);
+    const way = for (try d.lander.journal(arena)) |e| {
+        if (e.what == .goes_back) break e.text;
+    } else return error.DidNotGoBack;
+    try testing.expect(std.mem.startsWith(u8, way, try std.fmt.allocPrint(arena, "to {s}: web fails", .{all[0..9]})));
+}
+
+test "what a round did in front at the same commit, with the same command, is not done again behind main" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    d.lander.checks = &(Trial.table ++ [_]Check{
+        .{ .name = "tools", .command = "tool tests", .when = .{ .paths = &.{"tools/**"} }, .minutes = 9 },
+        .{ .name = "tools-of-all", .command = "tool tests", .stands = .behind, .within = 3, .minutes = 9 },
+    });
+    _ = try step(&d.lander, arena);
+    try d.handIn("tool", "main", "tools/a.zig", "1", 5);
+    try t.work(arena);
+    try testing.expectEqual(1, beganOf(d, "tools"));
+    try testing.expectEqual(0, beganOf(d, "tools-of-all"));
+    try testing.expectEqualStrings(try d.at("main"), (try good(&d.lander, arena)).?);
+    // Nobody did it in front of this one.
+    try d.handIn("other", "main", "src/a.zig", "1", 6);
+    try t.work(arena);
+    try testing.expectEqual(1, beganOf(d, "tools"));
+    try testing.expectEqual(1, beganOf(d, "tools-of-all"));
+}
