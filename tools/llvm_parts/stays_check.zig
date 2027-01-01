@@ -165,6 +165,8 @@ const edits = [_]Edit{
 /// `argv`: the compiler, the directory of its library and its global cache. `work`: a directory for
 /// the program and the caches. `said`: a line for each edit that came out right.
 pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []const []const u8, said: *std.ArrayList(u8)) !?[]const u8 {
+    // A run that was ended, or whose answer the cache has lost, leaves its files here: what they say of compilers that ended is not of this one.
+    try Io.Dir.cwd().deleteTree(io, work);
     try Io.Dir.cwd().createDirPath(io, work);
     const stay_in = try std.fs.path.join(arena, &.{ work, "stay" });
     defer end(arena, io, stay_in) catch {};
