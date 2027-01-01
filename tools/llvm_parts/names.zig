@@ -13,7 +13,9 @@
 //! - of a function: of its own code. What that names is in the sum by its name, another
 //!   copy by its name and type alone, so that a change of one does not change the names of
 //!   those that call it. The line and the column that `@src()` gives are not in the sum: one
-//!   line more in a file moves all that follow it there, and is no other code;
+//!   line more in a file moves all that follow it there, and is no other code. Nor is what only
+//!   a debugger reads, nor the processor that the program is for: a release that somebody makes
+//!   for his own machine has the names of the one that a counted profile was recorded of;
 //! - of a constant, and of the table of a `switch`: of its value, with all that is in it.
 //!
 //! Where two functions have the same name, the compiler ends the second with `.2`, and so on.
@@ -26,7 +28,9 @@
 //! LLVM may have one for them: it says of each function and constant whether its address
 //! means something. Crane asks for more: a function is one with another only where nothing
 //! but calls names it, so that no test of a Debug build compares two addresses that are
-//! different in the program that ships.
+//! different in the program that ships. Where a program has debug information they are never one,
+//! because that says something else of each, and so in no release (`Choice.one_for_alike`): LLVM copies a
+//! function into the only place that calls it, and one for two has two.
 //!
 //! A program has such names in its texts too: `@typeName`, `@src().fn_name`, what a check
 //! says that was made while compiling. There the number is that of the function or the
@@ -37,6 +41,8 @@
 const std = @import("std");
 const records = @import("records.zig");
 const split = @import("split.zig");
+const copied = @import("copied.zig");
+const plain_body = @import("plain_body.zig");
 const Splitter = split.Splitter;
 const Error = split.Error;
 const Allocator = std.mem.Allocator;
@@ -119,6 +125,7 @@ pub fn make(splitter: *Splitter, table: []const u8) Error!Names {
     try namer.tellStructures();
     try namer.findOwners();
     try namer.findAlike();
+    splitter.given = try splitter.arena.dupe(bool, namer.given[0..splitter.named.items.len]);
     try namer.joinOwners();
     for (0..steps + 1) |step| try namer.sumStep(step);
     try namer.count();
@@ -145,17 +152,25 @@ const Namer = struct {
     functions: std.StringHashMapUnmanaged(u32) = .empty,
     /// The number that each function and constant gets that had one; 0 without one.
     numbers: []u64 = &.{},
-    /// Of each function the sum of its type, and of its code where that is asked for.
+    /// Of each function the sum of its type, and of its code where that is asked for: of what it does, and of all that
+    /// is written in it.
     kinds: []u64 = &.{},
     code: []u64 = &.{},
+    written: []u64 = &.{},
     /// The sums of the entries of the tables.
     types: []u64 = &.{},
     groups: []u64 = &.{},
     lists: []u64 = &.{},
+    /// Of those lists without the processor that the program is for: a release that somebody makes for his own has the names
+    /// of the one that a counted profile was recorded of.
+    lists_in_code: []u64 = &.{},
     /// Of each value of the module the sum of its record or its body without what it names, and
     /// which values that is, as places in `others`.
     own: []u64 = &.{},
     names: []Span = &.{},
+    /// The same of what a function names in what it does, where its code is asked for.
+    names_in_code: []Span = &.{},
+    plain: ?plain_body.Body = null,
     others: std.ArrayList(u32) = .empty,
     /// Of each value whether something has its address, and does not only call it; and whether
     /// another one may be there for it.
@@ -417,7 +432,7 @@ const Namer = struct {
     /// Of a function's type and code, with all that the code names.
     fn sumOfCode(self: *const Namer, value: u32) u64 {
         var is = sum(self.kinds[value], &.{self.code[value]});
-        for (self.namedBy(value)) |other| is = sum(is, &.{self.own[other]});
+        for (self.namedInCode(value)) |other| is = sum(is, &.{self.own[other]});
         return is;
     }
 
@@ -508,19 +523,22 @@ const Namer = struct {
         self.types = try self.zeros(s.types.at.items.len);
         for (0..self.types.len) |i| _ = try self.sumOfType(i, 0);
         self.groups = try self.zeros(s.groups.at.items.len);
-        for (self.groups, 0..) |*is, id| {
+        const in_code = try self.zeros(s.groups.at.items.len);
+        for (self.groups, in_code, 0..) |*is, *without, id| {
             try s.readGroup(id);
             const fields = s.entry.items;
             fields[1] = 0;
             try records.ofGroup(fields, InTable{ .namer = self });
             is.* = sum(0, fields);
+            without.* = sum(0, fields[0..try records.withoutProcessor(fields)]);
         }
         self.lists = try self.zeros(s.lists.at.items.len);
-        for (self.lists, s.lists.at.items) |*is, at| {
+        self.lists_in_code = try self.zeros(s.lists.at.items.len);
+        for ([_][]u64{ self.lists, self.lists_in_code }, [_][]const u64{ self.groups, in_code }) |lists, groups| for (lists, s.lists.at.items) |*is, at| {
             const fields = try s.again(&s.lists, at);
-            try records.ofList(fields, InTable{ .namer = self });
+            try records.ofList(fields, InTable{ .namer = self, .groups = groups });
             is.* = sum(0, fields);
-        }
+        };
     }
 
     /// Without its name. It may have one in it that follows it.
@@ -619,6 +637,9 @@ const Namer = struct {
         for (&self.sums) |*of_step| of_step.* = try self.zeros(s.named.items.len);
         self.kinds = try self.zeros(s.named.items.len);
         self.code = try self.zeros(s.named.items.len);
+        self.written = try self.zeros(s.named.items.len);
+        self.names_in_code = try self.memory.alloc(Span, s.named.items.len);
+        @memset(self.names_in_code, .{});
         // A structure is told by the code of its functions too.
         const asked = try self.memory.alloc(bool, s.named.items.len);
         @memset(asked, false);
@@ -642,6 +663,8 @@ const Namer = struct {
                 fields[2] = @intFromBool(fields[2] != 0);
                 fields[1 + split.variable_field.value] = 0;
                 fields[1 + split.type_field] = try self.sumOfType(fields[1 + split.type_field], 0);
+                self.written[value] = sum(0, fields);
+                fields[1 + split.variable_field.linkage] = ofItsFile(fields[1 + split.variable_field.linkage]);
                 self.own[value] = sum(1, fields);
                 try self.others.append(self.memory, @intCast(n.of));
                 self.free[value] = n.constant and n.attachment == 0;
@@ -653,9 +676,16 @@ const Namer = struct {
                     // All that the record says, but for the name's place.
                     @memset(fields[1..3], 0);
                     fields[1 + split.type_field] = 0;
-                    try (InTable{ .namer = self }).one(.attributes, &fields[1 + split.function_field.attributes]);
-                    self.free[value] = class == .copy and n.unnamed and n.attachment == 0;
-                    self.code[value] = try self.sumOfBody(value, sum(0, fields));
+                    const attributes = &fields[1 + split.function_field.attributes];
+                    var without = attributes.*;
+                    try (InTable{ .namer = self, .lists = self.lists_in_code }).one(.attributes, &without);
+                    try (InTable{ .namer = self }).one(.attributes, attributes);
+                    self.free[value] = s.one_for_alike and class == .copy and n.unnamed and n.attachment == 0;
+                    self.written[value] = sum(0, fields);
+                    fields[1 + split.function_field.linkage] = ofItsFile(fields[1 + split.function_field.linkage]);
+                    attributes.* = without;
+                    self.code[value] = sum(0, fields);
+                    try self.walk(value, &self.written[value]);
                 }
                 try self.sumOfName(@intCast(value));
             }
@@ -667,14 +697,54 @@ const Namer = struct {
                 },
             }
             self.names[value] = .{ .from = from, .to = @intCast(self.others.items.len) };
+            if (self.code[value] == 0) continue;
+            try self.sumWhatItDoes(value, &self.code[value]);
+            self.names_in_code[value] = .{ .from = self.names[value].to, .to = @intCast(self.others.items.len) };
+            // Its sum was made before that of its code.
+            try self.sumOfName(@intCast(value));
         }
     }
 
-    /// Of a function's code, but for where it is in the source.
-    fn sumOfBody(self: *Namer, value: usize, seed: u64) Error!u64 {
-        var is = seed;
-        try self.walk(value, &is);
-        return is;
+    /// What only its file knows has a name in the program that ships with debug information, and none without.
+    fn ofItsFile(linkage: u64) u64 {
+        return if (linkage == split.linkage.private) split.linkage.internal else linkage;
+    }
+
+    /// Adds what a function does to `total`, whatever a debugger is told of it: a release without debug information has the
+    /// same names as the one that a counted profile was recorded of.
+    fn sumWhatItDoes(self: *Namer, value: usize, total: *u64) Error!void {
+        const s = self.splitter;
+        if (self.plain == null) self.plain = .{ .memory = self.memory };
+        const plain = &self.plain.?;
+        try plain.learn(s, value);
+        const width = s.bodies.items[@intCast(s.named.items[value].of)].in.width;
+        for (plain.order.items) |here| {
+            const block = plain.blocks.items[here];
+            var visitor: InPlain = .{ .namer = self, .plain = plain, .next = block.next };
+            s.reader.at = block.at;
+            while (true) {
+                const id = s.reader.bits(width);
+                if (id == 1) {
+                    s.reader.at = (try split.enter(&s.reader)).end;
+                    continue;
+                }
+                try s.of_bodies.read(&s.reader, id, s.arena, &s.fields);
+                const fields = s.fields.items;
+                if (records.isLocation(fields[0])) continue;
+                const is_last = records.isEnd(fields[0]);
+                const made = try s.madeBy(fields);
+                const is_nothing = made.metadata != null or records.isAnother(fields) or (records.isJump(fields) and plain.isPiece(@intCast(fields[1])));
+                if (!is_nothing) {
+                    for (0..fields.len) |i| if (records.isBlock(fields, i)) {
+                        fields[i] = try plain.numberOfBlock(fields[i]);
+                    };
+                    try records.ofBody(fields, null, &visitor);
+                    total.* = sum(total.*, fields);
+                }
+                visitor.next += @intFromBool(made.a_value);
+                if (is_last) break;
+            }
+        }
     }
 
     /// Whose addresses a function has.
@@ -682,6 +752,7 @@ const Namer = struct {
         return self.walk(value, null);
     }
 
+    /// All that is written in a function, but for where it is in the source.
     fn walk(self: *Namer, value: usize, total: ?*u64) Error!void {
         const s = self.splitter;
         const body = s.bodies.items[@intCast(s.named.items[value].of)];
@@ -767,6 +838,16 @@ const Namer = struct {
         }
     }
 
+    /// The same in what a function does; of any other value all.
+    fn namedInCode(self: *const Namer, value: usize) []const u32 {
+        const span = self.spanInCode(value);
+        return self.others.items[span.from..span.to];
+    }
+
+    fn spanInCode(self: *const Namer, value: usize) Span {
+        return if (value < self.code.len and self.code[value] != 0) self.names_in_code[value] else self.names[value];
+    }
+
     /// The values that `value` names, each as often as it does.
     fn namedBy(self: *const Namer, value: usize) []const u32 {
         const span = self.names[value];
@@ -817,9 +898,9 @@ const Namer = struct {
         const all = try self.memory.alloc(u64, self.own.len);
         // Those of which there is another like it.
         var open: std.ArrayList(u32) = .empty;
-        for (all, self.own, 0..) |*is, own, value| {
+        for (all, 0..) |*is, value| {
             if (self.free[value] and !(self.given[value] and self.isFunction(value))) {
-                is.* = own;
+                is.* = self.exact(@intCast(value));
                 try open.append(self.memory, @intCast(value));
             } else is.* = sum(3, &.{value});
         }
@@ -845,12 +926,17 @@ const Namer = struct {
             };
             open.shrinkRetainingCapacity(left);
             for (open.items, of_round[0..left]) |value, *is| {
-                is.* = self.own[value];
+                is.* = self.exact(value);
                 const span = self.names[value];
                 for (span.from..span.to) |i| is.* = sum(is.*, &.{all[self.others.items[i]]});
             }
             for (open.items, of_round[0..left]) |value, is| all[value] = is;
         }
+    }
+
+    /// Of all that is written in it: one is there for another only where that is the same.
+    fn exact(self: *const Namer, value: u32) u64 {
+        return if (value < self.written.len) sum(self.own[value], &.{self.written[value]}) else self.own[value];
     }
 
     fn isFunction(self: *const Namer, value: usize) bool {
@@ -882,7 +968,7 @@ const Namer = struct {
 
     fn withOthers(self: *Namer, value: usize, step: usize, depth: u32) Error!u64 {
         var is = self.own[value];
-        const span = self.names[value];
+        const span = self.spanInCode(value);
         const to = if (self.places.contains(@intCast(value))) span.to - 2 else span.to;
         for (span.from..to) |i| is = sum(is, &.{try self.sumOf(self.others.items[i], step, depth + 1)});
         return is;
@@ -901,6 +987,16 @@ const Namer = struct {
         var open: std.ArrayList(u32) = .empty;
         for (0..named) |value| if (alike[value] == value and self.splitter.lives(value) and try self.classOf(value) != .named) try open.append(self.memory, @intCast(value));
         var met: std.AutoHashMapUnmanaged(u64, u32) = .empty;
+        // Those that nothing tells apart have one sum at the last step. They are counted at the first step at which no other has
+        // theirs, and the first of them has it as if it were alone: in a release without debug information it is, because one is
+        // there for all of them.
+        const Several = struct { value: u32, is: u64 };
+        var several: std.ArrayList(Several) = .empty;
+        var alike_at_last: std.AutoHashMapUnmanaged(u64, u32) = .empty;
+        for (open.items) |value| {
+            const times = try alike_at_last.getOrPutValue(self.memory, try self.sumAt(value, steps - 1), 0);
+            times.value_ptr.* += 1;
+        }
         for (0..steps) |step| {
             met.clearRetainingCapacity();
             for (open.items) |value| {
@@ -910,8 +1006,11 @@ const Namer = struct {
             var left: usize = 0;
             for (open.items) |value| {
                 const is = try self.sumAt(value, step);
-                if (met.get(is).? == 1) {
+                const times = met.get(is).?;
+                if (times == 1) {
                     self.numbers[value] = is;
+                } else if (times == alike_at_last.get(try self.sumAt(value, steps - 1)).?) {
+                    try several.append(self.memory, .{ .value = value, .is = is });
                 } else {
                     open.items[left] = value;
                     left += 1;
@@ -922,18 +1021,17 @@ const Namer = struct {
         met.clearRetainingCapacity();
         // The places of one function are counted from its beginning, whatever stands before it, and
         // copies in the order of the first that name them.
-        std.mem.sort(u32, open.items, self, struct {
-            fn before(namer: *const Namer, a: u32, b: u32) bool {
-                const x = namer.placeOf(a);
-                const y = namer.placeOf(b);
-                return if (x != y) x < y else namer.turnOf(a) < namer.turnOf(b);
+        std.mem.sort(Several, several.items, self, struct {
+            fn before(namer: *const Namer, a: Several, b: Several) bool {
+                const x = namer.placeOf(a.value);
+                const y = namer.placeOf(b.value);
+                return if (x != y) x < y else namer.turnOf(a.value) < namer.turnOf(b.value);
             }
         }.before);
-        for (open.items) |value| {
-            const is = try self.sumAt(value, steps - 1);
-            const times = try met.getOrPut(self.memory, is);
-            times.value_ptr.* = if (times.found_existing) times.value_ptr.* + 1 else 0;
-            self.numbers[value] = sum(is, &.{times.value_ptr.*});
+        for (several.items) |one| {
+            const times = try met.getOrPutValue(self.memory, one.is, 0);
+            self.numbers[one.value] = if (times.value_ptr.* == 0) one.is else sum(one.is, &.{times.value_ptr.*});
+            times.value_ptr.* += 1;
         }
     }
 
@@ -959,6 +1057,10 @@ const Namer = struct {
         const arena = s.arena;
         var text: std.ArrayList(u8) = .empty;
         try text.ensureTotalCapacity(arena, self.table.len + self.table.len / 4);
+        // One that another is there for is copied when that one is.
+        for (s.to_copy, 0..) |is, value| if (is) {
+            s.to_copy[s.alike.values[value]] = true;
+        };
         for (s.named.items, 0..) |*n, value| {
             const was = try self.nameOf(value);
             const start = text.items.len;
@@ -978,6 +1080,8 @@ const Namer = struct {
             try text.appendSlice(arena, was[from..]);
             // To a linker of ELF files `@@` ends a name.
             if (n.private) std.mem.replaceScalar(u8, text.items[start..], '@', split.in_place_of_at);
+            // To LLVM's list of what it copies a comma does.
+            if (s.to_copy.len > 0 and s.to_copy[value]) std.mem.replaceScalar(u8, text.items[start..], ',', copied.in_place_of_comma);
             n.name = .{ .at = start, .len = text.items.len - start };
         }
         var taken: std.StringHashMapUnmanaged(void) = .empty;
@@ -1039,12 +1143,15 @@ const InType = struct {
 /// The same in the other tables. What value is named is noted, and is not in the sum.
 const InTable = struct {
     namer: *Namer,
+    /// Instead of the namer's own.
+    groups: ?[]const u64 = null,
+    lists: ?[]const u64 = null,
 
     pub fn one(self: InTable, kind: records.Kind, number: *u64) Error!void {
         const namer = self.namer;
         const sums = switch (kind) {
             .type => return (InType{ .namer = namer, .depth = 0 }).one(kind, number),
-            .group => namer.groups,
+            .group => self.groups orelse namer.groups,
             .value => {
                 if (number.* >= namer.own.len) return error.Malformed;
                 try namer.others.append(namer.memory, @intCast(number.*));
@@ -1052,8 +1159,9 @@ const InTable = struct {
                 return;
             },
             .attributes => {
-                if (number.* > namer.lists.len) return error.Malformed;
-                if (number.* != 0) number.* = namer.lists[@intCast(number.* - 1)];
+                const lists = self.lists orelse namer.lists;
+                if (number.* > lists.len) return error.Malformed;
+                if (number.* != 0) number.* = lists[@intCast(number.* - 1)];
                 return;
             },
             .metadata, .metadata_or_none => {
@@ -1068,6 +1176,32 @@ const InTable = struct {
 };
 
 /// The same in a body. Its own values are how far back they are.
+/// For records.zig, in what a function does: the numbers of its own values there, and which of the module's it names.
+const InPlain = struct {
+    namer: *Namer,
+    plain: *const plain_body.Body,
+    /// The number in the file of the value that is made next.
+    next: u32,
+
+    pub fn one(self: *InPlain, kind: records.Kind, number: *u64) Error!void {
+        const id = switch (kind) {
+            .value => std.math.cast(u32, number.*) orelse return error.Malformed,
+            .back => self.next -% (std.math.cast(u32, number.*) orelse return error.Malformed),
+            .back_signed => try records.signedFrom(self.next, number.*),
+            else => return (InTable{ .namer = self.namer, .lists = self.namer.lists_in_code }).one(kind, number),
+        };
+        const is = if (id < self.plain.first) id else try self.plain.valueOf(id);
+        if (is >= self.plain.first) {
+            number.* = @as(u64, is - self.plain.first) + InBody.of_module + 1;
+            return;
+        }
+        if (is >= self.namer.own.len) return error.Malformed;
+        try self.namer.others.append(self.namer.memory, is);
+        number.* = InBody.of_module;
+    }
+};
+
+/// The same in all that is written in a body.
 const InBody = struct {
     namer: *Namer,
     /// Whose body it is.

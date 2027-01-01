@@ -9,7 +9,8 @@
 //! for all of them, a body in the part calls what it calls in the file, and so on down.
 //!
 //! - Every body is in exactly one part, and is there the body of the function that it
-//!   was the body of.
+//!   was the body of. One that LLVM copies into its callers is besides in each part that
+//!   names its function, for that alone: the link has it from its own part.
 //! - Every variable that the file defines is defined in one part, with the same value,
 //!   or it is a constant without a name, which every part may have for itself.
 //! - One that the parts have not is like another one that they have, and that one is named
@@ -17,7 +18,8 @@
 //!   the file says of both that their addresses mean nothing.
 //! - Every name is the file's, but that one which was private has a `#` for each `@`
 //!   and may have others of the compiler's own numbers, the same in every part, and no
-//!   two are the same: a linker of ELF files ends a name at `@@`. A text of the program
+//!   two are the same: a linker of ELF files ends a name at `@@`. That of a function that
+//!   LLVM copies has a `;` for each comma, which ends a name in LLVM's list. A text of the program
 //!   may have another number only where the file has a name with it. The types have no
 //!   names.
 //!
@@ -38,6 +40,9 @@ pub const Part = struct {
     lists: []const u32,
     /// The variables, functions and aliases.
     globals: []const u32,
+    /// Its functions that have an entrance (split.zig, `Splitter.entered`): the records of those are after
+    /// the others', and their bodies after the others'.
+    entrances: []const u32 = &.{},
     constants: []const u32,
     /// The metadata: the texts among them, which have the first numbers, and the others.
     texts: []const u32,
@@ -220,6 +225,10 @@ const Numbers = struct {
     metadata: u32 = 0,
     /// In a body, how many values it has before this record.
     made: ?u32 = null,
+    /// Where it is noted which of the variables and functions a record names, and where in a call's record what
+    /// it calls stands, which is not noted.
+    seen: ?[]bool = null,
+    called: ?usize = null,
 
     /// Puts these numbers into a record. Null when one of them is of nothing that the text has,
     /// or the record has another form. `told`: which of the arguments of a call are metadata.
@@ -231,7 +240,9 @@ const Numbers = struct {
                 const after = i - form.first.len;
                 break :kind if (after < told.len and told[after]) 'b' else form.again[after % form.again.len];
             };
-            value.* = self.inFile(kind, value.*) orelse return null;
+            var numbers = self;
+            if (i == self.called) numbers.seen = null;
+            value.* = numbers.inFile(kind, value.*) orelse return null;
         }
     }
 
@@ -239,7 +250,7 @@ const Numbers = struct {
         const made = self.made orelse 0;
         // The number of the value that is made next, in the text and in the file.
         const there: i64 = @as(i64, @intCast(self.alike.values.len)) + made;
-        const here: i64 = if (self.part) |part| @intCast(part.globals.len + part.constants.len + made) else there;
+        const here: i64 = if (self.part) |part| @intCast(part.globals.len + part.entrances.len + part.constants.len + made) else there;
         switch (kind) {
             '.' => return number,
             't' => return entry(if (self.part) |part| part.types else null, self.alike.types, number),
@@ -265,13 +276,24 @@ const Numbers = struct {
     }
 
     fn ofValue(self: Numbers, number: i64) ?i64 {
+        const of = self.valueOf(number);
+        if (self.seen) |seen| if (of) |id| if (id >= 0 and id < seen.len) {
+            seen[@intCast(id)] = true;
+        };
+        return of;
+    }
+
+    fn valueOf(self: Numbers, number: i64) ?i64 {
         const values = self.alike.values;
         const id = std.math.cast(usize, number) orelse return null;
         // Those that a body made are after all of the module's.
         const first, const of: usize = if (self.part) |part| of: {
-            const all = part.globals.len + part.constants.len;
+            const named = part.globals.len + part.entrances.len;
+            const all = named + part.constants.len;
             if (id >= all) break :of .{ all, values.len };
-            break :of .{ all, if (id < part.globals.len) part.globals[id] else @as(usize, self.named) + part.constants[id - part.globals.len] };
+            // Its entrances are for other parts, and nothing in it names one.
+            if (id >= part.globals.len and id < named) return null;
+            break :of .{ all, if (id < named) part.globals[id] else @as(usize, self.named) + part.constants[id - named] };
         } else .{ values.len, @min(id, values.len) };
         if (id < first) return if (of < values.len) values[of] else null;
         return if (self.made != null) @intCast(id - first + values.len) else null;
@@ -415,6 +437,16 @@ pub const Checker = struct {
     file: []const u8,
     names: []const []const u8,
     alike: Alike,
+    /// Which of the variables, functions and aliases each part that names one has the body or the
+    /// value of, beside the part that defines it; empty: none.
+    to_copy: []const bool = &.{},
+    /// Which variables and functions another part uses than the one that defines them; empty: any may be.
+    visible: []const bool = &.{},
+    /// Which functions other parts call by an entrance in the first one. One that the file defines is
+    /// private there, and one that it declares is there as it was. Empty: none.
+    entered: []const bool = &.{},
+    /// Which functions of the first part other parts have for themselves. Empty: none.
+    copies: []const bool = &.{},
     /// Which functions are one with others in the parts, those that are there and those that are
     /// not, and what their bodies say.
     several: []bool = &.{},
@@ -461,6 +493,16 @@ pub const Checker = struct {
     defined: []u32 = &.{},
     had: []usize = &.{},
     defined_by: []usize = &.{},
+    /// And the last that had it to copy it, and that had an entrance of it.
+    copied_by: []usize = &.{},
+    entrance_by: []usize = &.{},
+    /// Which of the module's values something names that does not load it, a body or what something is
+    /// at first; in what each constant is a place (one more than its number, 0 for none). And which
+    /// variables a part has as constants that are none in the file: nothing may write them, so nothing
+    /// may name them, or a place in them, for anything but to load it.
+    seen: []bool = &.{},
+    places_in: []u64 = &.{},
+    said_constant: []bool = &.{},
 
     /// Of the part: where its names are, and the functions that it has a body of.
     places: std.ArrayList(Place) = .empty,
@@ -512,6 +554,7 @@ pub const Checker = struct {
         self.told = .empty;
         self.whole.arena = arena;
         self.whole.fields = .empty;
+        self.seen = try arena.dupe(bool, first.seen);
         try self.noteNothing(arena);
     }
 
@@ -522,6 +565,45 @@ pub const Checker = struct {
         @memset(self.had, 0);
         self.defined_by = try arena.alloc(usize, self.named.items.len);
         @memset(self.defined_by, 0);
+        self.copied_by = try arena.alloc(usize, self.named.items.len);
+        @memset(self.copied_by, 0);
+        self.entrance_by = try arena.alloc(usize, self.named.items.len);
+        @memset(self.entrance_by, 0);
+        self.said_constant = try arena.alloc(bool, self.named.items.len);
+        @memset(self.said_constant, false);
+    }
+
+    fn isToCopy(self: *const Checker, of: usize) bool {
+        return self.to_copy.len > 0 and self.to_copy[of];
+    }
+
+    fn isCopied(self: *const Checker, of: usize) bool {
+        return self.copies.len > 0 and self.copies[of];
+    }
+
+    fn isEntered(self: *const Checker, of: usize) bool {
+        return self.entered.len > 0 and self.entered[of];
+    }
+
+    /// The body of the entrance of function `of`, which was entered: it calls that one with all that it
+    /// was called with, in that order, and returns what comes back. That is every record of it.
+    fn checkEntrance(self: *Checker, items: *Items, numbers: Numbers, of: u32) !?Wrong {
+        const another: Wrong = .{ "an entrance does something else", of };
+        const n = self.named.items[of];
+        var is = try Body.init(self, items, numbers, of) orelse return another;
+        const signature = self.signatures.get(n.type).?;
+        const arguments = signature.len - 1;
+        const wanted = try self.memory.allocator().alloc(u64, 4 + arguments);
+        // The numbers of its arguments, and of what it calls, are how far back they are.
+        wanted[0..4].* = .{ n.attributes, 1 << 15 | n.calling_convention << 1, n.type, self.alike.values.len + arguments - of };
+        for (wanted[4..], 0..) |*back, i| back.* = arguments - i;
+        const returned: []const u64 = if (self.codes.items[@intCast(signature[0])] == code_of_type.nothing) &.{} else &.{1};
+        for ([_]u64{ 1, code_of_call, 10 }, [_][]const u64{ &.{1}, wanted, returned }) |record_code, values| switch (try is.next() orelse return another) {
+            .record => |record| if (record.code != record_code or !std.mem.eql(u64, record.values, values)) return another,
+            else => return another,
+        };
+        const last = try is.next() orelse return another;
+        return if (last == .end) null else another;
     }
 
     /// Takes `number` as a part that was compared before and is the same: what it defines is said by
@@ -534,6 +616,9 @@ pub const Checker = struct {
     /// Takes what the parts that `other` compared define.
     pub fn join(self: *Checker, other: *const Checker) void {
         for (self.defined, other.defined) |*times, more| times.* += more;
+        for ([_][]bool{ self.seen, self.said_constant }, [_][]const bool{ other.seen, other.said_constant }) |list, more| for (list, more) |*is, too| {
+            is.* = is.* or too;
+        };
     }
 
     /// What no part has, or two have, once every part was compared.
@@ -548,6 +633,22 @@ pub const Checker = struct {
                 (if (times == 0) "nothing defines what the file defines" else "two parts define one thing");
             return .{ .part = self.parts, .what = what, .at = i };
         };
+        // What another thing is at first may be the address of a variable.
+        for (self.named.items) |n| if (n.kind != .function and n.value > 0 and n.value - 1 < self.seen.len) {
+            self.seen[@intCast(self.alike.values[@intCast(n.value - 1)])] = true;
+        };
+        // One place may be in another one.
+        var more = true;
+        while (more) {
+            more = false;
+            for (self.places_in, self.named.items.len..) |in, id| if (in != 0 and self.seen[id] and !self.seen[@intCast(in - 1)]) {
+                self.seen[@intCast(in - 1)] = true;
+                more = true;
+            };
+        }
+        // Of what is in two places, or is reached by another, nothing may ask whether it is the same one.
+        for (self.seen[0..self.said_constant.len], 0..) |named, i| if (named and (self.isEntered(i) or self.isCopied(i))) return .{ .part = self.parts, .what = "the address of a function that is there twice", .at = i };
+        for (self.said_constant, self.seen[0..self.said_constant.len], 0..) |said, named, i| if (said and named) return .{ .part = self.parts, .what = "a variable that something may write is a constant", .at = i };
         return null;
     }
 
@@ -574,7 +675,8 @@ pub const Checker = struct {
         if (self.names.len != self.named.items.len) return .{ "the parts have other names than the file", 0 };
         const were = [_]usize{ self.types.items.len, self.groups.items.len, self.lists.items.len, self.named.items.len + self.constants.items.len };
         for (were, [_][]const u32{ self.alike.types, self.alike.groups, self.alike.lists, self.alike.values }) |is, said| if (is != said.len) return .{ "the file has other tables than was said", said.len };
-        if (self.alike.living.len != 0 and self.alike.living.len != self.named.items.len) return .{ "the file has other tables than was said", self.alike.living.len };
+        for ([_]usize{ self.alike.living.len, self.to_copy.len }) |said| if (said != 0 and said != self.named.items.len) return .{ "the file has other tables than was said", said };
+        for (self.named.items, 0..) |n, i| if (self.isToCopy(i) and !(n.private and n.kind != .alias)) return .{ "one is said to be copied that is no function or variable of the file's own", i };
         var each: std.StringHashMapUnmanaged(void) = .empty;
         try each.ensureTotalCapacity(arena, @intCast(self.names.len));
         for (self.named.items, self.names, 0..) |n, name, i| {
@@ -583,7 +685,7 @@ pub const Checker = struct {
                 if (!n.private) return .{ "what others know is said to be used by nothing", i };
                 continue;
             }
-            if (!mayBe(try n.name.in(names), name, n.private)) return .{ if (n.private) "a name is another" else "a name that others know is another", i };
+            if (!mayBe(try n.name.in(names), name, n.private, self.isToCopy(i))) return .{ if (n.private) "a name is another" else "a name that others know is another", i };
             const first = self.alike.values[i];
             if (first != i) {
                 if (!std.mem.eql(u8, name, self.names[first])) return .{ "one that is like another has another name", i };
@@ -680,9 +782,25 @@ pub const Checker = struct {
                     try own.enter(b.block);
                     const names = (try own.record() orelse return .{ "it has no table of its names", 0 }).blob;
                     own.leave();
-                    if (self.places.items.len != part.globals.len) return .{ "it has fewer functions and variables than it says", self.places.items.len };
+                    if (self.places.items.len != part.globals.len + part.entrances.len) return .{ "it has fewer functions and variables than it says", self.places.items.len };
                     for (part.globals, 0..) |of, i| if (!self.alike.lives(of)) return .{ "it has what is said to be used by nothing", i };
-                    for (self.places.items, part.globals, 0..) |place, of, i| if (!std.mem.eql(u8, try place.in(names), self.names[of])) return .{ "a name is another", i };
+                    for (self.places.items, 0..) |place, i| {
+                        const entrance = i >= part.globals.len;
+                        const of = if (entrance) part.entrances[i - part.globals.len] else part.globals[i];
+                        var name = try place.in(names);
+                        // Where another part has it, it is its entrance that is named.
+                        if (entrance or (self.isEntered(of) and self.parts != 1)) {
+                            if (!std.mem.endsWith(u8, name, split.of_entrance)) return .{ "an entrance has another name", i };
+                            name = name[0 .. name.len - split.of_entrance.len];
+                        }
+                        if (!std.mem.eql(u8, name, self.names[of])) return .{ "a name is another", i };
+                    }
+                    // One entrance for each that others enter.
+                    var entrances: usize = 0;
+                    if (self.parts == 1) for (part.globals) |of| {
+                        entrances += @intFromBool(self.isEntered(of));
+                    };
+                    if (entrances != part.entrances.len) return .{ "it has not an entrance for each that has one", entrances };
                 },
                 else => if (!std.mem.eql(u8, file.bytesOf(a.block), own.bytesOf(b.block))) return .{ "a block beside the module is another", @intCast(a.block.id) },
             }
@@ -721,7 +839,14 @@ pub const Checker = struct {
                     if (wrong) |is| return is;
                 },
                 block.function => if (part != null) {
-                    if (body >= self.own_bodies.items.len) return .{ "a body without a function", body };
+                    if (body >= self.own_bodies.items.len) {
+                        const entrance = body - self.own_bodies.items.len;
+                        if (entrance >= part.?.entrances.len) return .{ "a body without a function", body };
+                        body += 1;
+                        try items.enter(entered);
+                        if (try self.checkEntrance(items, numbers, part.?.entrances[entrance])) |wrong| return wrong;
+                        continue;
+                    }
                     const of = self.own_bodies.items[body];
                     body += 1;
                     const at = self.named.items[of].body;
@@ -767,7 +892,7 @@ pub const Checker = struct {
             self.assembly = assembly;
             return null;
         }
-        if (body != self.own_bodies.items.len) return .{ "a function without a body", body };
+        if (body != self.own_bodies.items.len + part.?.entrances.len) return .{ "a function without a body", body };
         if (other != self.others.items.len) return .{ "a record of the module is missing", other };
         // The program's own assembly is in the first part.
         if (assembly != (if (self.parts == 1) self.assembly else null)) return .{ "the assembly is another", 0 };
@@ -867,11 +992,25 @@ pub const Checker = struct {
         return if (taken != null and i != taken.?.len) .{ "it has fewer attributes than it says", i } else null;
     }
 
-    fn checkConstants(self: *Checker, items: *Items, numbers: Numbers) !?Wrong {
+    fn checkConstants(self: *Checker, items: *Items, of_text: Numbers) !?Wrong {
+        var numbers = of_text;
+        if (numbers.part == null) {
+            // The variables and functions stand before them.
+            const arena = self.memory.allocator();
+            self.seen = try arena.alloc(bool, self.alike.values.len);
+            @memset(self.seen, false);
+            self.places_in = try arena.alloc(u64, self.alike.values.len - @min(self.alike.values.len, self.named.items.len));
+            @memset(self.places_in, 0);
+        }
         var of: u64 = 0;
         var i: usize = 0;
         while (try items.record()) |record| {
+            const address: ?usize = addressAt(record.code);
+            numbers.seen = if (numbers.part == null and address == null) self.seen else null;
             if (!inFile(&constants, record, numbers)) return .{ "a constant that is not known, or of nothing", i };
+            if (numbers.part == null) if (address) |at| if (at < record.values.len and i < self.places_in.len and record.values[at] < self.seen.len) {
+                self.places_in[i] = record.values[at] + 1;
+            };
             if (record.code == code_of_set_type) {
                 of = record.values[0];
                 continue;
@@ -923,23 +1062,50 @@ pub const Checker = struct {
             const first = self.alike.values[i];
             return if (first == i or (first < i and self.alike.values[first] == first and is.mayBeOneWith(self.named.items[first]))) null else .{ "one is said to be like another that it is not like", i };
         };
+        if (i >= part.globals.len and i - part.globals.len < part.entrances.len) {
+            const of = part.entrances[i - part.globals.len];
+            if (of >= self.named.items.len or self.parts != 1 or !self.isEntered(of) or self.had[of] != self.parts) return .{ "an entrance of nothing that has one", i };
+            if (self.entrance_by[of] == self.parts) return .{ "an entrance is there twice", i };
+            self.entrance_by[of] = self.parts;
+            const was = self.named.items[of];
+            if (is.kind != .function or !is.defined or is.linkage != .external or is.visibility != 1 or is.preemption != 1 or is.type != was.type or is.rest != was.rest) return .{ "an entrance is not like its function", i };
+            try self.places.append(arena, is.name);
+            return null;
+        }
         const of: usize = placeOf(part.globals, i);
         if (of >= self.named.items.len) return .{ "it has more functions and variables than it says", i };
         if (self.alike.values[of] != of) return .{ "one is there that another stands for", i };
         if (self.had[of] == self.parts) return .{ "one thing is there twice", i };
         self.had[of] = self.parts;
-        if (self.whyNot(self.named.items[of], is)) |what| return .{ what, i };
-        try self.places.append(arena, is.name);
-        if (is.defined) {
-            self.defined[of] += 1;
-            self.defined_by[of] = self.parts;
-            if (is.kind == .function) try self.own_bodies.append(arena, @intCast(of));
+        // One that has an entrance is private where it is defined, and in no other part.
+        const own = self.isEntered(of) and is.defined and is.linkage != .available_externally;
+        var as_said = is;
+        // The entrance of one that the file declares is of this program.
+        if (self.isEntered(of) and self.parts != 1 and !self.named.items[of].defined) {
+            if (is.visibility != 1 or is.preemption != 1) return .{ "an entrance that other programs can see", i };
+            as_said.visibility = self.named.items[of].visibility;
+            as_said.preemption = self.named.items[of].preemption;
         }
+        if (self.whyNot(self.named.items[of], as_said, self.isToCopy(of), !own and (self.visible.len == 0 or self.visible[of]))) |what| return .{ what, i };
+        try self.places.append(arena, is.name);
+        if (is.is_constant != self.named.items[of].is_constant) self.said_constant[of] = true;
+        if (is.defined) {
+            if (is.linkage == .available_externally or (self.isCopied(of) and self.parts != 1)) {
+                // A variable is in one place, but for one that nothing writes.
+                if (is.kind == .variable and !is.is_constant) return .{ "a variable is there twice", i };
+                self.copied_by[of] = self.parts;
+            } else {
+                self.defined[of] += 1;
+                self.defined_by[of] = self.parts;
+            }
+            if (is.kind == .function) try self.own_bodies.append(arena, @intCast(of));
+        } else if (self.isToCopy(of)) return .{ "one that is to be copied is there without its body or its value", i };
         return null;
     }
 
-    /// Why a part's record `is` cannot stand for the file's `was`; null when it can.
-    fn whyNot(self: *const Checker, was: Named, is: Named) ?[]const u8 {
+    /// Why a part's record `is` cannot stand for the file's `was`; null when it can. `visible`: another
+    /// part may use it.
+    fn whyNot(self: *const Checker, was: Named, is: Named, to_copy: bool, visible: bool) ?[]const u8 {
         if (was.type != is.type) return "another type";
         const as_it_was = was.linkage == is.linkage and was.visibility == is.visibility and was.preemption == is.preemption;
         if (was.kind == .alias and is.kind != .alias) {
@@ -951,14 +1117,18 @@ pub const Checker = struct {
         }
         if (was.kind != is.kind) return "something of another kind";
         if (was.rest != is.rest) return "a field that no part may change";
+        // Whether nothing writes it is known at the end.
+        if (was.is_constant != is.is_constant and !(was.kind == .variable and was.private and is.is_constant)) return "a variable that others may write is a constant";
         if (is.defined and !was.defined) return "a definition of what the file only declares";
         if (is.defined and was.value != is.value) return if (was.kind == .alias) "an alias is another" else "another initial value";
         if (!was.defined or was.kind == .alias) return if (as_it_was) null else "a declaration is another";
         if (was.name.length == 0) return if (was.constant and is.defined and as_it_was) null else "a private thing without a name";
+        if (was.private and !visible) return if (!is.defined) "one that another part has for itself" else if (as_it_was) null else "one that no other part uses is there for all";
         // Where others use it, it is hidden from other programs, and it stays where nobody
         // in its own part uses it.
         if (was.private and (is.visibility != 1 or is.preemption != 1)) return "a private name that other programs can see";
         if (!was.private and (is.visibility != was.visibility or is.preemption != was.preemption)) return "another visibility";
+        if (to_copy and is.defined and is.linkage == .available_externally) return null;
         const linkage: Named.Linkage = if (!is.defined) .external else switch (was.linkage) {
             .internal, .private, .external => .external,
             .weak, .linkonce => .weak,
@@ -1038,9 +1208,10 @@ pub const Checker = struct {
     }
 
     /// Whether the part that is compared must say which metadata variable or function `of` has:
-    /// where it is defined, and everywhere when the file does not define it.
+    /// where it is defined or has its body to copy, and everywhere when the file does not define it.
     fn saysWhatItHas(self: *const Checker, of: u32) bool {
-        return self.had[of] == self.parts and (self.defined_by[of] == self.parts or !self.named.items[of].defined);
+        const n = self.named.items[of];
+        return self.had[of] == self.parts and (self.defined_by[of] == self.parts or (n.kind == .function and self.copied_by[of] == self.parts) or !n.defined);
     }
 
     /// Whether `list` has each of the unit's variables that the part defines, and in the
@@ -1145,6 +1316,9 @@ const Body = struct {
                     code_of_phi => length -= @intFromBool(length % 2 == 0),
                     else => {},
                 } else if (known == &metadata_of_instructions and length % 2 == 1) form = of_one_instruction;
+                // What it loads is not written by that.
+                self.numbers.seen = if (self.numbers.part != null or (known == &instructions and isLoad(record.code))) null else checker.seen;
+                self.numbers.called = if (known == &instructions and record.code == code_of_call) form.first.len - 1 else null;
                 self.numbers.translate(form, values[0..length], checker.told.items) orelse return null;
                 self.numbers.made.? += @intFromBool(makes_value);
             },
@@ -1152,6 +1326,21 @@ const Body = struct {
         return item;
     }
 };
+
+/// Where a constant that is a place in something names that.
+fn addressAt(record_code: u64) ?usize {
+    return switch (record_code) {
+        12, 20 => 2,
+        31 => 6,
+        32 => 3,
+        else => null,
+    };
+}
+
+/// Whether it loads something; also atomically. The address is all that it names.
+fn isLoad(record_code: u64) bool {
+    return record_code == 20 or record_code == 41;
+}
 
 /// The form of a record of `code`; null when it is not known.
 fn formOf(of: *const Forms, record_code: u64) ?Form {
@@ -1205,7 +1394,7 @@ fn textsOf(arena: Allocator, record: Items.Record) !?[]const []const u8 {
 }
 
 /// Whether the parts may have `name_in_parts` for `name`.
-fn mayBe(name: []const u8, name_in_parts: []const u8, private: bool) bool {
+fn mayBe(name: []const u8, name_in_parts: []const u8, private: bool, to_copy: bool) bool {
     if (!private) return std.mem.eql(u8, name, name_in_parts);
     // Where several have one name, the compiler counts them: `.2` is at the end of the second.
     const was = withoutCount(name);
@@ -1219,7 +1408,7 @@ fn mayBe(name: []const u8, name_in_parts: []const u8, private: bool) bool {
             while (j < is.len and std.ascii.isDigit(is[j])) j += 1;
             continue;
         }
-        if (was[i] != is[j] and !(was[i] == '@' and is[j] == '#')) return false;
+        if (was[i] != is[j] and !(was[i] == '@' and is[j] == '#') and !(to_copy and was[i] == ',' and is[j] == ';')) return false;
         i += 1;
         j += 1;
     }
@@ -1289,7 +1478,11 @@ const Named = struct {
     /// Its address means nothing. And it is a constant of which that is so.
     unnamed: bool,
     constant: bool,
+    /// It says of itself that nothing writes it.
+    is_constant: bool,
     calling_convention: u64,
+    /// The number of a function's attributes and one more; 0 for none.
+    attributes: u64,
     /// A hash of all that no part may change, and one of the metadata that it has.
     rest: u64,
     metadata: u64 = 0,
@@ -1299,7 +1492,7 @@ const Named = struct {
     fields: []const u64,
 
     const Kind = enum { function, variable, alias };
-    const Linkage = enum(u64) { external = 0, weak = 1, internal = 3, linkonce = 4, extern_weak = 7, private = 9, weak_odr = 10, linkonce_odr = 11, _ };
+    const Linkage = enum(u64) { external = 0, weak = 1, internal = 3, linkonce = 4, extern_weak = 7, private = 9, weak_odr = 10, linkonce_odr = 11, available_externally = 12, _ };
     const type_at = 2;
     const linkage_at = 5;
 
@@ -1329,13 +1522,16 @@ const Named = struct {
             .private = defined and f.kind != .alias and (linkage == .internal or linkage == .private),
             .unnamed = f.kind != .alias and v[if (f.kind == .function) 11 else 10] != 0,
             .constant = f.kind == .variable and v[3] & 1 == 1 and v[10] != 0,
+            .is_constant = f.kind == .variable and v[3] & 1 == 1,
             .calling_convention = if (f.kind == .function) v[3] else 0,
+            .attributes = if (f.attributes_at) |at| v[at] else 0,
             .rest = undefined,
             .fields = fields,
         };
         for ([_]?usize{ 0, 1, linkage_at, f.visibility_at, f.preemption_at, f.value_at, f.declared_at }) |at| if (at) |i| {
             v[i] = 0;
         };
+        if (f.kind == .variable) v[3] &= ~@as(u64, 1);
         out.rest = hashOf(v.len, std.mem.sliceAsBytes(v));
         return out;
     }
@@ -1343,7 +1539,7 @@ const Named = struct {
     /// Whether LLVM may have one for the two, when their bodies say the same.
     fn mayBeOneWith(self: Named, other: Named) bool {
         return self.kind == other.kind and self.private and other.private and self.unnamed and other.unnamed and (self.kind == .function or (self.constant and other.constant)) and
-            self.type == other.type and self.value == other.value and self.linkage == other.linkage and self.visibility == other.visibility and self.preemption == other.preemption and self.rest == other.rest;
+            self.is_constant == other.is_constant and self.type == other.type and self.value == other.value and self.linkage == other.linkage and self.visibility == other.visibility and self.preemption == other.preemption and self.rest == other.rest;
     }
 
     /// `rest` of the declaration that stands for this alias of `target` where another part has

@@ -212,7 +212,8 @@ test "a file without types and variables makes the same program, and says the sa
         .type_of_function => {},
         else => return error.StillThere,
     };
-    try testing.expectEqual(@as(usize, 3), functions);
+    // The two, and the two that were copied.
+    try testing.expectEqual(@as(usize, 4), functions);
     for ([_][]const u8{ "i32", "left", "all" }) |gone| {
         for (before.texts.items) |one| {
             if (std.mem.eql(u8, one, gone)) break;
