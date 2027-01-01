@@ -69,6 +69,8 @@ pub const Shown = struct {
         try self.points.ensureTotalCapacity(allocator, own.len);
         var codepoints = infra.wtf8.codePoints(own);
         while (codepoints.next()) |cp| self.points.appendAssumeCapacity(cp);
+        // MathML Core 4.2: "On text nodes containing a single character". (White space around it is none that is shown.)
+        const is_letter = transform.math_auto and isOneLetter(self.points.items);
         var state = word;
         var from: usize = 0;
         var is_same = true;
@@ -82,6 +84,7 @@ pub const Shown = struct {
                 var point = cased;
                 if (transform.full_width and point != ' ') point = unicode_case.fullWidth(point) else if (narrows) point = unicode_case.narrow(point);
                 if (transform.full_size_kana) point = css.text_transform.fullSizeKana(point);
+                if (is_letter) point = css.text_transform.mathItalic(point);
                 var encoded: [4]u8 = undefined;
                 // (A scalar value or a surrogate.)
                 try self.text.appendSlice(allocator, encoded[0 .. std.unicode.wtf8Encode(point, &encoded) catch |err| invariant.unexpected(err, @src())]);
@@ -96,6 +99,15 @@ pub const Shown = struct {
             from += length;
         }
         if (!is_same) self.starts.appendAssumeCapacity(@intCast(self.text.items.len));
+    }
+
+    fn isOneLetter(points: []const u21) bool {
+        var count: usize = 0;
+        for (points) |cp| switch (cp) {
+            ' ', '\t', '\n', '\r', 0x0c => {},
+            else => count += 1,
+        };
+        return count == 1;
     }
 
     /// `of` for the labels of a select, a line for each with a byte before it that says what it is (platform.LayoutLabel): each is a text of its own.

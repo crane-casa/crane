@@ -51,6 +51,7 @@ const grid = @import("grid.zig");
 const text_metrics = @import("text_metrics.zig");
 const columns = @import("columns.zig");
 const list_box = @import("list_box.zig");
+const math = @import("math.zig");
 const scratch_arena = @import("scratch_arena.zig");
 
 const Box = box_tree.Box;
@@ -918,9 +919,9 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
         if (!style_mod.isScrollContainer(style) and !columns.asksFor(style)) return true;
         if (isApartBut(style, .{ .scrolls = !isViewportsBody(tree, box), .columns = columns.isContainer(box) })) return true;
     }
-    // A flex or grid item.
+    // A flex or grid item, or a part of a formula (MathML Core 3.1.2: "margin-collapsing does not apply to MathML elements").
     const parent = tree.get(box.parent);
-    if (parent.style.display.inner == .flex or parent.style.display.inner == .grid) return true;
+    if (parent.style.display.inner.holdsItems()) return true;
     return tree.has_turned and isTurnedAgainst(tree, box);
 }
 
@@ -1194,7 +1195,12 @@ noinline fn layoutInside(ctx: *Context, index: Index, level: *Midway, available:
     const width = level.child_available.width;
     const height = level.child_available.height orelse 0;
     switch (level.contents) {
-        .items => if (ctx.tree.get(index).isFlexContainer()) try flex.layout(ctx, index, level, available) else try grid.layout(ctx, index, level, available),
+        // (One `try` for the three: each has a place of its own on the stack, once for each box around, depth_test.zig.)
+        .items => try switch (ctx.tree.get(index).style.display.inner) {
+            .flex => flex.layout(ctx, index, level, available),
+            .grid => grid.layout(ctx, index, level, available),
+            else => math.layout(ctx, index, level, available),
+        },
         .table => try table.layout(ctx, index, level, available),
         // (As high as the drawing will be: a container may give it another height than its own style does.)
         .foreign => try foreign.layout(ctx, index, width, level.usedHeight(ctx, index, available, level.content_height)),
@@ -1453,7 +1459,7 @@ pub const Midway = struct {
         // a container end is of where everything in it is; and a list box is as high as so many of
         // its rows.
         const rare = box_tree.StyleStore.Shared.around(style).rare;
-        if (box.kind == .atomic_inline or rare.columns or box.html_role == .list_box) ctx.measuring = false;
+        if (box.kind == .atomic_inline or rare.columns or box.html_role == .list_box or box.style.display.inner == .math) ctx.measuring = false;
         if (tree.items.items.len != 0) readsHeight(ctx, index);
         if (box.html_role == .frameset) try frames.fillWindow(ctx, index);
         const given = givenTo(tree, index);
@@ -1515,7 +1521,7 @@ pub const Midway = struct {
             tableByRatio(style, try widthsAs(ctx, known), given_width != null or style_mod.contentSize(style, style.width, cb_width, extra_h) != null, known_height, height_basis, extra_h, extra_v)
         else if (box.replaced == .no and !is_cell and rare.held_by_contents and given_width == null)
             // (What its contents take where its height is known is what the ratio says.)
-            (if (style.aspect_ratio > 0 and known_height != null) evenly(ratioWidth(style, known_height.?, extra_h, extra_v)) else bothByRatio(style, try widthsAs(ctx, known), height_basis, extra_h, extra_v))
+            (if (style.aspect_ratio > 0 and known_height != null) evenly(ratioWidth(style, known_height.?, extra_h, extra_v)) else bothByRatio(style, try (if (box.style.display.inner.isInFormula()) math.widthsBefore(ctx, index, known, mode == .shrink and stretched == null) else widthsAs(ctx, known)), height_basis, extra_h, extra_v))
         else
             null;
         if (box.replaced != .no) {
@@ -1680,7 +1686,7 @@ pub const Midway = struct {
         const may_collapse_through = !top_separated and zero_height and frame_v == 0;
         box.baseline = std.math.nan(f64);
 
-        level.contents = if (tree.turnedIn(index) != box_tree.none) .turned else if (box.isDrawing()) (if (box.first_child == box_tree.none) .none else .foreign) else if (box.replaced != .no) .none else if (box.isItemContainer()) .items else if (part == .table) .table else if (box.html_role == .frameset) .frames else if (hasOnlyInlineChildren(tree, index)) .inline_level else .blocks;
+        level.contents = if (tree.turnedIn(index) != box_tree.none) .turned else if (box.isDrawing()) (if (box.first_child == box_tree.none) .none else .foreign) else if (box.replaced != .no) .none else if (box.laysOutItself()) .items else if (part == .table) .table else if (box.html_role == .frameset) .frames else if (hasOnlyInlineChildren(tree, index)) .inline_level else .blocks;
         level.content_height = replaced_height orelse 0;
         if (box.replaced != .no) {
             box.baseline = replaced.baseline(box, replaced_height.?) orelse std.math.nan(f64);
@@ -1720,6 +1726,19 @@ pub const Midway = struct {
 
     fn freeStyle(level: *Midway, ctx: *Context, index: Index) void {
         if (level.style != ctx.tree.get(index).style) ctx.allocator.destroy(level.style);
+    }
+
+    /// The lines of a token, or its blocks (math.zig), and whether it has these.
+    pub fn layoutFlow(level: *Midway, ctx: *Context, index: Index) Allocator.Error!bool {
+        if (hasOnlyInlineChildren(ctx.tree, index)) {
+            try level.layoutLines(ctx, index);
+            return false;
+        }
+        level.flow = try layoutBlockChildren(ctx, index, &level.child_available, level.top_separated, &level.result.top);
+        const box = ctx.tree.get(index);
+        level.content_height = level.flowEnds(index, box, &level.flow);
+        box.baseline = if (level.flow.baseline) |own| own + box.border()[top] + box.padding[top] else std.math.nan(f64);
+        return true;
     }
 
     /// The lines of a box with inline-level children, and the blocks between them.
@@ -1876,12 +1895,14 @@ pub const Midway = struct {
             shift = belowTop(style, content_height - level.legend_inside - contents_height);
             box.baseline += shift;
         }
-        if (shift != 0 or box.more.contents_shifted) try tree.setContentShift(ctx.allocator, index, shift);
+        // (Of a token its own layout has said it: math.zig.)
+        if ((shift != 0 or box.more.contents_shifted) and box.style.display.inner != .math_text) try tree.setContentShift(ctx.allocator, index, shift);
         // (A legend is none of the contents.)
         if (shift != 0 and tree.isFieldset(index)) {
             const legend = tree.legendOf(index);
             if (legend != box_tree.none) tree.get(legend).y -= shift;
         }
+        if (level.contents == .table and box.html_role == .formula) box.baseline = try math.baselineOfTable(ctx, index, content_height + frame_v);
         if (no_baseline) box.baseline = std.math.nan(f64);
         const ends: box_tree.ContentEnd = .{ .all = content_end + shift, .lines = (level.lines_end orelse content_end) + shift, .cut = style.line_clamp != 0 and level.cutOff(index) != null };
         try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and isBelow(ends.all, content_height - level.legend_inside)) ends else null);
@@ -3221,7 +3242,7 @@ pub fn evenly(width: f64) Intrinsic {
 }
 
 /// `intrinsicContent` of the box that is laid out now, of which so much is known.
-fn widthsAs(ctx: *Context, known: Known) Allocator.Error!Intrinsic {
+pub fn widthsAs(ctx: *Context, known: Known) Allocator.Error!Intrinsic {
     const before = ctx.known;
     ctx.known = known;
     const widths = if (grid.isByRoom(ctx.tree.get(known.box), 0)) try grid.intrinsic(ctx, known.box) else try intrinsicContent(ctx, known.box);
@@ -3359,8 +3380,8 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
         out = try flex.intrinsic(ctx, index);
     } else if (ctx.tree.get(index).part() == .table) {
         out = try table.intrinsic(ctx, index);
-    } else if (ctx.tree.get(index).isGridContainer()) {
-        out = try grid.intrinsic(ctx, index);
+    } else if (ctx.tree.get(index).isItemContainer()) {
+        out = try (if (ctx.tree.get(index).isGridContainer()) grid.intrinsic(ctx, index) else math.intrinsic(ctx, index));
     } else if (hasOnlyInlineChildren(ctx.tree, index)) {
         out = try inline_layout.intrinsic(ctx, index);
     } else {

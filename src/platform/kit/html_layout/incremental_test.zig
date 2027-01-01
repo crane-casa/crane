@@ -409,6 +409,7 @@ fn dumpBoxes(tree: *root.box_tree.Tree, index: root.box_tree.Index, depth: usize
     const at = tree.cornerOf(index);
     std.debug.print("[{d}] node {d} {s} rel {d},{d} abs {d},{d} {d}x{d} m={d},{d} b={d} laid={} frags={d}", .{ index, box.node.id, @tagName(box.kind), box.x, box.y, at.x, at.y, box.width, box.height, box.margin[0], box.margin[3], box.baseline, box.flags.laid_out, box.fragment_count });
     if (box.part() != .none) std.debug.print(" {s}", .{@tagName(box.part())});
+    if (box.style.display.inner.isNoFlow()) std.debug.print(" {t}", .{box.style.display.inner});
     if (tree.itemOf(index)) |item| std.debug.print(" widths={d}..{d} line={d}->{d} room={d} held={}", .{ item.least, item.most, item.across.height, item.across.width, item.measured.available_height, item.widths_hold });
     if (box.fragment_count > 0) {
         const r = tree.fragmentsOf(box)[0];
@@ -4401,6 +4402,7 @@ const Fuzz = struct {
         if (is_block and r.uintLessThan(u8, 4) == 0) s.column_count = 1 + r.uintLessThan(u32, 4);
         if (is_block) s.column_span = r.uintLessThan(u8, 6) == 0;
         for (0..r.uintLessThan(usize, 3)) |_| self.takeOne(&s, &wild);
+        if (self.hasFormulas()) self.asFormula(&s);
         return s;
     }
 
@@ -4710,7 +4712,53 @@ const Fuzz = struct {
         if (self.version == 51) self.asTrimmed(&s);
         if (self.version == 55 and (s.column_count != 0 or !std.math.isNan(s.column_width))) self.asRows(&s);
         if (self.version == 56) self.asFitting(&s);
+        if (self.hasFormulas()) self.asFormula(&s);
         return s;
+    }
+
+    /// Two of three boxes are elements of a formula, whatever is in them and around them: what one says beside its style is `sayFormula`'s.
+    fn asFormula(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        if (self.version == 58) {
+            // (Its source has told both: which element is a table or a cell, and what its box is.)
+            if (s.display.box == .normal and s.display.inner == .table) return;
+            if (s.display.box == .normal and r.uintLessThan(u8, 6) == 0) {
+                s.display = .{ .outer = s.display.outer, .inner = .table, .was_inline = s.display.was_inline };
+                return;
+            }
+            if (s.display.box == .internal and s.display.internal == .table_cell and r.boolean()) s.display.inner = .math;
+            s.math_compact = r.uintLessThan(u8, 3) == 0;
+        }
+        if (s.display.box != .normal or r.uintLessThan(u8, 3) == 0) return;
+        s.display = .{ .outer = if (s.display.outer == .inline_ and r.boolean()) .inline_ else .block, .inner = if (r.boolean()) .math else .math_text, .was_inline = s.display.was_inline };
+        s.text_wrap_mode = .nowrap;
+        if (r.uintLessThan(u8, 3) != 0) s.width = .{};
+        if (r.uintLessThan(u8, 3) != 0) s.height = .{};
+    }
+
+    fn hasFormulas(self: *const Fuzz) bool {
+        return self.version == 57 or self.version == 58;
+    }
+
+    /// Which element of a formula `id` is, and what its attributes say.
+    fn sayFormula(self: *Fuzz, id: u64) void {
+        const r = self.rand;
+        const n = self.f.tree.at(id);
+        // (What has a layout by its name is no element of MathML.)
+        if (!std.mem.eql(u8, n.name, "div")) return;
+        const was = n.*;
+        n.namespace = .mathml;
+        n.math = .{ .kind = r.enumValue(platform.LayoutMath.Kind), .form = r.enumValue(platform.LayoutMath.Form) };
+        if (self.version == 58 and r.boolean()) n.math.kind = .operator;
+        // (What an element is called it is called for good.)
+        if (self.version == 58 and was.namespace == .mathml) n.math.kind = was.math.kind;
+        inline for (.{ "stretchy", "symmetric", "largeop", "movablelimits" }) |name| {
+            if (r.uintLessThan(u8, 3) == 0) @field(n.math, name) = r.enumValue(platform.LayoutMath.Said);
+        }
+        inline for (.{ "accent", "accent_under" }) |name| @field(n.math, name) = r.uintLessThan(u8, 3) == 0;
+        inline for (.{ "lspace", "rspace", "min_size", "max_size", "line_thickness", "height", "depth", "voffset" }) |name| {
+            if (r.uintLessThan(u8, 3) == 0) @field(n.math, name) = LayoutLength.fixed(@floatFromInt(@as(i32, r.uintLessThan(u8, 60)) - 10));
+        }
     }
 
     /// Sizes along the lines of a box are `fit-content()` of a length or a percentage.
@@ -5046,6 +5094,7 @@ const Fuzz = struct {
             if (std.mem.eql(u8, n.name, "svg")) n.namespace = .svg else if (self.rand.boolean()) self.draw(id);
         }
         if (self.version == 50) return self.dressList(id);
+        if (self.hasFormulas()) return self.sayFormula(id);
         if (std.mem.eql(u8, self.f.tree.at(id).name, "legend")) return if (self.rand.uintLessThan(u8, 3) == 0) self.alignLegend(id);
         if (std.mem.eql(u8, self.f.tree.at(id).name, "select") and self.rand.uintLessThan(u8, 3) == 0) return self.f.tree.setAttribute(id, "size", "2");
         if (self.version < 15 or !std.mem.eql(u8, self.f.tree.at(id).name, "input")) return;
@@ -5163,6 +5212,7 @@ const Fuzz = struct {
 
     fn word(self: *Fuzz) []const u8 {
         if (self.isExtreme()) return any_words[self.rand.uintLessThan(usize, any_words.len)];
+        if (self.version == 58 and self.rand.uintLessThan(u8, 3) != 0) return operator_words[self.rand.uintLessThan(usize, operator_words.len)];
         if (self.version >= 25 and self.rand.uintLessThan(u8, 3) != 0) return turned_words[self.rand.uintLessThan(usize, turned_words.len)];
         if (self.version >= 22 and self.rand.uintLessThan(u8, 3) == 0) return soft_words[self.rand.uintLessThan(usize, soft_words.len)];
         return words[self.rand.uintLessThan(usize, words.len)];
@@ -5207,6 +5257,9 @@ const Fuzz = struct {
         "\u{202E}X\u{2069} X",
         "\u{5D0}\u{5D1}\u{5D2}\u{5D3}\u{5D4}\u{5D5}\u{5D6}\u{5D7}XX",
     };
+
+    /// What an operator of a formula may be: one that grows along either side, one that is large, one that does neither, and no operator.
+    const operator_words = [_][]const u8{ "(", ")", "|", " { ", "\u{2211}", "\u{222B}", "\u{2192}", "\u{23DF}", "^", "=", "+", "\u{2062}", "X", "&&" };
 
     const soft_words = [_][]const u8{ "XX\u{AD}XXXX", "XXX\u{AD}XX\u{AD}XXXXX XX", "\u{AD}", "XX\u{AD}", "\u{AD}XXXX\u{AD}XX" };
 
@@ -5345,6 +5398,12 @@ const Fuzz = struct {
             own.writing_mode = self.chooseLines();
             own.combines = (own.writing_mode == .vertical_rl or own.writing_mode == .vertical_lr) and r.boolean();
             return f.restyled(element);
+        }
+        if (self.hasFormulas() and self.elements.items.len != 0 and r.uintLessThan(u8, 5) == 0) {
+            const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
+            if (f.tree.at(element).namespace != .mathml) return;
+            self.sayFormula(element);
+            return f.mutated(element, .attribute);
         }
         if (self.version == 50 and self.elements.items.len != 0 and r.uintLessThan(u8, 5) == 0) {
             // Crane tells of the attribute, and of the style that it decides.
@@ -7418,6 +7477,31 @@ test "a fuzz round that once differed (version 55): a table with a break in it w
 test "fuzz (version 56): widths, limits and flex bases that are fit-content() of a length or a percentage: every box is where the whole layout has it (GitHub #1745)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1745);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 56, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "a fuzz round that once differed (version 57): what a line-clamp container had cut off was not there in the formula that it came to be in (GitHub #2435)" {
+    try fuzzRoundWith(0xfa0e8af3593473e9, 57, .{ .marks = true, .changes = 40 });
+}
+
+test "fuzz rounds that once differed (version 57): a button that came into a formula stood on a line of its own there, one that left it stood on none, and a formula in a grid was as wide as its contents were the time before (GitHub #2435)" {
+    try fuzzRoundWith(0x5df8e073c4b9114a, 57, .{ .marks = true, .changes = 40 });
+    try fuzzRoundWith(0xfcde0fdb5779d20e, 57, .{ .marks = true, .changes = 40 });
+    try fuzzRoundWith(0x8f3d536267c8229f, 57, .{ .changes = 40 });
+    try fuzzRoundWith(0x1cd6a6fe8171ebfd, 57, .{ .changes = 40 });
+}
+
+test "fuzz (version 57): formulas in everything, and everything in them: every box is where the whole layout has it (GitHub #2435)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x2435);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 57, .{ .paints = n % 4 == 0, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "a fuzz round that once differed (version 58): a formula in a cell was as high as if the table in it had its baseline at its top, which is what one is measured with (GitHub #2435)" {
+    try fuzzRoundWith(0x441fc688f80c7d84, 58, .{ .changes = 40 });
+}
+
+test "fuzz (version 58): formulas and their tables in everything, and everything in them (GitHub #2435)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x52435);
+    for (0..40) |n| try fuzzRoundWith(prng.random().int(u64), 58, .{ .paints = n % 4 == 0, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
 test "fuzz (version 55): rows of columns, one below the other, in one another and with boxes across them: every box has its pieces where the whole layout has them (GitHub #1602)" {

@@ -55,11 +55,12 @@ pub const TextFacts = packed struct(u32) {
     inner: Inner = .flow,
     internal: Internal = .table_row_group,
 
-    /// An ordinary box that is no table, its contents not hidden: it adds at
+    /// An ordinary box that is no table and no formula, its contents not hidden: it adds at
     /// most a block's line breaks or an atomic inline's edges to the text, or,
     /// where it is not visible, ends a line of white space (GitHub #1147).
     ordinary: bool = true,
-    /// Display 4's block-level box.
+    /// Display 4's block-level box. But none of a formula: its parts stand beside one another, and its text is one line (src/html/inner_text.zig `enterChain` says which
+    /// formula is a block of the page).
     block: bool = false,
     /// An atomic inline by its display (CSS 2 9.2.2): an inline-level box
     /// with a formatting context of its own. A replaced element is one too,
@@ -133,8 +134,8 @@ pub const TextFacts = packed struct(u32) {
             .inner = same(Inner, display_.inner).?,
             .internal = same(Internal, display_.internal).?,
             .pictured = pictured,
-            .ordinary = normal and display_.inner != .table and contents == .visible and !pictured,
-            .block = display_.isBlockLevel(),
+            .ordinary = normal and display_.inner != .table and display_.inner != .math and contents == .visible and !pictured,
+            .block = display_.isBlockLevel() and display_.inner != .math,
             .atomic = normal and display_.outer == .inline_ and display_.inner != .flow and display_.inner != .ruby,
             .flex_or_grid = normal and (display_.inner == .flex or display_.inner == .grid),
             .table_container = (normal and display_.inner == .table) or (display_.box == .internal and switch (display_.internal) {
@@ -319,11 +320,11 @@ test "a style's text facts are its values, every one of each" {
         try style.set(.display, .{ .display = display_ });
         const facts = TextFacts.of(style);
         try testing.expect(std.meta.eql(display_, facts.display()));
-        try testing.expectEqual(display_.isBlockLevel(), facts.block);
+        try testing.expectEqual(display_.isBlockLevel() and display_.inner != .math, facts.block);
         const inline_level = box == .normal and outer == .inline_;
         try testing.expectEqual(inline_level and (inner == .flow_root or inner == .table or inner == .flex or inner == .grid or inner == .math), facts.atomic);
         try testing.expectEqual(box == .normal and (inner == .flex or inner == .grid), facts.flex_or_grid);
-        try testing.expectEqual(box == .normal and inner != .table, facts.ordinary);
+        try testing.expectEqual(box == .normal and inner != .table and inner != .math, facts.ordinary);
         try testing.expectEqual(box == .internal and internal == .table_cell, facts.isInternal(.table_cell));
         const rows = internal == .table_row or internal == .table_row_group or internal == .table_header_group or internal == .table_footer_group;
         try testing.expectEqual((box == .normal and inner == .table) or (box == .internal and rows), facts.table_container);

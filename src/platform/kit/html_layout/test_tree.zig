@@ -67,6 +67,8 @@ pub const Node = struct {
     corners: ?platform.BoxCorners = null,
     /// What its clip path leaves (LayoutSource.clipPathAt), of a style that has one, from the corner of its border box.
     clip: platform.Rect = .{},
+    /// What it says of its layout as an element of MathML (LayoutSource.math).
+    math: platform.LayoutMath = .{},
     /// It is a foreignObject where it is in a drawing (`TestTree.isForeign`), and nothing out of one. Null: a `g` there.
     foreign: ?struct { width: f64, height: f64, in_percent: bool = false, matrix: @FieldType(platform.ForeignBox, "matrix") } = null,
 
@@ -324,6 +326,7 @@ pub const TestTree = struct {
             .isIdeographic = isIdeographicOf,
             .letterStyle = letterStyleOf,
             .onFirstLine = onFirstLine,
+            .math = mathOf,
         };
     }
 
@@ -778,6 +781,17 @@ pub const TestTree = struct {
 
     fn say(self: *TestTree, bytes: []const u8) void {
         self.labels.appendSlice(self.allocator, bytes) catch @panic("a test's labels");
+    }
+
+    fn mathOf(context: ?*anyopaque, node: LayoutNode, out: *platform.LayoutMath) callconv(.c) bool {
+        const n = of(context).nodeOf(node) orelse return false;
+        if (n.namespace != .mathml) return false;
+        out.* = n.math;
+        // (A token is one by its style too: src/dom/layout_source.zig has both from its name.)
+        if ((n.style.display.inner == .math_text) != out.kind.isToken()) out.kind = if (out.kind.isToken()) .row else .token;
+        if (out.kind == .table) out.kind = .row;
+        if (n.style.display.box == .normal and n.style.display.inner == .table) out.kind = .table;
+        return true;
     }
 
     fn nameOf(context: ?*anyopaque, node: LayoutNode, namespace: *platform.LayoutNamespace) callconv(.c) platform.Str {

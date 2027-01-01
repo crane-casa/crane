@@ -222,12 +222,14 @@ const Reader = struct {
         var style = inherited(&around);
         style.display = if (of(&.{ "span", "br", "canvas", "img", "input", "b", "svg" }, name)) .{ .outer = .inline_ } else .{ .outer = .block };
         ofTable(&style, name, &around);
+        const formula = ofFormula(&style, name);
         var attributes = tag[name_end..];
         var declared: []const u8 = "";
         var named: []const u8 = "";
         var letter: []const u8 = "";
         var line: []const u8 = "";
         const created = try tree.element(parent, name, style);
+        if (formula) |kind| tree.at(created).namespace, tree.at(created).math = .{ .mathml, .{ .kind = kind } };
         while (true) {
             attributes = std.mem.trimStart(u8, attributes, " \n");
             if (attributes.len == 0) break;
@@ -245,6 +247,7 @@ const Reader = struct {
         while (tree.at(up).style.display.box == .contents) up = tree.at(up).parent;
         const container = tree.at(up).style;
         if (std.mem.eql(u8, name, "svg")) declared = try self.drawing(created, declared);
+        if (formula != null) try self.attributesOf(&style, created);
         self.ofListBox(&style, created);
         try Style.read(self.page.grids.allocator(), &style, declared, &container);
         // (`min-block-size: 1.2em`, of the font size that the page says.)
@@ -343,6 +346,73 @@ const Reader = struct {
                 style.padding = @splat(LayoutLength.fixed(1));
             },
             else => {},
+        }
+    }
+
+    /// What the layout's source says of the elements of MathML (src/dom/layout_source.zig), and the sheet of MathML Core; null for any other element.
+    fn ofFormula(style: *LayoutStyle, name: []const u8) ?platform.LayoutMath.Kind {
+        const Kind = platform.LayoutMath.Kind;
+        const kinds = [_]struct { []const u8, Kind }{
+            .{ "math", .math },      .{ "mrow", .row },              .{ "mphantom", .row },               .{ "mstyle", .row },             .{ "mpadded", .padded }, .{ "mspace", .space },      .{ "mtext", .text },
+            .{ "mfrac", .fraction }, .{ "msqrt", .square_root },     .{ "mroot", .root },                 .{ "msub", .sub },               .{ "msup", .super },     .{ "msubsup", .sub_super }, .{ "munder", .under },
+            .{ "mover", .over },     .{ "munderover", .under_over }, .{ "mmultiscripts", .multiscripts }, .{ "mprescripts", .prescripts }, .{ "ms", .token },       .{ "mi", .token },          .{ "mn", .token },
+            .{ "mo", .operator },    .{ "mtable", .table },          .{ "mtd", .cell },
+        };
+        const kind = for (kinds) |one| {
+            if (std.mem.eql(u8, name, one[0])) break one[1];
+        } else return if (std.mem.eql(u8, name, "mtr")) of_row: {
+            style.display = .{ .box = .internal, .internal = .table_row };
+            break :of_row .row;
+        } else null;
+        switch (kind) {
+            .table => {
+                style.display = .{ .outer = .inline_, .inner = .table };
+                return kind;
+            },
+            // (The font of these pages has an `ex` of 0.8 em.)
+            .cell => {
+                style.display = .{ .box = .internal, .inner = .math, .internal = .table_cell };
+                style.text_align = .center;
+                style.text_wrap_mode = .nowrap;
+                for (&style.padding) |*side| side.* = LayoutLength.fixed(0.4 * style.font_size);
+                return kind;
+            },
+            else => {},
+        }
+        style.display = .{ .outer = if (kind == .math) .inline_ else .block, .inner = if (kind.isToken()) .math_text else .math };
+        style.text_wrap_mode = .nowrap;
+        if (kind == .math) style.direction = .ltr;
+        return kind;
+    }
+
+    /// The attributes that element `node` of MathML has, each in px, and `display` and `dir`.
+    fn attributesOf(self: *Reader, style: *LayoutStyle, node: u64) !void {
+        const own = self.page.tree.at(node);
+        for (own.attributes.items) |attribute| {
+            const name, const value = attribute;
+            if (std.mem.eql(u8, name, "display")) {
+                style.display.outer = if (std.mem.eql(u8, value, "block")) .block else .inline_;
+            } else if (std.mem.eql(u8, name, "dir")) {
+                style.direction = if (std.mem.eql(u8, value, "rtl")) .rtl else .ltr;
+            } else if (std.mem.eql(u8, name, "form")) {
+                own.math.form = std.meta.stringToEnum(platform.LayoutMath.Form, value).?;
+            } else inline for (.{ "stretchy", "symmetric", "largeop", "movablelimits" }) |known| {
+                if (std.mem.eql(u8, name, known)) {
+                    @field(own.math, known) = if (std.mem.eql(u8, value, "true")) .yes else .no;
+                    break;
+                }
+            } else if (own.math.kind != .cell) {
+                const said = try Style.length(value);
+                if (std.mem.eql(u8, name, "width")) style.width = said else inline for (.{ "height", "depth", "lspace", "rspace", "voffset", "minsize", "maxsize" }, .{ "height", "depth", "lspace", "rspace", "voffset", "min_size", "max_size" }) |known, field_name| {
+                    if (std.mem.eql(u8, name, known)) @field(own.math, field_name) = said;
+                }
+            }
+        }
+        // 3.2.5: an `mspace` is as high as the two together.
+        if (own.math.kind == .space) {
+            var high: f64 = 0;
+            for ([_]LayoutLength{ own.math.height, own.math.depth }) |part| high += if (part.kind == .length) part.px else 0;
+            style.height = LayoutLength.fixed(high);
         }
     }
 

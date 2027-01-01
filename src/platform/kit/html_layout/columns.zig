@@ -77,9 +77,10 @@ pub fn isContainer(box: *const Box) bool {
     if (box.replaced != .no) return false;
     switch (box.html_role) {
         .input_button, .ticked, .drawing, .frameset, .alternative, .list_box => return false,
-        .other, .root, .body, .table, .cell, .column, .button, .word_break, .foreign_object, .fieldset, .legend, .option, .drawn_option, .option_group, .group_label, .turned => {},
+        .other, .root, .body, .table, .cell, .column, .button, .word_break, .foreign_object, .fieldset, .legend, .option, .drawn_option, .option_group, .group_label, .turned, .formula, .space => {},
     }
-    if (style.display.box == .internal) return style.display.internal == .table_cell or style.display.internal == .table_caption;
+    // (What is in the cell of an `mtable` is a formula, and no block container: MathML Core 3.5.3.)
+    if (style.display.box == .internal) return style.display.internal == .table_cell and style.display.inner != .math or style.display.internal == .table_caption;
     return style.display.inner == .flow or style.display.inner == .flow_root;
 }
 

@@ -1,0 +1,128 @@
+/* MathML Core, Appendix A "User Agent Stylesheet" (https://w3c.github.io/mathml-core/#user-agent-stylesheet; specs/w3c/mathml-core.md),
+ * whole and as it is written there, and one rule of Crane's own at its end. What Chrome 159, Firefox 162 and Safari 27.3 compute for its elements is the same but for what the
+ * tests of mathml/relations/css-styling say of each.
+ *
+ * Parsed after html.css and svg.css, into the same rules (ua_sheet.zig). A rule of it that names no element is asked of MathML's elements
+ * alone (sheet.zig `Buckets.mathml`). */
+
+@namespace url(http://www.w3.org/1998/Math/MathML);
+
+/* Universal rules */
+* {
+ font-size: math;
+ display: block math;
+ writing-mode: horizontal-tb !important;
+}
+
+/* The <math> element */
+math {
+ direction: ltr;
+ text-indent: 0;
+ letter-spacing: normal;
+ line-height: normal;
+ word-spacing: normal;
+ font-family: math;
+ font-size: inherit;
+ font-style: normal;
+ font-weight: normal;
+ display: inline math;
+ math-shift: normal;
+ math-style: compact;
+ math-depth: 0;
+}
+math[display="block" i] {
+ display: block math;
+ math-style: normal;
+}
+math[display="inline" i] {
+ display: inline math;
+ math-style: compact;
+}
+
+/* <mrow>-like elements */
+semantics > :not(:first-child) {
+ display: none;
+}
+maction > :not(:first-child) {
+ display: none;
+}
+merror {
+ border: 1px solid red;
+ background-color: lightYellow;
+}
+mphantom {
+ visibility: hidden;
+}
+
+/* Token elements */
+mi {
+ text-transform: math-auto;
+}
+
+/* Tables */
+mtable {
+ display: inline-table;
+ math-style: compact;
+}
+mtr {
+ display: table-row;
+}
+mtd {
+ display: table-cell;
+ text-align: center;
+ padding: 0.5ex 0.4em;
+}
+
+/* Fractions */
+mfrac {
+ padding-inline: 1px;
+}
+mfrac > * {
+ math-depth: auto-add;
+ math-style: compact;
+}
+mfrac > :nth-child(2) {
+ math-shift: compact;
+}
+
+/* Other rules for scriptlevel, displaystyle and math-shift */
+mroot > :not(:first-child) {
+ math-depth: add(2);
+ math-style: compact;
+}
+mroot, msqrt {
+ math-shift: compact;
+}
+msub > :not(:first-child),
+msup > :not(:first-child),
+msubsup > :not(:first-child),
+mmultiscripts > :not(:first-child),
+munder > :not(:first-child),
+mover > :not(:first-child),
+munderover > :not(:first-child) {
+ math-depth: add(1);
+ math-style: compact;
+}
+munder[accentunder="true" i] > :nth-child(2),
+mover[accent="true" i] > :nth-child(2),
+munderover[accentunder="true" i] > :nth-child(2),
+munderover[accent="true" i] > :nth-child(3) {
+ font-size: inherit;
+}
+msub > :nth-child(2),
+msubsup > :nth-child(2),
+mmultiscripts > :nth-child(even),
+mmultiscripts > mprescripts ~ :nth-child(odd),
+mover[accent="true" i] > :first-child,
+munderover[accent="true" i] > :first-child {
+ math-shift: compact;
+}
+mmultiscripts > mprescripts ~ :nth-child(even) {
+ math-shift: inherit;
+}
+
+/* Crane's own: a link of a formula (3.6) is seen as one, as html.css has it for a link of a page. In Firefox 162 and Safari 27.3 it
+ * is too (WPT mathml/relations/html5-tree/link-color-001); Chrome 159 has no links in formulas.
+ * (Said this way round the rule names no key, and is asked of MathML's elements alone: by `:any-link` every link of every page would be
+ * asked it.) */
+:not(:not(:any-link)) { color: LinkText; text-decoration: underline; cursor: pointer; }

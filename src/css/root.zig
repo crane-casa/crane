@@ -150,6 +150,7 @@ pub const color_scheme = @import("color_scheme.zig");
 pub const resolved_urls = @import("resolved_urls.zig");
 pub const environment_variables = @import("environment_variables.zig");
 pub const svg_presentation = @import("svg_presentation.zig");
+pub const mathml_presentation = @import("mathml_presentation.zig");
 pub const svg_scanner = @import("svg_scanner.zig");
 pub const svg_transforms = @import("svg_transforms.zig");
 pub const image_layers = @import("image_layers.zig");

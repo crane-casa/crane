@@ -41,6 +41,7 @@ const columns = @import("columns.zig");
 const Few = @import("few.zig").Few;
 const NodeTable = @import("node_table.zig").NodeTable;
 const block = @import("block.zig");
+const math = @import("math.zig");
 const flex = @import("flex.zig");
 const table = @import("table.zig");
 const table_borders = @import("table_borders.zig");
@@ -1911,6 +1912,17 @@ const Pass = struct {
         return style_mod.sameStyle(&same, old);
     }
 
+    /// What element `index`, whose style is `new` now, says of its place in a formula, and the box in it whose lines run in another way with it.
+    noinline fn readFacts(self: *Pass, index: Index, new: *const LayoutStyle) void {
+        const tree = self.tree;
+        const record = tree.formulaOf(index) orelse return;
+        record.facts = self.builder.formulaIn(tree.get(index).node, new) orelse return;
+        const own = tree.turnedIn(index);
+        if (own != none) if (tree.formulaOf(own)) |inside| {
+            inside.facts = record.facts;
+        };
+    }
+
     /// The element box `index` takes the kept style `new`, and the caller's
     /// reference on it: its text and anonymous children with it (theirs is its,
     /// or made from its), and it lays out again - its block children too, which
@@ -1940,6 +1952,8 @@ const Pass = struct {
         if (new.clip_path) tree.has_clip_paths = true;
         if (new.blends) tree.any_blends = true;
         try tree.hearColumns(self.allocator, index, new);
+        // (Its attributes' lengths are by its font.)
+        if (new.display.inner.isNoFlow()) self.readFacts(index, new);
         if (columns.asksFor(old)) tree.containers_moved = true;
         if (old.transformed or new.transformed) {
             // Where it is seen, what is around it reaches (fragments.extent).
@@ -2596,7 +2610,7 @@ const Pass = struct {
             // An item: its container is laid out again where it answers one of the
             // container's questions in another way, and else it is as it was. (Its
             // container has heard the new answers when it asks.)
-            if (tree.get(box.parent).isItemContainer() and box.out_of_flow != .legend) {
+            if (tree.get(box.parent).isItemContainer() and box.out_of_flow != .legend and tree.get(box.parent).style.display.inner != .math) {
                 const container = box.parent;
                 if (try flex.answersAsBefore(&self.ctx, x)) {
                     tree.invalidateOverflow(container);
@@ -2621,6 +2635,7 @@ const Pass = struct {
                 continue;
             }
             const before = Outcome.of(box);
+            const said = math.answersOf(tree, x);
             var floats: block.FloatContext = .{};
             defer floats.deinit(self.allocator);
             const cache = box.cache;
@@ -2652,7 +2667,7 @@ const Pass = struct {
                 continue;
             }
             if (tree.get(x).parent != none) tree.invalidateOverflow(tree.get(x).parent);
-            if (Outcome.of(tree.get(x)).eql(before)) return;
+            if (Outcome.of(tree.get(x)).eql(before) and math.answersOf(tree, x) == said) return;
             // (What was laid out just now is asked again, and most boxes are laid out for that again: what is in them answers from what it knows. A container
             // of columns answers so itself, for these are filled in each of its layouts.)
             const answers = tree.has_columns and tree.columns.contains(x);

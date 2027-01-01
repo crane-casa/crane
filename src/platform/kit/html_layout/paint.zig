@@ -21,6 +21,7 @@ const gaps = @import("gaps.zig");
 const hit_test = @import("hit_test.zig");
 const inline_layout = @import("inline.zig");
 const markers = @import("markers.zig");
+const math = @import("math.zig");
 const moved = @import("moved.zig");
 const page_text = @import("page_text.zig");
 const replaced = @import("replaced.zig");
@@ -789,6 +790,7 @@ pub const Painter = struct {
         // (Nor of a pseudo-element with `display: contents`.)
         if (box.style.display.box == .contents) return;
         try self.decorate(index, .box);
+        if (box.html_role == .formula) try self.signs(index);
         if (self.row) |*row| if (row.now + 1 != row.middles.len) return;
         if (self.caret) |*caret| if (caret.where != .in_text and caret.node.id == box.node.id) try self.caretBeside(index, caret);
         if (self.tree.sheets != null and box.node_kind == .element) try self.leads(index);
@@ -1584,6 +1586,29 @@ pub const Painter = struct {
         return self.to.add(.clip_path, .{ .path = try self.to.endPath() });
     }
 
+    /// The bar of a fraction or of a root, and the root sign, of element `index` of a formula: in the colour of its text (MathML Core 3.3.2.1, 3.3.3.1). (By 3.1.4 they are over what is in it, where
+    /// nothing else is: a part of the formula that is moved into one is over that here.)
+    noinline fn signs(self: *Painter, index: Index) Error!void {
+        const record = self.tree.formulaOf(index) orelse return;
+        // (That of an operator stands in the place of its text, and is drawn with that.)
+        const root: ?*const @import("math_fonts.zig").Sign = if (record.facts.kind != .operator) (if (record.operator.sign) |*own| own else null) else null;
+        if (root == null and record.bar == null) return;
+        const box = self.tree.get(index);
+        var look: platform.TextLook = .{};
+        if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, box.node, &look)) return;
+        const place = try self.placeOf(index);
+        const border = box.border();
+        const x = place.x + border[3] + box.padding[3];
+        const y = place.y + border[0] + box.padding[0];
+        if (root) |own| {
+            const at: platform.Point = .{ .x = x + record.sign_at.x, .y = y + record.sign_at.y };
+            if (own.is_mirrored) try self.to.add(.transform, .{ .a = -1, .e = number(2 * at.x + own.width) });
+            try self.text.writeSign(own, box.style, at, &look);
+            if (own.is_mirrored) try self.to.pop();
+        }
+        if (record.bar) |bar| if (look.color.alpha != 0) try self.to.add(.fill_rect, .{ .rect = text_writer.rectOf(.{ .x = x + bar.x, .y = y + bar.y, .width = bar.width, .height = bar.height }), .paint = .of(look.color) });
+    }
+
     /// Box `index` keeps the room of the sign for a picture beside the text that stands in for it (box_tree.zig `signIn`).
     fn sign(self: *Painter, index: Index) Error!void {
         const node = self.tree.get(self.tree.get(index).parent).node;
@@ -1833,6 +1858,8 @@ pub const Painter = struct {
             text.beside = self.text.beside;
         }
         defer self.text.beside = .{ 0, 0, 0 };
+        self.text.sign = if (self.tree.formulas != null) math.signOf(self.tree, index) else null;
+        defer self.text.sign = null;
         const start = self.tree.startOf(index);
         if (look.part_count != 0 and start != 0) {
             // (They are of all of the text, of which this box shows a part.)

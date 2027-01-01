@@ -1366,6 +1366,8 @@ const Collector = struct {
             kind = .other;
             if (!style.facts.block and style.facts.box != .contents and dom.style.rendered_legend.isRendered(node)) style.facts = style.facts.blockified();
         }
+        // A formula that is a block of the page (MathML Core 2.1.1), and nothing in it: `block math` is no more than the other of its parts' displays.
+        if (style.facts.inner == .math and style.facts.box == .normal and style.facts.outer == .block and data.name.is(.mathml, "math")) style.facts.block = true;
         const element = instanceOf(node) orelse {
             self.frames.items.len -= 1;
             return;
