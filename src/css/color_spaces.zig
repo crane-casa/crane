@@ -198,7 +198,8 @@ pub fn interpolate(left: Components, right: Components, destination: Space, hue:
             },
         }
     }
-    const alpha = first[3] * (1 - right_weight) + second[3] * right_weight;
+    // (Two of one alpha have that one, to its last digit: 1 is serialized as nothing.)
+    const alpha = if (first[3] == second[3]) first[3] else first[3] * (1 - right_weight) + second[3] * right_weight;
     var result = Components{ .space = destination, .channels = undefined, .alpha = alpha, .missing = missing };
     for (&result.channels, 0..) |*value, i| {
         const premultiply = destination.hue() != i and missing & 8 == 0;

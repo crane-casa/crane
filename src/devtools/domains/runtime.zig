@@ -443,7 +443,7 @@ pub const DevtoolsThread = struct {
 
     pub fn terminateExecution(session: *targets.Session, _: R.terminateExecution.Params) !R.terminateExecution.Result {
         const target = session.target orelse return .{};
-        const server: *@import("../server.zig").Server = @ptrCast(@alignCast(session.server));
+        const server: *@import("../server.zig").Server = @ptrCast(@alignCast(session.server.?));
         server.abortScript(target.context, target.tab);
         return .{};
     }

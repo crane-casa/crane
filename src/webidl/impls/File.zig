@@ -32,7 +32,7 @@ pub const ImplError = error{
 /// The bytes and type are the Blob part's own state (dom.blob_bytes.setBytes) -
 /// size, type, slice() and text() are Blob members, answered by Blob's impl.
 pub const InternalState = struct {
-    /// The file name, owned.
+    /// The file name, behind this in its block (`make`; GitHub #2433).
     name: []const u8,
     /// Milliseconds since the Unix epoch.
     last_modified: i64,
@@ -41,11 +41,22 @@ pub const InternalState = struct {
     /// Allocator for memory management
     allocator: std.mem.Allocator,
 
-    pub fn deinit(self: *InternalState) void {
-        self.allocator.free(self.name);
+    fn make(allocator: std.mem.Allocator, name: []const u8) std.mem.Allocator.Error!*InternalState {
+        const block = try allocator.alignedAlloc(u8, .of(InternalState), @sizeOf(InternalState) + name.len);
+        const own = block[@sizeOf(InternalState)..];
+        @memcpy(own, name);
+        const self: *InternalState = @ptrCast(block.ptr);
+        self.* = .{ .name = own, .last_modified = 0, .webkit_relative_path = "", .allocator = allocator };
+        return self;
+    }
+
+    /// Frees it.
+    fn destroy(self: *InternalState) void {
         if (self.webkit_relative_path.len > 0) {
             self.allocator.free(@constCast(self.webkit_relative_path));
         }
+        const block: [*]align(@alignOf(InternalState)) u8 = @ptrCast(self);
+        self.allocator.free(block[0 .. @sizeOf(InternalState) + self.name.len]);
     }
 
     /// runtime.VTable.ends_plainly: it has two texts and this block, which are nobody else's.
@@ -60,8 +71,7 @@ pub const InternalState = struct {
     pub fn letGo(state: anytype) void {
         const internal = state.own._internal orelse return;
         state.own._internal = null;
-        internal.deinit();
-        internal.allocator.destroy(internal);
+        internal.destroy();
     }
 };
 
@@ -156,17 +166,10 @@ pub fn call_constructor(instance: *runtime.Instance, fileBits: []const typedefs.
 }
 
 fn setFileState(instance: *runtime.Instance, allocator: std.mem.Allocator, name: []const u8, last_modified: ?i64, relative_path: []const u8) !void {
-    const internal = try allocator.create(InternalState);
-    errdefer allocator.destroy(internal);
-    const owned_name = try allocator.dupe(u8, name);
-    errdefer allocator.free(owned_name);
-    const owned_rel = if (relative_path.len > 0) try allocator.dupe(u8, relative_path) else "";
-    internal.* = .{
-        .name = owned_name,
-        .last_modified = last_modified orelse clock.wallMillis(),
-        .webkit_relative_path = owned_rel,
-        .allocator = allocator,
-    };
+    const internal = try InternalState.make(allocator, name);
+    errdefer internal.destroy();
+    if (relative_path.len > 0) internal.webkit_relative_path = try allocator.dupe(u8, relative_path);
+    internal.last_modified = last_modified orelse clock.wallMillis();
     instance.getState(State).own._internal = internal;
 }
 

@@ -723,6 +723,8 @@ fn compose(result: *Matrix, function: functions.Function, next: Matrix) void {
 /// Q68/Q69: rotate3d instead follows WebKit's TransformationMatrix::rotate3d,
 /// Source/WebCore/platform/graphics/transforms/TransformationMatrix.cpp at
 /// f9a95765137320ced3ec8b9586bf7abfaaae9abf (design, not copied code).
+/// About x, y or z it is rotateX(), rotateY() or rotateZ(), with their exact
+/// quadrants: whole turns that an animation adds up change nothing.
 /// Keep raw angles, epsilon snapping and positive-principal construction;
 /// generic multiplication and Crane's shared number precision then apply.
 fn rotation(x_raw: f64, y_raw: f64, z_raw: f64, degrees_raw: f64, arbitrary_axis: bool) Matrix {
@@ -735,6 +737,11 @@ fn rotation(x_raw: f64, y_raw: f64, z_raw: f64, degrees_raw: f64, arbitrary_axis
     x /= norm;
     y /= norm;
     z /= norm;
+    if (arbitrary_axis and (x == 1 or y == 1 or z == 1)) {
+        const axis: usize = if (x == 1) 0 else if (y == 1) 1 else 2;
+        const sine, const cosine = turnOf(degrees_raw);
+        return principalRotation(axis, if (@abs(sine) < std.math.floatEps(f64)) 0 else sine, if (@abs(cosine) < std.math.floatEps(f64)) 0 else cosine);
+    }
     const degrees = if (arbitrary_axis) degrees_raw else @mod(degrees_raw, 360);
     const radians = degrees * (std.math.pi / 180.0);
     var sine = if (arbitrary_axis) @sin(radians) else if (degrees == 0 or degrees == 180) 0 else if (degrees == 90) 1 else if (degrees == 270) -1 else @sin(radians);
@@ -742,9 +749,6 @@ fn rotation(x_raw: f64, y_raw: f64, z_raw: f64, degrees_raw: f64, arbitrary_axis
     if (arbitrary_axis) {
         if (@abs(sine) < std.math.floatEps(f64)) sine = 0;
         if (@abs(cosine) < std.math.floatEps(f64)) cosine = 0;
-        if (x == 1) return principalRotation(0, sine, cosine);
-        if (y == 1) return principalRotation(1, sine, cosine);
-        if (z == 1) return principalRotation(2, sine, cosine);
     }
     const complement = 1 - cosine;
     return .{
@@ -753,6 +757,17 @@ fn rotation(x_raw: f64, y_raw: f64, z_raw: f64, degrees_raw: f64, arbitrary_axis
         x * z * complement + y * sine, y * z * complement - x * sine, cosine + z * z * complement,   0,
         0,                             0,                             0,                             1,
     };
+}
+
+/// The sine and the cosine of `degrees`, exact at each quarter of a turn.
+fn turnOf(degrees: f64) struct { f64, f64 } {
+    const turn = @mod(degrees, 360);
+    if (turn == 0) return .{ 0, 1 };
+    if (turn == 90) return .{ 1, 0 };
+    if (turn == 180) return .{ 0, -1 };
+    if (turn == 270) return .{ -1, 0 };
+    const radians = degrees * (std.math.pi / 180.0);
+    return .{ @sin(radians), @cos(radians) };
 }
 
 fn principalRotation(axis: usize, sine: f64, cosine: f64) Matrix {
