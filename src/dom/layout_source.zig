@@ -3164,12 +3164,13 @@ fn lineIfEmpty(source: *Source, element: *runtime.Instance, node: *NodeBase, dat
 
 /// The shortcut's conditions (`lineIfEmpty`) of the element `node`, whose data is `data`. `pub` for the same test.
 pub fn cannotBeEditingRoot(node: *const NodeBase, data: element_data.View) bool {
-    if (element_data.mayHaveNamed(node, &editable_attribute)) return false;
+    const attributes: element_data.Attributes = if (data.data.attrs) |list| .{ .list = list } else .none;
+    if (attributes.mayHaveNamed(node, &editable_attribute)) return false;
     if (isTextControl(data)) return false;
     const above = node.parent_node orelse return false;
-    // Null for a parent that is no element.
-    const parent = element_data.ofNode(above) orelse return retarget.isShadowRoot(above);
-    return !isTextControl(parent);
+    if (above.node_type != NodeBase.ELEMENT_NODE) return retarget.isShadowRoot(above);
+    // Its parent is an element of the same Browser.
+    return !isTextControl(element_data.NodeReader.in(data.scope).viewOf(above));
 }
 
 const editable_attribute: attribute_names.NameSet = .of(&.{"contenteditable"});
