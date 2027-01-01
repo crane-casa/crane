@@ -180,7 +180,7 @@ pub const TransitionPart = packed struct(u27) {
     serial: u8,
     index: u16,
 
-    /// The parts of one captured element of `tree`, that at `index`; null past as many as a page may have.
+    /// The parts of one captured element of `tree`, that at `index`; null past the 65,536 that an id has room for: nothing is shown of such a one.
     fn of(tree: view_transitions.Shown, index: usize, part: view_transitions.Part) ?TransitionPart {
         return .{ .part = part, .serial = tree.serial(), .index = std.math.cast(u16, index) orelse return null };
     }
@@ -206,6 +206,22 @@ pub const TransitionPart = packed struct(u27) {
         return .{ .id = (own.id & ~generation_mask) | @as(u27, @bitCast(self)) };
     }
 };
+
+test "a captured element past as many as an id has room for has no part in the tree, and never another one's" {
+    var state: std.meta.Child(@FieldType(view_transitions.Shown, "state")) = undefined;
+    state.trees = 255;
+    const tree: view_transitions.Shown = .{ .transition = undefined, .state = &state };
+    const last = std.math.maxInt(@FieldType(TransitionPart, "index"));
+    try std.testing.expectEqual(65535, last);
+    for (std.enums.values(view_transitions.Part)) |part| {
+        const its = TransitionPart.of(tree, last, part).?;
+        try std.testing.expectEqual(last, its.index);
+        try std.testing.expectEqual(255, its.serial);
+        // (It fits beside the number of the pseudo-element.)
+        try std.testing.expect(@as(u27, @bitCast(its)) <= generation_mask);
+        for ([_]usize{ last + 1, last + 2, 2 * (last + 1), std.math.maxInt(usize) }) |index| try std.testing.expectEqual(null, TransitionPart.of(tree, index, part));
+    }
+}
 
 /// The document whose document element `base` is; null for any other node.
 fn documentOfRoot(base: *const NodeBase) ?*Instance {
