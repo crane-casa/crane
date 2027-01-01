@@ -440,6 +440,7 @@ pub fn installHooks() void {
     // cache stores it (dom.deferred_fetches).
     @import("dom").unloading_cleanup.install(&@import("dom").deferred_fetches.terminate);
     @import("dom").bfcache.installStoreStep(&@import("dom").deferred_fetches.storeInCache);
+    @import("dom").bfcache.installStoreStep(&@import("dom").document_resources.storeInCache);
     // Other types reach a window's container through this hook.
     @import("dom").navigable_container.install(.{ .of = &containerOf });
     // A frame's host binds the Window to the global its realm made here.
@@ -4365,23 +4366,17 @@ pub fn call_close(instance: *runtime.Instance) anyerror!void {
     if (bc.parent != null or bc.is_closed) return;
     // "3. If thisTraversable's is closing is true, then return."
     if (bc.is_closing or internal.closed) return;
-    // Steps 4-6. Not modelled, stated: step 6's second condition - the
-    // incumbent global's browsing context familiar with browsingContext.
+    // Steps 4-6, with the first condition of step 6.
     if (!bc.isScriptClosable()) return;
     // Step 5: "Let sourceSnapshotParams be the result of snapshotting source
-    // snapshot params given thisTraversable's active document." Step 6's
-    // third condition: "the incumbent global object's navigable is allowed
-    // by sandboxing to navigate thisTraversable, given sourceSnapshotParams".
+    // snapshot params given the incumbent global object's associated
+    // Document." Step 6's second and third condition: its browsing context is
+    // "familiar with" browsingContext, and it is "allowed by sandboxing to
+    // navigate thisTraversable": who may not navigate it may not close it.
     if (windowOfRealm(engine.incumbentRealm())) |incumbent| {
-        if (getInternal(incumbent)) |incumbent_internal| {
-            if (internal.document) |document| {
-                const flags = @import("dom").document_scripts.activeSandboxingFlags(document);
-                if (!html_core.navigation.sandbox_navigation.allowedBySandboxingToNavigate(incumbent_internal.browsing_context, bc, .{
-                    .sandboxing_flags = flags,
-                    .has_transient_activation = @import("html").user_activation.hasTransientActivation(instance),
-                })) return;
-            }
-        }
+        if (getInternal(incumbent)) |incumbent_internal| if (incumbent_internal.document) |source| {
+            if (@import("html").user_activation.navigationDisallowed(source, bc)) return;
+        };
     }
     // Step 6.1: "Set thisTraversable's is closing to true."
     bc.is_closing = true;
@@ -5453,6 +5448,7 @@ pub fn held_call_getComputedStyle(instance: *runtime.Instance, elt: *runtime.Ins
 /// ident list is the universal selector atom is kPseudoIdInvalid).
 fn pseudoElementName(allocator: std.mem.Allocator, text: []const u8, buffer: []u8) ?[]const u8 {
     const selector = @import("selector");
+    if (endsWithSpace(text)) return null;
     var list = selector.parse(allocator, text) catch return null;
     defer list.deinit();
     if (list.selectors.len != 1) return null;
@@ -5481,6 +5477,27 @@ fn pseudoElementName(allocator: std.mem.Allocator, text: []const u8, buffer: []u
     @memcpy(buffer[found.len + 1 ..][0..argument.len], argument);
     buffer[total - 1] = ')';
     return buffer[0..total];
+}
+
+/// Whether `text` has a space behind its last token, which no <pseudo-element-selector> ends with (and a selector may): "::before " names nothing, in Chrome 160, Firefox 162 and Safari 27.3
+/// too (WPT css/cssom/getComputedStyle-pseudo.html). One that ends an escape is a part of it.
+fn endsWithSpace(text: []const u8) bool {
+    if (!std.ascii.isWhitespace(text[text.len - 1])) return false;
+    var tokens = @import("css").tokenizer.Tokenizer.init(text);
+    // (Within an argument that the end of the text closes a space is one of that: "::highlight( name ".)
+    var depth: usize = 0;
+    var is_space = false;
+    while (true) {
+        const token = tokens.next();
+        switch (token.token_type) {
+            .eof => return is_space and depth == 0,
+            // (A function's own parenthesis is a token behind its name.)
+            .left_paren => depth += 1,
+            .right_paren => depth -|= 1,
+            else => {},
+        }
+        is_space = token.token_type == .whitespace;
+    }
 }
 
 /// Fetch §5.6, fetchLater() method steps.

@@ -100,6 +100,8 @@ pub const PageSwap = struct {
     /// displayed one, and was not created via cross-origin redirects (Crane
     /// keeps no document in bfcache, so its latest entry is always null).
     has_activation: bool,
+    /// The transition that the displayed document is captured for, or null. BORROWED for the call.
+    view_transition: ?*runtime.Instance = null,
 };
 
 pub const Implementation = struct {
@@ -239,9 +241,8 @@ pub fn informAboutChildNavigableDestruction(window: *runtime.Instance) void {
 }
 
 /// HTML "fire the pageswap event" given `window`'s associated Document (the
-/// displayed document), `swap`'s target entry and navigation type, and a
-/// null viewTransition (no rendering, so no view transition), in `window`'s
-/// realm: after the document's child navigables have unloaded and before it
+/// displayed document), `swap`'s target entry and navigation type, and its
+/// viewTransition, in `window`'s realm: after the document's child navigables have unloaded and before it
 /// unloads itself ("unload a document and its descendants" step 6.1).
 /// Script runs: the caller checks its navigable afterwards.
 ///
@@ -266,7 +267,7 @@ pub fn firePageSwap(window: *runtime.Instance, swap: PageSwap) void {
     // Step 5: "Fire an event named pageswap at displayedDocument's relevant
     // global object, using PageSwapEvent with its activation set to
     // activation, and its viewTransition set to viewTransition."
-    const event = navigation_objects.createPageSwapEvent(window.ctx, activation) catch return;
+    const event = navigation_objects.createPageSwapEvent(window.ctx, activation, swap.view_transition) catch return;
     const generation = runtime.SlabAllocator.generationOf(event);
     defer event.releaseIfUnwrapped(generation);
     _ = fire_event.dispatchTrusted(window, event) catch {};

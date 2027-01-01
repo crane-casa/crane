@@ -124,12 +124,12 @@ td[nowrap], th[nowrap] { white-space: nowrap; }
 
 table[rules=none i], table[rules=groups i], table[rules=rows i],
 table[rules=cols i], table[rules=all i] {
- border-style: hidden;
  border-collapse: collapse;
 }
 /* "table[border] { border-style: outset; }" and the rule for the cells of such
  * a table hold "only if border is not equivalent to zero", which no selector can
- * say: they are made in dimension_hints.zig (GitHub #1375). */
+ * say: they are made in dimension_hints.zig (GitHub #1375). So is the `hidden` of
+ * the rule above, over which the first of them stands (GitHub #1925). */
 table[frame=void i] { border-style: hidden; }
 table[frame=above i] { border-style: outset hidden hidden hidden; }
 table[frame=below i] { border-style: hidden hidden outset hidden; }

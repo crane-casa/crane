@@ -4054,6 +4054,9 @@ pub fn call_checkVisibility(instance: *runtime.Instance, options: webidl.Opt(dic
         defer held.release();
         const visibility = held.style.keyword(.visibility);
         if (check_visibility and (visibility == .hidden or visibility == .collapse)) return false;
+        // (A box that `position-visibility` hides with its anchor: its visibility "computes to force-hidden", CSS Anchor Positioning 1 6.6. Chrome 160, Firefox 162 and Safari 27.3
+        // show none either, and say true all the same: GitHub #2408.)
+        if (check_visibility) if (@import("html").layout_reads.layoutBox(instance)) |box| if (box.flags.out_of_sight) return false;
         if (check_opacity and opacityOf(held.style) == 0) return false;
     }
     // Steps 2, 3 and 5 on its flat-tree ancestors: content-visibility:

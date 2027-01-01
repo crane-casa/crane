@@ -540,6 +540,30 @@ pub fn setPermission(remote: *RemoteEnd, parameters: std.json.Value, completion:
     }
 }
 
+/// Generate Test Report (Reporting 7.1).
+pub fn generateTestReport(remote: *RemoteEnd, parameters: std.json.Value, completion: Completion) void {
+    // Step 1.
+    const object = switch (parameters) {
+        .object => |o| o,
+        else => return remote_end.failWith(completion, invalid("the parameters are not an object")),
+    };
+    // Steps 2 and 3, and step 6: both are a DOMString.
+    const message = switch (object.get("message") orelse return remote_end.failWith(completion, invalid("message is missing"))) {
+        .string => |s| s,
+        else => return remote_end.failWith(completion, invalid("message is not a string")),
+    };
+    const group: ?[]const u8 = if (object.get("group")) |value| switch (value) {
+        .string => |s| s,
+        else => return remote_end.failWith(completion, invalid("group is not a string")),
+    } else null;
+    // Step 4. (Step 5, the user prompts, is before every command of a page: commands.zig.)
+    const context = remote.currentBrowsingContext() orelse return remote_end.failWith(completion, no_such_window);
+    const window_instance: *Instance = @ptrCast(@alignCast(context.getActiveWindow() orelse return remote_end.failWith(completion, no_such_window)));
+    // Steps 7 to 11.
+    dom.reporting.generateTest(window_instance, message, group) catch return remote_end.failWith(completion, out_of_memory);
+    remote_end.succeedWith(completion, "null");
+}
+
 /// Set Permission's steps 1-4: the parameters, the descriptor of the matching type, the state.
 pub const WantedPermission = struct {
     descriptor: permissions.PermissionDescriptor,

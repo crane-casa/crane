@@ -931,7 +931,8 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
         }
         // focus() step 4, here (`focusInView`).
         if (reveal) |how| if (entry == new_focus_target) {
-            const seen = scrolling.reveal(entry, how);
+            // (Of an editor its caret: one that is higher than the window is at its caret when its user begins to write, and where that is seen nothing moves.)
+            const seen: scrolling.Revealed = if (@import("caret_view.zig").revealIn(entry, how)) .whole else scrolling.reveal(entry, how);
             @import("field_caret.zig").focused(entry, if (seen == .in_part) how else null);
         };
         // Steps 4.2-4.4, as 2.2-2.4.
@@ -1867,18 +1868,19 @@ pub fn willEditByUser(element: *Instance) void {
 }
 
 /// Take `element`'s pending edit: whether the user changed its value (it
-/// now differs from what it was when the edit began).
-fn takePendingEdit(element: *Instance) bool {
-    const table = pendingEditsOf(element) orelse return false;
+/// now differs from what it was when the edit began), or it is again what it
+/// was. Null: there is none.
+fn takePendingEdit(element: *Instance) ?enum { changed, as_before } {
+    const table = pendingEditsOf(element) orelse return null;
     const generation = runtime.SlabAllocator.generationOf(element);
     for (table.items[0..table.count], 0..) |edit, index| {
         if (edit.element != @as(*anyopaque, element) or edit.generation != generation) continue;
         std.mem.copyForwards(PendingEdits.Edit, table.items[index .. table.count - 1], table.items[index + 1 .. table.count]);
         table.count -= 1;
-        const now = valueHash(element) orelse return false;
-        return now != edit.original_hash;
+        const now = valueHash(element) orelse return null;
+        return if (now != edit.original_hash) .changed else .as_before;
     }
-    return false;
+    return null;
 }
 
 /// Focus update steps step 2.1 for `entry`: "If entry is an input element,
@@ -1896,9 +1898,13 @@ pub fn commitUserEdit(entry: *Instance) void {
     if (!form_associated.isInput(entry) and !form_associated.isTextArea(entry)) return;
     // A date and time control has said its changes, but for what is typed into its part still.
     if (@import("forms/date_parts.zig").leave(entry)) return;
-    if (!takePendingEdit(entry)) return;
-    // HTML focus update step 2.1: commit user validity before change.
+    const edit = takePendingEdit(entry) orelse return;
+    // HTML focus update step 2.1: commit user validity before change. For a
+    // field that has its old value again too, which the text leaves out: one
+    // that was filled in and emptied is where its user should hear that it is
+    // needed (Chrome, Firefox and Safari; docs/deviations.md, GitHub #1726).
     dom.form_controls.setUserValidity(entry, true) catch {};
+    if (edit == .as_before) return;
     form_associated.fireSimpleEvent(entry, "change", .{ .bubbles = true }) catch {};
 }
 
