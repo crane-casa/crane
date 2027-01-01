@@ -987,9 +987,8 @@ const Namer = struct {
         var open: std.ArrayList(u32) = .empty;
         for (0..named) |value| if (alike[value] == value and self.splitter.lives(value) and try self.classOf(value) != .named) try open.append(self.memory, @intCast(value));
         var met: std.AutoHashMapUnmanaged(u64, u32) = .empty;
-        // Those that nothing tells apart have one sum at the last step. They are counted at the first step at which no other has
-        // theirs, and the first of them has it as if it were alone: in a release without debug information it is, because one is
-        // there for all of them.
+        // Those that nothing tells apart have one sum at the last step. They get their numbers at the first step at which no
+        // other has theirs.
         const Several = struct { value: u32, is: u64 };
         var several: std.ArrayList(Several) = .empty;
         var alike_at_last: std.AutoHashMapUnmanaged(u64, u32) = .empty;
@@ -1019,8 +1018,7 @@ const Namer = struct {
             open.shrinkRetainingCapacity(left);
         }
         met.clearRetainingCapacity();
-        // The places of one function are counted from its beginning, whatever stands before it, and
-        // copies in the order of the first that name them.
+        // The places of one function are counted from its beginning, whatever stands before it.
         std.mem.sort(Several, several.items, self, struct {
             fn before(namer: *const Namer, a: Several, b: Several) bool {
                 const x = namer.placeOf(a.value);
@@ -1028,11 +1026,43 @@ const Namer = struct {
                 return if (x != y) x < y else namer.turnOf(a.value) < namer.turnOf(b.value);
             }
         }.before);
+        // Each has a number of who names it first. Were they counted, one more of them gave all behind it another name, and
+        // with it another code to whoever calls one of those: of 2,900 functions that were others after a landing 2,300
+        // were so (GitHub #2201).
+        var left: Left = .empty;
         for (several.items) |one| {
-            const times = try met.getOrPutValue(self.memory, one.is, 0);
-            self.numbers[one.value] = if (times.value_ptr.* == 0) one.is else sum(one.is, &.{times.value_ptr.*});
-            times.value_ptr.* += 1;
+            if (self.placeOf(one.value) != 0 or self.owners[one.value] == none) {
+                const times = try met.getOrPutValue(self.memory, one.is, 0);
+                self.numbers[one.value] = if (times.value_ptr.* == 0) one.is else sum(one.is, &.{times.value_ptr.*});
+                times.value_ptr.* += 1;
+            } else try left.put(self.memory, one.value, one.is);
         }
+        for (several.items) |one| try self.countByOwner(&left, one.value, 0);
+        met.clearRetainingCapacity();
+        for (several.items) |one| {
+            const number = &self.numbers[one.value];
+            while ((try met.getOrPut(self.memory, number.*)).found_existing) number.* = sum(number.*, &.{1});
+        }
+    }
+
+    /// What nothing tells apart and has no number yet, and the sum that all like it have.
+    const Left = std.AutoHashMapUnmanaged(u32, u64);
+
+    /// Gives `value` the number of its first owner, and of which of the owner's own of its kind it is.
+    fn countByOwner(self: *Namer, left: *const Left, value: u32, depth: u32) Error!void {
+        const is = left.get(value) orelse return;
+        if (self.numbers[value] != 0) return;
+        const owner = self.owners[value];
+        // Where two name each other, or the way is too long, the owner says its name and its type alone.
+        self.numbers[value] = sum(is, &.{self.sums[0][owner]});
+        if (depth < split.deepest) try self.countByOwner(left, owner, depth + 1);
+        var turn: u64 = 0;
+        for (self.namedBy(owner), 0..) |other, i| {
+            if (other == value) break;
+            if (self.owners[other] != owner or left.get(other) != is) continue;
+            turn += @intFromBool(std.mem.indexOfScalar(u32, self.namedBy(owner)[0..i], other) == null);
+        }
+        self.numbers[value] = sum(is, &.{ self.sums[0][owner], self.numbers[owner], turn });
     }
 
     /// The line and column that a variable says, in the order of the source; 0 for any other.

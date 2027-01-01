@@ -241,11 +241,6 @@ test "copies that nothing tells apart are one, where they are only called" {
     const given: Made = try .of(arena, &functions, 100, 4);
     try testing.expectEqual(1 + functions.len - 2, try given.different(arena));
     try testing.expectEqual(functions.len - 2, given.counts.functions);
-    // The first of two has the name that the one for both has. With debug information they are always two, and a
-    // counted profile that was recorded so is of the program without it as well.
-    functions[12].gives = null;
-    const one: Made = try .of(arena, &functions, 100, 4);
-    for ([_]usize{ 0, 5 }) |copy| try testing.expect(given.has(one.names[1 + copy]));
 }
 
 test "in a release each function is there for itself, with debug information or without" {
