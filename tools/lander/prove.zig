@@ -1494,3 +1494,14 @@ test "a job that never began is given again, to another place, and three times a
     try testing.expect(!std.mem.eql(u8, places.items[0], places.items[1]));
     try testing.expect(!std.mem.eql(u8, places.items[1], places.items[2]));
 }
+
+test "a change of the program crane, where its options stand, asks the tests of its command line" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][]const u8{ "tools/crane.zig", "tools/browser_cli.zig", "tests/cli/dump_run.zig" }) |path| {
+        const jobs = try plan(arena, .{ .paths = &.{path} });
+        try testing.expectEqualStrings("tests-cli", jobs[0].name);
+        try testing.expectEqualStrings("zig build test-launch -Dspec=browser -Dlaunch-seed=random -j4 --summary line", jobs[0].command);
+    }
+}

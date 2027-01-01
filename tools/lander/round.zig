@@ -91,7 +91,16 @@ pub const Asked = struct {
     unasked: []const Unasked = &.{},
     /// What is main's own.
     of_main: []const Note = &.{},
+    /// The checks that have failed by now, and with what.
+    failed: []const Failed = &.{},
+    /// Tests that failed each time that they were asked for.
+    sure: []const Sure = &.{},
 };
+
+pub const Failed = struct { check: []const u8, names: []const []const u8, log: []const u8 };
+
+/// A test that failed each time, and the members whose files reach it: none where nobody's do.
+pub const Sure = struct { check: []const u8, failure: Failure, suspects: []const usize };
 
 pub const Desk = struct {
     arena: Allocator,
@@ -1163,6 +1172,7 @@ test "a question asks the step of the build that has the suite, and the build kn
     for ([_][2][]const u8{
         .{ "tests-mimesniff", "do zig build test-launch -Dspec=mimesniff -Dtest-filter=" },
         .{ "src-dom", "do zig build test-launch -Dspec=dom -Dtest-filter=" },
+        .{ "tests-cli", "do zig build test-launch -Dspec=browser -Dtest-filter=" },
         .{ "tests-browser", "do zig build test-browser -Dtest-filter=" },
         // The build knows no such directory by itself, and would refuse to begin.
         .{ "tests-eventsource", "do zig build test-launch -Dtest-filter=" },

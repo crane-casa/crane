@@ -90,6 +90,8 @@ pub const Entry = struct {
         alone,
         /// It lost something that the measurement which it shared did not show.
         hidden_loss,
+        /// A check of the round has failed, and the trees are asked whose it is.
+        asks,
     };
 };
 
@@ -786,6 +788,7 @@ pub fn writeEntry(w: *Io.Writer, e: Entry) !void {
         .for_the_night => "the nightly gets a commit without all of its checks",
         .alone => "measured by itself",
         .hidden_loss => "lost something that nobody saw: an issue",
+        .asks => "it asks",
     }});
     if (e.change.len > 0) try w.print(": {s} {s}", .{ e.change, e.commit[0..@min(9, e.commit.len)] });
     if (e.text.len > 0) try w.print(": {s}", .{e.text});
@@ -903,9 +906,10 @@ pub const Desk = struct {
         return error.NeverIdle;
     }
 
+    /// What was said, but for what it only asks about.
     pub fn told(self: *Desk) ![]const u8 {
         var out: std.ArrayList(u8) = .empty;
-        for (try self.lander.journal(self.arena)) |e| try out.print(self.arena, "{t}{s}{s}\n", .{ e.what, if (e.change.len > 0) " " else "", e.change });
+        for (try self.lander.journal(self.arena)) |e| if (e.what != .asks) try out.print(self.arena, "{t}{s}{s}\n", .{ e.what, if (e.change.len > 0) " " else "", e.change });
         return out.items;
     }
 
@@ -997,6 +1001,80 @@ test "a change that fails goes back with what failed, whoever stands on it too, 
     try d.world.repository.do(&.{ "switch", "-q", "main" });
     try d.work();
     try testing.expect(std.mem.endsWith(u8, try d.told(), "back on-bad\nbegan\nround_green\nlanded bad\n"));
+}
+
+/// A round of a network, a change of the DOM and words, in which an old test of the network fails each time.
+fn oneFails(d: *Desk, arena: Allocator) !State {
+    try d.handIn("network", "main", "src/fetch/scheduler.zig", "1", 1);
+    try d.handIn("dom", "main", "src/dom/node.zig", "2", 2);
+    try d.handIn("words", "main", "docs/x.md", "3", 3);
+    try testing.expectEqual(.again, try d.lander.step(arena));
+    const first = (try d.lander.read(arena, State, "round.json")).?;
+    try testing.expectEqual(3, first.round.members.len);
+    return first;
+}
+
+/// How a job ends at a commit in which the old test of the network fails.
+fn oldFails(arena: Allocator, name: []const u8, commit: []const u8) !jobs_.Fake.End {
+    return .{ .name = try std.fmt.allocPrint(arena, "{s}@{s}", .{ name, commit[0..12] }), .exit = 1, .log = "crane-remote: tree {commit} clean\ntest\n+- test tests-fetch 3 pass, 1 fail (4 total)\nerror: 'old_test.test.x' failed:\n       FAIL old_test.test.x (first run: fail, batch 0 position 0, seed 0x1; alone: fail fail)\nfailed command: x\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n" };
+}
+
+const ask_for_old = std.fmt.comptimePrint("alone-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "old_test.test.x")))});
+
+test "who alone reaches a test that fails each time is asked about beside the round, which begins again without him" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    const first = try oneFails(&d, arena);
+    // The trees take their time to answer.
+    d.fake.slow = &.{ask_for_old};
+    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{ try oldFails(arena, "tests", first.round.head()), try oldFails(arena, ask_for_old, first.round.members[0].merge) });
+    for (0..12) |_| _ = try d.lander.step(arena);
+    // The others are on main before anybody has said whose it is, and nobody takes the one that is asked about.
+    try testing.expectEqualStrings("began\nbegan\nround_green\nlanded dom\nlanded words\n", try d.told());
+    try testing.expect(std.mem.find(u8, try d.toldInFull(arena), "asks: tests failed with old_test.test.x: /runs/") != null);
+    try testing.expect(std.mem.find(u8, try d.toldInFull(arena), "asks: network alone reaches old_test.test.x: the others begin again") != null);
+    var status: Io.Writer.Allocating = .init(arena);
+    try d.lander.writeStatus(arena, &status.writer);
+    try testing.expect(std.mem.find(u8, status.written(), "asked about beside it, since round 1: network\n") != null);
+    try testing.expect(std.mem.find(u8, status.written(), "waits: network") == null);
+    d.fake.slow = &.{};
+    for (0..4) |_| _ = try d.lander.step(arena);
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "landed words\nback network\n"));
+    try testing.expect(std.mem.find(u8, (try d.lander.fileText(arena, "back/network.txt")).?, "tests failed, and it alone reaches that: /runs/") != null);
+    try testing.expectEqual(null, try d.lander.fileText(arena, "aside.json"));
+}
+
+test "who was suspected and did not do it lands with the next round, and who did it goes out of the one that is open" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    const first = try oneFails(&d, arena);
+    d.fake.slow = &.{ask_for_old};
+    // The network's own tree passes, and so does main: it is the DOM.
+    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{try oldFails(arena, "tests", first.round.head())});
+    for (0..20) |_| if ((try d.lander.fileText(arena, "aside.json")) == null) {
+        _ = try d.lander.step(arena);
+    };
+    const second = (try d.lander.read(arena, State, "round.json")).?;
+    try testing.expectEqual(2, second.round.members.len);
+    try testing.expectEqualStrings("dom", second.round.members[0].change);
+    d.fake.slow = &.{try std.fmt.allocPrint(arena, "tests@{s}", .{second.round.head()[0..12]})};
+    for (0..6) |_| _ = try d.lander.step(arena);
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "back dom\n"));
+    d.fake.slow = &.{};
+    try d.work();
+    try testing.expectEqualStrings("", try d.at("ready/network"));
+    try testing.expectEqualStrings("", try d.at("ready/words"));
+    try testing.expectEqual(null, try d.world.repository.git.run(arena, &.{ "show", "main:src/dom/node.zig" }));
 }
 
 test "the last change of a round goes back, and its jobs are ended" {
