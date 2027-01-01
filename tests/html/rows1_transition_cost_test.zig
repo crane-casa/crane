@@ -2,10 +2,13 @@
 //! list of Speedometer has it. Counted in what is made for it, not in time.
 //!
 //! - The style that it gives its element is the one without it and its two values, which are known: no rule is cascaded again.
+//! - The layout hears nothing of a color: it makes no box.
 //! - Neither it nor its effect has a wrapper, and both go with their end, without a collection. What a script is handed of it then is what it always was.
 const std = @import("std");
 const testing = std.testing;
 const dom = @import("dom");
+const html = @import("html");
+const platform = @import("platform");
 const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 const Page = helpers.Page;
@@ -47,6 +50,35 @@ fn startsWithoutACascade() !void {
 
 test "the style of an element whose transition starts is made without a cascade" {
     try helpers.onFreshThread(startsWithoutACascade);
+}
+
+/// How many styles the layout of `page` has read again for a change since it was made.
+fn readAgain(page: Page) !u64 {
+    const rechecks = platform.adapter.layoutStyleRechecks(html.platform_state.of(page.browser.getRealm() orelse return error.NoRealm) orelse return error.NoPlatform);
+    return rechecks.full + rechecks.skipped;
+}
+
+fn isNothingToTheLayout() !void {
+    var read: [3]u64 = undefined;
+    for (&read, [_][]const u8{ "label { transition: none !important }", "", "label { transition: width 100s } .on label { width: 50px }" }) |*number, more| {
+        const page = try open(more);
+        defer page.close();
+        const before = try readAgain(page);
+        // It starts, runs in a frame, is turned round and ends.
+        try page.run("l.className = 'on'; l.offsetHeight");
+        try twoFrames(page);
+        try page.run("l.offsetHeight; l.className = ''; l.offsetHeight");
+        try twoFrames(page);
+        try page.run("l.offsetHeight");
+        number.* = try readAgain(page) - before;
+    }
+    errdefer std.debug.print("styles read again: {any}\n", .{read});
+    try testing.expectEqual(read[0], read[1]);
+    try testing.expect(read[2] >= read[0] + 2 * rows);
+}
+
+test "a color that has a transition has the layout read no more than one without" {
+    try helpers.onFreshThread(isNothingToTheLayout);
 }
 
 /// Halfway through, everything that goes by the color has the one of now: what the element has of it, and what its children inherit. (That a style is the one that
