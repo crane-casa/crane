@@ -29,6 +29,59 @@ test "the lists made by hand have the pixels that they are said to have" {
     try testing.expectEqual(@as(usize, 0), wrong);
 }
 
+/// `list` is drawn the same where it is a part of another one, behind `others`, of which nothing is seen (`Builder.insert`).
+fn expectSameInAnother(list: *const dl.List, others: []const dl.Owned) !void {
+    var to: dl.Builder = .init(testing.allocator);
+    defer to.deinit();
+    for (others) |*other| {
+        try to.add(.clip_rect, .{ .shape = .{ .rect = .of(-10, -10, 0, 0) } });
+        try to.insert(&other.list, &.{});
+        try to.pop();
+    }
+    try to.insert(list, &.{});
+    var made = try to.finish(list.size);
+    defer made.deinit();
+    const area: raster.Area = .{ .width = @intFromFloat(list.size.x), .height = @intFromFloat(list.size.y) };
+    const wanted = try raster.draw(testing.allocator, list, area);
+    defer testing.allocator.free(wanted);
+    const got = try raster.draw(testing.allocator, &made.list, area);
+    defer testing.allocator.free(got);
+    try testing.expectEqualSlices(u8, wanted, got);
+}
+
+test "a list that is put into another one is drawn as it is by itself" {
+    var others: [dl.samples.all.len]dl.Owned = undefined;
+    for (&others, dl.samples.all) |*other, sample| other.* = sample.make(testing.allocator) catch unreachable;
+    defer for (&others) |*other| other.deinit();
+    for (&others) |*own| try expectSameInAnother(&own.list, &others);
+    var seeds: std.Random.DefaultPrng = .init(testing.random_seed);
+    for (0..60) |_| {
+        const seed = seeds.random().int(u32);
+        errdefer std.debug.print("list {d}\n", .{seed});
+        var own = try random_lists.make(testing.allocator, seed);
+        defer own.deinit();
+        try expectSameInAnother(&own.list, &others);
+    }
+    // Another picture in the place of one, and none.
+    var b: dl.Builder = .init(testing.allocator);
+    defer b.deinit();
+    const red: [4]u8 = .{ 255, 0, 0, 255 };
+    const green: [4]u8 = .{ 0, 128, 0, 255 };
+    for (0..2) |i| try b.add(.image, .{ .image = try b.picture(.{ .width = 1, .height = 1, .pixels = &red, .is_opaque = true }), .source = .of(0, 0, 1, 1), .target = .of(@floatFromInt(4 * i), 0, 4, 4) });
+    var of_two = try b.finish(.{ .x = 8, .y = 4 });
+    defer of_two.deinit();
+    var to: dl.Builder = .init(testing.allocator);
+    defer to.deinit();
+    const other = try to.picture(.{ .width = 1, .height = 1, .pixels = &green, .is_opaque = true });
+    try to.insert(&of_two.list, &.{ .{ .image = 0, .by = other }, .{ .image = 1, .by = null } });
+    var made = try to.finish(.{ .x = 8, .y = 4 });
+    defer made.deinit();
+    const picture = try raster.draw(testing.allocator, &made.list, .{ .width = 8, .height = 4 });
+    defer testing.allocator.free(picture);
+    try testing.expectEqualSlices(u8, &green, picture[4 * 9 ..][0..4]);
+    try testing.expectEqualSlices(u8, &.{ 255, 255, 255, 255 }, picture[4 * 13 ..][0..4]);
+}
+
 /// The picture of `list` made `rows` at a time is that made at once: each byte, multiplied with its alpha, within so many of 255.
 fn expectSameInBands(list: *const dl.List, area: raster.Area, rows: u32, within: u8) !void {
     const whole = try raster.draw(testing.allocator, list, area);

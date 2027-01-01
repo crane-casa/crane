@@ -155,6 +155,13 @@ pub fn busy(server: *const Server, context: *const targets.Context) bool {
     return false;
 }
 
+/// What `from`'s page has begun to download is `to`'s from here on, with its process (Server.leaveUnseen).
+pub fn moved(server: *Server, from: *const targets.Context, to: *targets.Context) void {
+    for (server.downloads.known.items) |*one| if (one.context == from) {
+        one.context = to;
+    };
+}
+
 /// Renderer `context` has gone, and its downloads with it.
 pub fn rendererGone(server: *Server, context: *const targets.Context) void {
     for (server.downloads.known.items) |*one| if (one.context == context) {

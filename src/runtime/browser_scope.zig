@@ -190,6 +190,9 @@ pub const BrowserScope = struct {
     /// The tab whose page the window thread asks now whether it may go, or ends.
     /// The window thread's only.
     leaving: Leaving = .{},
+    /// Its pages were left while a script of theirs ran, and go on to their end where nobody sees them: their tab shows another one, of another process
+    /// (BrowserHost.goUnseen; GitHub #2559). They ask nobody anything and open no window. Set by any thread, once.
+    unseen: std.atomic.Value(bool) = .init(false),
     /// The Browser's performance monitor (dom.performance_monitor.Monitor)
     /// while a host is subscribed to a violation, else null: the hot paths
     /// - listener invoke, timer fire - load it and branch, reading no clock

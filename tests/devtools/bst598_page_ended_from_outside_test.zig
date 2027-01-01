@@ -1,7 +1,8 @@
 //! A page that does not answer any more is ended from outside, whatever its script does (GitHub #691, #1613, #130).
 //!
-//! First its script is asked to stop, and where that does not help the system ends its process; the browser waits for neither. A client that sends
-//! the tab somewhere else gets the page that it asked for, with the tab's history, and hears of no crash.
+//! A client that sends the tab somewhere else gets the page that it asked for, with the tab's history, in a process of its own, and hears of no crash. The page
+//! has its time before that, and some behind it where nobody sees it (GitHub #2559; procs691_left_busy_test.zig). Then, and where it is closed, its script is asked
+//! to stop, and where that does not help the system ends its process; the browser waits for neither.
 //!
 //! What the others do with a page in an endless loop (December 27, 2026; none answered in 45 s): Chrome 160.0.8195.19 answers `Page.navigate` to the
 //! same site and `Page.reload` at once, and the page never comes; to another site it comes in a new process. Firefox 162.0.2 (WebDriver BiDi) never
@@ -70,12 +71,13 @@ test "a page that does not answer goes where its client sends the tab" {
         const process = try hanging(&two, hang);
         defer two.stop();
         const from = two.mine.rec.log.items.len;
+        two.hurry();
         _ = try two.mine.call("Page.navigate", try two.format("{{\"url\":\"{s}/plain?again\"}}", .{two.origin}));
         try two.mine.arrived("/plain?again");
+        two.rest();
         try expectHistory(&two, 2, &.{ "/plain", "/next", "/plain?again" });
         try expectNoCrash(&two, from);
-        // The script of the first heard that it was to stop, and the process is the same.
-        if (hang == .loop) try testing.expectEqual(process, try two.processOf(two.mine.target)) else try two.untilGone(process);
+        try two.untilGone(process);
     }
 }
 
@@ -87,12 +89,14 @@ test "a page that does not answer is loaded again" {
         const process = try hanging(&two, hang);
         defer two.stop();
         const from = two.mine.rec.log.items.len;
+        two.hurry();
         _ = try two.mine.call("Page.reload", "{}");
         _ = try two.mine.rec.awaitEvent("Target.targetInfoChanged", "", from, &.{.{ .path = "params.targetInfo.targetId", .equals = two.mine.target }});
         try two.mine.arrived("/next");
+        two.rest();
         try expectHistory(&two, 1, &.{ "/plain", "/next" });
         try expectNoCrash(&two, from);
-        if (hang == .loop) try testing.expectEqual(process, try two.processOf(two.mine.target)) else try two.untilGone(process);
+        try two.untilGone(process);
     }
 }
 
@@ -107,12 +111,14 @@ test "a page that does not answer goes back in its tab's history" {
         // The browser knows the history of a page that does not answer.
         const history = try two.mine.call("Page.getNavigationHistory", "{}");
         const first = history.object.get("entries").?.array.items[0].object.get("id").?.integer;
+        two.hurry();
         _ = try two.mine.call("Page.navigateToHistoryEntry", try two.format("{{\"entryId\":{d}}}", .{first}));
         _ = try two.mine.rec.awaitEvent("Target.targetInfoChanged", "", from, &.{.{ .path = "params.targetInfo.targetId", .equals = two.mine.target }});
         try two.mine.arrived("/plain");
+        two.rest();
         try expectHistory(&two, 0, &.{ "/plain", "/next" });
         try expectNoCrash(&two, from);
-        if (hang != .loop) try two.untilGone(process);
+        try two.untilGone(process);
     }
 }
 

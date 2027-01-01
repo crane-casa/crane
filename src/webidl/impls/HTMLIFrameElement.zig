@@ -9331,8 +9331,10 @@ fn processIframeAttributes(element: *runtime.Instance, initial_insertion: bool) 
     navigateIframeOrFrame(element, url, null, referrer_policy, initial_insertion);
 }
 
-/// The current state of `element`'s referrerpolicy content attribute.
+/// The current state of `element`'s referrerpolicy content attribute, which a frame of a frameset has not (HTML 16.3, "process the
+/// frame attributes").
 fn referrerPolicyOf(element: *runtime.Instance) fetch_mod.internal.ReferrerPolicy {
+    if (element.stateAs(interfaces.HTMLFrameElement.State) != null) return .empty;
     const attribute = interfaces.Element.call_getAttribute(element, runtime.DOMString.initInterned("referrerpolicy")) catch null;
     return fetch_mod.internal.policy_container.referrerPolicyFromAttribute(if (attribute) |a| a.asSlice() else null);
 }
@@ -9997,6 +9999,8 @@ fn createBrowsingContextAndDocument(container: *runtime.Instance, integration: *
     const use_opaque_origin = creation_flags.origin;
     integration.setNextSandboxingFlags(creation_flags);
     defer integration.setNextSandboxingFlags(.empty);
+    // (Who asks for the content document goes by what is noted of it: GitHub #2572.)
+    if (use_opaque_origin) if (integration.window_proxy) |*proxy| proxy.setDocumentOrigin(Origin.createOpaque());
 
     // The Browser's navigation observer hears of the child navigable before
     // its initial about:blank document commits (CDP frameAttached).

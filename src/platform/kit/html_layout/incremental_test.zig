@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const platform = @import("platform");
+const sorting = @import("sorting");
 const root = @import("root.zig");
 const turn_mod = @import("turn.zig");
 const Turn = turn_mod.Turn;
@@ -5694,6 +5695,8 @@ fn columnBreak(r: std.Random) LayoutStyle.ColumnBreak {
 /// What is seen of a random page, as it is and on paper: the list is a good one each time, whatever its source leaves open, and nothing of a layout for paper is left in the page's own, which
 /// `Fixture.expectWhole` compares next.
 const Painting = struct {
+    const Compared = enum { all, some };
+
     fn paint(context: ?*anyopaque, node: platform.LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) callconv(.c) i32 {
         return write(node, what, to) catch |err| {
             const f: *Fixture = @alignCast(@fieldParentPtr("tree", @as(*TestTree, @ptrCast(@alignCast(context)))));
@@ -5717,7 +5720,8 @@ const Painting = struct {
             .group_end => {},
             .has_outline => return @intFromBool(node.id % 5 == 0),
             .link => try to.add(.link, .{ .rect = box, .target = try to.textOf("#x") }),
-            else => try to.add(.fill_rect, .{ .rect = box, .paint = .of(.black) }),
+            // (Its colour says whose it is.)
+            else => try to.add(.fill_rect, .{ .rect = box, .paint = .of(.hex(@intCast(node.id % (1 << 24)))) }),
         }
         return 0;
     }
@@ -5742,14 +5746,15 @@ const Painting = struct {
     }
 
     /// (To the layout every error of its source is a want of memory: a box that is none has its own name here.)
-    fn check(f: *Fixture, r: std.Random, is_extreme: bool) !void {
-        return draw(f, r, is_extreme) catch |err| if (f.has_wrong_box) error.WrongBox else err;
+    /// `which`: how many of its prints are compared with one that is written some sheets at a time, which is laid out twice more.
+    fn check(f: *Fixture, r: std.Random, is_extreme: bool, which: Compared) !void {
+        return draw(f, r, is_extreme, which) catch |err| if (f.has_wrong_box) error.WrongBox else err;
     }
 
     /// `is_extreme`: a page as high as there can be goes on for 10,001 small sheets, which is as many as there are at the most (column_breaks.zig), and each costs as much as one of any other page does
     /// (GitHub #2566). So its sheets are high ones, of which it has a hundred or two, after one read in three, and what is drawn there ends sooner than it does in
     /// a program.
-    fn draw(f: *Fixture, r: std.Random, is_extreme: bool) !void {
+    fn draw(f: *Fixture, r: std.Random, is_extreme: bool, which: Compared) !void {
         f.layout.source.?.paint = paint;
         f.layout.source.?.pageName = pageName;
         {
@@ -5777,7 +5782,133 @@ const Painting = struct {
         var list = try to.finish(.{ .x = 1, .y = 1 });
         defer list.deinit();
         try platform.display_list.check(&list.list);
+        // The same is on each sheet where they are written some at a time. (Of very many it would take too long here.)
+        if (is_extreme or made.count > 200 or made.is_vertical or which == .some and @mod(sheet.width, 4) != 0) return;
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const highest = made.times * @as(f64, if (sheet.look != null) 700 else sheet.height);
+        var all: Sheets = .{ .allocator = arena.allocator(), .count = made.count, .step = sheet.step * made.times, .height = highest };
+        try all.take(&list.list, 0, made.count);
+        var some: Some = .{ .sheets = .{ .allocator = arena.allocator(), .count = made.count, .step = sheet.step * made.times, .height = highest }, .asked = sheet, .builder = &to };
+        to = .init(testing.allocator);
+        var few = sheet;
+        // (One, two or three, and mostly of many as many as make six lists.)
+        few.at_once, few.context, few.written = .{ @max(1 + made.count % 3, if (which == .all) 1 else made.count / 6), &some, Some.written };
+        try testing.expectEqual(made, try f.layout.printList(TestTree.document, few, &to));
+        try some.failure;
+        const own, const other = .{ all.sorted(), some.sheets.sorted() };
+        for (0..@max(own.len, other.len)) |i| {
+            if (i < own.len and i < other.len and std.mem.eql(f32, &own[i], &other[i])) continue;
+            std.debug.print("of {d} sheets, {d} at a time, in the order of sheet, left, top, width, height, how deep and node: {any} and all at once {any}\n", .{ made.count, few.at_once, if (i < other.len) other[i] else null, if (i < own.len) own[i] else null });
+            return error.TestExpectedEqual;
+        }
     }
+
+    /// What is seen on each sheet: for each command that says where it draws the sheet, its rectangle there, how deep it is and whose.
+    const Sheets = struct {
+        allocator: std.mem.Allocator,
+        count: u32,
+        step: f64,
+        /// How high the highest of them may be: what is below that is between it and the next one, and is on none.
+        height: f64,
+        all: std.ArrayList([7]f32) = .empty,
+
+        fn take(self: *Sheets, list: *const platform.display_list.List, first: u32, count: u32) !void {
+            const dl = platform.display_list;
+            const At = struct { by: [6]f64, clip: dl.Rect, is_known: bool };
+            var stack: std.ArrayList(At) = .empty;
+            try stack.append(self.allocator, .{ .by = .{ 1, 0, 0, 1, 0, 0 }, .clip = .of(-1e9, -1e9, 2e9, 2e9), .is_known = true });
+            for (list.commandsOf(list.main)) |command| {
+                var now = stack.items[stack.items.len - 1];
+                switch (list.item(command)) {
+                    .pop => {
+                        _ = stack.pop();
+                        continue;
+                    },
+                    .transform => |m| {
+                        const b = now.by;
+                        now.by = .{ b[0] * m.a + b[2] * m.b, b[1] * m.a + b[3] * m.b, b[0] * m.c + b[2] * m.d, b[1] * m.c + b[3] * m.d, b[0] * m.e + b[2] * m.f + b[4], b[1] * m.e + b[3] * m.f + b[5] };
+                        try stack.append(self.allocator, now);
+                    },
+                    .clip_rect => |clip| {
+                        now.clip = both(now.clip, seen(&now.by, clip.shape.rect));
+                        try stack.append(self.allocator, now);
+                    },
+                    .projection => {
+                        now.is_known = false;
+                        try stack.append(self.allocator, now);
+                    },
+                    .clip_path, .layer => try stack.append(self.allocator, now),
+                    .fill_rect => |fill| if (now.is_known) {
+                        const at = both(now.clip, seen(&now.by, fill.rect));
+                        if (!(at.width > 0.5 and at.height > 0.5)) continue;
+                        const from_sheet: u32 = @intFromFloat(std.math.clamp(@floor(at.y / self.step), @as(f64, @floatFromInt(first)), @as(f64, @floatFromInt(first + count))));
+                        const to_sheet: u32 = @intFromFloat(std.math.clamp(@floor((at.y + at.height) / self.step) + 1, @as(f64, @floatFromInt(from_sheet)), @as(f64, @floatFromInt(first + count))));
+                        for (from_sheet..to_sheet) |n| {
+                            const from: f64 = @as(f64, @floatFromInt(n)) * self.step;
+                            if (at.y + at.height <= from or at.y >= from + self.height) continue;
+                            const top, const end = .{ @max(at.y, from) - from, @min(at.y + at.height, from + self.height) - from };
+                            try self.all.append(self.allocator, .{ @floatFromInt(n), tenths(at.x), tenths(top), tenths(at.width), tenths(end - top), @floatFromInt(stack.items.len), @round(fill.paint.color.blue * 255) + 256 * @round(fill.paint.color.green * 255) });
+                        }
+                    },
+                    else => {},
+                }
+            }
+        }
+
+        fn seen(by: *const [6]f64, rect: platform.display_list.Rect) platform.display_list.Rect {
+            var from = [2]f64{ std.math.inf(f64), std.math.inf(f64) };
+            var to = [2]f64{ -std.math.inf(f64), -std.math.inf(f64) };
+            for ([_]f64{ rect.x, rect.x + rect.width }) |x| for ([_]f64{ rect.y, rect.y + rect.height }) |y| for (&from, &to, 0..) |*least, *most, i| {
+                const at = by[i] * x + by[2 + i] * y + by[4 + i];
+                least.*, most.* = .{ @min(least.*, at), @max(most.*, at) };
+            };
+            return .of(@floatCast(from[0]), @floatCast(from[1]), @floatCast(to[0] - from[0]), @floatCast(to[1] - from[1]));
+        }
+
+        fn both(a: platform.display_list.Rect, b: platform.display_list.Rect) platform.display_list.Rect {
+            const x = @max(a.x, b.x);
+            const y = @max(a.y, b.y);
+            return .of(x, y, @max(0, @min(a.x + a.width, b.x + b.width) - x), @max(0, @min(a.y + a.height, b.y + b.height) - y));
+        }
+
+        fn tenths(n: f64) f32 {
+            return @floatCast(@round(n * 10) / 10);
+        }
+
+        fn sorted(self: *Sheets) []const [7]f32 {
+            sorting.unstable([7]f32, self.all.items, {}, struct {
+                fn isBefore(_: void, a: [7]f32, b: [7]f32) bool {
+                    return std.mem.order(f32, &a, &b) == .lt;
+                }
+            }.isBefore);
+            return self.all.items;
+        }
+    };
+
+    const Some = struct {
+        sheets: Sheets,
+        asked: platform.PrintSheet,
+        builder: *platform.display_list.Builder,
+        failure: anyerror!void = {},
+
+        fn written(context: ?*anyopaque, first: u32, count: u32) callconv(.c) platform.PrintSheet.Next {
+            const self: *Some = @ptrCast(@alignCast(context));
+            self.take(first, count) catch |err| {
+                self.failure = err;
+                return .ends;
+            };
+            return .goes_on;
+        }
+
+        fn take(self: *Some, first: u32, count: u32) !void {
+            var list = try self.builder.finish(.{ .x = 1, .y = 1 });
+            defer list.deinit();
+            self.builder.* = .init(testing.allocator);
+            try platform.display_list.check(&list.list);
+            try self.sheets.take(&list.list, first, count);
+        }
+    };
 };
 
 test "pages of random rounds that were painted, and laid out in another way than a whole layout has them (GitHub #717)" {
@@ -5794,6 +5925,20 @@ test "pages of random rounds that were painted, and laid out in another way than
         try fuzzRoundWith(0x1364d245c227e13, 47, .{ .subgrids = false, .paints = true, .marks = marks, .changes = 3 });
         try fuzzRoundWith(0x8111c0317a5b52ce, 31, .{ .paints = true, .marks = marks, .changes = 3 });
     }
+    // #2487: a box that is moved in each of its pieces to another sheet than its own, and one of those in another that is moved.
+    try fuzzRoundWith(0x68f83793a8a152eb, 25, .{ .paints = true, .changes = 3, .compares = .all });
+    try fuzzRoundWith(0xf1ed0dd89f6e71ce, 45, .{ .paints = true, .changes = 3, .compares = .all });
+    // A header that goes on over two sheets and more, on the later ones too, and is moved in others.
+    try fuzzRoundWith(0x231658b49478a089, 31, .{ .paints = true, .changes = 3, .compares = .all });
+    try fuzzRoundWith(0xe32ac20af9b7b982, 47, .{ .paints = true, .changes = 3, .compares = .all });
+    // Half of a border of a table in a header is on the sheet behind the header's.
+    try fuzzRoundWith(0x6ca7a9ee0b7783f7, 51, .{ .paints = true, .changes = 3, .compares = .all });
+    // And those of a table around one that is painted several times are there once.
+    try fuzzRoundWith(0x8ce26ee50c22fc1b, 37, .{ .paints = true, .changes = 3, .compares = .all });
+    // What is in a drawing that is a size container had the size of that in the window.
+    try fuzzRoundWith(0xec80c7d96145ab62, 44, .{ .paints = true, .changes = 3, .compares = .all });
+    // The backdrop of a box whose inside is skipped, which is in no box.
+    try fuzzRoundWith(0xd7d751874e9b90a4, 17, .{ .paints = true, .changes = 3, .compares = .all });
 }
 
 test "fuzz: random pages of each kind are painted, on a screen and on paper (GitHub #717)" {
@@ -5830,6 +5975,7 @@ const Model = struct {
     held_back: ?*usize = null,
     /// It is painted after each read (`Painting`).
     paints: bool = false,
+    compares: Painting.Compared = .some,
     /// Half of the elements that are transformed are on a path in what contains them (`TestTree.paths`).
     paths: bool = false,
     /// Half of the styles have one number or a few that are as large or as small as a page can make them (`Fuzz.Numbers`), and this has how many there were.
@@ -5918,7 +6064,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
             std.debug.print("fuzz round seed 0x{x}, version {d}{s}{s}{s}{s}, at most {d} changes between two reads\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "", if (model.marks) ", told as Crane tells" else "", if (model.subgrids) ", with subgrids" else "", if (model.lines) ", with lines beside floats" else "", model.changes });
             return err;
         };
-        if (model.paints) Painting.check(&f, rand, model.extremes != null) catch |err| {
+        if (model.paints) Painting.check(&f, rand, model.extremes != null, model.compares) catch |err| {
             f.dump(1, 0);
             std.debug.print("painted in fuzz round seed 0x{x}, version {d}\n", .{ seed, version });
             return err;
@@ -7904,12 +8050,11 @@ test "fuzz: numbers as large and as small as a page can make them: every increme
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x2316);
     var made: usize = 0;
     for ([_]u8{ 2, 5, 10, 14, 15, 16, 21, 25, 28, 30, 32, 34, 37, 44, 45, 46, 47, 50, 51, 52, 53, 54, 55 }) |version| {
-        // (Two of each: these take ten times as long as any other random test, and each run has others.)
-        for (0..2) |n| try fuzzRoundWith(prng.random().int(u64), version, .{ .extremes = &made, .paints = n % 2 == 1 });
+        for (0..4) |n| try fuzzRoundWith(prng.random().int(u64), version, .{ .extremes = &made, .paints = n % 2 == 1 });
     }
     // (Some dozens in each round.)
     errdefer std.debug.print("{d} numbers\n", .{made});
-    try testing.expect(made > 1_000);
+    try testing.expect(made > 2_000);
 }
 
 test "a fuzz round that once differed (version 52): a box across a container goes on behind the last column that there may be, with a piece without an end (GitHub #2339)" {

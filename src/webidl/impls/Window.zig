@@ -3927,8 +3927,9 @@ pub fn call_focus(instance: *runtime.Instance) anyerror!void {
     // false, then return."
     if (!focus.allowFocusSteps(document)) return;
     // 4. "Run the focusing steps with current": a navigable's focus target
-    // is its active document (the focusing steps' step 2).
-    focus.focusingSteps(document, null, .other);
+    // is its active document (the focusing steps' step 2), or what has the
+    // focus in it.
+    focus.focusingSteps(focus.areaIn(document), null, .other);
     // 5. A top-level traversable's notification to the user: Crane draws
     // nothing.
 }
@@ -4894,6 +4895,8 @@ fn popupByName(window: *runtime.Instance, name: []const u8) ?NamedPopup {
 /// observer (dom.auxiliary_navigables.create). Null when none can be made.
 fn newTopLevelTraversable(window: *runtime.Instance, target: []const u8, opening: @import("dom").auxiliary_navigables.Opening, is_popup: bool, current_window: *runtime.Instance, first_url: []const u8) error{OutOfMemory}!?struct { integration: *html_core.IFrameIntegration, window: *runtime.Instance } {
     const internal = getInternal(window) orelse return null;
+    // Nobody sees the page any more, and nobody would see that one.
+    if (window.ctx.browserScope()) |scope| if (scope.unseen.load(.acquire)) return null;
     const allocator = internal.allocator;
     const auxiliary_navigables = @import("dom").auxiliary_navigables;
     const noopener = opening != .opener;

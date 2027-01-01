@@ -192,14 +192,20 @@ pub const Flags = packed struct(u16) {
     /// style pointer. display:contents forwards its nearest principal box;
     /// display:none suppresses all descendant boxes.
     box_context: enum(u2) { suppressed, grid, other } = .other,
-    /// Display 4 §2.7: the element's children are the items of a flex or a
-    /// grid container: its own, or, for one with display: contents, which
-    /// makes no box (§2.5), those of the container that it is in.
-    holds_items: bool = false,
+    /// Display 4 §2.7: what the element's children are: its own, or, for one
+    /// with display: contents, which makes no box (§2.5), those of the
+    /// container that it is in.
+    holds: enum(u2) {
+        other,
+        /// The items of a flex or a grid container, blocks all of them.
+        items,
+        /// Those of a `-webkit-box`: a block is one, and what is inline stays so, on lines in a box of nobody's (GitHub #2575).
+        items_and_lines,
+        /// Ruby 1 2.2: it is a ruby or a part of one, or an inline box in one, and has inline-level boxes alone in it.
+        inlines,
+    } = .other,
     /// The element's box is such an item: one in flow.
     is_item: bool = false,
-    /// Display 4 2.7, Ruby 1 2.2: it is a ruby or a part of one, or an inline box in one, and has inline-level boxes alone in it.
-    holds_inline: bool = false,
     /// CSS UI 4 7.2: the page says something of its background or its borders ("author-level" declarations of "appearance disabling properties"), whatever: a
     /// control whose `appearance` is `auto` is drawn by its style then. (Of an element whose `appearance` is `none` nothing is said here.)
     has_own_look: bool = false,
