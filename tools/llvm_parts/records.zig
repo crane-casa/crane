@@ -80,6 +80,7 @@ pub fn ofType(values: []u64, visitor: anytype) !void {
 
 pub const constant_code = struct {
     pub const set_type = 1;
+    pub const integer = 4;
     pub const aggregate = 7;
     pub const cast = 11;
     pub const block_address = 21;

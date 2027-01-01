@@ -189,6 +189,8 @@ const Namer = struct {
     places: std.AutoHashMapUnmanaged(u32, u64) = .empty,
     /// Of each text that says such a place the sum with it: `own` is without.
     exacts: std.AutoHashMapUnmanaged(u32, u64) = .empty,
+    /// Which constants are numbers.
+    integers: std.DynamicBitSetUnmanaged = .{},
     /// The sum of each variable and function at each step, with what it names as that was at the
     /// step before; 0 where it is not known yet. And those of the constants at this step.
     sums: [steps + 1][]u64 = @splat(&.{}),
@@ -435,7 +437,10 @@ const Namer = struct {
     /// Of a function's type and code, with all that the code names.
     fn sumOfCode(self: *const Namer, value: u32) u64 {
         var is = sum(self.kinds[value], &.{self.code[value]});
-        for (self.namedInCode(value)) |other| is = sum(is, &.{self.own[other]});
+        const names = self.namedInCode(value);
+        for (names, 0..) |other, i| if (!self.isLength(names, i)) {
+            is = sum(is, &.{self.own[other]});
+        };
         return is;
     }
 
@@ -573,10 +578,12 @@ const Namer = struct {
         self.owners = try self.memory.alloc(u32, all);
         @memset(self.owners, none);
         self.constants = try self.zeros(s.constants.at.items.len);
+        self.integers = try .initEmpty(self.memory, s.constants.at.items.len);
         for (s.constants.at.items, s.typed.items, first..) |at, of_type, value| {
             const fields = try s.again(&s.constants, at);
             const from: u32 = @intCast(self.others.items.len);
             const is_place = of_type == self.place and fields[0] == records.constant_code.aggregate and fields.len > 2;
+            if (fields[0] == records.constant_code.integer) self.integers.set(value - first);
             if (records.isText(fields[0])) {
                 if (try self.nameInText(fields[1..], true)) try self.texts.append(self.memory, @intCast(value - first));
             } else {
@@ -1017,8 +1024,19 @@ const Namer = struct {
         var is = self.own[value];
         const span = self.spanInCode(value);
         const to = if (self.places.contains(@intCast(value))) span.to - 2 else span.to;
-        for (span.from..to) |i| is = sum(is, &.{try self.sumOf(self.others.items[i], step, depth + 1)});
+        for (span.from..to) |i| if (!self.isLength(self.others.items[span.from..span.to], i - span.from)) {
+            is = sum(is, &.{try self.sumOf(self.others.items[i], step, depth + 1)});
+        };
         return is;
+    }
+
+    /// Whether the number at `i` of what a value names says how long the text before it is, and that one says a line: it is
+    /// another where the line has a digit more.
+    fn isLength(self: *const Namer, names: []const u32, i: usize) bool {
+        const named = self.splitter.named.items;
+        if (i == 0 or names[i] < named.len or names[i - 1] >= named.len) return false;
+        const text = named[names[i - 1]];
+        return text.kind == .variable and self.exacts.contains(@intCast(@min(text.of, none))) and self.integers.isSet(names[i] - named.len);
     }
 
     // ---- The names ----
