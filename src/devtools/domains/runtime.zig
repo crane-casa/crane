@@ -264,7 +264,7 @@ fn sendToClient(context: ?*anyopaque, message: []const u8) void {
             if (s.leaving) return refuseWaiting(session, id);
         } else if (s.dispatching) |command| {
             command.answered = true;
-            if (command.changes) session.changed(.Runtime);
+            if (command.changes) session.changedByCommand(.Runtime);
         }
     } else if (s.held != null and holdContext(session, message)) return;
     session.sendRaw(message);

@@ -409,6 +409,9 @@ pub const RemoteRenderer = struct {
         /// What the page's process has said of the session's domains since it attached there.
         /// OWNED.
         kept: page_domains.Kept = .{},
+        /// What it has said of them for a command whose answer is still to come: none of it holds before. The tab may go on without the page between the two, and
+        /// then the next one is asked instead (`beLeft`, Server.goOnElsewhere). OWNED.
+        with_answer: page_domains.Kept = .{},
 
         /// Whether it is a session on the page of `tab`.
         fn isOfPage(self: *const Waiting, tab: TabId) bool {
@@ -416,8 +419,10 @@ pub const RemoteRenderer = struct {
         }
 
         fn letGo(self: Waiting, allocator: Allocator) void {
-            var kept = self.kept;
-            kept.deinit(allocator);
+            for ([_]page_domains.Kept{ self.kept, self.with_answer }) |one| {
+                var kept = one;
+                kept.deinit(allocator);
+            }
             switch (self.whose) {
                 .tab, .worker => {},
                 // The requests that it decided on went with their page.
@@ -565,6 +570,9 @@ pub const RemoteRenderer = struct {
     /// the server for the next page, this process or the other: whichever comes first, this or the marker (main, January 1, 2027; GitHub #2559). The thread that
     /// hears the channel says the marker under the same lock, and hears a request that the page's thread makes behind it behind it: of one that it has not heard it
     /// has heard no request either, and from here on it lets none through. So a server is asked once. The devtools thread.
+    ///
+    /// What the page has answered by then is answered, and what its commands left is in what is returned; of what it says from here on no session hears a word, so that
+    /// the next page is asked for all that had no answer.
     pub fn beLeft(self: *RemoteRenderer, marker: *const messages.Passed) ?*CrashKeep {
         lock(&self.lines_lock);
         defer unlock(&self.lines_lock);
@@ -573,6 +581,14 @@ pub const RemoteRenderer = struct {
         const keep = self.keepOf(.{}) orelse return null;
         self.relays.network.is_left.store(true, .release);
         self.relays.service_workers.is_left.store(true, .release);
+        var i = self.lines.count();
+        while (i > 0) {
+            i -= 1;
+            const waiting = self.lines.values()[i];
+            if (waiting.whose != .tab) continue;
+            self.lines.swapRemoveAt(i);
+            waiting.letGo(self.allocator);
+        }
         return keep;
     }
 
@@ -1169,7 +1185,9 @@ pub const RemoteRenderer = struct {
                 // Its session may have gone here.
                 const waiting = self.lines.getPtr(k.line) orelse return;
                 if (waiting.whose != .tab) return error.Malformed;
-                _ = try waiting.kept.put(self.allocator, k.state.domain, k.state.bytes);
+                // (One that is said by itself has in it what one before it had that waits for its answer, and waits with it.)
+                const waits = k.comes_with_answer or waiting.with_answer.messages.get(k.state.domain) != null;
+                _ = try (if (waits) &waiting.with_answer else &waiting.kept).put(self.allocator, k.state.domain, k.state.bytes);
             },
             .history => |h| {
                 lock(&self.lines_lock);
@@ -1586,6 +1604,16 @@ pub const RemoteRenderer = struct {
         return self.pass(its.line, text);
     }
 
+    /// The answer to the session's command `id` has come, and holds: whether it is awaited still. What the command left is kept from here on, in one step with that.
+    fn isAnswered(self: *RemoteRenderer, line: Line, id: i64) bool {
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        const waiting = self.lines.getPtr(line) orelse return false;
+        if (!waiting.link.answered(id)) return false;
+        waiting.kept.take(self.allocator, &waiting.with_answer);
+        return true;
+    }
+
     /// One message of a session goes to its client: an answer that is awaited from this process, or an event of what the
     /// session has there. A page speaks for itself alone.
     fn pass(self: *RemoteRenderer, line: Line, text: []const u8) ipc.wire.Error!void {
@@ -1597,7 +1625,7 @@ pub const RemoteRenderer = struct {
             .tab, .worker => switch (said) {
                 // Nobody waits for it, or no more: Chrome's browser drops such a one too
                 // (content/browser/devtools/devtools_session.cc, DispatchProtocolResponse).
-                .answer => |id| if (!link.answered(id)) return,
+                .answer => |id| if (!self.isAnswered(line, id)) return,
                 // Other targets, contexts and downloads are the browser's to tell of.
                 .event => |name| if (std.mem.startsWith(u8, name, "Target.") or std.mem.startsWith(u8, name, "Browser.")) return error.Malformed,
                 .failure => {},
