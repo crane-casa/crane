@@ -8167,6 +8167,10 @@ test "a fuzz round that once differed (version 32): a subgrid left its grid and 
     try fuzzRoundWith(0xd2ca1622963c48d2, 32, .{ .subgrids = true, .marks = false, .changes = 1 });
 }
 
+test "a fuzz round that once differed (version 32): a subgrid said how wide it is as it had before, and the grid around had what it told it of another height (GitHub #2551)" {
+    try fuzzRoundWith(0xbb4c775579af17f6, 32, .{ .subgrids = true, .marks = true, .changes = 1 });
+}
+
 test "a layout that runs out of memory at any of its allocations gives back each style that it took, and is none where its columns were not filled (GitHub #2522)" {
     var at: usize = 0;
     while (true) : (at += 1) {
