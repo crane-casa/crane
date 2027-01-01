@@ -272,12 +272,25 @@ pub const Painter = struct {
         try self.outlinesBefore(index);
     }
 
+    /// The borders of the tables whose last box is before place `before`: of all, or of those that are in box `of` or not, and of the others nothing.
+    fn edgesOf(self: *Painter, ends: *[]const TableEnd, before: usize, which: union(enum) { all, of: Index, not_of: Index }) Error!void {
+        while (ends.len != 0 and ends.*[0].place < before) : (ends.* = ends.*[1..]) {
+            const end = &ends.*[0];
+            switch (which) {
+                .all => {},
+                .of => |box| if (!isIn(self.tree, end.part orelse end.table, box)) continue,
+                .not_of => |box| if (isIn(self.tree, end.part orelse end.table, box)) continue,
+            }
+            try self.tableEdges(end);
+        }
+    }
+
     /// The box at `at` in `order`, and the borders of the tables that end there: the first of `ends`.
     fn oneOf(self: *Painter, order: []const Index, at: usize, ends: *[]const TableEnd) Error!void {
         const index = order[at];
         try self.waitingBefore(index, at);
         try self.one(index);
-        while (ends.len != 0 and ends.*[0].place == at) : (ends.* = ends.*[1..]) try self.tableEdges(&ends.*[0]);
+        try self.edgesOf(ends, at + 1, if (self.copy) |*copy| .{ .of = copy.box } else .all);
     }
 
     /// The background of the page is on what is printed on of each sheet, and goes on from one to the next, as in Chrome 160 and Firefox 162. (Safari 27.3 has it on the paper around that too.)
@@ -346,6 +359,10 @@ pub const Painter = struct {
             // (There may be ten thousand sheets, and a header on each.)
             if (self.tree.sheets != null) self.forget();
         }
+        // (A table around them has its borders once.)
+        self.copy = null;
+        ends.* = of_all;
+        try self.edgesOf(ends, end, .{ .not_of = many.box });
         return end;
     }
 
@@ -652,9 +669,9 @@ pub const Painter = struct {
     }
 
     fn tableEdges(self: *Painter, end: *const TableEnd) Error!void {
-        const part = end.part orelse return self.edgesIn(end.table, .all);
-        try self.open(try self.under(part));
-        return self.edgesIn(end.table, .{ .on = try self.placeOf(part) });
+        // (The last box in the table may be clipped by one in there, or seen through a group: they are not.)
+        try self.open(try self.under(end.part orelse end.table));
+        return self.edgesIn(end.table, if (end.part) |part| .{ .on = try self.placeOf(part) } else .all);
     }
 
     /// Of all cells of `table`, of those in a part of it, or what is on a rectangle.
