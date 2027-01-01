@@ -569,6 +569,8 @@ pub const IFrameIntegration = struct {
     /// Where that document begins instead of at its fragment ("restore
     /// persisted state" step 1), for a traversal or a reload: taken with it.
     next_beginning: ?joint_history.JointHistory.Beginning = null,
+    /// And what its URL had behind `:~:`, with how it was asked for (dom.text_directives): taken with it. An engine's.
+    next_directive: ?*const anyopaque = null,
 
     /// The document that the commit makes has storage access: the one that it follows had it, and loaded it itself (Storage Access API 3.3).
     next_has_storage_access: bool = false,
@@ -606,6 +608,9 @@ pub const IFrameIntegration = struct {
     /// #465's crawl signals). Set just before the commit and cleared after,
     /// as `next_refresh`. Owned.
     next_robots_tag: ?[]u8 = null,
+
+    /// The `Document-Policy` of that response says `force-load-at-top` (dom.document_rare_data `loads_at_top`). Set just before the commit and cleared after.
+    next_loads_at_top: bool = false,
 
     /// The `Content-Language` header of that response, isomorphic decoded: the
     /// document's language where nothing in it says one (HTML 3.2.6.2). Set

@@ -296,6 +296,8 @@ pub const InternalState = struct {
     last_modified_known: bool = false,
     /// HTML "page showing": set when pageshow fires at the end of loading.
     page_showing: bool = false,
+    /// "Text directive user activation" (dom.text_directives).
+    text_directive_user_activation: bool = false,
     /// The document's load event is under way: set as "the end" step 9.5
     /// fires load at the window, cleared once pageshow has fired (step 9.11),
     /// with the container's load event steps between - Blink's

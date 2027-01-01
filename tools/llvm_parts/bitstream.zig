@@ -50,7 +50,7 @@ pub const Reader = struct {
         return low | self.bits(n - 32) << 32;
     }
 
-    /// A number in pieces of `n` bits, at most 32, whose highest bit says that another follows.
+    /// A number in pieces of `n` bits, 2 to 32, whose highest bit says that another follows.
     pub inline fn vbr(self: *Reader, n: u7) error{Malformed}!u64 {
         @setRuntimeSafety(false);
         const more = @as(u64, 1) << @intCast(n - 1);
@@ -176,7 +176,11 @@ pub const Abbreviations = struct {
             }
             operand.* = switch (reader.bits(3)) {
                 1 => .{ .fixed = try width(reader) },
-                2 => .{ .vbr = try width(reader) },
+                // One bit of each piece says that another follows: pieces of one have no room for a number, and never move on in it.
+                2 => .{ .vbr = switch (try width(reader)) {
+                    1 => return error.Malformed,
+                    else => |n| n,
+                } },
                 3 => .array,
                 4 => .char6,
                 5 => .blob,
@@ -457,6 +461,25 @@ test "what is written is read back: fields across words, long numbers, copies th
             const n: u7 = @intCast(@min(13, to - reader.at));
             try testing.expectEqual(reader.bits(n), again.bits(n));
         }
+    }
+}
+
+test "a number in pieces of one bit is refused, for there is no room beside the mark that another follows" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_]struct { u64, bool }{ .{ 1, false }, .{ 2, true }, .{ 32, true }, .{ 33, false } }) |case| {
+        const n, const is_taken = case;
+        // One operand: no literal, a number in pieces, of `n` bits.
+        var writer: Writer = .{ .gpa = arena };
+        try writer.vbr(1, 5);
+        try writer.bits(0, 1);
+        try writer.bits(2, 3);
+        try writer.vbr(n, 5);
+        try writer.alignWord();
+        var reader: Reader = .{ .bytes = try padded(arena, writer.bytes.items) };
+        var abbreviations: Abbreviations = .{ .arena = arena };
+        if (is_taken) try abbreviations.define(&reader) else try testing.expectError(error.Malformed, abbreviations.define(&reader));
     }
 }
 

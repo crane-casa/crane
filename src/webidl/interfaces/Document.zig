@@ -1941,7 +1941,7 @@ pub const Document = struct {
         // [SameObject] - Return cached instance
         if (kept_fragmentDirective(state)) |cached| return cached;
         const value = try DocumentImpl.get_fragmentDirective(instance);
-        try @import("dom").same_object_cache.made(instance, value, "fragmentDirective", .impl_keeps);
+        try @import("dom").same_object_cache.made(instance, value, "fragmentDirective", .per_miss);
         state.own.cached_fragmentDirective = value;
         state.own.cached_fragmentDirective_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -3182,7 +3182,7 @@ pub const Document = struct {
         .get_prerendering = @hasDecl(DocumentImpl, "get_prerendering"),
         .get_onprerenderingchange = true,
         .set_onprerenderingchange = true,
-        .get_fragmentDirective = false, // DocumentImpl.get_fragmentDirective is a NotImplemented stub
+        .get_fragmentDirective = @hasDecl(DocumentImpl, "get_fragmentDirective"),
         .get_timeline = @hasDecl(DocumentImpl, "get_timeline"),
         .get_modelContext = false, // DocumentImpl.get_modelContext is a NotImplemented stub
         .get_fonts = mixins.FontFaceSource.implemented.get_fonts,

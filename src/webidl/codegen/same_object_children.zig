@@ -83,6 +83,7 @@ pub const entries = [_]Entry{
     .{ .definer = "SVGElement", .attribute = "className", .made_by = "impls/SVGElement.zig get_className: a new SVGAnimatedString (interfaces.SVGAnimatedString.initWith)" },
     .{ .definer = "Node", .attribute = "childNodes", .holds_owner = true, .made_by = "impls/Node.zig get_childNodes: a new NodeList made live over the node's children (dom.node_lists.childNodes)" },
     .{ .definer = "Document", .attribute = "implementation", .made_by = "impls/Document.zig get_implementation: a new DOMImplementation (interfaces.DOMImplementation.initWith; the impl keeps no copy since lane keptchild1)" },
+    .{ .definer = "Document", .attribute = "fragmentDirective", .made_by = "impls/Document.zig get_fragmentDirective: a new FragmentDirective (interfaces.FragmentDirective.init)" },
     .{ .definer = "Document", .attribute = "applets", .made_by = "impls/Document.zig get_applets: a new, empty HTMLCollection (no root: it holds nothing)" },
     .{ .definer = "Document", .attribute = "anchors", .holds_owner = true, .made_by = "impls/Document.zig get_anchors: documentCollection, a new HTMLCollection live over the document" },
     .{ .definer = "Document", .attribute = "embeds", .holds_owner = true, .made_by = "impls/Document.zig get_embeds: documentCollection, a new HTMLCollection live over the document (plugins returns this object: no entry, impl_keeps)" },

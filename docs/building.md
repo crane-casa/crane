@@ -186,6 +186,15 @@ In billion instructions and GB for each process, with a counted profile that fit
 | in one part: the second | 1,880, 10.0 GB | 1,785, 10.1 GB | 1,773, 6.2 GB |
 | in one part: the machine code, in eight processes | 3,255, up to 2.6 GB each | 3,026, up to 3.4 GB each | 2,924, up to 2.2 GB each |
 
+The WebDriver browser is made in the same steps by `crane-webdriver-release` (GitHub #2475). As one compile (`crane-webdriver -Doptimize=ReleaseSafe`) nearly all of it was the work of one process, which nothing else could help. Whole builds from an empty cache, with debug information, January 1, 2027:
+
+| | the largest process | held at once | billion instructions | the wait, on a machine that did nothing else |
+| :--- | :--- | :--- | :--- | :--- |
+| Linux x86_64, `-j2`: one compile | 24.5 GB | 24.6 GB | 14,450 | |
+| the same in parts | 8.0 GB | 8.0 GB | 11,810 | |
+| Linux arm64, `-j6`: one compile | 36.7 GB | 36.8 GB | 12,968 | 22 minutes |
+| the same in parts | 8.1 GB | 14.4 GB | 10,304 | 13 minutes |
+
 ## Getting V8
 
 Crane links V8 16.0.141.32 (commit `01ea1430edb0`). [`building-v8.md`](building-v8.md) has the details: Chromium's `libc++`, ICU's data, Temporal's Rust, Chromium's Linux sysroot and the glibc floor, and the ELF `SHT_CREL` relocations Zig's linker needs stripped.
@@ -235,13 +244,14 @@ zig build check-release-linkage -j2  # the release CLI loads only the system's l
 zig build crane-release -j2 -Dstrip-programs  # without debug information, for a machine that only runs it ("A crash of a stripped program", below)
 zig build crane-lib-release -j2      # libcrane.a + include/crane.h
 zig build crane-webdriver -j2        # the WebDriver browser (zig-out/bin/crane-webdriver)
+zig build crane-webdriver-release -j2 # the same as crane-release is built: optimized, in parts
 zig build test -j2                   # unit and integration tests, codegen-check, every boundary lint
 zig build wpt-runner -j2             # the production WPT runner (the same build as crane-release)
 ```
 
 ### What the shipped build checks
 
-The release crane, the production WPT runner and the embeddable library (`crane-lib-release`'s `libcrane.a`) are one configuration ([`tests/wpt_runner/build_mode.zig`](../tests/wpt_runner/build_mode.zig), `releaseRunner`; `releaseLibrary` for the library, which differs only in that no archive is optimized at link time): ReleaseSafe, so Crane's Zig keeps its safety checks, and Crane's own C++ (`v8_wrapper.cpp`) and the C libraries keep the C sanitizer's undefined-behaviour checks as traps. libcurl's own sources have none in any build (`libcurl_sanitize_c` in `src/platform/kit/curl/curl_build.zig` says why). Two things are checked in every other build and not in this one, each by a decision of the user's:
+The release crane, the production WPT runner, the WebDriver browser of `crane-webdriver-release` and the embeddable library (`crane-lib-release`'s `libcrane.a`) are one configuration ([`tests/wpt_runner/build_mode.zig`](../tests/wpt_runner/build_mode.zig), `releaseRunner`; `releaseLibrary` for the library, which differs only in that no archive is optimized at link time): ReleaseSafe, so Crane's Zig keeps its safety checks, and Crane's own C++ (`v8_wrapper.cpp`) and the C libraries keep the C sanitizer's undefined-behaviour checks as traps. libcurl's own sources have none in any build (`libcurl_sanitize_c` in `src/platform/kit/curl/curl_build.zig` says why). Two things are checked in every other build and not in this one, each by a decision of the user's:
 
 | Without checks | Where it says so | Decided |
 |---|---|---|
@@ -274,7 +284,7 @@ Any host reads the programs of all four targets, and an entry of another build i
 
 ### A crash of a stripped program
 
-`-Dstrip-programs` leaves the debug information out of `crane`, `crane-release`, `wpt-runner`, `wpt-runner-bug-finding`, `gc-bench`, `crane-webdriver` and `crane-lib`. A Debug build has none by default where LLVM makes its code ([above](#a-debug-build-in-parts)); `-Dstrip-programs=false` keeps it. Much of the compiler's work on them is that information, and a program that is only run has no use for it: a cold `crane-release` on Linux x86_64 takes 13.3 trillion instructions without it in place of 22.5, and 20 GB of memory in place of 44. What ships keeps it: with the option, `crane-lib-release` and a crane made for a channel (`-Dchannel`) are refused by name. A build with `-Dsanitize-thread` takes no notice of it, because the thread checker names what it finds.
+`-Dstrip-programs` leaves the debug information out of `crane`, `crane-release`, `wpt-runner`, `wpt-runner-bug-finding`, `gc-bench`, `crane-webdriver`, `crane-webdriver-release` and `crane-lib`. A Debug build has none by default where LLVM makes its code ([above](#a-debug-build-in-parts)); `-Dstrip-programs=false` keeps it. Much of the compiler's work on them is that information, and a program that is only run has no use for it: a cold `crane-release` on Linux x86_64 takes 13.3 trillion instructions without it in place of 22.5, and 20 GB of memory in place of 44. What ships keeps it: with the option, `crane-lib-release` and a crane made for a channel (`-Dchannel`) are refused by name. A build with `-Dsanitize-thread` takes no notice of it, because the thread checker names what it finds.
 
 The trace of a stripped program has addresses and no names. Build the same commit with `-Dstrip-programs=false` and run that: it names its frames.
 

@@ -1824,8 +1824,7 @@ fn modifySelection(selection: *Instance, extend: bool, right: bool, step: CaretS
             var from = dom.selection.caretOf(selection) orelse return 0;
             // From the end of what is selected that the key goes to, as in a text area.
             if (!extend and !dom.selection.isCollapsed(selection)) {
-                const range = dom.selection.rangeOf(selection) orelse return 0;
-                const ends = dom.range_boundaries.of(range) orelse return 0;
+                const ends = dom.selection.boundsOf(selection) orelse return 0;
                 from = .{ .position = if (right) .{ .node = ends.end_container, .offset = ends.end_offset } else .{ .node = ends.start_container, .offset = ends.start_offset } };
             }
             const to = page_lines.moved(from, .{ .page = if (right) by else -by }) orelse return 0;

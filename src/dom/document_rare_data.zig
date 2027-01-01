@@ -75,12 +75,18 @@ pub const DocumentRareData = struct {
     /// initialize a Document object" step 17's neighbours). Owned.
     robots_tag: ?[]u8 = null,
 
+    /// The document's policy (Document Policy 4.2, from its response's `Document-Policy`) has `force-load-at-top`: as it loads, nothing scrolls it - not its fragment, and not
+    /// its history (URL Fragment Text Directives 3.8). The one configuration point that Crane has.
+    loads_at_top: bool = false,
+
     // === Elements few documents designate ===
 
     /// HTML 7.4.6.4 "target element": what :target matches, set by "scroll
     /// to the fragment"; initially null. A weak link - the element can be
     /// removed and freed while it is the target (dom.target_element).
     target_element: ?same_object.Link = null,
+    /// What a directive behind the fragment named, `#:~:text=` (dom.text_directives).
+    text_directives: @import("text_directives.zig").State = .{},
     /// HTML 4.16.3: the elements :hover and :active rest on - designated by
     /// a pointing device, being actively pointed at, in a formal activation
     /// state (dom.pointer_states). Weak links: the element can be removed
@@ -213,6 +219,7 @@ pub const DocumentRareData = struct {
         self.smil.deinit(allocator);
         self.use_shadow.deinit(allocator);
         self.drawing.deinit();
+        self.text_directives.deinit(allocator);
         if (self.counted_in) |memory| memory.sub(@sizeOf(DocumentRareData));
         allocator.destroy(self);
     }
@@ -227,6 +234,17 @@ pub fn setRobotsTag(document: *runtime.Instance, value: []const u8) error{OutOfM
     const copy = try internal.allocator.dupe(u8, value);
     if (rare.robots_tag) |old| internal.allocator.free(old);
     rare.robots_tag = copy;
+}
+
+/// Document Policy 9.5 and 9.8 for `force-load-at-top`, a Boolean which is false where nothing says otherwise.
+pub fn setLoadsAtTop(document: *runtime.Instance) error{OutOfMemory}!void {
+    const internal = @import("document_internals.zig").getInternal(document) orelse return;
+    (try internal.ensureRareData(document)).loads_at_top = true;
+}
+
+pub fn loadsAtTop(document: *runtime.Instance) bool {
+    const internal = @import("document_internals.zig").getInternal(document) orelse return false;
+    return (internal.rareData() orelse return false).loads_at_top;
 }
 
 /// `document`'s X-Robots-Tag, or null: BORROWED while the document lives.

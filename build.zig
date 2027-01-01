@@ -7151,6 +7151,41 @@ pub fn build(b: *std.Build) void {
     if (production_c.compilesFull()) crane_release_exe.bundle_ubsan_rt = true;
     platform_build.linkArtifact(crane_release_exe.root_module, target);
 
+    // crane-webdriver of the modules and in the modes of the release crane, and made as that is: what runs while pages
+    // do what pages do is the same in both (GitHub #2475).
+    const webdriver_release = addProgram(b, &engine, .{
+        .name = "crane-webdriver",
+        .modes = production_build.modes,
+        .link = engineRequest(production_build.modes),
+        .apart = &releases,
+        .optimizer = counted_profile_tool,
+        .counts = if (production_build.modes.counted_profile) release_counts else .none,
+        .program = b.createModule(.{
+            .root_source_file = b.path("src/webdriver/main.zig"),
+            .target = target,
+            .optimize = production_build.modes.root,
+            .sanitize_c = production_build.modes.sanitize_c,
+            .strip = strip_programs,
+            .imports = &.{
+                .{ .name = "runtime", .module = production_graph.runtime },
+                .{ .name = "interfaces", .module = production_graph.interfaces },
+                .{ .name = "namespaces", .module = production_graph.namespaces },
+                .{ .name = "browser", .module = production_graph.browser },
+                .{ .name = "fetch", .module = production_graph.fetch },
+                .{ .name = "webdriver", .module = production_graph.webdriver },
+                .{ .name = "devtools", .module = production_graph.devtools },
+                .{ .name = "host", .module = production_graph.host },
+                .{ .name = "engine", .module = production_graph.engine },
+                .{ .name = "platform", .module = production_graph.platform },
+            },
+        }),
+    });
+    if (production_c.compilesFull()) webdriver_release.exe.bundle_ubsan_rt = true;
+    platform_build.linkArtifact(webdriver_release.exe.root_module, target);
+    const webdriver_release_step = b.step("crane-webdriver-release", "Build the WebDriver browser as the release crane is built (zig-out/bin/crane-webdriver)");
+    // (Its link has another name where it is a step of its own, kit_build.zig `linkName`.)
+    webdriver_release_step.dependOn(&b.addInstallArtifact(webdriver_release.exe, .{ .dest_sub_path = "crane-webdriver" }).step);
+
     // The program that a counted profile is recorded in, from the release
     // crane's own compile: zig-out/recording/crane, and the names of its
     // functions beside it.
@@ -10908,6 +10943,7 @@ pub fn build(b: *std.Build) void {
         // The release crane, Crane as it ships, on the production graph in
         // its modes (lane norepl1: the binary the merge smoke proves).
         .{ .exe = crane_release_exe, .program = crane_release.program, .has_lto = crane_release.lto, .root = .root(crane_release_modes), .c = production_c, .lto = crane_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = crane_release_modes.engine_headers_checked, .crane_modules = ownModuleMode(crane_release_modes, system_library), .step = crane_release_step },
+        .{ .exe = webdriver_release.exe, .program = webdriver_release.program, .has_lto = webdriver_release.lto, .root = .root(production_build.modes), .c = production_c, .lto = production_build.modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = production_build.modes.engine_headers_checked, .crane_modules = ownModuleMode(production_build.modes, system_library), .step = webdriver_release_step },
         // The library as it is developed against, and as it ships
         // (libcrane.a), the second on the release crane's graph.
         .{ .name = "libcrane.a (crane-lib)", .exe = crane_lib, .program = crane_lib.root_module, .has_lto = crane_lib.lto, .root = shared_c, .c = shared_c, .lto = null, .engine_headers_checked = true, .crane_modules = optimize, .step = null },
