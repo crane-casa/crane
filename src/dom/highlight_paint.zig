@@ -14,6 +14,7 @@ const character_data = @import("character_data.zig");
 const element_data = @import("element_data.zig");
 const range_boundaries = @import("range_boundaries.zig");
 const selections = @import("selection.zig");
+const text_directives = @import("text_directives.zig");
 const tree_helpers = @import("tree_helpers.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
 
@@ -31,6 +32,8 @@ pub const Highlights = struct {
         /// The pseudo-element, as the style engine names it.
         name: []const u8,
         is_selection: bool = false,
+        /// The colours that it has where no rule gives it any (CSS Pseudo-Elements 4 3.3.1): its background's, and its letters'.
+        plain: ?[2]css.color.SystemColor = null,
         priority: i32 = 0,
     };
 
@@ -41,6 +44,7 @@ pub const Highlights = struct {
     pub fn of(allocator: Allocator, document: *Instance) Allocator.Error!Highlights {
         var out: Highlights = .{ .allocator = allocator };
         try out.addCustom(document);
+        try out.addTargetText(document);
         try out.addSelection(document);
         return out;
     }
@@ -77,13 +81,28 @@ pub const Highlights = struct {
         }
     }
 
+    /// The texts that the URL names (dom.text_directives; CSS Pseudo-Elements 4 3.1 `::target-text`), in Mark and MarkText where the page says nothing. (Chrome 160 and Firefox 162 have them
+    /// on a lilac and a light orange, Safari 27.3 on a yellow: the colours of a <mark> are the page's scheme's.)
+    fn addTargetText(self: *Highlights, document: *Instance) Allocator.Error!void {
+        const marks = text_directives.marksOf(document);
+        if (marks.len == 0) return;
+        const layer: u32 = @intCast(self.layers.items.len);
+        try self.layers.append(self.allocator, .{ .name = "target-text", .plain = .{ .mark, .marktext } });
+        for (marks) |*mark| if (mark.isThere()) try self.addRange(document, layer, .{
+            .start_container = mark.start.text.instance,
+            .start_offset = mark.start.offset,
+            .end_container = mark.end.text.instance,
+            .end_offset = mark.end.offset,
+        });
+    }
+
     fn addSelection(self: *Highlights, document: *Instance) Allocator.Error!void {
         const selection = (interfaces.Document.call_getSelection(document) catch return) orelse return;
         // (As its user has it: from one shadow tree into another too, for which a page is shown their hosts.)
-        const bounds = range_boundaries.of(selections.rangeOf(selection) orelse return) orelse return;
+        const bounds = selections.boundsOf(selection) orelse return;
         if (bounds.start_container == bounds.end_container and bounds.start_offset == bounds.end_offset) return;
         const layer: u32 = @intCast(self.layers.items.len);
-        try self.layers.append(self.allocator, .{ .name = "selection", .is_selection = true });
+        try self.layers.append(self.allocator, .{ .name = "selection", .is_selection = true, .plain = selection_colors });
         try self.addRange(document, layer, bounds);
     }
 
@@ -122,8 +141,10 @@ pub const Highlights = struct {
     }
 };
 
+pub const selection_colors: [2]css.color.SystemColor = .{ .highlight, .highlighttext };
+
 /// DOM 4.4, a StaticRange is valid: its boundaries are in one tree, each of its offsets is no more than its container is long, and it does not end before it begins. (Any other range is so always.)
-fn isValid(bounds: *const range_boundaries.Boundaries) bool {
+pub fn isValid(bounds: *const range_boundaries.Boundaries) bool {
     const first = bridge.getNodeBase(bounds.start_container) orelse return false;
     const last = bridge.getNodeBase(bounds.end_container) orelse return false;
     if (bounds.start_offset > lengthOf(first) or bounds.end_offset > lengthOf(last)) return false;
@@ -151,7 +172,7 @@ fn registryOf(document: *Instance) ?*Instance {
 }
 
 /// An element that is seen as one picture, whatever comes.
-fn isPicture(node: *NodeBase) bool {
+pub fn isPicture(node: *NodeBase) bool {
     if (node.node_type != NodeBase.ELEMENT_NODE or node.firstChild() != null) return false;
     const data = element_data.ofNode(node) orelse return false;
     return for ([_][]const u8{ "img", "canvas", "video" }) |name| {

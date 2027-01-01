@@ -134,6 +134,10 @@ pub const Event = union(enum) {
     /// CDP's Inspector.targetCrashed and Target.targetCrashed for each tab
     /// (Chrome: RenderFrameDevToolsAgentHost::RenderProcessExited).
     crashed: struct { reason: CrashReason },
+    /// A page plays a vibration on one of the gamepads that the embedder gave the Browser (Browser.setGamepads; GitHub #276), in
+    /// place of the one that the pad plays; null: the pad is to be still, now. Crane counts the time, and tells the page at the
+    /// end: no event comes for an effect that is over. BORROWED for the call.
+    gamepad_effect: struct { device: u64, effect: ?*const @import("platform").GamepadEffect },
     /// The Browser ends because its host ended its pages for good at a
     /// shutdown - its agent killed, as a browser terminates a renderer
     /// process then (BrowserHost.endPages; GH #161): sent once, by the

@@ -327,10 +327,10 @@ const Polygon = @FieldType(@FieldType(Shape, "data"), "polygon");
 
 /// "If both shapes are of type polygon(), both polygons have the same number
 /// of vertices, and use the same <'fill-rule'>, interpolate between each
-/// value in the shape functions."
+/// value in the shape functions." (One without `round`, which
+/// is optional, has corners that are rounded by nothing, as `round 0px` says: Chrome 159. Firefox 162 and Safari 27.3 have no `round` in a polygon.)
 fn mixPolygons(allocator: Allocator, a: Polygon, b: Polygon, m: Mix) Allocator.Error!?Polygon {
     if (a.evenodd != b.evenodd or a.points.len != b.points.len) return null;
-    if ((a.rounding == null) != (b.rounding == null)) return null;
     const points = try allocator.alloc([2]Value, a.points.len);
     var made: usize = 0;
     var done = false;
@@ -344,7 +344,10 @@ fn mixPolygons(allocator: Allocator, a: Polygon, b: Polygon, m: Mix) Allocator.E
         points[made / 2][made % 2] = (try interpolation.mixLengthPercentage(allocator, x, m.ka, y, m.kb)) orelse return null;
     }
     var rounding: ?Value = null;
-    if (a.rounding) |x| rounding = interpolation.nonNegative((try interpolation.mixLengthPercentage(allocator, x, m.ka, b.rounding.?, m.kb)) orelse return null);
+    if (a.rounding != null or b.rounding != null) {
+        const nothing: Value = .{ .length = .{ .value = 0, .unit = .px } };
+        rounding = interpolation.nonNegative((try interpolation.mixLengthPercentage(allocator, a.rounding orelse nothing, m.ka, b.rounding orelse nothing, m.kb)) orelse return null);
+    }
     done = true;
     return .{ .evenodd = a.evenodd, .rounding = rounding, .points = points };
 }

@@ -24,6 +24,7 @@ extern fn crane_c_case_browser_back_forward_cache_older_options_struct(why: [*]u
 extern fn crane_c_case_browser_enable_test_utils(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_browser_enable_automation(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_browser_global_privacy_control(why: [*]u8, len: usize) c_int;
+extern fn crane_c_case_browser_gamepads(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_browser_local_network(why: [*]u8, len: usize) c_int;
 extern fn crane_c_version() [*:0]const u8;
 
@@ -105,6 +106,10 @@ test "enable_automation: navigator.webdriver is true only with the switch, and a
 
 test "allow_local_network and address_space_overrides: what a public page gets of this machine, and an older options struct has neither (GitHub #1168)" {
     try run(&crane_c_case_browser_local_network);
+}
+
+test "gamepads: what the embedder gives is what a page has, the page's vibration reaches the embedder, and what is no gamepad is refused (GitHub #276)" {
+    try run(&crane_c_case_browser_gamepads);
 }
 
 test "global_privacy_control: what the embedder's setting says, as the Browser begins and later, and an older options struct says nothing (GitHub #2183)" {

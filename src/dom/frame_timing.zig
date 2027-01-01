@@ -552,7 +552,7 @@ pub fn nearestSameOriginRoot(document: *Instance) *Instance {
 /// The document `document`'s frame is in: its navigable's container's node
 /// document. Null for a document of a top-level navigable, and for one with no
 /// window.
-fn parentDocument(document: *Instance) ?*Instance {
+pub fn parentDocument(document: *Instance) ?*Instance {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return null;
     const container = navigable_container.of(window) orelse return null;
     const parent = (interfaces.Node.get_ownerDocument(container) catch null) orelse return null;

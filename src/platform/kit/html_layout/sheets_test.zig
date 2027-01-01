@@ -184,10 +184,93 @@ test "what the page holds is on the sheet that it comes to, and from below on th
     try expect("<div t=a style=\"position:absolute;top:250px;height:10px;width:10px\"></div><div t=b style=\"position:absolute;bottom:0;height:10px;width:10px\"></div><div t=c style=\"position:absolute;top:90px;height:30px;width:10px\"></div>", "a=2:0,50,10,10 b=0:0,90,10,10 c=0:0,90,10,10 c=1:0,0,10,20 3");
 }
 
+test "a box that is placed by an anchor stands beside it on whatever sheet that is" {
+    const beside = "<div t=x style=\"position:absolute;position-anchor:--a;left:anchor(right);top:anchor(top);width:10px;height:10px\"></div>";
+    const anchor = "anchor-name:--a;width:50px;height:40px";
+    // Behind a margin that a break keeps, and behind a break that the page does not ask for.
+    try expect("<div t=b style=\"height:30px;margin-bottom:10px\"></div><div t=a style=\"break-before:page;margin-top:15px;" ++ anchor ++ "\"></div>" ++ beside, "b=0:0,0,200,30 a=1:0,15,50,40 x=1:50,15,10,10 2");
+    try expect("<div t=b style=\"height:80px\"></div><div t=a style=\"break-inside:avoid;" ++ anchor ++ "\"></div>" ++ beside, "b=0:0,0,200,80 a=1:0,0,50,40 x=1:50,0,10,10 2");
+    // On the first one, and by its end.
+    try expect("<div t=a style=\"" ++ anchor ++ "\"></div><div t=b style=\"height:80px\"></div><div t=x style=\"position:absolute;position-anchor:--a;left:anchor(left);top:anchor(bottom);width:10px;height:10px\"></div>", "a=0:0,0,50,40 b=0:0,40,200,60 b=1:0,0,200,20 x=0:0,40,10,10 2");
+    // In a box that goes on as it is, whose second sheet has no gap above it.
+    try expect("<div t=b style=\"display:inline-block;width:50px;height:250px;vertical-align:top\"><div style=\"height:150px\"></div><div t=a style=\"" ++ anchor ++ "\"></div></div>" ++ beside, "b=0:0,0,50,100 b=1:0,0,50,100 a=1:0,50,50,40 b=2:0,0,50,50 x=1:50,50,10,10 3");
+    // What is said again on each sheet is said no oftener for it.
+    const style = "style=\"padding:0;height:30px\"";
+    try expect("<table style=\"border-spacing:0;width:100px\"><thead t=h><tr><td style=\"padding:0;height:20px\"></td></tr></thead><tbody><tr style=\"break-inside:avoid\"><td t=b " ++ style ++ "></td></tr><tr style=\"break-inside:avoid\"><td t=c " ++ style ++ "></td></tr><tr style=\"break-inside:avoid\"><td t=d " ++ style ++ "></td></tr></tbody></table><div t=a style=\"" ++ anchor ++ "\"></div>" ++ beside, "h=0:0,0,100,20 h=1:0,0,100,20 b=0:0,20,100,30 c=0:0,50,100,30 d=1:0,20,100,30 a=1:0,50,50,40 x=1:50,50,10,10 2");
+}
+
 test "a fixed box is on every sheet, and what is higher than one goes on from one to the next" {
     try expect("<div t=f style=\"position:fixed;top:5px;width:10px;height:10px\"><div t=g style=\"height:5px\"></div></div><div t=a style=\"height:150px\"></div>", "a=0:0,0,200,100 a=1:0,0,200,50 f=0:0,5,10,10 g=0:0,5,10,5 f=1:0,5,10,10 g=1:0,5,10,5 2");
     // Nothing is above it on its first one, and what is behind it stands below its end.
     try expect("<div t=a style=\"height:10px\"></div><div t=b style=\"display:inline-block;width:10px;height:250px;vertical-align:top\"></div><div t=c style=\"height:10px\"></div>", "a=0:0,0,200,10 c=3:0,50,200,10 b=1:0,0,10,100 b=2:0,0,10,100 b=3:0,0,10,50 4");
+}
+
+test "a positioned box goes on from sheet to sheet with what it is in, where that is parted by none (GitHub #2520)" {
+    const high = "style=\"display:inline-block;position:relative;width:50px;height:250px;vertical-align:top\"";
+    // Chrome 160, Firefox 162 and Safari 27.3 have the first one and the last two so, on sheets of 384 by 192 px.
+    try expect("<div t=a " ++ high ++ "><div t=b style=\"position:absolute;top:0;left:0;width:10px;height:100%\"></div></div>", "a=0:0,0,50,100 b=0:0,0,10,100 a=1:0,0,50,100 b=1:0,0,10,100 a=2:0,0,50,50 b=2:0,0,10,50 3");
+    try expect("<div t=a " ++ high ++ "><div t=b style=\"position:absolute;top:120px;left:0;width:10px;height:20px\"></div></div>", "a=0:0,0,50,100 a=1:0,0,50,100 b=1:0,20,10,20 a=2:0,0,50,50 3");
+    try expect("<div t=a " ++ high ++ "><div t=b style=\"position:relative;height:200px\"><div t=c style=\"position:absolute;top:0;left:0;width:10px;height:100%\"></div></div></div>", "a=0:0,0,50,100 b=0:0,0,50,100 c=0:0,0,10,100 a=1:0,0,50,100 b=1:0,0,50,100 c=1:0,0,10,100 a=2:0,0,50,50 3");
+    try expect("<div t=a " ++ high ++ "><div t=c style=\"height:110px\"></div><div t=b style=\"position:absolute;width:10px;height:120px\"></div></div>", "a=0:0,0,50,100 c=0:0,0,50,100 a=1:0,0,50,100 c=1:0,0,50,10 b=1:0,10,10,90 a=2:0,0,50,50 b=2:0,0,10,30 3");
+    // One that the page holds is parted by itself, and once on each.
+    try expect("<div t=a style=\"display:inline-block;width:50px;height:250px;vertical-align:top\"><div t=b style=\"position:absolute;width:10px;height:150px\"></div></div>", "a=0:0,0,50,100 a=1:0,0,50,100 a=2:0,0,50,50 b=0:0,0,10,100 b=1:0,0,10,50 3");
+}
+
+test "what is in the top layer is on its sheets once, whatever it stands in: what is behind a dialog, on every one (GitHub #2487)" {
+    const long = "<div t=a style=\"height:250px\"></div>";
+    for ([_]struct { []const u8, []const u8 }{
+        // As a dialog has its ::backdrop, which is fixed as the dialog is.
+        .{ "<div t=d style=\"position:fixed;top:5px;width:10px;height:10px\"><div t=b style=\"position:fixed;top:0;left:0;width:200px;height:100px\"></div></div>" ++ long, "a=0:0,0,200,100 a=1:0,0,200,100 a=2:0,0,200,50 d=0:0,5,10,10 d=1:0,5,10,10 d=2:0,5,10,10 b=0:0,0,200,100 b=1:0,0,200,100 b=2:0,0,200,100 3" },
+        // One that is absolute is on the first sheet, though it stands in a box that is on all of them, or in one that is moved on each, by 3 px.
+        .{ "<div t=d style=\"position:fixed;top:5px;width:10px;height:10px\"><div t=b style=\"position:absolute;top:20px;left:0;width:10px;height:10px\"></div></div>" ++ long, "a=0:0,0,200,100 a=1:0,0,200,100 a=2:0,0,200,50 d=0:0,5,10,10 d=1:0,5,10,10 d=2:0,5,10,10 b=0:0,20,10,10 3" },
+        .{ "<div t=d style=\"transform:translate(0,0);height:250px\"><div t=b style=\"position:absolute;top:20px;left:0;width:10px;height:10px\"></div></div>", "d=0:3,0,200,100 d=1:3,0,200,100 d=2:3,0,200,50 b=0:0,20,10,10 3" },
+    }) |row| {
+        const html, const wanted = row;
+        var printed: Printed = try .init(html, "");
+        defer printed.deinit();
+        const tree = &printed.page.tree;
+        const top = printed.page.node("b");
+        tree.at(top).style.top_layer = true;
+        try tree.top_layer.append(tree.allocator, top);
+        const around = printed.page.node("d");
+        if (tree.at(around).style.position == .static) {
+            tree.at(around).style.transformed = true;
+            tree.at(around).moves.own[12] = 3;
+        }
+        var buffer: [4096]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&buffer);
+        try printed.say(&out, sheet);
+        testing.expectEqualStrings(wanted, out.buffered()) catch |err| {
+            std.debug.print("{s}\n", .{html});
+            return err;
+        };
+    }
+}
+
+test "what is behind an element of the top layer is on every sheet once, where that is no box in it: of a picture, and where what is in it is skipped (GitHub #2487)" {
+    const long = "<div t=a style=\"height:250px\"></div>";
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "position:fixed", "d=0:0,5,10,10 d=1:0,5,10,10 d=2:0,5,10,10" },
+        .{ "position:absolute", "d=0:0,5,10,10" },
+    }) |row| {
+        const position, const own = row;
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var printed: Printed = try .init(try std.fmt.allocPrint(arena.allocator(), "<div t=d style=\"{s};top:5px;width:10px;height:10px\"></div>{s}", .{ position, long }), "");
+        defer printed.deinit();
+        const tree = &printed.page.tree;
+        const top = printed.page.node("d");
+        tree.at(top).style.top_layer = true;
+        tree.at(top).style.content_visibility_hidden = true;
+        try tree.top_layer.append(tree.allocator, top);
+        const behind = try tree.create(.{ .kind = .backdrop, .style = .{ .display = .{ .outer = .block }, .position = .fixed, .top_layer = true } });
+        try tree.insertBefore(top, behind, 0);
+        try printed.page.names.append(testing.allocator, .{ .name = "b", .node = behind });
+        var buffer: [4096]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&buffer);
+        try printed.say(&out, sheet);
+        try testing.expectEqualStrings(try std.fmt.allocPrint(arena.allocator(), "a=0:0,0,200,100 a=1:0,0,200,100 a=2:0,0,200,50 b=0:0,0,200,100 b=1:0,0,200,100 b=2:0,0,200,100 {s} 3", .{own}), out.buffered());
+    }
 }
 
 test "the header of a table is on each sheet that the table goes on on" {

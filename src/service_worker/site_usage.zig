@@ -15,9 +15,9 @@ const Caches = @import("cache/store.zig").Storage;
 const log = std.log.scoped(.service_worker);
 
 /// The storage quota of every site: Chrome 160's of a device with room enough, and the most that Firefox 162 gives. "It must not be a function
-/// of the available storage space on the device" (Storage 6), which would tell one device from another. No store refuses
-/// a site for it.
-pub const quota: u64 = 10 << 30;
+/// of the available storage space on the device" (Storage 6), which would tell one device from another. Of the stores the files alone refuse a
+/// site for it (storage.FileStore): one call of a page asks for a file of any size.
+pub const quota: u64 = storage.FileStore.default_quota;
 
 /// The storage usage of a site, by what it is of.
 pub const Usage = struct {
@@ -25,9 +25,14 @@ pub const Usage = struct {
     caches: u64 = 0,
     workers: u64 = 0,
     local: u64 = 0,
+    files: u64 = 0,
+    /// What it may have: `quota`, what a client has set for it, or what there is where its files are in memory.
+    quota: u64 = quota,
+    /// A client has set it (Storage.overrideQuotaForOrigin).
+    is_quota_set: bool = false,
 
     pub fn total(self: Usage) u64 {
-        return self.databases + self.caches + self.workers + self.local;
+        return self.databases + self.caches + self.workers + self.local + self.files;
     }
 };
 
@@ -50,6 +55,13 @@ pub fn of(scope: *runtime.BrowserScope, key: []const u8, local: ?u64) Usage {
     if (scope.existing(Manager)) |workers| its.workers = workers.usage(key);
     // (An origin alone, of a global that keeps no key, has neither.)
     const parsed = storage.StorageKey.parse(key) orelse return its;
+    if (scope.existing(storage.FileStore)) |files| {
+        its.quota = files.quotaOf(key);
+        its.is_quota_set = files.hasQuotaOfItsOwn(key);
+        if (scope.existing(platform_state.PlatformState)) |state| if (state.browser) |browser| {
+            its.files = files.usage(browser, key) catch |err| unread("files", err);
+        };
+    }
     if (scope.existing(storage.indexeddb.IDBServer)) |databases| its.databases = databases.usage(parsed) catch |err| unread("databases", err);
     if (local == null) if (scope.existing(storage.UserAgentStorage)) |areas| {
         its.local = areas.storedLocalUsage(parsed) catch |err| unread("local storage", err);

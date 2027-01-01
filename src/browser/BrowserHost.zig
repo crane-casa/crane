@@ -489,6 +489,13 @@ pub const BrowserHost = struct {
         return true;
     }
 
+    /// Browser.setGamepads, on the calling thread and at once. error.BrowserGone: the Browser has ended. Any thread.
+    pub fn setGamepads(self: *BrowserHost, pads: []const platform.GamepadState) (@import("html").gamepads.SupplyError || error{BrowserGone})!void {
+        self.lockEnd();
+        defer self.unlockEnd();
+        return @import("html").gamepads.supply(self.scope orelse return error.BrowserGone, pads);
+    }
+
     /// What its pages do is written down by `recorder` (dom.trace) from here on; null: by nobody. BORROWED: the one who
     /// gave it takes it back on the Browser's thread before it goes. Any thread; nothing where the Browser has ended.
     pub fn setTrace(self: *BrowserHost, recorder: ?*@import("dom").trace.Recorder) void {

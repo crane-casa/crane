@@ -78,6 +78,7 @@ const svg_lengths = @import("svg_lengths.zig");
 const svg_reflection = @import("svg_reflection.zig");
 const svg_view = @import("svg_view.zig");
 const svg_values = @import("svg_values.zig");
+const canvas_drawing = @import("canvas_drawing.zig");
 const float_shapes = @import("float_shapes.zig");
 const generated_text = @import("style/generated_text.zig");
 const generated_pictures = @import("style/generated_pictures.zig");
@@ -551,6 +552,7 @@ pub const Source = struct {
             .corners = boxCorners,
             .clipPathAt = clipPathAt,
             .floatShape = floatShape,
+            .lettersInk = lettersInk,
             .foreignObjects = foreignObjects,
             .paint = paintBox,
             .textLook = textLook,
@@ -2002,6 +2004,8 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     // any other has no box yet.
     if (builtin.mode == .debug and resolved.pseudo == .none) invariant.assert(state != null, @src());
     if (resolved.pseudo == .backdrop) out.top_layer = true;
+    // A document element that is fullscreen stays where it is, as its style does (css/cascade.zig `adjust`): all else is in it.
+    if (resolved.pseudo == .none and out.top_layer and isDocumentElement(resolved.node)) out.top_layer = false;
     if (resolved.pseudo.itemOf()) |item| {
         // The marker of an inline list item is in its line wherever it is said to be (3.5).
         const of_item = if (item == .none) null else source.readStyleOf(resolved.node, pseudoName(item)) catch {
@@ -2236,7 +2240,8 @@ fn containAtomic(values: *const ComputedStyle, element: *Instance, out: *LayoutS
     out.layout_containment = containment.layout;
 }
 
-fn isDocumentElement(element: *Instance) bool {
+/// Whether `element` is the one that is right in its document.
+pub fn isDocumentElement(element: *Instance) bool {
     const base = bridge.getNodeBase(element) orelse return false;
     const parent = base.parent_node orelse return false;
     return parent.node_type == NodeBase.DOCUMENT_NODE;
@@ -2794,6 +2799,17 @@ fn floatShape(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipB
     return @intCast(count orelse 0);
 }
 
+/// What the letters of `shown` cover in `look`, as they are painted (LayoutSource.lettersInk): a canvas is told the same of them.
+fn lettersInk(context: ?*anyopaque, look: *const LayoutStyle, shown: platform.Str, out: *platform.Rect) callconv(.c) bool {
+    const source = sourceOf(context);
+    const browser = source.browser orelse return false;
+    out.* = (canvas_drawing.inkOf(source.allocator, browser, look, shown.slice()) catch {
+        noteOutOfMemory(source);
+        return false;
+    }) orelse return false;
+    return true;
+}
+
 /// The rows of a shape in the px of the page, each from that of its own which it is in.
 fn zoomedRows(of: *const float_shapes.Of, style_values: *const ComputedStyle, boxes: *const platform.ClipBoxes, width: f64, lines: platform.ShapeLines, zoom: f64, out: []platform.ShapeRow) std.mem.Allocator.Error!?usize {
     const allocator = of.source.allocator;
@@ -2876,7 +2892,7 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     defer held.release();
     const now = source.stateOf(id, element, held.style);
     // A filter of the document element holds nothing, and that of any other one what is in it (`Effects.of`).
-    if (Effects.isFiltered(held.style) and isDocumentElement(element)) return 0;
+    if ((Effects.isFiltered(held.style) or held.style.keyword(.overlay) == .auto) and isDocumentElement(element)) return 0;
     // (Nor has one that is laid out by more than its style: `OwnBox`, `hasNoContents`, `skipsNothing`, `containAtomic`, `rememberedSize`, `noteSnapped`.)
     // (How large the lengths of a zoomed one are, what it is in says too: `zoomOf`.)
     if (held.style.flags.zoomed or saysLogical(held.style) or isEmphasizedByLanguage(held.style) or OwnBox.of(element).isAnother(element, held.style) or held.style.display().box == .contents or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style) or source.isSnapped(id, held.style)) return 0;
@@ -3721,6 +3737,7 @@ pub const layout_longhands = [_]Longhand{
     .row_rule_style,          .font_synthesis_small_caps, .font_variant_emoji,        .ruby_overhang,
     .overflow_anchor,         .anchor_name,               .anchor_scope,              .position_anchor,
     .position_area,           .position_try_fallbacks,    .position_try_order,        .field_sizing,
+    .initial_letter,
 } ++ longhands_of_own_fonts ++ snapping_longhands;
 
 /// Where a scroll container comes to rest (`noteSnapped`): it is snapped anew behind a layout, and so a change of one of these asks for one.
@@ -4355,6 +4372,7 @@ fn fillIn(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem
     if (computed.hasOwnIn(rare_groups.inherited)) try fillRareInherited(.{ .read = computed }, calculations, out);
     if (computed.hasOwnIn(rare_groups.own)) try fillRareOwn(.{ .read = computed }, calculations, out);
     if (computed.hasOwn(.text_box_trim) or computed.hasOwn(.text_box_edge)) textBox(computed, out);
+    if (computed.hasOwn(.initial_letter)) initialLetter(computed, out);
     if (calculations.steps.items.len != 0) {
         out.steps = calculations.steps.items.ptr;
         out.step_count = @intCast(calculations.steps.items.len);
@@ -4547,6 +4565,21 @@ fn textBox(computed: Read, out: *LayoutStyle) void {
     out.text_box_under = switch (textEdge(under)) {
         .cap, .ex => .text,
         else => |own| own,
+    };
+}
+
+/// `initial-letter` (CSS Inline 3 7.3): "the first number is the size [...] If the second argument is omitted, the initial letter sink is the initial letter size floored to the nearest positive whole
+/// number", which `drop` is as well; "raise: computes to an initial letter sink of 1".
+fn initialLetter(computed: Read, out: *LayoutStyle) void {
+    const both = switch (computed.get(.initial_letter)) {
+        .text_values => |values| values.items,
+        else => return,
+    };
+    out.initial_size = @floatCast(std.math.clamp(if (both[0] == .number) both[0].number else 1, 1, platform.max_layout_length));
+    if (both.len > 1) out.initial_sink = switch (both[1]) {
+        .integer => |lines| @intCast(std.math.clamp(lines, 1, 1 << 20)),
+        .keyword => |k| if (k == .raise) 1 else 0,
+        else => 0,
     };
 }
 

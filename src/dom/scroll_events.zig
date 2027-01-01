@@ -25,6 +25,7 @@ const webidl = @import("webidl");
 const same_object = @import("same_object.zig");
 const fire_event = @import("fire_event.zig");
 const node_holds = @import("node_holds.zig");
+const smooth_scrolls = @import("smooth_scrolls.zig");
 const update_the_rendering = @import("update_the_rendering.zig");
 
 const Instance = runtime.Instance;
@@ -168,6 +169,10 @@ pub const Pending = struct {
     }
 
     fn isHeld(self: *const Pending, box: Box) bool {
+        if (box.isLive() and smooth_scrolls.goal(box.document.instance, switch (box.target) {
+            .document => null,
+            .other => |link| link.instance,
+        }) != null) return true;
         const held = self.held orelse return false;
         return held.isOf(box.document.instance) and box.document.isLive() and held.target.eql(box.target);
     }
@@ -254,6 +259,21 @@ pub fn queueTargetScroll(document: *Instance, target: *Instance, completed: bool
     update_the_rendering.requestFrame(document);
 }
 
+/// A smooth scroll of `target` went a step in this frame (smooth_scrolls.zig), whose scroll steps are to come.
+pub fn noteStep(document: *Instance, target: *Instance) void {
+    const state = runtime.BrowserScope.ofInstance(document).of(Pending) catch return;
+    const box: Box = .{ .document = .to(document), .target = if (target == document) .document else .{ .other = .to(target) } };
+    state.scrolls +%= 1;
+    state.appendEventUnique(box.document, box.target, .scroll, null);
+    state.appendScrolled(box);
+}
+
+/// And this was its last.
+pub fn noteEnd(document: *Instance, target: *Instance) void {
+    const state = runtime.BrowserScope.ofInstance(document).of(Pending) catch return;
+    state.appendCompletedUnique(.to(document), if (target == document) .document else .{ .other = .to(target) });
+}
+
 /// A layout scrolled `target`, an element of `document` or the document itself for its viewport, which was at `from`: the end of what it has came
 /// nearer, or what it is held by was moved. As any other scroll, but that the page hears nothing of a box that is back there when it would.
 pub fn queueLayoutScroll(document: *Instance, target: *Instance, from: Point) void {
@@ -272,6 +292,7 @@ pub fn queueLayoutScroll(document: *Instance, target: *Instance, from: Point) vo
 /// hears a `scroll` in each frame and one `scrollend`. A Browser has one finger that scrolls: with a second one the gesture is the page's.
 pub fn gestureBegins(document: *Instance, target: *Instance) void {
     const state = runtime.BrowserScope.ofInstance(document).of(Pending) catch return;
+    smooth_scrolls.end(document, if (target == document) null else target);
     state.held = .{ .document = same_object.Link.to(document), .target = if (target == document) .document else .{ .other = same_object.Link.to(target) } };
 }
 
@@ -284,8 +305,9 @@ pub fn gestureEnds(node: *Instance) void {
     for (state.completed.items) |box| if (box.isOf(held.document.instance)) return update_the_rendering.requestFrame(held.document.instance);
 }
 
-/// Whether a finger scrolls `box` of `document`, or the document itself for its page, that has not lifted yet.
+/// Whether a finger scrolls `box` of `document`, or the document itself for its page, that has not lifted yet, or a smooth scroll that is not over.
 pub fn isHeld(document: *Instance, box: *Instance) bool {
+    if (smooth_scrolls.goal(document, if (box == document) null else box) != null) return true;
     const state = runtime.BrowserScope.ofInstance(document).existing(Pending) orelse return false;
     if (state.held == null) return false;
     return state.isHeld(.{ .document = same_object.Link.to(document), .target = if (box == document) .document else .{ .other = same_object.Link.to(box) } });
@@ -297,8 +319,9 @@ pub fn count(document: *Instance) u64 {
     return (runtime.BrowserScope.ofInstance(document).existing(Pending) orelse return 0).scrolls;
 }
 
-/// Read-only: whether `document` has any pending scroll or scrollend events.
+/// Read-only: whether `document` has any pending scroll or scrollend events, or a smooth scroll that goes on.
 pub fn hasPending(document: *Instance) bool {
+    if (smooth_scrolls.anyIn(document)) return true;
     const state = runtime.BrowserScope.ofInstance(document).existing(Pending) orelse return false;
     const gen = runtime.SlabAllocator.generationOf(document);
     for (state.events.items) |item| {

@@ -344,9 +344,6 @@ src/fetch/network/scheduler.zig curl-wrapper.curl_backend.Transfer 1
 src/file/algorithms/line_endings.zig builtin.os.tag 1
 src/file/file_internals.zig clock.@import 1
 src/file/file_internals.zig clock.wallNanos 1
-src/fs/context.zig builtin.os.tag 2
-src/fs/entry.zig clock.@import 1
-src/fs/entry.zig clock.wallMillis 2
 src/hr_time/clock.zig builtin.os.tag 1
 src/hr_time/clock.zig clock.@import 1
 src/hr_time/clock.zig clock.monotonicNanos 1

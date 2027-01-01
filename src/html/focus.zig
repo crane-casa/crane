@@ -1183,7 +1183,7 @@ fn takeFocus(new_focus_target_in: *Instance, fallback_target: ?*Instance, trigge
     const new_chain = focusChain(resolved);
     // Step 8.
     // A frame of another origin may move the page around it for its user alone.
-    const reveal: ?scrolling.Reveal = if (in_view and isElement(resolved)) .{ .x = .if_needed, .y = .if_needed, .enough_across = 0, .across_origins = trigger == .keyboard } else null;
+    const reveal: ?scrolling.Reveal = if (in_view and isElement(resolved)) .{ .x = .if_needed, .y = .if_needed, .enough_across = 0, .across_origins = trigger == .keyboard, .behavior = .auto } else null;
     focusUpdateSteps(old_chain, new_chain, resolved, trigger, hasSystemFocus(document), reveal);
 }
 

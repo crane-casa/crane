@@ -1844,8 +1844,7 @@ fn modifySelection(selection: *Instance, extend: bool, right: bool, step: CaretS
             var from = dom.selection.caretOf(selection) orelse return 0;
             // From the end of what is selected that the key goes to, as in a text area.
             if (!extend and !dom.selection.isCollapsed(selection)) {
-                const range = dom.selection.rangeOf(selection) orelse return 0;
-                const ends = dom.range_boundaries.of(range) orelse return 0;
+                const ends = dom.selection.boundsOf(selection) orelse return 0;
                 from = .{ .position = if (right) .{ .node = ends.end_container, .offset = ends.end_offset } else .{ .node = ends.start_container, .offset = ends.start_offset } };
             }
             const to = page_lines.moved(from, .{ .page = if (right) by else -by }) orelse return 0;
@@ -2945,6 +2944,10 @@ fn keyDownSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: M
             if (select_picker.typeAhead(focused, key.text.?)) return;
         }
     }
+    // Space clicks what it was pressed on, at its release: an element that has
+    // got the focus from its keydown is not that (Chrome, Firefox and Safari:
+    // uievents/order-of-events/focus-events/focus-management-expectations.html).
+    if (focused != target and isKey(key, " ") and isKeyboardActivatable(focused)) return;
     defaultKeyDownAction(keyboard, focused, key, modifiers);
 }
 
