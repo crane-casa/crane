@@ -252,9 +252,8 @@ pub const LocalStorageRelay = struct {
                 for (its.ops) |op| for ([_]?[]const u8{ op.name, op.value, op.url }) |text| {
                     if (!std.unicode.wtf8ValidateSlice(text orelse continue)) return error.Malformed;
                 };
-                self.write(its.key.storageKey(), its.ops);
+                self.write(its.key, its.ops, its.number);
                 if (self.probe) |probe| probe.applied(probe.context);
-                self.say(.{ .written = .{ .key = its.key, .number = its.number } });
             },
             // (No memory for it: its windows hear nothing of the others'.)
             .hear => |key| self.hear(key.storageKey()) catch {},
@@ -277,7 +276,11 @@ pub const LocalStorageRelay = struct {
         self.channel.answerWith(.local_storage, call, Loaded, .{ .entries = entries });
     }
 
-    fn write(self: *LocalStorageRelay, key: StorageKey, ops: []const Op) void {
+    /// The page hears that its `ops`, which have this `number`, are written while the area is held. A page takes a change that it hears of before that for an earlier
+    /// one than its own, and leaves it: said behind the lock, it could come behind a change that another page had made since, which the page then never had
+    /// (GitHub #2564).
+    fn write(self: *LocalStorageRelay, of: Key, ops: []const Op, number: u64) void {
+        const key = of.storageKey();
         var is_whole = false;
         {
             self.storage.lock();
@@ -292,6 +295,7 @@ pub const LocalStorageRelay = struct {
                     if (!cached_area.applyOp(self.storage, &self.hearer, map, key, op, quota, &usage, self.allocator)) is_whole = false;
                 }
             }
+            self.say(.{ .written = .{ .key = of, .number = number } });
         }
         if (!is_whole) self.say(.{ .reload = .of(key) });
     }
