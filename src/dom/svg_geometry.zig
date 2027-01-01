@@ -1735,14 +1735,7 @@ pub const Drawing = struct {
         const build: canvas_path.Builder = .{ .allocator = self.allocator, .path = path };
         switch (kind) {
             .rect, .image, .foreign_object => {
-                var size: [2]?f64 = .{ try self.propertyOf(node, style, .width, .{ .across = &around }), try self.propertyOf(node, style, .height, .{ .down = &around }) };
-                if (kind == .image and (size[0] == null or size[1] == null)) {
-                    // The picture may come with nothing changed.
-                    self.unsettled = true;
-                    fitPicture(node, &size);
-                }
-                const width = size[0] orelse 0;
-                const height = size[1] orelse 0;
+                const width, const height = try self.usedSizeOf(node, kind, style, &around);
                 if (!(width > 0 and height > 0)) return false;
                 const x = try self.propertyOf(node, style, .x, .{ .across = &around }) orelse 0;
                 const y = try self.propertyOf(node, style, .y, .{ .down = &around }) orelse 0;
@@ -1794,28 +1787,53 @@ pub const Drawing = struct {
         return path.hasSubpaths();
     }
 
+    /// The used width and height of `node`, a `rect`, an `image` or a `foreignObject` (7.8).
+    fn usedSizeOf(self: *Drawing, node: *NodeBase, kind: Kind, style: ?*const ComputedStyle, around: *Around) Error![2]f64 {
+        var size: [2]?f64 = .{ try self.propertyOf(node, style, .width, .{ .across = around }), try self.propertyOf(node, style, .height, .{ .down = around }) };
+        if (kind == .image and (size[0] == null or size[1] == null)) {
+            // The picture may come with nothing changed.
+            self.unsettled = true;
+            fitPicture(node, &size);
+        }
+        return .{ size[0] orelse 0, size[1] orelse 0 };
+    }
+
+    /// What getComputedStyle() has for the `width` and the `height` of `node`, whose style is `style`: the used ones of an element that these properties are for ("geometry properties", 7.1), a
+    /// percentage as so many units and `auto` as what it comes to. Null for any other. (Chrome 160 and Safari 27.3; Firefox 162 has a percentage and `auto` as they are computed. An `svg` in the
+    /// drawing has them so in all three, w3c/svgwg#1057.)
+    pub fn resolvedSizeOf(self: *Drawing, node: *NodeBase, style: *const ComputedStyle) Error!?[2]f64 {
+        const kind = self.kindOf(node);
+        switch (kind) {
+            .rect, .image, .foreign_object => {},
+            else => return null,
+        }
+        var around: Around = .{ .drawing = self, .node = node };
+        return try self.usedSizeOf(node, kind, style, &around);
+    }
+
     /// `auto` for the width or the height of the image element `node` (7.8): as large as its picture, or as that says for the side that is
     /// given (12.2: "Computation of automatically-sized values follows the Default Sizing Algorithm"). It stays null while there is no picture.
     fn fitPicture(node: *NodeBase, size: *[2]?f64) void {
         const picture = image_sources.svgPictureSize(node.instance()) orelse broughtSize(node.instance()) orelse return;
-        const width: f64 = @floatFromInt(picture[0]);
-        const height: f64 = @floatFromInt(picture[1]);
+        const width: f64 = @floatFromInt(picture.size[0]);
+        const height: f64 = @floatFromInt(picture.size[1]);
         if (!(width > 0 and height > 0)) return;
+        // (A drawing that has neither a size nor a ratio is 300 by 150 on each side that nobody says: CSS Images 3 5.3.)
         if (size[0]) |given| {
-            size[1] = given * height / width;
+            size[1] = if (picture.has_ratio) given * height / width else height;
         } else if (size[1]) |given| {
-            size[0] = given * width / height;
+            size[0] = if (picture.has_ratio) given * width / height else width;
         } else size.* = .{ width, height };
     }
 
     /// How large the picture is that `image` of a drawing that is a file brings with it: its document loads nothing (box_paint.zig `broughtBy`).
-    fn broughtSize(image: *runtime.Instance) ?[2]u32 {
+    fn broughtSize(image: *runtime.Instance) ?image_sources.PictureSize {
         const node = instance_bridge.getNodeBase(image) orelse return null;
         const document = document_internals.getInternal(node.documentInstance() orelse return null) orelse return null;
         if (document.default_view != null) return null;
         const picture = available_images.ofData(image.ctx.allocator, svg_resources.href(image) orelse return null) orelse return null;
         defer picture.release();
-        return .{ picture.width, picture.height };
+        return .of(picture);
     }
 
     /// The outline of `node` (`outline`), BORROWED: the memo's, or what is in `room` now. Null where it is not rendered.
