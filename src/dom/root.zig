@@ -140,6 +140,7 @@ pub const inspector_probes = @import("inspector_probes.zig");
 pub const lazy_load_observer = @import("lazy_load_observer.zig");
 pub const auto_sizes = @import("auto_sizes.zig");
 pub const environment_images = @import("environment_images.zig");
+pub const storage_access = @import("storage_access.zig");
 /// SVG 2 5.5.1: the use-element shadow tree.
 pub const svg_use_shadow = @import("svg_use_shadow.zig");
 pub const dialog = @import("dialog.zig");

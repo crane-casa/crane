@@ -656,6 +656,10 @@ pub const InternalRequest = struct {
     /// clones and redirects; false for a request with no client.
     client_has_cross_site_ancestor: bool = false,
 
+    /// Its client has storage access, or for a navigation the document that it makes will have it (Storage Access API 3.3): taken by value too. What becomes of it goes by its URLs
+    /// (algorithms/cookies.zig `Facts`).
+    client_has_storage_access: bool = false,
+
     /// What of the network around it and of this machine the request's
     /// client may reach (Local Network Access 3.1.1 "Local Network Access
     /// check", steps 3 and 5): captured by value, as the two above, for the
@@ -1488,6 +1492,7 @@ pub const InternalRequest = struct {
             .prohibits_mixed_security_contexts = self.prohibits_mixed_security_contexts,
             .global_privacy_control = self.global_privacy_control,
             .client_has_cross_site_ancestor = self.client_has_cross_site_ancestor,
+            .client_has_storage_access = self.client_has_storage_access,
             .client_reach = self.client_reach,
             .target_address_space = self.target_address_space,
             .urgent_start = self.urgent_start,

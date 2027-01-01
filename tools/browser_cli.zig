@@ -155,6 +155,9 @@ pub const Options = struct {
     /// own storage (BrowserConfig.third_party_storage_partitioning). No other
     /// feature of Chrome's list is one of Crane's.
     storage_undivided: bool = false,
+    /// `--third-party-cookies=allow|block` (GitHub #1380): whether a frame of another site has its site's cookies without asking (BrowserConfig.third_party_cookies). No browser has such a switch;
+    /// Chrome has the setting, and a command of its protocol.
+    third_party_cookies: @FieldType(BrowserConfig, "third_party_cookies") = .allow,
     /// Chrome's `--ip-address-space-overrides=<ip:port=space,...>`
     /// (network_switches.cc kIpAddressSpaceOverrides): addresses that are not
     /// what the table of Local Network Access says
@@ -620,6 +623,7 @@ pub fn writeOptionsError(w: *std.Io.Writer, program: []const u8, err: OptionsErr
             error.InvalidPort => "not a port number (expected 0-65535 or off/none)",
             error.InvalidViewport => "expected <width>x<height> with positive integers",
             error.InvalidRendererLimit => "not a number of renderers (expected a whole number from 1)",
+            error.InvalidThirdPartyCookies => "expected allow or block",
             error.InvalidAddressSpaceOverrides => "expected <ip>:<port>=<space> or <ip>/<bits>=<space>, comma-separated, of the spaces loopback, local and public",
             error.InvalidTimeout => "not a number of milliseconds",
             error.InvalidHtmlDump => "not a dump format (expected html, markdown or links, comma-separated)",
@@ -1139,6 +1143,11 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
             if (reaches_all) options.local_network_allowed = true;
             if (undivided) options.storage_undivided = true;
             if (reaches_all or undivided) continue;
+        }
+        if (try takeFlagValue(args, &index, "--third-party-cookies")) |value| {
+            bad.* = value;
+            options.third_party_cookies = std.meta.stringToEnum(@TypeOf(options.third_party_cookies), value) orelse return error.InvalidThirdPartyCookies;
+            continue;
         }
         // A dump's wait (#465: "give up and dump what is there").
         if (valueOf(arg, "--timeout")) |value| {
@@ -1814,6 +1823,7 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
         .enable_test_utils = options.enable_test_utils,
         .enable_automation = options.enable_automation,
         .third_party_storage_partitioning = !options.storage_undivided,
+        .third_party_cookies = options.third_party_cookies,
         .global_privacy_control = options.global_privacy_control,
         .first_page = !options.no_startup_window,
         .local_network = if (options.local_network_allowed) .allow else .permission,
@@ -1840,7 +1850,7 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
 pub fn defaultProfile(allocator: std.mem.Allocator, options: Options) !?*browser_mod.Profile {
     if (!options.process_per_tab and browser_mod.RendererPool.limitOf(options.renderer_process_limit) <= 1) return null;
     const profile_dir = if (options.isolated) null else options.user_data_dir;
-    return try browser_mod.Profile.create(allocator, .{ .profile_dir = profile_dir, .enable_test_utils = options.enable_test_utils, .third_party_storage_partitioning = !options.storage_undivided });
+    return try browser_mod.Profile.create(allocator, .{ .profile_dir = profile_dir, .enable_test_utils = options.enable_test_utils, .third_party_storage_partitioning = !options.storage_undivided, .third_party_cookies = options.third_party_cookies });
 }
 
 /// Says which of `--host-resolver-rules` are none, and are left out (as Chrome logs "Failed parsing rule").

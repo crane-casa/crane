@@ -415,6 +415,7 @@ pub const Client = struct {
         .{ "get_all_cookies", getAllCookies },
         .{ "get_named_cookie", getNamedCookie },
         .{ "delete_all_cookies", deleteAllCookies },
+        .{ "set_storage_access", setStorageAccess },
         .{ "set_permission", setPermission },
         .{ "get_global_privacy_control", getGlobalPrivacyControl },
         .{ "set_global_privacy_control", setGlobalPrivacyControl },
@@ -1012,6 +1013,16 @@ pub const Client = struct {
 
     fn deleteAllCookies(self: *Client, _: std.json.Value) Outcome {
         var answer = self.call(.{ .command = .delete_all_cookies });
+        defer answer.deinit(self.allocator);
+        return self.noneOf(&answer);
+    }
+
+    /// SetStorageAccess: its parameters are those of the command (Storage Access API 8.1).
+    fn setStorageAccess(self: *Client, params: std.json.Value) Outcome {
+        var body: std.json.ObjectMap = .empty;
+        defer body.deinit(self.allocator);
+        for ([_][]const u8{ "origin", "embedding_origin", "blocked" }) |name| body.put(self.allocator, name, member(params, name) orelse .null) catch return self.failWords("out of memory", .{});
+        var answer = self.send(.set_storage_access, "", "", .{ .object = body });
         defer answer.deinit(self.allocator);
         return self.noneOf(&answer);
     }

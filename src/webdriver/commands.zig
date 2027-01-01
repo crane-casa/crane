@@ -551,6 +551,8 @@ fn routeRemote(method: std.http.Method, rest: []const []const u8) ?RemoteRoute {
             }
             // The Permissions specification's extension command (B.1.1).
             if (method == .POST and is(u8, rest[0], "permissions")) return .{ .command = .set_permission };
+            // The Storage Access API's (8.1).
+            if (method == .POST and is(u8, rest[0], "storageaccess")) return .{ .command = .set_storage_access };
         },
         2 => {
             if (method == .POST and is(u8, rest[0], "frame") and is(u8, rest[1], "parent")) return .{ .command = .switch_to_parent_frame };
@@ -644,6 +646,7 @@ test "the remote end commands' URI templates route (W3C WebDriver 11.6-11.7, 12.
         .{ .method = .POST, .rest = &.{"actions"}, .command = .perform_actions },
         .{ .method = .DELETE, .rest = &.{"actions"}, .command = .release_actions },
         .{ .method = .POST, .rest = &.{"permissions"}, .command = .set_permission },
+        .{ .method = .POST, .rest = &.{"storageaccess"}, .command = .set_storage_access },
         .{ .method = .GET, .rest = &.{"element"}, .command = null },
         .{ .method = .POST, .rest = &.{ "element", "active" }, .command = null },
         .{ .method = .POST, .rest = &.{ "shadow", "s1", "shadow" }, .command = null },

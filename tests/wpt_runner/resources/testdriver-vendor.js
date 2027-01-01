@@ -693,6 +693,10 @@
         return create_context_action("delete_all_cookies", context, {});
     };
 
+    window.test_driver_internal.set_storage_access = function(origin, embedding_origin, blocked, context=null) {
+        return create_context_action("set_storage_access", context, {origin, embedding_origin, blocked});
+    };
+
     window.test_driver_internal.get_all_cookies = function(context=null) {
         return create_context_action("get_all_cookies", context, {});
     };

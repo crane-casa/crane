@@ -639,7 +639,7 @@ pub const TargetDomain = struct {
         const limit = server.rendererLimit();
         // Its testing APIs are the console's (GitHub #601): the Profile's
         // workers serve the context's Browsers, made from the same config.
-        const profile: ?*host_bridge.Profile = try host_bridge.Profile.create(server.allocator, .{ .enable_test_utils = config.enable_test_utils, .third_party_storage_partitioning = config.third_party_storage_partitioning, .send_wait_ms = config.send_wait_ms });
+        const profile: ?*host_bridge.Profile = try host_bridge.Profile.create(server.allocator, .{ .enable_test_utils = config.enable_test_utils, .third_party_storage_partitioning = config.third_party_storage_partitioning, .third_party_cookies = config.third_party_cookies, .send_wait_ms = config.send_wait_ms });
         var profile_kept = false;
         defer if (!profile_kept) if (profile) |p| p.release();
         config.profile = profile;

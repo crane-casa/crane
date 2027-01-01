@@ -162,6 +162,8 @@ pub const InternalState = struct {
     storage_top_level_site: ?[]u8 = null,
     storage_top_level_nonce: ?u128 = null,
     has_cross_site_ancestor: bool = false,
+    /// Its creator's "has storage access" (worker_host).
+    has_storage_access: bool = false,
     /// The settings object's storage key for non-storage purposes,
     /// serialized, made on first use (`settingsStorageKey`). OWNED.
     storage_key: ?[]u8 = null,
@@ -280,6 +282,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
                 if (internal.origin_record) |record| if (record.isOpaque()) record.importOpaqueNonce(nonce);
             }
             internal.has_cross_site_ancestor = settings.has_cross_site_ancestor;
+            internal.has_storage_access = settings.has_storage_access;
         }
     }
 }
@@ -330,6 +333,7 @@ pub fn installHooks() void {
         .time_origin = &settingsTimeOrigin,
         .made_scheduler = &madeScheduler,
         .cookie_jar = &settingsCookieJar,
+        .has_storage_access = &settingsHasStorageAccess,
         .policy_container = &settingsPolicyContainer,
         .reporting = &settingsReporting,
         .fetch_group = &settingsFetchGroup,
@@ -428,6 +432,12 @@ fn settingsFetchGroup(instance: *runtime.Instance) ?*@import("dom").document_fet
 fn settingsPolicyContainer(instance: *runtime.Instance) ?*const @import("fetch").internal.PolicyContainer {
     const settings = @import("html").worker_host.scopeSettings(instance.ctx) orelse return null;
     return settings.policy_container;
+}
+
+/// The settings object's "has storage access" (Storage Access API 3.1).
+fn settingsHasStorageAccess(instance: *runtime.Instance) bool {
+    const internal = instance.getState(State).own._internal orelse return false;
+    return internal.has_storage_access;
 }
 
 /// The user agent's cookie jar, as the worker's creator handed it over.

@@ -329,6 +329,9 @@ pub const BrowserConfig = struct {
     /// site asked to have apart (`Partitioned`), blob URLs and the network's
     /// cache stay apart. A Browser of a Profile has the Profile's.
     third_party_storage_partitioning: bool = true,
+    /// Whether a frame of another site has the cookies of its own site that did not ask to be apart (`Partitioned`; cookiestore/controls.zig): as it comes, as in Chrome, or only once it has storage
+    /// access (`document.requestStorageAccess()`), as in Firefox and Safari: crane's `--third-party-cookies`. A Browser of a Profile has the Profile's.
+    third_party_cookies: cookiestore.CookieAccess = .allow,
     /// The host's folder for what the pages download, and how much it may have
     /// (html.downloads.Store.Own): crane's `--download-path`. What a client
     /// says of downloads (CDP Browser.setDownloadBehavior) comes before it.
@@ -923,6 +926,7 @@ pub const Browser = struct {
         // it. (The jar first: supplements end in reverse, so the listeners
         // go before the jar they hear.)
         const cookie_jar = try scope.of(cookiestore.CookieJar);
+        if (config.profile == null and config.third_party_cookies != .allow) try cookie_jar.control(null, null, config.third_party_cookies);
         if (config.away) |away| away.cookies.serve(cookie_jar);
         (try scope.of(@import("dom").cookie_change_listeners.CookieChangeListeners)).hearJar(cookie_jar);
         // A Browser made with a Profile hears the other Browsers' changes to

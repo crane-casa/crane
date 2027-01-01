@@ -378,7 +378,7 @@ pub fn storeCookie(allocator: std.mem.Allocator, jar: *CookieJar, parsed: *Parse
     if (parsed.partitioned) {
         if (!cookie.secure) return .ignored;
         try cookie.setPartitionKey(options.partition orelse return .ignored);
-    }
+    } else if (try jar.controls.blocks(allocator, options.partition, options.host)) return .ignored;
     // 13-16. The name prefixes (byte-lowercased).
     if (startsWithLower(cookie.name, "__secure-") and !cookie.secure) return .ignored;
     if (startsWithLower(cookie.name, "__host-") and !hostPrefixCompatible(cookie.*)) return .ignored;
@@ -508,12 +508,21 @@ pub fn hasCookiesForHost(jar: *CookieJar, host: []const u8) bool {
     return false;
 }
 
-/// Whether one of the cookies for `host` is partitioned: whether the partition
+/// Whether the jar asks of anybody below another site's page whose cookies are whose (`CookieJar.controls`).
+pub fn goesByUser(jar: *CookieJar) bool {
+    if (jar.away != null) return true;
+    jar.lock();
+    defer jar.unlock();
+    return jar.controls.any();
+}
+
+/// Whether one of the cookies for `host` is partitioned, or some are kept from others: whether the partition
 /// of a request, a comparison of sites, makes a difference to what is sent.
 pub fn hasPartitionedCookiesForHost(jar: *CookieJar, host: []const u8) bool {
     if (jar.away != null) return true;
     jar.lock();
     defer jar.unlock();
+    if (jar.controls.any()) return true;
     for (jar.cookies.items) |cookie| {
         if (cookie.partition_key == null) continue;
         const domain = cookie.domain orelse continue;

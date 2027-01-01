@@ -109,6 +109,9 @@ pub const WebSocketTransport = struct {
     /// it is true (RFC 6265bis 5.2: the client's site for cookies is opaque).
     client_has_cross_site_ancestor: bool = false,
 
+    /// And its "has storage access" (Storage Access API 3.1).
+    client_has_storage_access: bool = false,
+
     /// The site of the document at the top of the client's (Fetch "determine
     /// the network partition key"): the handshake's cookies are of the
     /// partition below it. OWNED.
@@ -249,6 +252,9 @@ pub const WebSocketTransport = struct {
         /// The client's "has cross-site ancestor" (`client_has_cross_site_ancestor`).
         client_has_cross_site_ancestor: bool = false,
 
+        /// `client_has_storage_access`.
+        client_has_storage_access: bool = false,
+
         /// The site at the top of the client's (`client_top_level_site`). COPIED.
         client_top_level_site: ?[]const u8 = null,
 
@@ -313,6 +319,7 @@ pub const WebSocketTransport = struct {
             .connect_to = if (options.network) |network| network.connectTo(proxy, url) else null,
             .origin = origin_copy,
             .client_has_cross_site_ancestor = options.client_has_cross_site_ancestor,
+            .client_has_storage_access = options.client_has_storage_access,
             .client_top_level_site = site_copy,
             .reach = options.reach,
             .address_overrides = if (options.network) |network| network.address_overrides else &.{},
@@ -533,7 +540,7 @@ pub const WebSocketTransport = struct {
 
     /// What its cookies go by.
     fn cookieFacts(self: *const Self) cookies.SocketFacts {
-        return .{ .origin = self.origin, .client_has_cross_site_ancestor = self.client_has_cross_site_ancestor, .top_level_site = self.client_top_level_site };
+        return .{ .origin = self.origin, .client_has_cross_site_ancestor = self.client_has_cross_site_ancestor, .client_has_storage_access = self.client_has_storage_access, .top_level_site = self.client_top_level_site };
     }
 
     /// Fetch "append a request `Cookie` header" for the handshake: the

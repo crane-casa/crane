@@ -13,6 +13,20 @@ pub const ImplError = error{ NotImplemented, InvalidStateError, TypeError, OutOf
 
 pub fn installHooks() void {
     dom.local_network.install(&reachesLocalNetwork);
+    dom.storage_access.install(&storageAccessState);
+}
+
+/// dom.storage_access: what the Browser has of the permission of `global`'s pair of sites.
+fn storageAccessState(global: *runtime.Instance) error{OutOfMemory}!?dom.storage_access.State {
+    const scope = global.ctx.browserScope() orelse return null;
+    const store = scope.existing(permissions.BrowserStore) orelse return null;
+    const settings = dom.global_settings.of(global) orelse return null;
+    const descriptor: permissions.PermissionDescriptor = .simple(.storage_access);
+    const key = (try permissionKey(global.ctx, global, settings, descriptor)) orelse return null;
+    defer global.ctx.allocator.free(key);
+    return switch (store.get(key, descriptor) orelse return null) {
+        inline else => |state| @field(dom.storage_access.State, @tagName(state)),
+    };
 }
 
 /// dom.local_network: whether `global`'s settings object has one of the two

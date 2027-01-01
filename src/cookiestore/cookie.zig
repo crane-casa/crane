@@ -68,6 +68,10 @@ pub const PartitionKey = struct {
     /// cookies - net/cookies/cookie_partition_key.h operator==).
     has_cross_site_ancestor: bool = false,
 
+    /// Of the one that uses cookies, and never of a cookie: it has storage access (Storage Access API 3.1), so that it has those that are in no partition too, where the Browser keeps them from
+    /// other sites' frames (controls.zig). No part of the key: `eql` and `clone` leave it out.
+    has_storage_access: bool = false,
+
     /// Allocator used (null if borrowed)
     allocator: ?std.mem.Allocator = null,
 

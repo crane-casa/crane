@@ -96,6 +96,8 @@ pub const Command = enum {
     add_cookie,
     delete_cookie,
     delete_all_cookies,
+    /// The Storage Access API's extension command (8.1).
+    set_storage_access,
     // 15.7-15.8
     perform_actions,
     release_actions,
@@ -403,6 +405,7 @@ pub const RemoteEnd = struct {
             .add_cookie => state_commands.cookies(self, .{ .add = request.parameters }, completion),
             .delete_cookie => state_commands.cookies(self, .{ .delete_named = request.id }, completion),
             .delete_all_cookies => state_commands.cookies(self, .delete_all, completion),
+            .set_storage_access => state_commands.cookies(self, .{ .set_access = request.parameters }, completion),
             .perform_actions => interaction.ActionsRun.start(self, .perform, null, request, completion),
             .release_actions => interaction.ActionsRun.start(self, .release, null, request, completion),
             .set_permission => state_commands.setPermission(self, request.parameters, completion),
