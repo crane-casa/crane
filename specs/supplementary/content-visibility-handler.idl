@@ -1,0 +1,7 @@
+// Crane supplementary IDL - not in webref.
+// The handler of `contentvisibilityautostatechange`: CSS Contain 2, 4.4 has the event alone. Chrome, Firefox and Safari have the handler on every
+// element, as the web platform tests do (css/css-contain/content-visibility/content-visibility-auto-state-changed.html).
+
+partial interface mixin GlobalEventHandlers {
+  attribute EventHandler oncontentvisibilityautostatechange;
+};

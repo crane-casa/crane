@@ -552,6 +552,9 @@ pub const names = [_][]const u8{
     // The Fullscreen API's two events by the names of before its standard (GitHub #2173): on any element, as its own two above.
                     "onwebkitfullscreenchange",
     "onwebkitfullscreenerror",
+} ++ [_][]const u8{
+    // Of GlobalEventHandlers, and longer than the columns above are wide.
+    "oncontentvisibilityautostatechange",
 };
 
 /// HTML "adjust foreign attributes": the names the parser puts in a
