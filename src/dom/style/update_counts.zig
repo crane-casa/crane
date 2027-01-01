@@ -69,7 +69,8 @@ pub const GenerationCause = enum(u4) {
     /// The dynamic view transition style sheet (setViewTransitionSheet).
     view_transition,
     /// A slot assignment change with no room for the slot version
-    /// (moveSlotVersion's fallback).
+    /// (moveSlotVersion's fallback), or a state that designates another element
+    /// with none for its ways (designatesAnother's).
     slot_fallback,
     /// The frame that the document is in was hidden or shown (observeFrame).
     frame_shown,

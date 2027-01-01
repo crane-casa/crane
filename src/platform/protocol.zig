@@ -2911,6 +2911,11 @@ pub const LayoutAnchors = extern struct {
         area: Area = .{},
         tactics: [5]Tactic = @splat(.flip_block),
         tactic_count: u8 = 0,
+        /// The style of the box by an `@position-try` rule (6.4), which the tactics are of then: of its insets, its margins, its sizes, its self-alignment and its
+        /// `anchors` alone, whose own options say nothing. Null for the box's own style.
+        style: ?*const LayoutStyle = null,
+        /// There is no rule of that name: "the option is skipped", and takes its place in the list alone.
+        is_none: bool = false,
     };
     pub const Tactic = enum(u8) { flip_block, flip_inline, flip_start, flip_x, flip_y };
 
@@ -4289,6 +4294,14 @@ pub inline fn boxSize(browser: *BrowserPlatform, document: LayoutNode, node: Lay
 pub inline fn currentLayout(browser: *BrowserPlatform, document: LayoutNode) u32 {
     comptime gate(.layout, "currentLayout");
     return impl.currentLayout(browser, document);
+}
+
+/// A frame of `document` is at the point where its ResizeObservers are told: each box that has fallbacks (`LayoutAnchors.options`) keeps the one that it is placed
+/// by now for its last successful one (CSS Anchor Positioning 1 6.5.1.1; GitHub #2410), which its next layouts try first. What a script reads between two frames
+/// leaves nothing. Lays nothing out.
+pub inline fn noteFallbacks(browser: *BrowserPlatform, document: LayoutNode) void {
+    comptime gate(.layout, "noteFallbacks");
+    return impl.noteFallbacks(browser, document);
 }
 
 /// Whether `document` has the layout `number` still (`currentLayout`), where the caller knows that what nobody reports stands as it did then (LayoutSource.pulledInputs):

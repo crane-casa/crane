@@ -491,7 +491,12 @@ pub noinline fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!blo
             grid.answer = try block.intrinsicOuter(ctx, grid.current.box);
         },
         .layout => _ = try block.layoutBlockLevel(ctx, grid.current.box, grid.offer, .shrink),
-        .nothing => return grid.widths,
+        .nothing => {
+            // (What a subgrid was handed for the question is of no size that the gaps are a part of: it is laid out again, and its container with it, also where that is
+            // asked nothing new.)
+            if (grid.has_handed) try flex.layOutAfter(ctx, index);
+            return grid.widths;
+        },
     };
 }
 
@@ -642,6 +647,8 @@ pub const Grid = struct {
     /// widths, else what it is laid out in.
     current: *Item = undefined,
     asked_for: enum { nothing, widths, height, place } = .nothing,
+    /// A subgrid in it has other tracks than it was laid out with last (`handSide`).
+    has_handed: bool = false,
     answer: block.Intrinsic = .{},
     offer: block.Available,
     /// `grid-lanes`: null for a grid with rows and columns.
@@ -855,6 +862,7 @@ pub const Grid = struct {
         it.gap = side.gap;
         it.tracks = try general.dupe(Track, tracks);
         it.names = try general.dupe(Names.Named, names.items);
+        self.has_handed = true;
         self.ctx.tree.mark(item.box);
         const own = subgrid.Inside.of(self.ctx.tree, item.box).box;
         if (own != item.box) self.ctx.tree.mark(own);

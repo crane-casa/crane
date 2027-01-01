@@ -215,3 +215,41 @@ test "how large a select of many choices with a popup is, where its options are,
         }
     }.run);
 }
+
+/// The popup of an open select while its attributes change: `what`, and whether it is open then.
+fn kept(hands: *Hands) !void {
+    for (looks) |look| {
+        errdefer std.debug.print("with \"{s}\"\n", .{look});
+        for ([_]struct { []const u8, []const u8, []const u8 }{
+            // A button it stays by each of these, and the press behind them closes it (WPT select-pseudo-open-size.html; GitHub #2512).
+            .{ "", "size = 1; removeAttribute('size'); size = 0; setAttribute('size', 'x'); setAttribute('size', ' 1 ')", "open open open open open" },
+            .{ "size=1", "removeAttribute('size')", "open" },
+            .{ "multiple size=1", "setAttribute('size', '01')", "open" },
+            // A list box has none, and is a closed button when it is one again.
+            .{ "", "size = 2; removeAttribute('size')", "closed closed" },
+            .{ "", "multiple = true; multiple = false", "closed closed" },
+            .{ "multiple size=1", "removeAttribute('size'); size = 1", "closed closed" },
+            .{ "multiple size=1", "size = 4; size = 1", "closed closed" },
+        }) |row| {
+            errdefer std.debug.print("{s}: {s}\n", .{ row[0], row[1] });
+            // (One of a single choice has a popup that a page sees in this look alone.)
+            if (!std.mem.startsWith(u8, row[0], "multiple") and std.mem.indexOf(u8, look, "::picker") == null) continue;
+            try put(hands, row[0], look, ", 1");
+            try hands.does("press s");
+            try hands.expect("s.matches(':open') ? 'open' : 'closed'", "open");
+            const source = try std.fmt.allocPrint(testing.allocator, "`{s}`.split('; ').map((step) => {{ with (s) eval(step); return s.matches(':open') ? 'open' : 'closed'; }}).join(' ')", .{row[1]});
+            defer testing.allocator.free(source);
+            try hands.expect(source, row[2]);
+            try hands.does("press s");
+            try hands.expect("s.matches(':open') ? 'open' : 'closed'", if (std.mem.startsWith(u8, row[2], "open")) "closed" else "open");
+        }
+    }
+}
+
+test "the popup of an open select stays while it stays a button, and goes when it becomes a list box" {
+    try helpers.onFreshThread(struct {
+        fn run() !void {
+            try withHands(kept);
+        }
+    }.run);
+}
