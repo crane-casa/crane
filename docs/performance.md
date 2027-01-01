@@ -1332,16 +1332,15 @@ linux-1; macos-1.local to macos-2 moved a 118 MB console in 23 s, its toolchain 
 on both Macs. Against a 13-43 minute build and its slot wait, the 13 Mac rebuilds of the before figure (576 build-
 min, 404 min of wait) become about 13 copies of under half a minute each where the two Macs share a toolchain.
 
-## Counting a change of your own: the counting console
+## Counting a change of your own: a quick build
 
 A lane that makes something cheaper counts its change many times a day, and the release console is the
-most expensive program in the tree to build: Crane's code is optimized twice, the second
-time as one program at link time (GitHub #746). `-Dcounting-console` (GitHub #805) builds the release
-crane's code in its modes, with every check in place, WITHOUT that second optimization and without debug
-information:
+most expensive program in the tree to build. `-Dquick-release` ([building.md](building.md), "A quick build"; GitHub
+#805, #2201) builds the release crane's code in its modes, with every check in place, in parts that are kept
+from build to build: no optimization as one program, no counted profile, no debug information.
 
 ```bash
-crane-remote.sh --os linux <wN-l> 'zig build crane-release perf-bench -Dcounting-console -j2 --summary line && D=$HOME/crane-work/<lane>-bins/count-<sha> && mkdir -p $D && cp -p zig-out/counting/crane zig-out/counting/crane.modes zig-out/bin/perf_bench $D/ && echo "host=$(hostname -s) kind=counting console v8=16.0.141.32 commit=<full sha>" > $D/BUILD_INFO'
+crane-remote.sh --os linux <wN-l> 'zig build crane-release perf-bench -Dquick-release -j2 --summary line && D=$HOME/crane-work/<lane>-bins/count-<sha> && mkdir -p $D && cp -p zig-out/quick/crane zig-out/quick/crane.modes zig-out/bin/perf_bench $D/ && echo "host=$(hostname -s) kind=quick build v8=16.0.141.32 commit=<full sha>" > $D/BUILD_INFO'
 crane-remote.sh --os linux <wN-l> 'B=$HOME/crane-work/<lane>-bins; $B/count-<tip>/perf_bench count --suite=tests/perf/suite.json --root=tests/perf --out=$B/out-<tip> [--only=<row or page>] $B/count-<base> $B/count-<tip>'
 ```
 
@@ -1352,14 +1351,14 @@ instructions as any launch of the other. All rows are in `<out>/count.tsv`. It n
 
 - **It is never a release, a cost pair, a smoke or a published number.** Its code is not the code that
   ships: over the suite it retires 2.8 % more instructions than the release console of the same commit,
-  and single rows are 0.81 to 1.84 of it. So a counting console is compared only with a counting console,
+  and single rows are 0.81 to 1.84 of it. So a quick build is compared only with a quick build,
   and what a change costs the crane that ships is the cost pair's to say.
 - **It says what it is, and the tools refuse it by that name.** It is installed as
-  `zig-out/counting/crane`, never where the release crane goes, and its `crane.modes` begins with
-  `optimize=counting console, never a release:`. `perf_bench window`, `cost`, `report`, `relabel` and the
-  daily check refuse it and every journal it made; a pin set holds counting consoles or release builds,
+  `zig-out/quick/crane`, never where the release crane goes, and its `crane.modes` begins with
+  `optimize=quick build, never a release:`. `perf_bench window`, `cost`, `report`, `relabel` and the
+  daily check refuse it and every journal it made; a pin set holds quick builds or release builds,
   never both; merge_gate takes no smoke built with the option; the release tool packages only a crane
-  whose modes file is the release build's. A freeze's BUILD_INFO carries `kind=counting console`.
+  whose modes file is the release build's. A freeze's BUILD_INFO carries `kind=quick build`.
 - **What its reading is worth**, measured on 23 December 2026 on five past changes, three of one lane each
   and two of many lanes together, base and tip built both ways, three launches of each row (357 rows that
   the release console says did not move, 136 that it says moved by more than 1 %; a row whose launches
