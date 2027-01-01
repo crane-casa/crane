@@ -3,8 +3,21 @@
 //! A tree is a list of addresses, each of which is in the node before. A walk that goes from node to node has one read of memory under way
 //! at a time, and waits for each. A tree that dies was most often left alone for a while and is in no cache: to free it was little but waiting.
 
+const builtin = @import("builtin");
 const node_base = @import("node_base.zig");
 const NodeBase = node_base.NodeBase;
+
+/// Whether the walk that frees has its scout: on x86-64 alone. Counted in release programs by turns on December 31, 2026, with the scout beside
+/// without it: cycles of `parser.dom-parser`, `parser.inner-html-large` and `dom.inner-html-set` of tests/perf, the middle of the rounds.
+///
+/// | | instructions | cycles |
+/// |---|---|---|
+/// | x86-64 (2 MB of cache a core) | +1.1, +1.0, +0.9 % | -19.7, -12.9, -4.1 % |
+/// | arm64, Cortex-X925 | +2.3, +2.8, +2.4 % | 0.0, -2.6, -0.6 % |
+/// | arm64, Cortex-A725 | +2.2, +2.7, +2.4 % | +2.0, +7.9, +3.5 % |
+///
+/// Why the arm64 cores gain nothing was not looked for. An Apple processor was not asked, and is as the other arm64 ones here.
+pub const scouts = builtin.cpu.arch == .x86_64;
 
 /// Who goes before the walk that frees a tree from its end, each child before its parent (dom.tree_teardown). That walk may take the nodes in no
 /// other order, and finds the next one in the one that it frees. The scout goes the same way some nodes earlier, reads the links alone, and asks
@@ -26,8 +39,13 @@ pub const Scout = struct {
 
     const far = 8;
 
-    /// The walk frees `node` now, which has no child left.
+    /// The walk frees `node` now, which has no child left. Nothing where there is no scout.
     pub inline fn passes(self: *Scout, node: *NodeBase) void {
+        if (comptime scouts) self.goOn(node);
+    }
+
+    /// `passes`, on every processor: for the test.
+    pub inline fn goOn(self: *Scout, node: *NodeBase) void {
         if (self.lead == 0 or self.at == node) return self.begin(node);
         const next = before(self.at) orelse {
             self.lead -= 1;

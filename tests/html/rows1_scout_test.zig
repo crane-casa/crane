@@ -54,7 +54,7 @@ fn goesTheWalksWay() !void {
         try testing.expectEqual(count - 1, order.items.len);
         var scout: Scout = .{};
         for (order.items, 0..) |node, i| {
-            scout.passes(node);
+            scout.goOn(node);
             const there = @min(i + 8, order.items.len - 1);
             errdefer std.debug.print("at the {d}th\n", .{i});
             try testing.expectEqual(there - i, scout.lead);
