@@ -59,8 +59,10 @@ pub const Options = struct {
     base: ?[]const u8 = null,
     /// Only text: no job, and it lands with the next round.
     rides: bool = false,
-    /// Which web tests ran beside main and what they said, or why none did.
+    /// Which web tests ran beside main and what they said.
     web: []const u8 = "",
+    /// Why they are fewer than the plan's, or none.
+    web_less: []const u8 = "",
 };
 
 // What a change needs, from its files alone.
@@ -1335,7 +1337,7 @@ test "a failing test whose machine ended it has not been seen to fail, and is as
     }
 }
 
-test "whoever changes what the web tests reach says which of them ran beside main, and it goes with the change" {
+test "the plan of the web tests stands at the start, and whoever ran fewer says why" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1345,16 +1347,38 @@ test "whoever changes what the web tests reach says which of them ran beside mai
     defer lane.deinit();
     const r = &lane.repository;
     try r.do(&.{ "switch", "-q", "main" });
-    try lane.write("tools/merge_gate_ab_dirs.txt", "src/csp/**\tcontent-security-policy/,fetch/\twhy\nsrc/cli/**\tnone\twhy\nsrc/print/**\t-\twhy\nsrc/**\t*\twhy\n");
+    try lane.write("tools/merge_gate_ab_dirs.txt", "src/csp/**\tcontent-security-policy/,fetch/api/\twhy\nsrc/cli/**\tnone\twhy\nsrc/print/**\t-\twhy\nsrc/**\t*\twhy\n");
     _ = try r.commit("the map", 1_700_000_250);
-    const Case = struct { path: []const u8, asks: ?[]const u8 };
+    const Say = struct { web: []const u8 = "", less: []const u8 = "", lacks: ?[]const u8 = null, paper: []const u8 = "" };
+    const Case = struct { path: []const u8, plan: ?[]const u8, says: []const Say };
     for ([_]Case{
-        .{ .path = "src/csp/a.zig", .asks = "which web tests ran beside main, and what did they say? src/csp/a.zig reaches content-security-policy, fetch: --web='<the directories, and what they said>', or why none ran" },
-        .{ .path = "src/print/a.zig", .asks = "src/print/a.zig reaches no directory of its own, the sample alone: " },
-        .{ .path = "src/x/a.zig", .asks = "src/x/a.zig reaches the whole list: " },
-        .{ .path = "src/cli/a.zig", .asks = null },
-        .{ .path = "tools/x.zig", .asks = null },
-        .{ .path = "src/csp/AGENTS.md", .asks = null },
+        .{
+            .path = "src/csp/a.zig",
+            .plan = "the web tests that this change reaches: content-security-policy, fetch/api and every fourth file of the list (src/csp/a.zig)",
+            .says = &.{
+                .{ .lacks = "content-security-policy, fetch/api" },
+                .{ .web = "content-security-policy/: nothing lost", .lacks = "fetch/api" },
+                // A folder in it is not the folder.
+                .{ .web = "content-security-policy/, fetch/api/abort/: nothing lost", .lacks = "fetch/api" },
+                .{ .web = "fetch/api-other and content-security-policy-x: nothing lost", .lacks = "content-security-policy, fetch/api" },
+                .{ .web = "4 files that ask for it: nothing lost", .less = "no other file has the header", .paper = "4 files that ask for it: nothing lost; fewer than the plan, without content-security-policy, fetch/api: no other file has the header" },
+                .{ .less = "no page sees it", .paper = "none ran, and the plan has content-security-policy, fetch/api: no page sees it" },
+                .{ .web = "`content-security-policy/`, fetch (whole): nothing lost.", .paper = "`content-security-policy/`, fetch (whole): nothing lost." },
+                .{ .web = "the whole list: nothing lost", .paper = "the whole list: nothing lost" },
+            },
+        },
+        .{ .path = "src/print/a.zig", .plan = "the web tests that this change reaches: every fourth file of the list (src/print/a.zig)", .says = &.{
+            .{ .lacks = "every fourth file of the list" },
+            .{ .web = "11 files: nothing lost", .paper = "11 files: nothing lost" },
+        } },
+        .{ .path = "src/x/a.zig", .plan = "the web tests that this change reaches: the whole list (src/x/a.zig)", .says = &.{
+            .{ .web = "css, dom, html: nothing lost", .lacks = "the whole list" },
+            .{ .web = "css, dom, html: nothing lost", .less = "it is a style's", .paper = "css, dom, html: nothing lost; fewer than the plan, without the whole list: it is a style's" },
+            .{ .web = "The whole worklist: nothing lost", .paper = "The whole worklist: nothing lost" },
+        } },
+        .{ .path = "src/cli/a.zig", .plan = null, .says = &.{.{}} },
+        .{ .path = "tools/x.zig", .plan = null, .says = &.{.{}} },
+        .{ .path = "src/csp/AGENTS.md", .plan = null, .says = &.{.{}} },
     }, 0..) |case, i| {
         try r.do(&.{ "switch", "-q", "-c", try std.fmt.allocPrint(arena, "lane/w{d}", .{i}), "main" });
         try lane.write(case.path, "x\n");
@@ -1362,22 +1386,24 @@ test "whoever changes what the web tests reach says which of them ran beside mai
         const message = try lane.message();
         var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{} };
         defer fake.deinit();
-        // Without a message nothing is handed in, and nobody is asked.
+        // Without a message nothing is handed in: the plan is said, and nobody is asked.
         _ = try lane.prove_(&fake, .{ .no_red = "x" });
-        try testing.expect(std.mem.find(u8, lane.text.written(), "web tests") == null);
-        const before = fake.started.items.len;
-        const ended = try lane.prove_(&fake, .{ .no_red = "x", .message = message });
-        if (case.asks) |words| {
-            try testing.expectEqual(1, ended);
-            try testing.expectEqual(before, fake.started.items.len);
-            try lane.expectSaid(words);
-            try testing.expectEqual(0, try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = "content-security-policy/: nothing lost" }));
-        } else {
-            try lane.expectSaid(" is handed in");
+        if (case.plan) |plan_| try lane.expectSaid(plan_) else try testing.expect(std.mem.find(u8, lane.text.written(), "web tests") == null);
+        for (case.says) |say| {
+            errdefer std.debug.print("{s}, --web='{s}' --web-less='{s}':\n{s}\n", .{ case.path, say.web, say.less, lane.text.written() });
+            const before = fake.started.items.len;
+            const ended = try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = say.web, .web_less = say.less });
+            if (say.lacks) |lacks| {
+                try testing.expectEqual(1, ended);
+                try testing.expectEqual(before, fake.started.items.len);
+                try lane.expectSaid(try std.fmt.allocPrint(arena, "--web names no run of {s}", .{lacks}));
+                continue;
+            }
             try testing.expectEqual(0, ended);
+            try lane.expectSaid(" is handed in");
+            const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/w{d}.json", .{ lane.settings.ready, i }), arena, .unlimited);
+            try testing.expectEqualStrings(say.paper, (try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).web);
         }
-        const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/w{d}.json", .{ lane.settings.ready, i }), arena, .unlimited);
-        try testing.expectEqualStrings(if (case.asks != null) "content-security-policy/: nothing lost" else "", (try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).web);
     }
 }
 
