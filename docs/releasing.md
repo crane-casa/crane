@@ -514,7 +514,7 @@ They have the same code and the same data, on whichever hosts they were made. Th
 | What differs | Where | Why |
 | :--- | :--- | :--- |
 | `o/<32 hex digits>/`, a directory of Zig's cache | Linux: debug files, member names in `libcrane.a` | A copied directory of headers is named by a hash of its files in the order in which the file system lists them, and ext4 lists them in another order on each host. The names of what is compiled with those headers follow: C files that Zig translates, and C objects |
-| The same | macOS: the programs' symbol tables, for the C libraries and the program's own object file | A library of C files is named by a hash that takes each header in the order in which the C files are ready: another one at each compile |
+| The same | macOS: the programs' symbol tables, for the C libraries and the program's own object file | A library of C files is named by a hash that takes each header in the order in which the C files are ready: another one at each compile. Two C files of one name, dav1d's `cpu.c` and `arm/cpu.c`, stand in their library in the order of such hashes, so they can be linked either way round |
 | The number in `__anon_<number>`, 10 to 25 constants | Symbol names, on every target | They are in the runtime library that Zig compiles for itself, once for each global cache; the number has the compiler's thread in it |
 | `b/<32 hex digits>/builtin.zig` | macOS: the dSYM and `libcrane.a` | The hash has an address in it, which macOS changes from process to process |
 | Build ID, UUID, times of object files, code signature, the checksum of the debug file | The programs and their debug files | They are computed from the lines above, or say when |
