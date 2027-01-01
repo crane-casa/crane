@@ -487,6 +487,7 @@ noinline fn hitIn(comptime has_items: bool, tree: *const Tree, reader: Reader, m
     boxes: while (walk.next()) |index| {
         const box = tree.get(index);
         if (box.style.pointer_events_none and targets != .all and box.replaced != .svg) continue;
+        if (targets != .all and tree.isCaptured(index)) continue;
         const seen = asked.of(index);
         var parts = Parts.of(tree, index, map.points.items[index], seen.pixel) orelse beside: {
             if (has_items) if (box.style.display.list_item) {

@@ -81,9 +81,17 @@ pub fn of(document: *runtime.Instance, area: platform.Rect, allocator: Allocator
     return made[0];
 }
 
+/// The picture of `element` of `document` alone, which is captured in a view transition (protocol 6.9 `elementList`): its border box begins at 0, 0. It is kept while the page goes on, and what it needs of
+/// that goes into `held`.
+pub fn ofElement(document: *runtime.Instance, element: *runtime.Instance, held: *dom.box_paint.Held, allocator: Allocator) (Allocator.Error || platform.Error || error{ TooLarge, BadList })!?Picture {
+    const made = try make(document, .{ .element = .{ .node = element, .held = held } }, allocator) orelse return null;
+    return made[0];
+}
+
 /// What a list is of: a part of the page, or all of it on sheets of paper (page_print.zig), of which more is said than what is seen.
 pub const Asked = union(enum) {
     area: platform.Rect,
+    element: struct { node: *runtime.Instance, held: *dom.box_paint.Held },
     paper: struct {
         sheet: platform.PrintSheet,
         has_backgrounds: bool,
@@ -248,7 +256,7 @@ pub fn fileBytesIn(scope: *runtime.BrowserScope) u64 {
 fn builderFor(document: *runtime.Instance, asked: Asked, allocator: Allocator) platform.display_list.Builder {
     var out: platform.display_list.Builder = .init(allocator);
     switch (asked) {
-        .area => out.own = budgetFor(document),
+        .area, .element => out.own = budgetFor(document),
         .paper => |paper| out.budget = paper.budget,
     }
     return out;
@@ -261,7 +269,8 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
     if (is_shown and !isShown(document)) return null;
     const browser = (if (is_shown) layout_reads.shownDocument(document, .place) else platform_state.of(document.ctx)) orelse return null;
     const source = platform_state.layoutSourceOf(document.ctx) orelse return null;
-    source.pictures_made +%= 1;
+    // (One that is kept for a view transition is none that anybody has asked for.)
+    if (asked != .element) source.pictures_made +%= 1;
     // (A page in a page's picture is the outer one's: its own element asks for it.)
     if (source.picturing != null) return null;
     const id = dom.layout_source.nodeId(document);
@@ -269,6 +278,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
     errdefer keep.deinit();
     var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host, .browser = browser, .documentIn = &focus.contentDocumentOf, .document = document };
     var marks: dom.print_marks.Marks = .{ .keep = keep.allocator(), .has_backgrounds = false };
+    if (asked == .element) picturing.held = asked.element.held;
     if (asked == .paper) {
         marks.has_backgrounds = asked.paper.has_backgrounds;
         marks.is_page = is_shown;
@@ -290,6 +300,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
             defer if (scope) |open| open.close();
             switch (asked) {
                 .area => |area| if (!(platform.displayList(browser, id, area, &to) catch |err| return if (to.isFull()) error.TooLarge else err)) return null,
+                .element => |one| if (!(platform.elementList(browser, id, dom.layout_source.nodeId(one.node), &to) catch |err| return if (to.isFull()) error.TooLarge else err)) return null,
                 .paper => |paper| {
                     printed = platform.printList(browser, id, if (paper.taker == null) paper.sheet else taking.sheetOf(paper.sheet), &to) catch |err| return if (to.isFull()) error.TooLarge else err;
                     try taking.failure;
@@ -311,6 +322,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
         sizes_known = sizes_known or asks;
         to.deinit();
         to = builderFor(document, asked, allocator);
+        if (asked == .element) asked.element.held.clear();
         // (Its images had their numbers from the list that is gone.)
         dropping.all(&picturing.images);
         dropping.all(&picturing.stored);
@@ -319,6 +331,8 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
     if (asked == .paper) try marks.countNodes(document);
     const size: platform.Size = switch (asked) {
         .area => |area| .{ .width = area.width, .height = area.height },
+        // (Nobody draws it by itself.)
+        .element => .{ .width = 1, .height = 1 },
         .paper => |paper| paper: {
             const all = paper.sheet.step * printed.times * @as(f64, @floatFromInt(printed.count));
             const along = paper.sheet.width * printed.times;

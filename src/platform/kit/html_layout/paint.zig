@@ -58,6 +58,8 @@ pub const Painter = struct {
     to: *dl.Builder,
     /// All of the page that the picture may show, in the viewport's coordinates.
     canvas: Rect,
+    /// The box of the element whose own picture this is, and of no other (`Layout.elementList`); `none` for the page's.
+    alone: Index = box_tree.none,
     corners: Corners,
     /// What the commands that come are under now, the outermost first.
     held: std.ArrayList(Held) = .empty,
@@ -287,7 +289,7 @@ pub const Painter = struct {
         const to = if (end == sheets.count) beyond else sheets.areaOf(end).y - its.gap / 2;
         self.some = .{ .first = first, .end = end, .area = sheets.onPaper(self.tree, .{ .x = -beyond, .y = from, .width = 2 * beyond, .height = to - from }), .of_copies = its.of_copies, .gap = its.gap };
         // (What the root element is seen through, the canvas is seen through too: `page`.)
-        if (self.isolated.contains(self.tree.root)) try self.open(&.{.{ .kind = .isolation, .box = self.tree.root }});
+        if (!self.tree.isCaptured(self.tree.root) and self.isolated.contains(self.tree.root)) try self.open(&.{.{ .kind = .isolation, .box = self.tree.root }});
         try self.canvasOfSheets(sheets);
         try self.onSheets(sheets, its);
         if (self.parted.items.len != 0) try self.partsBefore(null, its.order.len);
@@ -303,15 +305,22 @@ pub const Painter = struct {
         const order = try self.byDepth(given);
         try self.findIsolated(order);
         const root = self.tree.root;
+        const is_alone = self.alone != box_tree.none;
+        if (is_alone and self.alone != root) {
+            const corner = try self.cornerAlone();
+            try self.to.add(.transform, .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = number(-corner.x), .f = number(-corner.y) });
+        }
+        // (A captured document element is not painted here, and the canvas of the page goes with it. What is under that is the page's still.)
+        const is_root_here = if (is_alone) self.alone == root else !self.tree.isCaptured(root);
         // (The background of the canvas is the root element's.)
         // What the root element is seen through, this is seen through too: "the root element group" has the canvas with it (Compositing 1 3.2.1.1; Chrome 160 and Safari 27.3 with an opacity, Chrome
         // and Firefox 162 with a filter). Not where that turns or cuts off the element's box.
         var first: std.ArrayList(Held) = .empty;
-        if (self.isolated.contains(root)) try first.append(self.kept, .{ .kind = .isolation, .box = root });
+        if (is_root_here and self.isolated.contains(root)) try first.append(self.kept, .{ .kind = .isolation, .box = root });
         const its = self.tree.get(root).style;
-        if (self.tree.isLayered(root) and !its.clip_path and self.tree.get(root).node.id != 0 and (!self.tree.any_moved or self.matrices().around(root, .own) == null)) try first.append(self.kept, .{ .kind = .group, .box = root });
+        if (is_root_here and self.tree.isLayered(root) and !its.clip_path and self.tree.get(root).node.id != 0 and (!self.tree.any_moved or self.matrices().around(root, .own) == null)) try first.append(self.kept, .{ .kind = .group, .box = root });
         if (first.items.len != 0) try self.open(first.items);
-        _ = try self.ask(root, .canvas, self.canvas, .{ .whole = try self.placeOf(root) });
+        if (!is_alone or is_root_here) _ = try self.ask(root, .canvas, if (is_root_here) self.canvas else .{}, .{ .whole = try self.placeOf(root) });
         var ends = try self.tableEnds(order);
         try self.lastWithin(order);
         const repeats = try self.repeatEnds(order);
@@ -329,6 +338,19 @@ pub const Painter = struct {
         try self.markersBefore(null);
         try self.outlinesBefore(null);
         try self.close(0);
+        if (is_alone and self.alone != root) try self.to.pop();
+    }
+
+    /// Where the border box of `alone` begins, as if nothing were transformed: of an inline one on several lines the corner of all of them.
+    fn cornerAlone(self: *Painter) Error!platform.Point {
+        const box = self.tree.get(self.alone);
+        // (Of a table with captions it is the corner of them all, as it is for who asks where the element is.)
+        if (box.kind != .inline_box) return fragments.cornerOf(self.tree, self.frame, self.alone);
+        const pieces = try fragments.placesOf(self.tree, self.frame, self.alone, self.scratch());
+        if (pieces.len == 0) return .{};
+        var out: platform.Point = .{ .x = pieces[0].x, .y = pieces[0].y };
+        for (pieces) |*piece| out = .{ .x = @min(out.x, piece.x), .y = @min(out.y, piece.y) };
+        return out;
     }
 
     /// The box at `at` in `order`, or an inline box with all that is in it, line by line: where that ends in `order`.
@@ -606,8 +628,8 @@ pub const Painter = struct {
             const box = tree.get(at);
             if (box.isTopLayer()) return null;
             const in_space = all.isInSpace(at);
-            if (own == box_tree.none and (in_space or box.style.preserves_3d and box.isTransformable())) own = at;
-            if (own != box_tree.none and !in_space and box.style.preserves_3d and box.isTransformable()) break;
+            if (own == box_tree.none and (in_space or all.joins(at) and box.isTransformable())) own = at;
+            if (own != box_tree.none and !in_space and all.joins(at) and box.isTransformable()) break;
             // (What is drawn flat on it is in the space that it is in itself.)
         }
         if (own == box_tree.none or at == box_tree.none) return null;
@@ -1169,6 +1191,8 @@ pub const Painter = struct {
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             const box = tree.get(at);
             if (box.kind == .text) continue;
+            // (Of the one whose picture it is neither its own matrix counts nor any around it.)
+            if (at == self.alone) break;
             if (all.isFlattened(at) or !is_apart and all.isTurnedAway(at)) return true;
             // (What is in the top layer is seen from the viewport alone.)
             if (box.isTopLayer()) break;
@@ -1180,7 +1204,7 @@ pub const Painter = struct {
     // Where it is.
 
     fn matrices(self: *const Painter) moved.Matrices {
-        return .{ .tree = self.tree, .frame = self.frame };
+        return .{ .tree = self.tree, .frame = self.frame, .has_apart = self.tree.captured_boxes.count() != 0 };
     }
 
     /// The border box of `index`, without the captions of a table.
@@ -1601,14 +1625,15 @@ pub const Painter = struct {
         var at = index;
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             try around.append(allocator, at);
-            // Nothing around what is in the top layer moves it or clips it.
-            if (tree.get(at).style.top_layer and tree.get(at).kind != .text) break;
+            // Nothing around what is in the top layer moves it or clips it, and nothing that is around one has a part in its own picture.
+            if (at == self.alone or tree.get(at).style.top_layer and tree.get(at).kind != .text) break;
         }
         var clips: std.ArrayList(Index) = .empty;
         at = tree.scrolledIn(index);
         while (at != box_tree.none) : (at = tree.scrolledIn(at)) {
             const box = tree.get(at);
             if (at == tree.root and !box.style.paint_containment) break;
+            if (self.alone != box_tree.none and !isIn(tree, at, self.alone)) break;
             if (scroll_mod.shows(tree, at, tree.sizeOf(at)) != null) try clips.append(allocator, at);
         }
         var out: std.ArrayList(Held) = .empty;
@@ -1628,7 +1653,7 @@ pub const Painter = struct {
             };
             // (A text has the style of its element, which is around it.)
             if (box.kind == .text) continue;
-            if (tree.any_moved and !is_piece and self.matrices().around(outer, .own) != null) {
+            if (tree.any_moved and !is_piece and outer != self.alone and self.matrices().around(outer, .own) != null) {
                 try out.appendSlice(allocator, loose.items);
                 loose.clearRetainingCapacity();
                 // (The matrix of one in the space of the box around it has that one's in it. Between the two there may be the group of that box, which is seen through nothing.)
@@ -1659,7 +1684,7 @@ pub const Painter = struct {
         while (at != box_tree.none) : (at = self.tree.get(at).parent) {
             const box = self.tree.get(at);
             if (box.node.id == 0) continue;
-            if (!box.style.preserves_3d) return false;
+            if (!self.matrices().joins(at)) return false;
             if (at == outer) return true;
         }
         return false;
