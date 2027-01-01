@@ -2550,6 +2550,16 @@ const KeySet = struct {
     }
 };
 
+/// The names of which each element has one that `compound`, a rule's subject, matches; none where it names nothing, and any element may be one.
+pub fn keysOfSubject(compound: *const selector.CompoundSelector) KeySet {
+    var keys: KeySet = .{};
+    compoundKeys(compound, 0, &keys);
+    const best = keys.best() orelse return argumentTypes(compound);
+    keys = .{};
+    keys.add(best);
+    return keys;
+}
+
 /// How deep :is() and :where() lists nested in each other are read for a
 /// shared key; a deeper one gives none.
 const max_argument_depth = 8;

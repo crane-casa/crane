@@ -37,6 +37,9 @@ const Browser = browser_mod.Browser;
 
 const host_url = "http://unload1.test/host.html";
 
+/// How often a frame has run, and how often it had when its page went into the back/forward cache: `pagehide` is the last that may run in it.
+const counts_itself = "var ran = 0, left; addEventListener('pagehide', (e) => { if (e.persisted) left = ran; });";
+
 /// A frame document that fetches `tick` every 20 ms - from an interval, and
 /// from a loop that starts its next round 20 ms after each fetch settles,
 /// whether it failed or not, as a page's reconnect loop does - and, at its
@@ -47,8 +50,9 @@ fn framePage(comptime tick: []const u8, comptime bye: []const u8) []const u8 {
 
 fn framePageWith(comptime tick: []const u8, comptime bye: []const u8, comptime body: []const u8) []const u8 {
     return "<!doctype html><title>frame</title>" ++ body ++ "<script>" ++
-        "setInterval(() => fetch('" ++ tick ++ "').catch(() => {}), 20);" ++
-        "(function again() { fetch('" ++ tick ++ "').catch(() => {}).finally(() => setTimeout(again, 20)); })();" ++
+        counts_itself ++
+        "setInterval(() => { ran++; fetch('" ++ tick ++ "').catch(() => {}); }, 20);" ++
+        "(function again() { ran++; fetch('" ++ tick ++ "').catch(() => {}).finally(() => setTimeout(again, 20)); })();" ++
         "addEventListener('unload', () => fetch('" ++ bye ++ "', {keepalive: true}).catch(() => {}));" ++
         "</script>";
 }
@@ -88,7 +92,9 @@ const shadow_holder_page = framePageWith("/tick-holder", "/bye-holder", shadowFr
 /// that would have navigated it.
 fn hopPage(comptime next: []const u8) []const u8 {
     return "<!doctype html><title>hop</title><script>" ++
+        counts_itself ++
         "(function hop() { setTimeout(() => {" ++
+        " ran++;" ++
         " if (parent.hopHold) { fetch('/tick-hop').catch(() => {}); hop(); }" ++
         " else location.href = '" ++ next ++ "';" ++
         " }, 5); })();" ++
@@ -120,7 +126,8 @@ const routes = [_]http.Route{
     .{ .path = "/tick-holder", .content_type = "text/plain", .body = "t" },
     .{ .path = "/tick-held", .content_type = "text/plain", .body = "t" },
     .{ .path = "/tick-xo", .content_type = "text/plain", .body = "t" },
-    .{ .path = "/tick-hop", .content_type = "text/plain", .body = "t" },
+    // (Long on its way: what the server has counted by some moment says nothing of who had run by then, GitHub #2612.)
+    .{ .path = "/tick-hop", .content_type = "text/plain", .body = "t", .on_its_way_ms = 150 },
     .{ .path = "/bye-light", .content_type = "text/plain", .body = "b" },
     .{ .path = "/bye-outer", .content_type = "text/plain", .body = "b" },
     .{ .path = "/bye-inner", .content_type = "text/plain", .body = "b" },
@@ -249,26 +256,30 @@ const Fixture = struct {
         try testing.expect(!missed);
     }
 
-    /// Every activity count stays where it is for `ms` of event-loop turns:
-    /// the page's frames are suspended (a page the back/forward cache keeps
-    /// is not unloaded: no unload request is expected).
-    fn expectFramesSuspended(self: *Fixture, ms: i64) !void {
-        try self.turnFor(50);
-        const before = self.counts();
-        const hop_before = self.server.count("/tick-hop");
+    /// None of `frames` has run since its page went into the back/forward
+    /// cache, nor does for `ms` of event-loop turns (a page that is kept is
+    /// not unloaded: no unload request is expected). The frames themselves say
+    /// it: what the server has counted does not, for a request that left
+    /// before the page was kept may arrive at any time (GitHub #2612).
+    ///
+    /// What keeps them still is that the event loop runs no task of a
+    /// document that is not fully active (`EventLoop.classifyTask`). Without
+    /// that some of them run now and then here. That the cache has their tasks
+    /// wait in a group and their timers stop (`BackForwardCache.store`) is no
+    /// second lock: it goes by the same answer. Without it alone none runs;
+    /// without both each of the ten does.
+    fn expectFramesSuspended(self: *Fixture, frames: []const runtime.Context, ms: i64) !void {
         try self.turnFor(ms);
-        const after = self.counts();
-        const hop_after = self.server.count("/tick-hop");
         var moved = false;
-        for (activity, before, after) |path, b, a| {
-            if (a != b) {
-                std.debug.print("unload1: {s} still requested while the page is cached: {d} -> {d}\n", .{ path, b, a });
+        for (frames, 0..) |frame, i| {
+            const since = evaluateIn(frame, "left === undefined ? 'its page was not kept' : ran - left") catch |err| {
+                std.debug.print("unload1: frame {d} does not answer: {t}\n", .{ i, err });
                 moved = true;
-            }
-        }
-        // The held hop frame's timer - the one that would navigate it.
-        if (hop_after != hop_before) {
-            std.debug.print("unload1: /tick-hop still requested while the page is cached: {d} -> {d}\n", .{ hop_before, hop_after });
+                continue;
+            };
+            defer testing.allocator.free(since);
+            if (std.mem.eql(u8, since, "0")) continue;
+            std.debug.print("unload1: frame {d} ran while the page is cached: {s}\n", .{ i, since });
             moved = true;
         }
         try testing.expect(!moved);
@@ -278,8 +289,8 @@ const Fixture = struct {
     /// document of the page `bc` shows is completely loaded, and in that same
     /// turn navigate the page to `url`: no task runs between the check and
     /// the navigation's start, and a held frame starts no navigation of its
-    /// own before the page's commits.
-    fn navigateWhenSettled(self: *Fixture, bc: *html.BrowsingContext, comptime url: []const u8) !void {
+    /// own before the page's commits. The realms of its frames go to `frames`.
+    fn navigateWhenSettled(self: *Fixture, bc: *html.BrowsingContext, comptime url: []const u8, frames: *[most_frames]runtime.Context) ![]const runtime.Context {
         const realm = activeRealm(bc) orelse return error.NoRealm;
         const held = try evaluateIn(realm, "hopHold = true; 1");
         testing.allocator.free(held);
@@ -287,9 +298,10 @@ const Fixture = struct {
         const waiting: give_up.Deadline = .default();
         while (waiting.on(url)) {
             if (self.server.count("/tick-hop") >= ticks_at_hold + 2 and pageLoaded(bc)) {
+                const own = try framesOf(bc, frames);
                 const ran = try evaluateIn(realm, "location.href = '" ++ url ++ "'; 1");
                 testing.allocator.free(ran);
-                return;
+                return own;
             }
             try self.turn(10);
         }
@@ -341,6 +353,22 @@ fn pageLoaded(bc: *html.BrowsingContext) bool {
         if (!dom.document_lifecycle.isCompletelyLoaded(entry.document)) return false;
     }
     return true;
+}
+
+/// More than /top.html has.
+const most_frames = 16;
+
+/// The realms of the frames of the page that `bc` shows, nested ones and those in shadow trees too. Each has run.
+fn framesOf(bc: *html.BrowsingContext, out: *[most_frames]runtime.Context) ![]const runtime.Context {
+    const document: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveDocument() orelse return error.NoPage));
+    var documents = dom.navigables.inclusiveDescendantDocuments(document, testing.allocator);
+    defer documents.deinit(testing.allocator);
+    const frames = documents.items[1..];
+    for (frames, out[0..frames.len]) |entry, *realm| {
+        realm.* = entry.document.ctx;
+        try testing.expect(try isTrue(realm.*, "ran > 0"));
+    }
+    return out[0..frames.len];
 }
 
 fn logReporter(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
@@ -416,10 +444,11 @@ test "a popup the back/forward cache keeps navigates away: none of its frames ru
     // concurrency kept nothing, the hop frame's new document parser-aborted
     // (queue 266, GitHub #176). Hold the hop frame, then navigate in the turn
     // that finds every document loaded.
-    try fixture.navigateWhenSettled(bc, "/b.html");
+    var buffer: [most_frames]runtime.Context = undefined;
+    const frames = try fixture.navigateWhenSettled(bc, "/b.html", &buffer);
     try fixture.waitIn(bc, "location.pathname === '/b.html' && document.readyState === 'complete'");
     try testing.expectEqual(@as(usize, 1), fixture.cached());
-    try fixture.expectFramesSuspended(300);
+    try fixture.expectFramesSuspended(frames, 300);
 }
 
 test "the tab's page navigates away: its frames' documents and windows are freed" {

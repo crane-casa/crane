@@ -535,6 +535,14 @@ pub fn clearBrowserCookies(session: *PageSession, _: N.clearBrowserCookies.Param
     return .{};
 }
 
+/// NetworkHandler::SetCookieControls: whether the frames of other sites have the cookies of their own that are in no partition (cookiestore/controls.zig), for every page of the browser context. Chrome
+/// 160 has it "from the next load on"; here the next read goes by it.
+pub fn setCookieControls(session: *PageSession, params: N.setCookieControls.Params) !N.setCookieControls.Result {
+    const jar = jarOf(session) orelse return session.failWithCode(.internal_error, "Internal error");
+    try jar.control(null, null, if (params.enableThirdPartyCookieRestriction) .block else .allow);
+    return .{};
+}
+
 /// NetworkHandler::ClearBrowserCache: the caches of the browser context - its
 /// HTTP cache and the preflights it remembers (NetworkContext.clearCaches).
 /// The cookies are not among them.
@@ -634,7 +642,7 @@ fn internalError(link: *SessionLink, id: i64, err: anyerror) void {
 /// Whether `command` is one that `answerWithJar` answers whole: Network.getCookies with no
 /// URLs is for those of the page's frames, which its Browser knows.
 pub fn isOfCookies(command: *const json_rpc.Command) bool {
-    for ([_][]const u8{ N.getAllCookies.method, N.deleteCookies.method, N.clearBrowserCookies.method, N.setCookie.method, N.setCookies.method }) |method| {
+    for ([_][]const u8{ N.getAllCookies.method, N.deleteCookies.method, N.clearBrowserCookies.method, N.setCookie.method, N.setCookies.method, N.setCookieControls.method }) |method| {
         if (std.mem.eql(u8, command.method, method)) return true;
     }
     if (!std.mem.eql(u8, command.method, N.getCookies.method)) return false;
@@ -649,8 +657,8 @@ pub fn isOfCookies(command: *const json_rpc.Command) bool {
 /// them from - none. False for any other method. `page_url`: the page's, whose partition is seen.
 pub fn answerWithJar(link: *SessionLink, jar: *cookiestore.CookieJar, arena: Allocator, command: *const json_rpc.Command, page_url: ?[]const u8) bool {
     const method = command.method;
-    const Which = enum { get_all, get, delete, clear, set_cookie, set_cookies };
-    const which: Which = if (std.mem.eql(u8, method, N.getAllCookies.method)) .get_all else if (std.mem.eql(u8, method, N.getCookies.method)) .get else if (std.mem.eql(u8, method, N.deleteCookies.method)) .delete else if (std.mem.eql(u8, method, N.clearBrowserCookies.method)) .clear else if (std.mem.eql(u8, method, N.setCookie.method)) .set_cookie else if (std.mem.eql(u8, method, N.setCookies.method)) .set_cookies else return false;
+    const Which = enum { get_all, get, delete, clear, set_cookie, set_cookies, set_controls };
+    const which: Which = if (std.mem.eql(u8, method, N.getAllCookies.method)) .get_all else if (std.mem.eql(u8, method, N.getCookies.method)) .get else if (std.mem.eql(u8, method, N.deleteCookies.method)) .delete else if (std.mem.eql(u8, method, N.clearBrowserCookies.method)) .clear else if (std.mem.eql(u8, method, N.setCookie.method)) .set_cookie else if (std.mem.eql(u8, method, N.setCookies.method)) .set_cookies else if (std.mem.eql(u8, method, N.setCookieControls.method)) .set_controls else return false;
     switch (which) {
         .set_cookie => setCookies(link, jar, .set_cookie, command, arena),
         .set_cookies => setCookies(link, jar, .set_cookies, command, arena),
@@ -693,6 +701,18 @@ pub fn answerWithJar(link: *SessionLink, jar: *cookiestore.CookieJar, arena: All
         .clear => {
             cookies.clear(jar);
             const reply: dispatch_mod.Reply(N.clearBrowserCookies) = .{ .link = link.retain(), .id = command.id };
+            reply.ok(.{});
+        },
+        .set_controls => {
+            const params = params_reader.read(N.setCookieControls.Params, arena, command.params) catch |err| {
+                dispatch_mod.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
+                return true;
+            };
+            jar.control(null, null, if (params.enableThirdPartyCookieRestriction) .block else .allow) catch |err| return blk: {
+                internalError(link, command.id, err);
+                break :blk true;
+            };
+            const reply: dispatch_mod.Reply(N.setCookieControls) = .{ .link = link.retain(), .id = command.id };
             reply.ok(.{});
         },
     }

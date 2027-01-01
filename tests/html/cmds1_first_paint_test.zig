@@ -166,6 +166,81 @@ test "cmds1: a page without a style sheet has its first paint with no style read
     try page.expect(entries, both);
 }
 
+/// A page that nobody asks for a style, and what its sheets say.
+const Quiet = struct {
+    what: []const u8,
+    css: []const u8,
+    body: []const u8,
+    /// Something of its content is seen.
+    seen: bool = true,
+    /// No style of it is read for that.
+    unread: bool = true,
+    /// And then this is done, and something is seen.
+    act: []const u8 = "",
+};
+
+const quiet_pages = [_]Quiet{
+    .{ .what = "a sheet that hides nothing", .css = "body { margin: 0; background: #fff } .a { display: flex; color: red } @media (min-width: 1px) { .b { display: grid } }", .body = "<div class=a><p class=b>A text</p></div>" },
+    .{ .what = "a drawing", .css = "svg { width: 1em }", .body = "<svg viewBox='0 0 1 1'><g fill=none><path d='M0 0h1v1z'/></g></svg>" },
+    .{ .what = "a style of its own", .css = "p { color: red }", .body = "<p style='display: flex; color: blue'>A text</p>" },
+    .{ .what = "a text behind what is hidden", .css = ".gone, #gone, [data-gone] { display: none } .out { opacity: 0 } .no { visibility: hidden }", .body = "<div class=gone>One</div><div id=gone>Two</div><div data-gone>Three</div><div class='x out'><p>Four</p></div><p class=no>Five</p><p>Six</p>" },
+    .{ .what = "a picture in a drop-down box behind a menu", .css = ".menu { display: none }", .body = "<ul class=menu><li>One</ul><select><option>Two</select>" },
+    .{ .what = "what is hidden on paper", .css = "@media print { p { display: none } } @media (max-width: 1px) { p { opacity: 0 } }", .body = "<p>A text</p>" },
+    // (An update reads the styles of a page whose sheets have a transition or a font, whoever waits for its first paint.)
+    .{ .what = "a move of a color", .css = "p { transition: color 1s }", .body = "<p>A text</p>", .unread = false },
+    .{ .what = "a font that another one stands in for", .css = "@font-face { font-family: page; src: url(data:font/ttf,none); font-display: swap } p { font-family: page }", .body = "<p>A text</p>", .unread = false },
+    .{ .what = "a class in capitals", .css = ".Gone { display: none }", .body = "<p class=other>A text</p>" },
+    .{ .what = "the page is empty", .css = "body { color: red }", .body = "<div id=it></div>", .seen = false, .act = "it.append('A text')" },
+
+    .{ .what = "all is hidden", .css = "body { opacity: 0 } body.ready { opacity: 1 }", .body = "<p>A text</p>", .seen = false, .unread = false, .act = "document.body.className = 'ready'" },
+    .{ .what = "hidden in a rule in a rule", .css = ".a { .b & { display: none } }", .body = "<div id=it class=b><p class=a>A text</p></div>", .seen = false, .unread = false, .act = "it.className = ''" },
+    .{ .what = "hidden by what it is not", .css = ":not(.ready) > p { visibility: hidden }", .body = "<div id=it><p>A text</p></div>", .seen = false, .unread = false, .act = "it.className = 'ready'" },
+    .{ .what = "hidden by one of several", .css = ":is(p, .x) { display: none }", .body = "<p id=it>A text</p>", .seen = false, .unread = false, .act = "it.outerHTML = '<b>A text</b>'" },
+    .{ .what = "hidden by a variable", .css = ":root { --shown: none } p { display: var(--shown) }", .body = "<p>A text</p>", .seen = false, .unread = false, .act = "document.documentElement.style.setProperty('--shown', 'block')" },
+    .{ .what = "a rule that is taken back", .css = "p { display: none } p.a { display: block }", .body = "<p class=a>A text</p>", .unread = false },
+    .{ .what = "one that a sheet shows though it is hidden", .css = ".a { display: block }", .body = "<p class=a hidden>A text</p>", .unread = false },
+    .{ .what = "a drawing that is hidden", .css = "path { display: none } .on path { display: inline }", .body = "<svg id=it viewBox='0 0 1 1'><path d='M0 0h1v1z'/></svg>", .seen = false, .unread = false, .act = "it.setAttribute('class', 'on')" },
+    .{ .what = "a host that its own tree hides", .css = "b { color: red }", .body = "<div id=it><template shadowrootmode=open><style>:host(:not(.on)) { display: none }</style><slot></slot></template>A text</div>", .seen = false, .unread = false, .act = "it.className = 'on'" },
+    .{ .what = "what a slot hides", .css = "b { color: red }", .body = "<div id=it><template shadowrootmode=open><style>::slotted(p) { display: none }</style><slot></slot></template><p>A text</p></div>", .seen = false, .unread = false, .act = "document.body.append('A text')" },
+};
+
+// (GitHub #2589. The first style that is read has the browser's own sheets read, and the page's rules filed: nearly a megabyte.)
+test "cmds1: a page that nobody asks for a style has its first paint with none read, where its sheets leave no doubt" {
+    var failed: usize = 0;
+    for (quiet_pages) |case| {
+        quietPage(case) catch |err| {
+            std.debug.print("{s}: {t}\n", .{ case.what, err });
+            failed += 1;
+        };
+    }
+    try testing.expectEqual(0, failed);
+}
+
+fn quietPage(case: Quiet) !void {
+    const head = try std.fmt.allocPrint(testing.allocator, "<style>{s}</style>", .{case.css});
+    defer testing.allocator.free(head);
+    const page = try Page.open(head, case.body);
+    defer page.close();
+    const document = try page.document();
+    if (case.seen == dom.paint_timing.waits(document)) return if (case.seen) error.NotSeen else error.Seen;
+    if (case.unread == dom.document_internals.getInternal(document).?.style_engine.hasActiveSheets()) return if (case.unread) error.StyleRead else error.NoStyleRead;
+    if (case.act.len == 0) return;
+    try page.run(case.act);
+    if (dom.paint_timing.waits(document)) return error.NotSeenThen;
+}
+
+test "cmds1: a sheet that a script made hides and shows with no style read" {
+    const page = try Page.open("", "<p class=gone>One</p>");
+    defer page.close();
+    // (The text is there before the sheet is.)
+    try testing.expect(!dom.paint_timing.waits(try page.document()));
+    const other = try Page.open("<script>globalThis.sheet = new CSSStyleSheet(); sheet.replaceSync('p { color: red }'); document.adoptedStyleSheets = [sheet];</script>", "<p>One</p>");
+    defer other.close();
+    const document = try other.document();
+    try testing.expect(!dom.paint_timing.waits(document));
+    try testing.expect(!dom.document_internals.getInternal(document).?.style_engine.hasActiveSheets());
+}
+
 test "cmds1: what the markup says of an element that paints first is what the browser's style sheet says" {
     const page = try Page.open("<style></style>", "<div id=it></div>");
     defer page.close();

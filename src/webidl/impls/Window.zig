@@ -478,6 +478,7 @@ pub fn installHooks() void {
         .origin_record = &settingsOriginRecord,
         .is_secure_context = &settingsIsSecureContext,
         .associated_document = &settingsAssociatedDocument,
+        .has_storage_access = &settingsHasStorageAccess,
         .cross_origin_isolated = &settingsCrossOriginIsolated,
         .objects = .{
             .indexed_db = &settingsIndexedDB,
@@ -726,6 +727,11 @@ fn settingsReporting(instance: *runtime.Instance) ?*@import("dom").reporting.Sta
 fn settingsAssociatedDocument(instance: *runtime.Instance) ?*runtime.Instance {
     const internal = getInternal(instance) orelse return null;
     return internal.document;
+}
+
+fn settingsHasStorageAccess(instance: *runtime.Instance) bool {
+    const document = settingsAssociatedDocument(instance) orelse return false;
+    return @import("dom").storage_access.hasStorageAccess(document);
 }
 
 fn settingsFetchGroup(instance: *runtime.Instance) ?*@import("dom").document_fetches.FetchGroup {

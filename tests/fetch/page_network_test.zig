@@ -448,7 +448,7 @@ test "whoever watches a page's request hears the headers that the page's process
     const url = try server.url(&url_buf);
     var request = get(url);
     request.headers = &.{.{ .name = "Cookie", .value = "" }};
-    request.cookies = .{ .is_top_level_navigation = true, .client_has_cross_site_ancestor = false, .initiator = url, .url_list = &.{url}, .dropped_cross_site = false, .method = "GET", .top_level_site = null };
+    request.cookies = .{ .is_top_level_navigation = true, .client_has_cross_site_ancestor = false, .has_storage_access = false, .initiator = url, .url_list = &.{url}, .dropped_cross_site = false, .method = "GET", .top_level_site = null };
     // The first one sets the cookie, unwatched; of the second it is heard.
     for (0..2) |_| {
         var ended: network.scheduler.StreamClient.Ended = .{ .at_ns = 0, .requests_sent = 0 };
