@@ -5741,7 +5741,9 @@ const Painting = struct {
         return draw(f, r, is_extreme) catch |err| if (f.has_wrong_box) error.WrongBox else err;
     }
 
-    /// `is_extreme`: a page as high as there can be is millions of small sheets, and what is drawn there ends sooner than it does in a program.
+    /// `is_extreme`: a page as high as there can be goes on for 10,001 small sheets, which is as many as there are at the most (column_breaks.zig), and each costs as much as one of any other page does
+    /// (GitHub #2566). So its sheets are high ones, of which it has a hundred or two, after one read in three, and what is drawn there ends sooner than it does in
+    /// a program.
     fn draw(f: *Fixture, r: std.Random, is_extreme: bool) !void {
         f.layout.source.?.paint = paint;
         f.layout.source.?.pageName = pageName;
@@ -5753,10 +5755,17 @@ const Painting = struct {
             defer list.deinit();
             try platform.display_list.check(&list.list);
         }
+        if (is_extreme and r.uintLessThan(u32, 3) != 0) return;
         var to: platform.display_list.Builder = .init(testing.allocator);
         defer to.deinit();
         if (is_extreme) to.own = .{ .commands = 100_000, .bytes = 64 << 20 };
-        const sheet: platform.PrintSheet = .{ .width = @floatFromInt(1 + r.uintLessThan(u32, 900)), .height = @floatFromInt(1 + r.uintLessThan(u32, if (r.boolean()) 1200 else 60)), .step = 1500, .most = if (r.boolean()) 2 else 1, .window = .{ .width = @floatFromInt(1 + r.uintLessThan(u32, 900)), .height = @floatFromInt(1 + r.uintLessThan(u32, 700)) }, .look = if (r.uintLessThan(u32, 3) == 0) sheetLook else null };
+        const width: f64 = @floatFromInt(1 + r.uintLessThan(u32, 900));
+        const height: f64 = @floatFromInt(1 + r.uintLessThan(u32, if (r.boolean()) 1200 else 60));
+        var sheet: platform.PrintSheet = .{ .width = width, .height = height, .step = 1500, .most = if (r.boolean()) 2 else 1, .window = .{ .width = @floatFromInt(1 + r.uintLessThan(u32, 900)), .height = @floatFromInt(1 + r.uintLessThan(u32, 700)) }, .look = if (r.uintLessThan(u32, 3) == 0) sheetLook else null };
+        if (is_extreme) {
+            sheet.height = @min(height * (1 << 18), platform.max_layout_length);
+            sheet.step, sheet.look = .{ sheet.height + 300, null };
+        }
         errdefer std.debug.print("on sheets of {d} by {d}\n", .{ sheet.width, sheet.height });
         const made = f.layout.printList(TestTree.document, sheet, &to) catch |err| return if (is_extreme and to.isFull()) {} else err;
         try testing.expect(made.count != 0 and made.times >= 1 and made.times <= sheet.most);
