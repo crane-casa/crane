@@ -78,7 +78,8 @@ pub fn commandOf(arena: Allocator, c: *const Check, programs: []const settings.P
         } else false,
     };
     if (!needed) return null;
-    return try filled(arena, c.program, c.command, programs, about);
+    const command = if (c.also.len > 0 and about.tests.len > 0) try std.mem.concat(arena, u8, &.{ c.command, " ", c.also }) else c.command;
+    return try filled(arena, c.program, command, programs, about);
 }
 
 /// The command that asks again about one thing that a check found, or null when it has none.
