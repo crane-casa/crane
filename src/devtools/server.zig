@@ -1357,6 +1357,21 @@ pub const Server = struct {
         self.freeContext(context);
     }
 
+    /// `tab` shows `document` from here on: whatever led there from another one has come, and is looked after no more. Its page's thread may never say so itself: a
+    /// script runs there from the beginning. (And the next navigation is its client's word: this one's watch would have that script stopped before its time.)
+    fn endNavigations(self: *Server, context: *targets.Context, tab: host_bridge.TabId, document: u64) void {
+        var i: usize = 0;
+        while (i < self.page_watches.items.len) {
+            const w = &self.page_watches.items[i];
+            i += 1;
+            if (w.kind != .navigation or w.context != context or w.tab != tab or w.ended) continue;
+            const left = w.leaves orelse if (w.marker.?.passed.heard()) |shown| shown.document else continue;
+            if (left == document) continue;
+            i -= 1;
+            self.dropWatch(i);
+        }
+    }
+
     /// Whether another navigation of `w`'s tab that leaves the same page is looked after, and goes on from `now` for `w`'s
     /// too: a page is followed once, however many navigations a client sends.
     fn isFollowed(self: *Server, w: *const PageWatch, now: i64) bool {
@@ -3760,6 +3775,7 @@ pub const Server = struct {
                     // GitHub #1552). Chrome 160 tells no change of a tab's target for any page.
                     if (!begins or t.type != .tab) self.targetChanged(t);
                 }
+                if (e.document != 0) self.endNavigations(context, page.tab, e.document);
                 if (e.cross_document) {
                     self.rematchWorkers(page);
                     self.noteWorkers(page);

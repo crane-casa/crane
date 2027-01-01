@@ -336,7 +336,7 @@ pub const ToBrowser = union(enum) {
     /// The tab closes, and its page's `pagehide` comes now (`Server.watchClosing`).
     tab_closes: TabId,
     tab_destroyed: TabId,
-    navigated: struct { navigable: u64, url: []const u8, cross_document: bool, page: @FieldType(@FieldType(TargetEvent, "navigated"), "page") },
+    navigated: struct { navigable: u64, url: []const u8, cross_document: bool, document: u64, page: @FieldType(@FieldType(TargetEvent, "navigated"), "page") },
     title_changed: struct { tab: TabId, title: []const u8 },
     run_if_waiting: struct { tab: TabId, session_id: [32]u8 },
     dialog_opening: TabId,
