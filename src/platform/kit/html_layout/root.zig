@@ -62,6 +62,7 @@ pub const control_text = @import("control_text.zig");
 pub const moved = @import("moved.zig");
 const sheets = @import("sheets.zig");
 const sticky = @import("sticky.zig");
+const anchors = @import("anchors.zig");
 const columns = @import("columns.zig");
 const letters = @import("letters.zig");
 const page_text = @import("page_text.zig");
@@ -525,6 +526,8 @@ pub const Layout = struct {
         if (!doc.in_pass) {
             doc.epoch = self.nextNumber();
             doc.boxes_epoch = doc.epoch;
+            // (Where an anchor is seen is where the boxes are that it places.)
+            if (doc.tree.anchors.anchored.count() != 0) self.placeAgain(doc, doc.tree.get(doc.tree.anchors.anchored.keys()[0]).node);
         } else doc.moved_in_pass = true;
         const index = tree.of(node) orelse {
             // One with `display: contents` has no box and may have such in it, and
@@ -556,7 +559,7 @@ pub const Layout = struct {
     fn pseudoMoved(self: *Layout, doc: *DocumentLayout, index: box_tree.Index) bool {
         const box = doc.tree.get(index);
         switch (box.node_kind) {
-            .before, .after, .marker, .backdrop, .first_letter, .details_content => {
+            .before, .after, .marker, .backdrop, .first_letter, .details_content, .picker => {
                 doc.moves.forget(index);
                 doc.tree.invalidateOverflow(index);
                 return true;
@@ -693,7 +696,22 @@ pub const Layout = struct {
             self.would_pass = true;
             return null;
         }
-        return self.pass(doc, src, document, now);
+        return self.passFor(doc, src, document, now);
+    }
+
+    /// The pass that a read makes, and one more where that has moved what boxes are placed by (`withinScroll`).
+    noinline fn passFor(self: *Layout, doc: *DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode, now: platform.LayoutRevision) ?*DocumentLayout {
+        const out = self.pass(doc, src, document, now);
+        return if (doc.tree.anchors.anchored.count() != 0) self.withinScroll(document, src, doc) else out;
+    }
+
+    /// `doc` has a new layout, and a box in it that is placed by an anchor, wherever that is scrolled to: that may be farther than there is something to scroll now, and
+    /// is known first. So one read is not answered otherwise than the next one.
+    noinline fn withinScroll(self: *Layout, document: LayoutNode, src: *const platform.LayoutSource, doc: *DocumentLayout) ?*DocumentLayout {
+        const reports = doc.reports.items.len;
+        _ = self.frameOf(document, doc);
+        if (doc.reports.items.len == reports) return doc;
+        return self.pass(doc, src, document, source.revision(src, document));
     }
 
     /// Protocol 6.9 currentLayout: the number of the kept layout of `document`,
@@ -809,7 +827,14 @@ pub const Layout = struct {
         doc.moved_in_pass = false;
         doc.moves.forgetPlaced(&doc.tree);
         doc.moves.clear();
+        doc.moves.in_pass = true;
+        defer doc.moves.in_pass = false;
         sticky.unstick(&doc.tree);
+        // (What is placed by an anchor is placed by where that is seen: anchors.zig.)
+        dropping.all(&doc.tree.anchors.parted);
+        doc.tree.anchors.scroll = doc.scroll;
+        doc.tree.anchors.positions = &doc.positions;
+        doc.tree.anchors.document = document;
         if (doc.tree.has_columns) columns.gather(&doc.tree);
         // One pass, one extent of reads (protocol 6.9 LayoutSource.beginPass;
         // GitHub #586): the incremental layout, its Debug verification's
@@ -840,51 +865,57 @@ pub const Layout = struct {
         // One round, but where there are size containers: what is in one is
         // read, or read again, once the source knows how large it is.
         var rounds: usize = 0;
-        while (true) : (rounds += 1) {
-            // (Nothing is changed in a layout for paper: it is made once, and again where its size containers have another size.)
-            if (whole or doc.tree.sheets != null) {
-                self.full_passes += 1;
-                made_whole = true;
-                layOut(doc, self.allocator, src, document, self.verify_incremental) catch return self.failed(doc);
-                forgetReports(doc);
-            } else is_another = (incremental.relayout(doc, self.allocator, src, document, &self.rechecks, self.verify_incremental) catch |err| switch (err) {
-                // What the pass met is the whole document's to lay out.
-                error.Whole => {
-                    if (doc.reports_overflowed) self.outgrown_passes += 1;
-                    if (tooMany(doc, rounds)) doc.tree.defers = false;
+        while (true) {
+            while (true) : (rounds += 1) {
+                // (Nothing is changed in a layout for paper: it is made once, and again where its size containers have another size.)
+                if (whole or doc.tree.sheets != null) {
+                    self.full_passes += 1;
+                    made_whole = true;
+                    layOut(doc, self.allocator, src, document, self.verify_incremental) catch return self.failed(doc);
+                    forgetReports(doc);
+                } else is_another = (incremental.relayout(doc, self.allocator, src, document, &self.rechecks, self.verify_incremental) catch |err| switch (err) {
+                    // What the pass met is the whole document's to lay out.
+                    error.Whole => {
+                        if (doc.reports_overflowed) self.outgrown_passes += 1;
+                        if (tooMany(doc, rounds)) doc.tree.defers = false;
+                        whole = true;
+                        continue;
+                    },
+                    error.OutOfMemory => return self.failed(doc),
+                }) or is_another;
+                // A read ran out of memory and answered "nothing" (protocol 6.9
+                // passRanOutOfMemory): not the document's layout.
+                if (ranOutOfMemory(src, document)) return self.failed(doc);
+                whole = false;
+                const told_more = (doc.tree.containers != 0 or doc.containers.count() != 0) and
+                    self.tellContainers(doc, src, document, made_whole) catch return self.failed(doc);
+                if (!doc.tree.defers) break;
+                if (!told_more) switch (if (src.passEnds) |ends| ends(src.context, document) else .nothing) {
+                    .nothing => break,
+                    .reported => {},
+                    .whole => whole = true,
+                };
+                // What is left is read as it is now, at once.
+                if (tooMany(doc, rounds)) {
+                    doc.tree.defers = false;
                     whole = true;
-                    continue;
-                },
-                error.OutOfMemory => return self.failed(doc),
-            }) or is_another;
-            // A read ran out of memory and answered "nothing" (protocol 6.9
-            // passRanOutOfMemory): not the document's layout.
-            if (ranOutOfMemory(src, document)) return self.failed(doc);
-            whole = false;
-            const told_more = (doc.tree.containers != 0 or doc.containers.count() != 0) and
-                self.tellContainers(doc, src, document, made_whole) catch return self.failed(doc);
-            if (!doc.tree.defers) break;
-            if (!told_more) switch (if (src.passEnds) |ends| ends(src.context, document) else .nothing) {
-                .nothing => break,
-                .reported => {},
-                .whole => whole = true,
-            };
-            // What is left is read as it is now, at once.
-            if (tooMany(doc, rounds)) {
-                doc.tree.defers = false;
-                whole = true;
+                }
             }
+            // (The pass itself may have asked what moves a box that it had yet to put in its place.)
+            doc.moves.forgetPlaced(&doc.tree);
+            if (made_whole or is_another) doc.places_epoch = doc.epoch;
+            if (made_whole or is_another or doc.moved_in_pass) doc.boxes_epoch = doc.epoch;
+            if (self.verify_incremental and (!made_whole or rounds > 0)) {
+                // (Before the other layout, which reads everything.)
+                if (doc.heldBack(src, document)) |node| std.debug.panic("html_layout: a layout of document {d} keeps boxes of what node {d} has, and its next change would not be told", .{ document.id, node.id });
+                self.check(doc, src, document);
+            }
+            if (doc.tree.has_columns) columns.share(&doc.tree, self.allocator) catch {};
+            if (doc.tree.anchors.anchored.count() == 0) break;
+            // (A size container that has another size by that: what is in it is laid out by it.)
+            if (!(self.placeByAnchors(doc, src, document) catch return self.failed(doc))) break;
+            rounds += 1;
         }
-        // (The pass itself may have asked what moves a box that it had yet to put in its place.)
-        doc.moves.forgetPlaced(&doc.tree);
-        if (made_whole or is_another) doc.places_epoch = doc.epoch;
-        if (made_whole or is_another or doc.moved_in_pass) doc.boxes_epoch = doc.epoch;
-        if (self.verify_incremental and (!made_whole or rounds > 0)) {
-            // (Before the other layout, which reads everything.)
-            if (doc.heldBack(src, document)) |node| std.debug.panic("html_layout: a layout of document {d} keeps boxes of what node {d} has, and its next change would not be told", .{ document.id, node.id });
-            self.check(doc, src, document);
-        }
-        if (doc.tree.has_columns) columns.share(&doc.tree, self.allocator) catch {};
         if (made_whole) {
             doc.revision = laidOutAt(src, document);
             self.passed(doc, src, document, true);
@@ -1033,6 +1064,7 @@ pub const Layout = struct {
     /// `current`: the revision `doc` keeps is the source's as of now - a
     /// generation the pass's own style reads moved is in it.
     fn passed(self: *Layout, doc: *DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode, current: bool) void {
+        if (doc.tree.anchors.remembered.count() != 0) doc.tree.anchors.forgetGone(&doc.tree, self.allocator);
         for (self.documents.values()) |other| {
             if (other != doc) other.clean = false;
         }
@@ -1081,7 +1113,9 @@ pub const Layout = struct {
         var whole: DocumentLayout = .init(self.allocator);
         defer whole.deinit(self.allocator);
         whole.tree.lays_out_skipped = doc.tree.lays_out_skipped;
+        whole.tree.anchors.rememberAs(&doc.tree.anchors, self.allocator) catch return;
         hearTooHigh(self.allocator, &whole, doc) catch return;
+        whole.moves.in_pass = true;
         layOut(&whole, self.allocator, src, document, true) catch return;
         // The incremental pass read everything it needed (`ensure` asked
         // first); a read of this whole layout ran out of memory, so it is not
@@ -1127,7 +1161,9 @@ pub const Layout = struct {
 
     /// `hearTooHigh` of the first layout of `document` here, for the layout's own tests.
     pub fn holdTo(self: *Layout, document: LayoutNode, doc: *const DocumentLayout) Allocator.Error!void {
-        try hearTooHigh(self.allocator, self.layoutOf(document) orelse return error.OutOfMemory, doc);
+        const own = self.layoutOf(document) orelse return error.OutOfMemory;
+        try hearTooHigh(self.allocator, own, doc);
+        try own.tree.anchors.rememberAs(&doc.tree.anchors, self.allocator);
     }
 
     fn boxOf(self: *Layout, document: LayoutNode, node: LayoutNode) ?struct { *DocumentLayout, box_tree.Index } {
@@ -1514,6 +1550,7 @@ pub const Layout = struct {
                 doc.scroll = .{};
                 doc.scrolls += 1;
                 doc.anchors.forget(self.allocator, document);
+                self.tryAgain(doc);
             }
             return;
         }
@@ -1525,6 +1562,45 @@ pub const Layout = struct {
         doc.scroll = to;
         doc.scrolls += 1;
         doc.clamped_epoch = doc.epoch;
+        self.tryAgain(doc);
+    }
+
+    /// The columns of `doc` are filled. What is placed by an anchor in them, and is in none, is placed again (anchors.zig `findParted`). Whether there is something to
+    /// lay out by that: the columns are as they were before then.
+    noinline fn placeByAnchors(self: *Layout, doc: *DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode) Allocator.Error!bool {
+        const tree = &doc.tree;
+        // (One such box may have columns with the anchor of another one in them: a round for each at the most.)
+        if (tree.has_columns) for (0..tree.anchors.anchored.count()) |_| {
+            if (!try anchors.findParted(tree, self.allocator)) break;
+            columns.gather(tree);
+            var ctx: block.Context = .{ .tree = tree, .reader = .{ .source = src, .scratch = doc.scratch.allocator() }, .allocator = self.allocator, .scratch = &doc.contexts, .viewport = doc.frame.viewport, .quirks = doc.frame.quirks };
+            try block.layoutPositioned(&ctx);
+            if (tree.defers and (tree.containers != 0 or doc.containers.count() != 0) and try self.tellContainers(doc, src, document, false)) return true;
+            columns.share(tree, self.allocator) catch {};
+        };
+        var frame = doc.frame;
+        frame.scroll = tree.anchors.scroll;
+        frame.positions = tree.anchors.positions;
+        anchors.noteSeen(tree, frame);
+        return false;
+    }
+
+    /// Something was scrolled: what is placed by an anchor is placed again by the next pass, that has nothing else to do for it (anchors.zig).
+    fn tryAgain(self: *Layout, doc: *DocumentLayout) callconv(hot) void {
+        // (All that a scroll costs where nothing is placed so.)
+        if (doc.tree.anchors.anchored.count() != 0) self.placeWhatIsAnchored(doc);
+    }
+
+    noinline fn placeWhatIsAnchored(self: *Layout, doc: *DocumentLayout) void {
+        if (!doc.in_pass) self.placeAgain(doc, doc.tree.get(doc.tree.anchors.anchored.keys()[0]).node);
+    }
+
+    /// The next read has a pass, though nothing says that something is laid out otherwise: `node`, a box that is placed by an anchor, may be elsewhere.
+    fn placeAgain(self: *Layout, doc: *DocumentLayout, node: LayoutNode) void {
+        if (doc.revision == null) return;
+        self.inputsMoved();
+        doc.clean = false;
+        doc.reports.append(self.allocator, .{ .node = node, .reason = .transform }) catch self.overflow(doc);
     }
 
     fn scrollElement(self: *Layout, document: LayoutNode, node: LayoutNode, point: platform.Point) void {
@@ -1544,6 +1620,7 @@ pub const Layout = struct {
         } else {
             try doc.positions.put(self.allocator, node.id, point);
         }
+        self.tryAgain(doc);
     }
 
     /// Protocol 6.9 clipAround: the nearest box around `node`'s in its
@@ -1664,7 +1741,7 @@ pub const Layout = struct {
         if ((doc.scroll.x != 0 or doc.scroll.y != 0 or elements) and doc.clamped_epoch != doc.epoch) self.clampAll(document, doc);
         frame.scroll = doc.scroll;
         if (elements and doc.positions.count() != 0) frame.positions = &doc.positions;
-        if (doc.tree.sticky.count() != 0 and (doc.stuck_at[0] != doc.epoch or doc.stuck_at[1] != doc.scrolls)) self.stick(doc, frame);
+        if (doc.tree.isStuck() and (doc.stuck_at[0] != doc.epoch or doc.stuck_at[1] != doc.scrolls)) self.stick(doc, frame);
         return frame;
     }
 
@@ -1733,6 +1810,7 @@ pub const Layout = struct {
     /// Crane fires the scroll events of a position that a layout moved, `from`
     /// where it was (LayoutSource.scrolled).
     fn scrolledByLayout(self: *Layout, document: LayoutNode, node: LayoutNode, from: platform.Point) void {
+        if (self.documents.get(document.id)) |doc| self.tryAgain(doc);
         const src = self.sourceNow() orelse return;
         const tell = src.scrolled orelse return;
         tell(src.context, document, node, from);
@@ -1956,6 +2034,7 @@ test {
     _ = @import("incremental_test.zig");
     _ = @import("depth_test.zig");
     _ = @import("scroll_test.zig");
+    _ = @import("anchors_test.zig");
     _ = @import("anchoring_test.zig");
     _ = @import("moved_test.zig");
     _ = @import("corners.zig");

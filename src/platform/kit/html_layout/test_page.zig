@@ -443,6 +443,78 @@ pub const Style = struct {
 
     fn declare(grids: std.mem.Allocator, out: *LayoutStyle, name: []const u8, value: []const u8) !void {
         const eql = std.mem.eql;
+        if (std.mem.startsWith(u8, name, "anchor-")) {
+            var names: std.ArrayList(platform.LayoutAnchors.Name) = .empty;
+            const says = try anchorsOf(grids, out);
+            var each = std.mem.tokenizeAny(u8, value, ", ");
+            while (each.next()) |one| try names.append(grids, if (eql(u8, one, "all")) .{} else nameOf(one));
+            if (eql(u8, name, "anchor-name")) {
+                says.names = names.items.ptr;
+                says.name_count = @intCast(names.items.len);
+            } else {
+                says.scopes = names.items.ptr;
+                says.scope_count = @intCast(names.items.len);
+            }
+            return;
+        }
+        if (eql(u8, name, "position-area")) {
+            if (eql(u8, value, "none")) return;
+            const says = try anchorsOf(grids, out);
+            // (With one keyword the other axis has all, or the same; and the one of the block axis or of the horizontal one is the first.)
+            var words = std.mem.tokenizeScalar(u8, value, ' ');
+            const one = words.next().?;
+            const is_known = for ([_][]const u8{ "left", "right", "top", "bottom", "x-", "y-", "block-", "inline-" }) |axis| {
+                if (std.mem.indexOf(u8, one, axis) != null) break true;
+            } else false;
+            const other = words.next() orelse if (is_known) "span-all" else one;
+            says.area = .of(one, other);
+            if (says.default == .none) says.default = .auto;
+            return;
+        }
+        if (eql(u8, name, "position-try-order")) {
+            (try anchorsOf(grids, out)).order = try keyword(platform.LayoutAnchors.Order, value);
+            return;
+        }
+        if (eql(u8, name, "position-try-fallbacks")) {
+            const says = try anchorsOf(grids, out);
+            var options: std.ArrayList(platform.LayoutAnchors.Option) = .empty;
+            var each = std.mem.splitSequence(u8, value, ", ");
+            while (each.next()) |one| {
+                var option: platform.LayoutAnchors.Option = .{};
+                var words = std.mem.tokenizeScalar(u8, one, ' ');
+                if (std.mem.startsWith(u8, one, "flip-")) {
+                    while (words.next()) |word| {
+                        option.tactics[option.tactic_count] = try keyword(platform.LayoutAnchors.Tactic, word);
+                        option.tactic_count += 1;
+                    }
+                } else {
+                    const first = words.next().?;
+                    option.area = .of(first, words.next() orelse "span-all");
+                }
+                try options.append(grids, option);
+            }
+            says.options = options.items.ptr;
+            says.option_count = @intCast(options.items.len);
+            return;
+        }
+        if (eql(u8, name, "position-anchor")) {
+            const says = try anchorsOf(grids, out);
+            if (eql(u8, value, "match-parent")) says.default = .match_parent else {
+                says.default = .named;
+                says.default_name = nameOf(value);
+            }
+            return;
+        }
+        if (std.mem.indexOf(u8, value, "anchor") != null and !std.mem.endsWith(u8, value, "anchor-center")) {
+            const slot = for (sides, 0..) |side, i| {
+                if (eql(u8, name, side)) break &out.inset[i];
+                if (follows(name, "margin-", side)) break &out.margin[i];
+            } else inline for (.{ "width", "height", "min-width", "min-height", "max-width", "max-height" }) |known| {
+                if (eql(u8, name, known)) break &@field(out, field(known));
+            } else return error.UnknownProperty;
+            slot.* = try anchored(grids, out, value);
+            return;
+        }
         if (std.mem.startsWith(u8, name, "grid-") and try test_grid.declare(grids, out, name, value)) return;
         inline for (.{ "width", "height", "min-width", "min-height", "max-width", "max-height", "flex-basis", "column-gap", "row-gap" }) |known| {
             if (eql(u8, name, known)) {
@@ -657,6 +729,7 @@ pub const Style = struct {
     }
 
     fn alignment(value: []const u8) !LayoutAlign {
+        if (std.mem.indexOf(u8, value, "anchor-center") != null) return .{ .position = .center, .by_anchor = true, .safe = std.mem.startsWith(u8, value, "safe "), .unsafe = std.mem.startsWith(u8, value, "unsafe ") };
         if (std.mem.eql(u8, value, "last baseline")) return .{ .position = .last_baseline };
         const safe = std.mem.startsWith(u8, value, "safe ");
         const unsafe = std.mem.startsWith(u8, value, "unsafe ");
@@ -752,6 +825,70 @@ pub const Style = struct {
         }
         if (std.mem.endsWith(u8, value, "%")) return LayoutLength.percentage(try std.fmt.parseFloat(f64, value[0 .. value.len - 1]));
         return LayoutLength.fixed(try pixels(value));
+    }
+
+    fn anchorsOf(grids: std.mem.Allocator, out: *LayoutStyle) !*platform.LayoutAnchors {
+        if (out.anchors) |own| return @constCast(own);
+        const own = try grids.create(platform.LayoutAnchors);
+        own.* = .{};
+        out.anchors = own;
+        return own;
+    }
+
+    fn nameOf(name: []const u8) platform.LayoutAnchors.Name {
+        return .{ .name = std.hash.Wyhash.hash(1, name) };
+    }
+
+    /// A length with `anchor()` or `anchor-size()` in it: one of those, or `max()`, `min()` or a sum of two (`calc(a + b)`).
+    fn anchored(grids: std.mem.Allocator, out: *LayoutStyle, value: []const u8) !LayoutLength {
+        var steps: std.ArrayList(platform.LayoutStep) = .empty;
+        if (out.steps) |own| try steps.appendSlice(grids, own[0..out.step_count]);
+        var list: @import("calculation").List = .begin(&steps, grids);
+        try term(grids, out, &list, value);
+        out.steps = steps.items.ptr;
+        out.step_count = @intCast(steps.items.len);
+        return .{ .kind = .length, .has_percent = true, .first_step = @intCast(list.start), .step_count = @intCast(list.made().len) };
+    }
+
+    fn term(grids: std.mem.Allocator, out: *LayoutStyle, list: *@import("calculation").List, value: []const u8) !void {
+        const eql = std.mem.eql;
+        const open = std.mem.indexOfScalar(u8, value, '(') orelse {
+            const known = try length(value);
+            return list.value(known.px, known.percent);
+        };
+        const what = value[0..open];
+        const inside = value[open + 1 .. value.len - 1];
+        if (!std.mem.startsWith(u8, what, "anchor")) {
+            const cut = splitAt(inside, if (eql(u8, what, "calc")) '+' else ',') orelse return error.UnknownValue;
+            try term(grids, out, list, std.mem.trim(u8, inside[0..cut], " "));
+            try term(grids, out, list, std.mem.trim(u8, inside[cut + 1 ..], " "));
+            return if (eql(u8, what, "calc")) list.add() else list.compare(if (eql(u8, what, "min")) .min else .max);
+        }
+        const cut = splitAt(inside, ',');
+        var question: platform.LayoutAnchors.Question = .{ .what = if (eql(u8, what, "anchor-size")) .size else .part };
+        var words = std.mem.tokenizeScalar(u8, inside[0 .. cut orelse inside.len], ' ');
+        while (words.next()) |word| {
+            if (std.mem.startsWith(u8, word, "--")) question.name = nameOf(word) else if (eql(u8, word, "start")) question.part = 0 else if (eql(u8, word, "end")) question.part = 1 else if (eql(u8, word, "center")) question.part = 0.5 else if (std.mem.endsWith(u8, word, "%")) question.part = try std.fmt.parseFloat(f64, word[0 .. word.len - 1]) / 100 else question.what = try keyword(platform.LayoutAnchors.Question.What, word);
+        }
+        if (cut) |at| try term(grids, out, list, std.mem.trim(u8, inside[at + 1 ..], " "));
+        const says = try anchorsOf(grids, out);
+        const all = try grids.alloc(platform.LayoutAnchors.Question, says.question_count + 1);
+        @memcpy(all[0..says.question_count], says.questionsOf());
+        all[says.question_count] = question;
+        says.questions = all.ptr;
+        says.question_count += 1;
+        try list.ask(says.question_count - 1, cut != null);
+    }
+
+    /// Where the first `mark` is that is in no brackets.
+    fn splitAt(value: []const u8, mark: u8) ?usize {
+        var depth: usize = 0;
+        for (value, 0..) |c, i| switch (c) {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            else => if (c == mark and depth == 0) return i,
+        };
+        return null;
     }
 
     /// `<percentage> + <length>`, or `-`, which every calculation is without a function in it.

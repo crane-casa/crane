@@ -146,6 +146,7 @@ const Place = struct {
             .before_marker => 3,
             .first_letter => 4,
             .details_content => 5,
+            .picker => 5,
             .after => 6,
             .after_marker => 7,
             .backdrop => 8,

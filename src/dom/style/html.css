@@ -859,7 +859,11 @@ select:not(:-internal-list-box):disabled {
  color: -internal-auto-base(revert-rule, color-mix(currentColor 50%, transparent));
 }
 
+/* (It is a popover: 15.3.3.) */
 select:not(:-internal-list-box)::picker(select) {
+ position: fixed;
+ width: fit-content;
+ height: fit-content;
  box-sizing: border-box;
  border: 1px solid;
  padding: 0;
@@ -884,6 +888,10 @@ select:not(:-internal-list-box)::picker(select) {
  * popover.) */
 select:not(:-internal-list-box):not(:open)::picker(select) {
  display: -internal-auto-base(revert-rule, none);
+}
+
+select:not(:-internal-list-box):open::picker(select) {
+ overlay: auto !important;
 }
 
 select:not(:-internal-list-box)::picker-icon {
