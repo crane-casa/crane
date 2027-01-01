@@ -30,6 +30,10 @@ pub const Point = struct {
         return .{ .x = a.x - b.x, .y = a.y - b.y };
     }
 
+    pub fn pair(a: Point) [2]f64 {
+        return .{ a.x, a.y };
+    }
+
     /// The point as an event's `long` attributes have it: the pixel it is in, as in Chrome.
     pub fn pixel(a: Point) [2]i32 {
         return .{ toLong(@floor(a.x)), toLong(@floor(a.y)) };
@@ -89,6 +93,12 @@ pub fn screenOrigin(document: *Instance) Point {
         .x = @floatFromInt(interfaces.Window.get_screenX(window) catch 0),
         .y = @floatFromInt((interfaces.Window.get_screenY(window) catch 0) + @max(above, 0)),
     };
+}
+
+/// Whether `element` has a box with a size: a point of any other is nowhere in it.
+pub fn hasSize(element: *Instance) bool {
+    const box = borderBox(element) orelse return false;
+    return box.width != 0 and box.height != 0;
 }
 
 /// WebDriver "in-view center point" of `element`, in the page's viewport: the middle of what its document's viewport shows of its first

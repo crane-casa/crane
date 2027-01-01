@@ -164,6 +164,40 @@ test "an agent the budget cannot start is refused with OutOfMemory after the adm
     try result;
 }
 
+test "an agent that rests gives back what it was promised and has no use for, and has more again when it goes on (GitHub #2458)" {
+    const Run = struct {
+        fn thread(result: *anyerror!void) void {
+            result.* = check();
+        }
+
+        fn check() !void {
+            test_process.start();
+            const before = crane_test_cage_budget_granted();
+            const previous = crane_test_set_cage_budget_capacity(before + 400 * mb);
+            defer _ = crane_test_set_cage_budget_capacity(previous);
+            var agent: Agent = undefined;
+            try agent.init();
+            defer agent.deinit();
+            try std.testing.expectEqual(before + 200 * mb + young_grant, crane_test_cage_budget_granted());
+            engine.notifyMemoryPressure(agent.agent, .rests);
+            // (The floor and its young generation, or twice a heap that has a page's globals.)
+            const rests = crane_test_cage_budget_granted() - before;
+            try std.testing.expect(rests >= 6 * mb + young_grant and rests <= 24 * mb + young_grant);
+            engine.notifyMemoryPressure(agent.agent, .rests);
+            try std.testing.expectEqual(before + rests, crane_test_cage_budget_granted());
+            var buffer: [256]u8 = undefined;
+            try agent.expect("filled", try fillScript(&buffer, 60));
+            try std.testing.expect(crane_test_cage_budget_granted() - before >= 60 * mb);
+            try std.testing.expectEqual(@as(u32, 0), agent.heard.limit_calls.load(.monotonic));
+        }
+    };
+    if (engine.capabilities.memory_limit == .unsupported) return error.SkipZigTest;
+    var result: anyerror!void = {};
+    const thread = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Run.thread, .{&result});
+    thread.join();
+    try result;
+}
+
 test "an agent past its start is granted what the budget holds; one the budget cannot hold is killed - never the process - and the other runs on" {
     const Shared = struct {
         before: usize = 0,

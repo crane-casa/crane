@@ -46,6 +46,7 @@ const frames = @import("frames.zig");
 const foreign = @import("foreign.zig");
 const turned = @import("turned.zig");
 const Turn = @import("turn.zig").Turn;
+const fitted = @import("fitted.zig");
 const grid = @import("grid.zig");
 const text_metrics = @import("text_metrics.zig");
 const columns = @import("columns.zig");
@@ -1518,7 +1519,8 @@ pub const Midway = struct {
         else
             null;
         if (box.replaced != .no) {
-            const own = try tree.naturalOf(ctx.reader, index);
+            const is_fitted = fitted.isFitted(box);
+            var own = if (is_fitted) try fitted.naturalOf(ctx, index, fill) else try tree.naturalOf(ctx.reader, index);
             // What its container makes of its sizes, or its insets; where that is one of
             // them the other is by its ratio.
             const width: ?f64 = if (given_width) |w| @max(0, w - frame_h) else if (stretched != null) style_mod.clamp(style, fill, style.min_width, style.max_width, cb_width, extra_h) else null;
@@ -1526,14 +1528,19 @@ pub const Midway = struct {
             // (In quirks mode a percentage of a height further up is one that is given.)
             const further_up: ?f64 = if (height_around == null and height_basis != null) known_height else null;
             const height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else if (placed_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_around, extra_v) else further_up;
-            const size = if (style != box.style)
-                sizeAsStretched(box, style, own, .{ cb_width, height_around }, .{ extra_h, extra_v }, fill, .{ width, height })
-            else if (width == null and height == null)
-                replaced.contentSize(box, own, cb_width, height_around, extra_h, extra_v, fill)
-            else
-                replaced.sizeOfItem(box, own, cb_width, height_around, extra_h, extra_v, width, height, fill);
-            content_width = size[0];
-            replaced_height = size[1];
+            for (0..3) |_| {
+                const size = if (style != box.style)
+                    sizeAsStretched(box, style, own, .{ cb_width, height_around }, .{ extra_h, extra_v }, fill, .{ width, height })
+                else if (width == null and height == null)
+                    replaced.contentSize(box, own, cb_width, height_around, extra_h, extra_v, fill)
+                else
+                    replaced.sizeOfItem(box, own, cb_width, height_around, extra_h, extra_v, width, height, fill);
+                content_width = size[0];
+                replaced_height = size[1];
+                // (A text area is as high as its lines are in the width that it has come to.)
+                if (!is_fitted or !fitted.wraps(box) or own.?.width == content_width) break;
+                own = try fitted.naturalIn(ctx, index, content_width);
+            }
         } else if (given_width) |w| {
             content_width = @max(0, w - frame_h, if (sizes) |of| of.min else 0);
         } else if (style_mod.contentSize(style, style.width, cb_width, extra_h)) |w| {
@@ -1675,7 +1682,11 @@ pub const Midway = struct {
 
         level.contents = if (tree.turnedIn(index) != box_tree.none) .turned else if (box.isDrawing()) (if (box.first_child == box_tree.none) .none else .foreign) else if (box.replaced != .no) .none else if (box.isItemContainer()) .items else if (part == .table) .table else if (box.html_role == .frameset) .frames else if (hasOnlyInlineChildren(tree, index)) .inline_level else .blocks;
         level.content_height = replaced_height orelse 0;
-        if (box.replaced != .no) box.baseline = replaced.baseline(box, replaced_height.?) orelse std.math.nan(f64);
+        if (box.replaced != .no) {
+            box.baseline = replaced.baseline(box, replaced_height.?) orelse std.math.nan(f64);
+            // (The popup of a select, which is in the top layer.)
+            if (box.replaced == .select and box.first_child != box_tree.none) try recordStatic(ctx, box.first_child, .{ .origin_box = index, .x = 0, .y = 0 });
+        }
         level.lines_end = null;
         level.margin_below = 0;
         level.frame_v = frame_v;
@@ -2896,7 +2907,7 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
         // (As wide as there is room for it, wherever that is.)
         const across = asksAcross(ctx.tree, box);
         if (style.width.kind == .stretch or (style.width.kind == .auto and across.position == .stretch)) return frame;
-        const own = try ctx.tree.naturalOf(ctx.reader, child);
+        const own = if (fitted.isFitted(box)) try fitted.naturalOf(ctx, child, available.width - frame) else try ctx.tree.naturalOf(ctx.reader, child);
         // (One with a ratio and no size fits wherever there is room for its frame, as a block
         // whose width is automatic, and is as wide as that room. So it is in Chrome 160; in
         // Firefox 162 it is below the floats, as wide as what it is in.)
@@ -3461,7 +3472,9 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
         // CSS Sizing 3 5.2.2: a percentage of its container's width is of none for
         // the least width, down to which such a box can be pressed, and says
         // nothing of the largest.
-        const own = try ctx.tree.naturalOf(ctx.reader, index);
+        const widths: ?Intrinsic = if (fitted.isFitted(box)) try fitted.widthsOf(ctx, index) else null;
+        const own = if (widths) |its| try fitted.naturalIn(ctx, index, its.max) else try ctx.tree.naturalOf(ctx.reader, index);
+        const least = if (widths) |its| if (its.min != its.max) try fitted.naturalIn(ctx, index, its.min) else own else own;
         const pad = style_mod.paddings(style, 0);
         const extra_h = style_mod.sizingExtra(style, pad, style.border, true);
         const extra_v = style_mod.sizingExtra(style, pad, style.border, false);
@@ -3477,7 +3490,7 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
             null;
         out.* = .{
             // (But for one that goes along its blocks there, which a line does not press: Chrome 160, Firefox 162 and Safari 27.3.)
-            .min = replaced.sizeOfItem(box, own, if (crossesLines(style)) null else 0, around, extra_h, extra_v, null, given, null)[0],
+            .min = replaced.sizeOfItem(box, least, if (crossesLines(style)) null else 0, around, extra_h, extra_v, null, given, null)[0],
             .max = replaced.sizeOfItem(box, own, null, around, extra_h, extra_v, null, given, null)[0],
         };
         return true;

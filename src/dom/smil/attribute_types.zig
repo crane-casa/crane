@@ -142,6 +142,7 @@ const table = std.StaticStringMap([]const Entry).initComptime(.{
     .{ "startOffset", &[_]Entry{e(&.{"textPath"}, .length)} },
     .{ "method", &[_]Entry{k(&.{"textPath"}, &enums.text_path_method)} },
     .{ "spacing", &[_]Entry{k(&.{"textPath"}, &enums.text_path_spacing)} },
+    .{ "path", &[_]Entry{e(&.{"textPath"}, .path)} },
     .{ "side", &[_]Entry{k(&.{"textPath"}, &enums.text_path_side)} },
     // SVGMarkerElement
     .{ "refX", &[_]Entry{e(&.{"marker"}, .length)} },

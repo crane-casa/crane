@@ -67,7 +67,7 @@ const Takes = struct {
             .size, .max_size => .{ .lengths = .nonnegative, .percentages = true, .keywords = &.{ def.initial.keyword, .min_content, .max_content, .fit_content, .stretch } },
             .flex_basis => .{ .lengths = .nonnegative, .percentages = true, .keywords = &.{ def.initial.keyword, .content, .min_content, .max_content, .fit_content, .stretch } },
             .line_width => .{ .lengths = .nonnegative, .keywords = &.{ .thin, .medium, .thick } },
-            .font_size => .{ .lengths = .nonnegative, .percentages = true, .keywords = &.{ .xx_small, .x_small, .small, .medium, .large, .x_large, .xx_large, .xxx_large, .larger, .smaller } },
+            .font_size => .{ .lengths = .nonnegative, .percentages = true, .keywords = &.{ .xx_small, .x_small, .small, .medium, .large, .x_large, .xx_large, .xxx_large, .larger, .smaller, .math } },
             .font_weight => .{ .numbers = .weight, .keywords = &.{ .normal, .bold, .bolder, .lighter } },
             .line_height => .{ .lengths = .nonnegative, .percentages = true, .numbers = .nonnegative, .keywords = &.{.normal} },
             .flex_factor => .{ .numbers = .nonnegative },

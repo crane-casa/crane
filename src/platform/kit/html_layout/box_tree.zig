@@ -452,7 +452,8 @@ pub const Box = struct {
     /// Whether its element's children have no box: it is replaced, or a button,
     /// an option or a picture whose contents are its label, or the root of a drawing.
     pub fn isChildless(self: *const Box) bool {
-        return self.replaced != .no or self.html_role == .input_button or self.html_role == .option or self.html_role == .alternative or self.html_role == .drawing;
+        // (But for a select whose popup is shown: `Builder.selectChildren`.)
+        return self.replaced != .no and !(self.replaced == .select and self.style.picker_open) or self.html_role == .input_button or self.html_role == .option or self.html_role == .alternative or self.html_role == .drawing;
     }
 
     /// Whether nothing in its element has a box: it `isChildless`, or `isBarren`.
@@ -1283,6 +1284,8 @@ pub const Tree = struct {
     /// size of its own (replaced.zig) - beside the boxes, which a replaced
     /// one is among few of ([ruling geo2-21]: 8 bytes a box).
     naturals: std.AutoArrayHashMapUnmanaged(Index, platform.NaturalSize) = .empty,
+    /// Of each control that is as large as its text what this came to (fitted.zig).
+    fitted: std.AutoArrayHashMapUnmanaged(Index, @import("fitted.zig").Fitted) = .empty,
     /// How many boxes are selects, whose width is of what is in them: a change
     /// there has no box that says so (incremental.zig `relabels`).
     selects: u32 = 0,
@@ -1358,6 +1361,7 @@ pub const Tree = struct {
     /// Frees the lists (`allocator` made them).
     pub fn deinit(self: *Tree, allocator: Allocator) void {
         self.naturals.deinit(allocator);
+        self.fitted.deinit(allocator);
         self.offsets.deinit(allocator);
         self.content_ends.deinit(allocator);
         self.content_shifts.deinit(allocator);
@@ -1439,6 +1443,7 @@ pub const Tree = struct {
         self.captions.clearRetainingCapacity();
         self.hides_columns = false;
         self.naturals.clearRetainingCapacity();
+        dropping.all(&self.fitted);
         self.selects = 0;
         self.list_boxes = 0;
         self.offsets.clearRetainingCapacity();
@@ -1532,9 +1537,9 @@ pub const Tree = struct {
         for ([_]Index{ self.root, self.viewport_body, if (self.control) |control| control.index else none }) |index| if (index != none and !self.isBox(index)) return "one box";
         for (self.shared.items) |index| if (!self.isBox(index)) return "shared";
         const by_place = .{
-            "line_tops",      "grid_lines",   "columns",     "line_boxes", "pieces",     "line_places", "across",   "answers", "offsets",    "content_ends",
-            "content_shifts", "legend_rooms", "rooms",       "trimmed",    "line_areas", "suppressed",  "naturals", "sticky",  "positioned", "markers",
-            "spans",          "collapsing",   "node_styles", "captions",   "drawings",
+            "line_tops",      "grid_lines",   "columns",    "line_boxes",  "pieces",     "line_places", "across",   "answers", "offsets", "content_ends",
+            "content_shifts", "legend_rooms", "rooms",      "trimmed",     "line_areas", "suppressed",  "naturals", "fitted",  "sticky",  "positioned",
+            "markers",        "spans",        "collapsing", "node_styles", "captions",   "drawings",
         };
         inline for (by_place) |name| for (@field(self, name).keys()) |index| if (!self.isBox(index)) return name;
         var nodes = self.by_node.iterator();
@@ -1910,7 +1915,7 @@ pub const Tree = struct {
         const own = self.naturals.getPtr(index) orelse return null;
         const box = self.get(index);
         if (box.replaced == .select and !own.has_width) {
-            own.width = replaced_mod.widthOfLabels(box, if (box.style.text_transform == .none) reader.text(box.node) else reader.shownText(box.node, .none).shown);
+            own.width, own.height = replaced_mod.widthOfLabels(box, if (box.style.text_transform == .none) reader.text(box.node) else reader.shownText(box.node, .none).shown);
             own.has_width = true;
             self.measured_labels += 1;
         }
@@ -1920,6 +1925,7 @@ pub const Tree = struct {
     /// The labels of `index`, where it is a select, are to be measured again. (Any other box keeps its natural width: that is its picture's, and
     /// nobody would ask for it again, GitHub #1640.)
     pub fn relabel(self: *Tree, index: Index) void {
+        if (self.fitted.count() != 0) _ = self.fitted.swapRemove(index);
         if (self.get(index).replaced != .select) return;
         if (self.naturals.getPtr(index)) |own| own.has_width = false;
     }
@@ -1929,6 +1935,7 @@ pub const Tree = struct {
         if (box.flags.free) return;
         const is_list = box.html_role == .list_box;
         if (box.replaced != .no or is_list) _ = self.naturals.swapRemove(index);
+        if (self.fitted.count() != 0) _ = self.fitted.swapRemove(index);
         if (box.replaced == .select or is_list) self.selects -= 1;
         if (is_list) self.list_boxes -= 1;
         if (box.flags.offset) _ = self.offsets.swapRemove(index);
@@ -2329,7 +2336,7 @@ pub const Tree = struct {
     pub fn textOn(self: *const Tree, index: Index) ?Index {
         return switch (self.get(index).node_kind) {
             .text => index,
-            .before, .after, .marker => self.textIn(index),
+            .before, .after, .marker, .checkmark, .picker_icon => self.textIn(index),
             else => null,
         };
     }
@@ -2359,6 +2366,13 @@ pub const Tree = struct {
         var at = self.get(index).first_child;
         while (at != none) : (at = self.following(at, index)) if (self.get(at).kind == .text) return at;
         return null;
+    }
+
+    /// Whether box `index` is in the popup of a select.
+    pub fn isInPicker(self: *const Tree, index: Index) bool {
+        var at = index;
+        while (at != none) : (at = self.get(at).parent) if (self.get(at).node_kind == .picker) return true;
+        return false;
     }
 
     /// The list box that `index` is, or is in; `none` in a page without one.
@@ -3760,7 +3774,7 @@ pub const Builder = struct {
         const is_input = named == .input;
         const is_image = named == .img;
         const is_select = named == .select;
-        const in_list: HtmlRole = if (html and self.tree.list_boxes != 0) self.roleInList(parent, local) else .other;
+        const in_list: HtmlRole = if (html and (self.tree.list_boxes != 0 or self.tree.has_top_layer)) self.roleInList(parent, local) else .other;
         var role: HtmlRole = if (html and parent == none) .root else roleNamed(named);
         const svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg");
         const foreign_svg = svg and parent != none;
@@ -3834,6 +3848,8 @@ pub const Builder = struct {
         if (replaced != .no) {
             if (replaced == .select) self.tree.selects += 1;
             try self.tree.naturals.put(self.allocator, index, try self.naturalOf(node, replaced));
+            // (Its popup is there, whatever its button is drawn as.)
+            if (replaced == .select and style.picker_open) inside.* = .select;
             if (replaced != .svg) return index;
         }
         if (replaced == .svg or role == .drawing) {
@@ -3880,7 +3896,7 @@ pub const Builder = struct {
         const is_group = std.mem.eql(u8, local, "optgroup");
         if (!is_group and !std.mem.eql(u8, local, "option")) return .other;
         const list = self.tree.listBoxOf(parent);
-        if (list == none) return .other;
+        if (list == none) return if (is_group and self.tree.isInPicker(parent)) .option_group else .other;
         return if (is_group) .option_group else if (self.tree.nodeStyle(list).base_select) .drawn_option else .option;
     }
 
@@ -3889,7 +3905,8 @@ pub const Builder = struct {
     fn rowsOf(self: *Builder, node: LayoutNode) Allocator.Error!f64 {
         const multiple = (try self.reader.attribute(node, "multiple")) != null;
         const rows = try self.number(node, "size", if (multiple) 4 else 1);
-        return if (multiple or rows > 1) rows else 0;
+        // (One row of many choices is the button of a popup.)
+        return if (rows > 1) rows else 0;
     }
 
     /// The boxes in `parent`, option group `node`'s: a row with its label, one with nothing in it
@@ -3903,8 +3920,9 @@ pub const Builder = struct {
         } else false;
         if (!has_legend and self.tree.get(parent).part() != .column_group) {
             var row = anonymousStyle(style);
-            if (self.tree.nodeStyle(self.tree.listBoxOf(parent)).base_select) {
-                // As such a list has a legend: `padding-inline: 0.5em; min-block-size: 1lh` (HTML 15.5.16).
+            const list = self.tree.listBoxOf(parent);
+            if (list == none or self.tree.nodeStyle(list).base_select) {
+                // As such a list, and the popup of a select, has a legend: `padding-inline: 0.5em; min-block-size: 1lh` (HTML 15.5.16).
                 row.min_height = .fixed(style_mod.lineHeight(style, text_metrics.Font.of(style)));
                 row.padding = .{ .{}, .fixed(0.5 * style.font_size), .{}, .fixed(0.5 * style.font_size) };
             } else {
@@ -4032,20 +4050,23 @@ pub const Builder = struct {
         var is_past = false;
         const rest = try self.reader.scratch.alloc(LayoutNode, children.len);
         var count: usize = 0;
-        for (children) |child| {
-            const kind = self.reader.kind(child);
-            if (kind == .picker) continue;
-            if (!is_past and kind == .element) {
-                is_past = true;
-                const named = self.reader.name(child);
-                if (named[1] == .html and std.mem.eql(u8, named[0], "button")) {
-                    try self.childOf(parent, child, style);
-                    continue;
+        for (children) |child| switch (self.reader.kind(child)) {
+            .picker => {},
+            // (What stands beside what is in the button, and the button's own text.)
+            .backdrop, .marker, .before, .after, .picker_icon, .label => try self.childOf(parent, child, style),
+            else => |kind| {
+                if (!is_past and kind == .element) {
+                    is_past = true;
+                    const named = self.reader.name(child);
+                    if (named[1] == .html and std.mem.eql(u8, named[0], "button")) {
+                        try self.childOf(parent, child, style);
+                        continue;
+                    }
                 }
-            }
-            rest[count] = child;
-            count += 1;
-        }
+                rest[count] = child;
+                count += 1;
+            },
+        };
         if (holder.id == 0 or !style.picker_open) return;
         var run: Run = .{ .parent = parent, .style = style, .children = rest[0..count], .holder = holder };
         defer run.end(self);
@@ -4223,7 +4244,7 @@ pub const Builder = struct {
         const kind, var out_of_flow = kindOf(style, .no, .other, run.parent == none or !self.tree.get(run.parent).isItemContainer());
         if (out_of_flow == .fixed) {
             self.tree.has_fixed = true;
-            if (self.tree.holderOfFixed(run.parent) != none) {
+            if (!style.top_layer and self.tree.holderOfFixed(run.parent) != none) {
                 out_of_flow = .fixed_held;
                 self.tree.has_fixed_held = true;
             }
@@ -4351,7 +4372,7 @@ pub const Builder = struct {
         // "Children of a 'table-column-group' which are not 'table-column' are treated as if they had 'display: none'" (CSS Tables 3 2.2.1).
         const columns_alone = parent != none and self.tree.get(parent).part() == .column_group;
         switch (self.reader.kind(child)) {
-            .text => {
+            .text, .label => {
                 if (columns_alone or self.reader.text(child).len == 0) {
                     self.noBox(child);
                     return .passed;
@@ -4368,7 +4389,7 @@ pub const Builder = struct {
                 const index = try self.append(holder, .{ .node = child, .node_kind = .text, .kind = .text, .style = own_style });
                 try self.tree.by_node.put(self.allocator, child.id, index);
             },
-            .element, .backdrop, .before, .after, .marker => |kind| {
+            .element, .backdrop, .before, .after, .marker, .checkmark, .picker_icon => |kind| {
                 if (self.depth >= max_depth) {
                     self.noBox(child);
                     return .passed;

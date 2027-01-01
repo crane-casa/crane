@@ -44,7 +44,7 @@ test "keyframe blocks group by offset, timing function and composite, in offset 
         \\}
     );
     defer contents.destroy();
-    var list = try css_animations.buildKeyframes(testing.allocator, contents.keyframes_rules.items[0].rule, "ease", .replace);
+    var list = try css_animations.buildKeyframes(testing.allocator, contents.keyframes_rules.items[0].rule, .{ .text = "ease" }, .replace);
     defer list.deinit(testing.allocator);
     const frames = list.frames.items;
     try testing.expectEqual(@as(usize, 4), frames.len);
@@ -70,7 +70,7 @@ test "keyframe blocks group by offset, timing function and composite, in offset 
 test "a missing end makes a generated keyframe with the defaults" {
     const contents = try parse("@keyframes g { 50% { opacity: 0.5 } }");
     defer contents.destroy();
-    var list = try css_animations.buildKeyframes(testing.allocator, contents.keyframes_rules.items[0].rule, "ease-in", .add);
+    var list = try css_animations.buildKeyframes(testing.allocator, contents.keyframes_rules.items[0].rule, .{ .text = "ease-in" }, .add);
     defer list.deinit(testing.allocator);
     const frames = list.frames.items;
     try testing.expectEqual(@as(usize, 3), frames.len);
@@ -93,7 +93,7 @@ test "the last declaration wins; !important and animation-* are dropped" {
         \\}
     );
     defer contents.destroy();
-    var list = try css_animations.buildKeyframes(testing.allocator, contents.keyframes_rules.items[0].rule, "ease", .replace);
+    var list = try css_animations.buildKeyframes(testing.allocator, contents.keyframes_rules.items[0].rule, .{ .text = "ease" }, .replace);
     defer list.deinit(testing.allocator);
     const last = &list.frames.items[list.frames.items.len - 1];
     try testing.expectEqualStrings("250px", valueOf(last, "margin-bottom").?);
@@ -104,7 +104,7 @@ test "the last declaration wins; !important and animation-* are dropped" {
 test "a shorthand waiting for var() stays one declaration with its text" {
     const contents = try parse("@keyframes v { from { border: 1px solid blue } to { border: 1px solid var(--end) } }");
     defer contents.destroy();
-    var list = try css_animations.buildKeyframes(testing.allocator, contents.keyframes_rules.items[0].rule, "ease", .replace);
+    var list = try css_animations.buildKeyframes(testing.allocator, contents.keyframes_rules.items[0].rule, .{ .text = "ease" }, .replace);
     defer list.deinit(testing.allocator);
     const last = &list.frames.items[list.frames.items.len - 1];
     const border = valueOf(last, "border") orelse return error.NoShorthand;
@@ -115,7 +115,7 @@ test "a shorthand waiting for var() stays one declaration with its text" {
 test "custom properties and var() in keyframes keep their text" {
     const contents = try parse("@keyframes c { from { --value: blue; color: var(--value) } to { --value: green } }");
     defer contents.destroy();
-    var list = try css_animations.buildKeyframes(testing.allocator, contents.keyframes_rules.items[0].rule, "ease", .replace);
+    var list = try css_animations.buildKeyframes(testing.allocator, contents.keyframes_rules.items[0].rule, .{ .text = "ease" }, .replace);
     defer list.deinit(testing.allocator);
     const first = &list.frames.items[0];
     try testing.expectEqualStrings("blue", std.mem.trim(u8, valueOf(first, "--value").?, " "));

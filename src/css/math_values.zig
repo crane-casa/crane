@@ -1197,7 +1197,11 @@ pub fn fromTypedNumeric(allocator: Allocator, source: *const NumericExpression, 
         // percent-capable grammars only have a zero grammar minimum.
         // Q81: derived non-finite units remain real numeric values, but
         // a property writes them through the existing calculation wrapper.
-        expression.wrapper = !std.math.isFinite(raw) or (grammar.minimum_kind == .grammar and n < grammar.minimum) or
+        // (`stroke-miterlimit` and a few others hold what a function gives to
+        // their range as they are computed, and take no such number as it
+        // is; an alpha value, held on both sides, does.)
+        const takes_any = grammar.minimum_kind == .computation and grammar.maximum_kind == .computation;
+        expression.wrapper = !std.math.isFinite(raw) or (grammar.minimum_kind != .representation and !takes_any and n < grammar.minimum) or
             (grammar.maximum_kind == .grammar and n > grammar.maximum) or
             (grammar.kind == .integer and @floor(raw) != raw);
     }

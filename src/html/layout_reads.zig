@@ -372,6 +372,19 @@ pub fn usedBox(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo) ?pl
     }
 }
 
+/// How wide and high a `rect`, an `image` or a `foreignObject` in a drawing is, in the drawing's units (dom.svg_geometry `resolvedSizeOf`); null for any other element, and for one that is not rendered.
+pub fn sizeInDrawing(element: *runtime.Instance) ?[2]f64 {
+    if (platform.capabilities.layout == .unsupported) return null;
+    if (!isDrawn(element)) return null;
+    const inside = (drawingOf(element, element.ctx.allocator) catch return null) orelse return null;
+    defer inside.deinit();
+    // (One in a `pattern` or a `defs` is never rendered: SVG 2 3.2.)
+    if (!dom.svg_geometry.isDrawable(inside.node)) return null;
+    const held = (dom.style.computedStyle(element, null) catch return null) orelse return null;
+    defer held.release();
+    return inside.drawing.resolvedSizeOf(inside.node, held.style) catch null;
+}
+
 /// The tracks of the grid container that the element's box is, or its pseudo-element's
 /// (protocol 6.9 gridTracks; CSS Grid 2 7.2.6), with sizes that are the caller's. Null when it
 /// has no such box, as `usedBox`.

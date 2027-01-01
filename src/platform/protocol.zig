@@ -2154,7 +2154,32 @@ pub const HitTargets = enum(u8) { pointer = 0, all = 1, topmost = 2 };
 /// a box generated from a pseudo-element of an element (CSS Pseudo 4).
 /// `none`: a node that generates no box whatever its style (a comment, a
 /// processing instruction, a doctype), or an id that names nothing now.
-pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6, backdrop = 7, first_letter = 8, details_content = 9, picker = 10 };
+pub const LayoutNodeKind = enum(u8) {
+    none = 0,
+    document = 1,
+    element = 2,
+    text = 3,
+    before = 4,
+    after = 5,
+    marker = 6,
+    backdrop = 7,
+    first_letter = 8,
+    details_content = 9,
+    picker = 10,
+    /// An option's ::checkmark and a select's ::picker-icon (CSS Forms 1 4.1, 4.3).
+    checkmark = 11,
+    picker_icon = 12,
+    /// The text that a select shows in its button where the page has none of its own there (HTML 15.5.16, "select fallback button text"): a text as any other, in the select's style.
+    label = 13,
+
+    /// Whether what is in its box is written there by `content` (LayoutSource.text, LayoutStyle.pictures).
+    pub fn isWritten(self: LayoutNodeKind) bool {
+        return switch (self) {
+            .before, .after, .marker, .checkmark, .picker_icon => true,
+            .none, .document, .element, .text, .backdrop, .first_letter, .details_content, .picker, .label => false,
+        };
+    }
+};
 
 /// An element's namespace, for HTML's rendering section (LayoutSource.name).
 pub const LayoutNamespace = enum(u8) { other = 0, html = 1, svg = 2, mathml = 3 };
@@ -2517,6 +2542,8 @@ pub const LayoutStyle = extern struct {
     /// controls do not have: one with it looks as its other properties say, and
     /// stands on a line as any replaced box does.
     appearance_none: bool = true,
+    /// `field-sizing: content` (CSS Forms 1 7.1): a control is as large as the text that it shows.
+    fits_contents: bool = false,
     /// A box to tick with a ::before or an ::after, which the page draws itself then (`appearance: none`): it is no replaced box, and these are what is in it.
     holds_generated: bool = false,
     /// Which of an inline-level box's baselines it is aligned by (CSS Inline 3
@@ -3583,6 +3610,9 @@ pub const LayoutSource = extern struct {
     /// What a control says that `text` does not have: the hint in an empty field, the option that a drop-down box shows, the date in a field for one. False: nothing. It stands
     /// in the control's line (`textPlace`), in its own letters. Asked as `paint` is. Optional.
     controlLabel: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *ControlLabel) callconv(.c) bool = null,
+    /// The hint that a field or a text area without a text shows (`::placeholder`), as it is shown, and in `out` its style, which stands until the source is asked again: `empty` for none. Asked while such a
+    /// control is laid out that is as large as what it shows (`LayoutStyle.fits_contents`). Optional: no hint.
+    fieldHint: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *LayoutStyle) callconv(.c) Str = null,
     /// The file of a page's font (`LayoutFace.font`), as an OpenType one. It stands as long as the font does. Optional, and null for one that has not been kept: its letters are not drawn.
     fontFile: ?*const fn (context: ?*anyopaque, font: *const anyopaque, out: *FontFile) callconv(.c) bool = null,
 };
@@ -4059,6 +4089,8 @@ pub const LayoutLabel = struct {
     pub const option_in_group: u8 = 'i';
     /// An optgroup's.
     pub const group: u8 = 'g';
+    /// What the button of a popup of many choices says of how many are taken ("2 selected"; HTML 15.5.16, GitHub #2446): it is shown without an option too.
+    pub const count: u8 = 'n';
 };
 
 /// A document's layout input revision, in two parts (LayoutSource.revision;
@@ -4864,6 +4896,12 @@ pub const ScreenList = extern struct {
     ptr: [*]const ScreenInfo,
     len: usize,
 };
+
+/// The screen that a window stands on unless somebody has put it elsewhere, whichever Browser's: for who asks before there is one, or beside all of them (CDP's
+/// Emulation.getScreenInfos; GitHub #2377). `screenInfo` is what it is to a Browser.
+pub inline fn primaryScreen() ScreenInfo {
+    return impl.primaryScreen();
+}
 
 /// The platform's current screen snapshot; changes arrive as events.
 pub inline fn screenInfo(browser: *BrowserPlatform) ScreenInfo {

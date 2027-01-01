@@ -608,22 +608,16 @@ pub fn reifyNumber(ctx: runtime.Context, number: css.numeric_values.Number) !*ru
 
 fn reifyExpression(ctx: runtime.Context, expression: *const math.Expression) !*runtime.Instance {
     if (expression.computedNumber()) |number| return unitObject(ctx, number);
-    if (expression.root.tag == .numeric) {
-        const number = expression.root.numeric;
-        const grammar = expression.grammar;
-        // §3 create an internal representation; Q36/Q40: only syntactic
-        // ranges and non-integral integers need a one-child sum wrapper.
-        // Q81/Q83: a derived non-finite scalar also keeps the wrapper;
-        // its literal Typed OM String is distinct from specified CSS.
-        const outside = !std.math.isFinite(number.value) or (grammar.minimum_kind == .grammar and number.value < grammar.minimum) or
-            (grammar.maximum_kind == .grammar and number.value > grammar.maximum) or
-            (grammar.kind == .integer and number.value != @floor(number.value));
-        if (outside) {
-            var held: Reified = .{ .ctx = ctx };
-            defer held.deinit();
-            try held.appendNew(try unitObject(ctx, number));
-            return constructMath(ctx, .sum, &.{.{ .cssnumeric_value = held.values.items[0] }});
-        }
+    // §5.6 "reify a math expression" step 3: "If an expression has only a single value in it, and no operation, treat it as
+    // an addition node with the single argument" - what is left of a declared math function whose terms went together, a number
+    // out of its property's range among them (§3, "create an internal representation"). So Firefox 162 has it. Chrome 160 gives
+    // the number of a calc() that came as text, and the sum of one that came as an object; here a page sees in both that a
+    // function was declared (GitHub #2455). A CSSUnitValue that was set, and that the property takes, is no function (`wrapper`).
+    if (expression.root.tag == .numeric and expression.wrapper) {
+        var held: Reified = .{ .ctx = ctx };
+        defer held.deinit();
+        try held.appendNew(try unitObject(ctx, expression.root.numeric));
+        return constructMath(ctx, .sum, &.{.{ .cssnumeric_value = held.values.items[0] }});
     }
     return reifyParsed(ctx, expression.root);
 }
@@ -719,6 +713,8 @@ fn reifyAssignments(out: *Reified, property: properties.Property, assignments: [
                     try keywordObject(out.ctx, name),
                 .easing => |easing| if (easing.kind == .keyword)
                     try keywordObject(out.ctx, easing.keyword)
+                else if (easing.is_step_word)
+                    try keywordObject(out.ctx, if (easing.jump == .start) "step-start" else "step-end")
                 else
                     try ordinaryOpaque(out.ctx, property, assignments, computed, index, false),
                 .range => |range| if (range.name) |name| blk: {
@@ -741,6 +737,15 @@ fn reifyAssignments(out: *Reified, property: properties.Property, assignments: [
 
 fn reifyComponent(out: *Reified, longhand: properties.Longhand, value: css.style_values.Value, computed: bool) !void {
     const assignments = [_]properties.Assignment{.{ .longhand = longhand, .value = .{ .value = value } }};
+    // "For legacy reasons, a computed letter-spacing of zero yields a resolved value (getComputedStyle() return value) of normal" (CSS Text 4
+    // 8.2), and in the three browsers the map of computed styles says so too (GitHub #2455).
+    if (computed and longhand == .letter_spacing and value == .length and value.length.value == 0 and value.length.unit == .px) return out.appendNew(try keywordObject(out.ctx, "normal"));
+    // The computed value of these has a part for each side, or for each axis, whatever was declared, and no object of the Typed OM has those
+    // (§5.2): opaque in Chrome 160, Firefox 162 and Safari 27.3.
+    if (computed) switch (longhand) {
+        .border_image_outset, .border_image_slice, .border_image_width, .border_image_repeat => return out.appendNew(try ordinaryOpaque(out.ctx, .{ .longhand = longhand }, &assignments, true, null, false)),
+        else => {},
+    };
     const object = switch (css.typed_om.native_reification.shape(longhand, value)) {
         .keyword => |keyword| try keywordObject(out.ctx, keyword),
         .canonical_keyword => |native_value| blk: {
@@ -1225,7 +1230,7 @@ fn assignmentsFromInput(instance: *runtime.Instance, map: *const PropertyMap, pr
         // CSSTransformValue is the <transform-list> its serialization (6.6)
         // names, through the property's own grammar (Blink
         // CSSTransformValue::ToCSSValue builds the same list).
-        const text = try serializeTransformValue(object);
+        const text = try transformText(object, .property);
         defer object.ctx.allocator.free(text);
         var context = try map.parseContext(instance, text);
         defer context.deinit();
@@ -1678,6 +1683,14 @@ fn componentSlots(component: *runtime.Instance, class: transforms.Component, out
 /// 6.6: serialize a CSSTranslate, CSSRotate, CSSScale, CSSSkew, CSSSkewX,
 /// CSSSkewY, CSSPerspective or CSSMatrixComponent. OWNED.
 pub fn serializeTransformComponent(component: *runtime.Instance) anyerror![]const u8 {
+    return componentText(component, .page);
+}
+
+/// Who reads the text: a page, or the property that the value is set on. A length that is not below its minimum is put in calc() for the page alone
+/// where nobody knows that yet: the property would hold a function, and give a CSSMathSum for the CSSUnitValue that was set.
+const TextFor = enum { page, property };
+
+fn componentText(component: *runtime.Instance, reader: TextFor) anyerror![]const u8 {
     const allocator = component.ctx.allocator;
     const class = try componentClass(component);
     if (class == .matrix) {
@@ -1727,7 +1740,7 @@ pub fn serializeTransformComponent(component: *runtime.Instance) anyerror![]cons
         // ", " - transform-interpolation-computed-value expects
         // "rotate3d(0, 0, 1, 60deg)" - so every separator here is ", ".
         if (i != 0) try out.appendSlice(allocator, ", ");
-        const text = if (class == .perspective) try serializeWithMinimum(value, 0) else try serializeNumeric(value);
+        const text = if (class == .perspective) try serializeWithMinimum(value, 0, reader) else try serializeNumeric(value);
         defer allocator.free(text);
         try out.appendSlice(allocator, text);
     }
@@ -1738,13 +1751,17 @@ pub fn serializeTransformComponent(component: *runtime.Instance) anyerror![]cons
 /// 6.6: serialize a CSSTransformValue: each component's serialization,
 /// separated by " ". OWNED.
 pub fn serializeTransformValue(value: *runtime.Instance) anyerror![]const u8 {
+    return transformText(value, .page);
+}
+
+fn transformText(value: *runtime.Instance, reader: TextFor) anyerror![]const u8 {
     const allocator = value.ctx.allocator;
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);
     const count = try interfaces.CSSTransformValue.get_length(value);
     for (0..count) |index| {
         if (index != 0) try out.append(allocator, ' ');
-        const text = try serializeTransformComponent(try interfaces.CSSTransformValue.call_getter(value, @intCast(index)));
+        const text = try componentText(try interfaces.CSSTransformValue.call_getter(value, @intCast(index)), reader);
         defer allocator.free(text);
         try out.appendSlice(allocator, text);
     }
@@ -1755,7 +1772,7 @@ pub fn serializeTransformValue(value: *runtime.Instance) anyerror![]const u8 {
 /// 0px"): a unit value below it - or whose size relative to it cannot be
 /// determined, a percentage or a font-relative length - is wrapped in
 /// calc(). A math value serializes as it always does.
-fn serializeWithMinimum(value: *runtime.Instance, minimum_px: f64) ![]u8 {
+fn serializeWithMinimum(value: *runtime.Instance, minimum_px: f64, reader: TextFor) ![]u8 {
     const text = try serializeNumeric(value);
     if (value.stateAs(interfaces.CSSUnitValue.State) == null) return text;
     const unit_name = try interfaces.CSSUnitValue.get_unit(value);
@@ -1764,6 +1781,7 @@ fn serializeWithMinimum(value: *runtime.Instance, minimum_px: f64) ![]u8 {
     const v = try interfaces.CSSUnitValue.get_value(value);
     const scale = unit.absoluteScale();
     if (scale) |s| if (v * s >= minimum_px) return text;
+    if (scale == null and reader == .property and v >= 0) return text;
     errdefer value.ctx.allocator.free(text);
     const wrapped = try std.fmt.allocPrint(value.ctx.allocator, "calc({s})", .{text});
     value.ctx.allocator.free(text);

@@ -110,7 +110,7 @@ fn internalState(instance: *Instance) !*InternalState {
 
 /// Install the dialog's non-IDL algorithms once at process startup.
 pub fn installHooks() void {
-    dom.dialog.install(.{ .show_modal = &showModal, .close = &closeDialog, .request_close = &requestCloseDialog, .inert = &modalInertness, .release_saved_nodes = &releaseSavedNodes });
+    dom.dialog.install(.{ .show_modal = &showModal, .close = &closeDialog, .request_close = &requestCloseDialog, .inert = &modalInertness, .focus = &dialogFocusingSteps, .release_saved_nodes = &releaseSavedNodes });
     dom.attribute_change_steps.install("dialog", InternalState.node_steps.attribute_changed.?);
     States.installSweep();
 }

@@ -107,6 +107,11 @@ pub const Pseudo = enum(u4) {
     after_marker = 8,
     /// A drop-down select's ::picker(select), which holds all that is in the select but its button (HTML 15.5.16).
     picker = 9,
+    /// CSS Forms 1 4.3 and 4.1, of an option and of a select that the page draws (`appearance: base-select`).
+    checkmark = 10,
+    picker_icon = 11,
+    /// No pseudo-element: the text that such a select shows in its button by itself (`taken`).
+    label = 12,
 
     pub fn isMarker(self: Pseudo) bool {
         return self.itemOf() != null;
@@ -118,7 +123,7 @@ pub const Pseudo = enum(u4) {
             .marker => .none,
             .before_marker => .before,
             .after_marker => .after,
-            .none, .before, .after, .backdrop, .first_letter, .details_content, .picker => null,
+            .none, .before, .after, .backdrop, .first_letter, .details_content, .picker, .checkmark, .picker_icon, .label => null,
         };
     }
 
@@ -127,7 +132,7 @@ pub const Pseudo = enum(u4) {
             .none => .marker,
             .before => .before_marker,
             .after => .after_marker,
-            .marker, .backdrop, .first_letter, .details_content, .before_marker, .after_marker, .picker => null,
+            .marker, .backdrop, .first_letter, .details_content, .before_marker, .after_marker, .picker, .checkmark, .picker_icon, .label => null,
         };
     }
 };
@@ -551,6 +556,7 @@ pub const Source = struct {
             .textLook = textLook,
             .caret = caretOf,
             .controlLabel = controlLabel,
+            .fieldHint = fieldHint,
             .markerOf = markerOf,
             .fontFile = fontFile,
             .wordsIn = wordsIn,
@@ -1214,8 +1220,10 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
         } else |_| noteOutOfMemory(source);
         if (pseudos.backdrop) list.add(idOf(node, .backdrop));
         if (pseudos.marker) list.add(idOf(node, .marker));
+        if (pseudos.checkmark) list.add(idOf(node, .checkmark));
         if (pseudos.before) list.add(idOf(node, .before));
         if (hasContentStyle(node, base)) list.add(idOf(node, .details_content));
+        if (pseudos.label) list.add(idOf(node, .label));
         if (hasPicker(source, id, node, base)) list.add(idOf(node, .picker));
         switch (listOf(node, base)) {
             .children_of => |parent| list.childNodes(parent),
@@ -1223,6 +1231,7 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
             .nothing => {},
         }
         if (pseudos.after) list.add(idOf(node, .after));
+        if (pseudos.picker_icon) list.add(idOf(node, .picker_icon));
     } else if (base.node_type == NodeBase.DOCUMENT_FRAGMENT_NODE or (base.node_type == NodeBase.DOCUMENT_NODE and style_engine.documentHasBoxes(node))) {
         // (A document that nobody sees, as its frame has no box, has none to lay
         // out: `windowInputs`.)
@@ -1294,6 +1303,9 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
         .first_letter => return .first_letter,
         .details_content => return .details_content,
         .picker => return .picker,
+        .checkmark => return .checkmark,
+        .picker_icon => return .picker_icon,
+        .label => return .label,
         .none => {},
     }
     const base = resolved.nodeBase() orelse return .none;
@@ -1314,7 +1326,7 @@ pub fn skipsContents(element: *Instance, node: *const NodeBase, computed: *const
     const data = element_data.ofNode(node) orelse return false;
     if (data.name.namespace == .svg) return data.name.is(.svg, "svg");
     // (The options of a list box have boxes, and what is in one is its label's.)
-    if (data.name.is(.html, "select")) return selector_matching.selectKindOf(data) != .list_box and read.keyword(.appearance) != .base_select;
+    if (data.name.is(.html, "select")) return selector_matching.selectKindOf(data) != .list_box and read.keyword(.appearance) != .base_select and !(selector_matching.isPopupOfMany(data) and html_pseudo_classes.matches(element, .open));
     if (data.name.is(.html, "option")) return isRow(node);
     if (data.name.is(.html, "object")) return !embedded_rendering.representsNestedContent(element);
     inline for (.{ "video", "audio", "canvas", "iframe", "embed", "textarea", "meter", "progress" }) |replaced| if (data.name.is(.html, replaced)) return true;
@@ -1342,7 +1354,8 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
             return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse alternativeText(resolved.node) orelse rowLabel(source, resolved) orelse optionLabels(source, resolved));
         },
         .backdrop, .first_letter, .details_content, .picker => return .empty,
-        .before, .after, .marker, .before_marker, .after_marker => {},
+        .label => return platform.Str.from(taken(source, resolved)),
+        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon => {},
     }
     return platform.Str.from(generatedText(source, id, resolved) catch {
         noteOutOfMemory(source);
@@ -1468,6 +1481,7 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
     const value = read.get(.content);
     dropping.all(&source.scratch);
     if (value == .content) {
+        if (resolved.pseudo == .checkmark or resolved.pseudo == .picker_icon) return partText(source, value.content);
         if (generated_text.isCounted(value)) return countedText(source, id, resolved.node);
         const content = value.content;
         const items = if (content.alternate) |alternate| content.items[0..alternate] else content.items;
@@ -1492,6 +1506,22 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
             return source.scratch.items;
         },
     }
+}
+
+/// What is in the ::checkmark of an option and in the ::picker-icon of a select. The one counter that the user agent's sheet has there says no number: its style is a symbol, and nothing is counted for it.
+/// TODO: a counter of the page's in one, which is 0 here.
+fn partText(source: *Source, content: *const css.style_values.Content) std.mem.Allocator.Error![]const u8 {
+    for (if (content.alternate) |alternate| content.items[0..alternate] else content.items) |item| switch (item.kind) {
+        .text => try source.scratch.appendSlice(source.allocator, item.text),
+        .counter => {
+            const symbols = [_][2][]const u8{ .{ "disclosure-open)", "\u{25BE}" }, .{ "disclosure-closed)", "\u{25B8}" }, .{ "disc)", "\u{2022}" }, .{ "circle)", "\u{25E6}" }, .{ "square)", "\u{25AA}" } };
+            try source.scratch.appendSlice(source.allocator, for (symbols) |symbol| {
+                if (std.mem.endsWith(u8, item.text, symbol[0])) break symbol[1];
+            } else "0");
+        },
+        else => {},
+    };
+    return source.scratch.items;
 }
 
 /// Whether something is written or drawn for a ::marker of the style `computed`, but for a picture.
@@ -1653,6 +1683,30 @@ fn alternativeText(node: *Instance) ?[]const u8 {
     return a11y.attribute(node, "alt") orelse "";
 }
 
+/// What a select that the page draws says in its button: the label of the option that is taken.
+fn taken(source: *Source, resolved: Resolved) []const u8 {
+    const select = resolved.nodeBase() orelse return "";
+    dropping.all(&source.scratch);
+    labelsRead(select);
+    option_list.writeTaken(select, source.allocator, &source.scratch) catch {
+        noteOutOfMemory(source);
+        return "";
+    };
+    return source.scratch.items;
+}
+
+/// Another option of `select` is taken than was: what its button says is told anew, where that is the select's own text.
+pub fn takenChanged(option: *Instance) void {
+    const select = option_list.selectAround(bridge.getNodeBase(option) orelse return) orelse return;
+    const state = element_style.existingOfNode(select) orelse return;
+    const cached = if (state.cached) |*cached| cached else return;
+    if (cached.style.flags.in_base_appearance) return changed(select.registeredInstance() orelse return, .tree);
+    // (The words of a popup of many choices, and of a box that is as wide as what it shows, are of what its box is wide by: `optionLabels`.)
+    const data = element_data.ofElement(select);
+    const is_told = if ((Read{ .style = cached.style }).keyword(.field_sizing) == .content) selector_matching.selectKindOf(data) == .drop_down else selector_matching.isPopupOfMany(data);
+    if (is_told) changed(select.registeredInstance() orelse return, .attribute);
+}
+
 /// What the row of an option or of a group shows in a list box (HTML 15.5.16); null for any other node.
 fn rowLabel(source: *Source, resolved: Resolved) ?[]const u8 {
     const node = resolved.nodeBase() orelse return null;
@@ -1681,11 +1735,70 @@ fn optionLabels(source: *Source, resolved: Resolved) []const u8 {
     if (!option_list.isSelect(select)) return "";
     dropping.all(&source.scratch);
     labelsRead(select);
-    option_list.writeLabels(select, markOf, source.allocator, &source.scratch) catch {
+    writeOptionLabels(source, resolved.node, select) catch {
         noteOutOfMemory(source);
         return "";
     };
     return source.scratch.items;
+}
+
+/// The labels of `select`, or that of the option which it shows alone, for one that is as wide as this (CSS Forms 1 7.1, `field-sizing: content`).
+fn writeOptionLabels(source: *Source, element: *Instance, select: *NodeBase) std.mem.Allocator.Error!void {
+    if (fitsControls(select.documentBase())) {
+        const held = try source.readStyleOf(element, null);
+        defer if (held) |its| its.release();
+        if (held) |its| if ((Read{ .style = its.style }).keyword(.field_sizing) == .content) {
+            try source.scratch.append(source.allocator, platform.LayoutLabel.option);
+            _ = try control_paint.label(element, source.allocator, &source.scratch);
+            return;
+        };
+    }
+    try option_list.writeLabels(select, markOf, source.allocator, &source.scratch);
+    // (And how many are taken, which the button of a popup of many choices says.)
+    if (selector_matching.isPopupOfMany(element_data.ofElement(select))) try option_list.writeCount(select, platform.LayoutLabel.count, source.allocator, &source.scratch);
+}
+
+/// The hint of a field or a text area without a text (LayoutSource.fieldHint).
+fn fieldHint(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) platform.Str {
+    const source = sourceOf(context);
+    const resolved = source.resolveRead(id) orelse return .empty;
+    const its_kind = control_paint.kindOf(resolved.node) orelse return .empty;
+    if (resolved.pseudo != .none or its_kind != .text and its_kind != .area) return .empty;
+    noteAttributesRead(resolved);
+    dropping.all(&source.scratch);
+    writeHint(source, resolved, out) catch {
+        noteOutOfMemory(source);
+        return .empty;
+    };
+    return .from(source.scratch.items);
+}
+
+fn writeHint(source: *Source, resolved: Resolved, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    if (!try control_paint.label(resolved.node, source.allocator, &source.scratch)) return;
+    const held = (try source.readStyleOf(resolved.node, "placeholder")) orelse return dropping.all(&source.scratch);
+    defer held.release();
+    try labelShown(source.allocator, resolved.node, held.style, &source.scratch);
+    try hintStyle(source, resolved, held.style, @import("zoom.zig").used(resolved.node), out);
+}
+
+fn hintStyle(source: *Source, resolved: Resolved, values: *const ComputedStyle, zoom: f64, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    dropping.all(&source.steps);
+    if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
+    out.* = .{};
+    try fill(values, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, out);
+    if (resolved.nodeBase()) |node| layout_fonts.fill(node, values, out);
+}
+
+/// Whether the layout of `document` has a control that is as large as what it shows (`field-sizing: content`): until it has, no text of one is told to it.
+fn fitsControls(document: ?*NodeBase) bool {
+    const engine = style_hooks.engineOf((document orelse return false).registeredInstance() orelse return false) orelse return false;
+    return if (engine.rare) |rare| rare.fits_controls else false;
+}
+
+/// What control `element` shows is something else: one that is as large as that is laid out anew.
+pub fn shownTextChanged(element: *Instance) void {
+    const document = (bridge.getNodeBase(element) orelse return).documentBase() orelse return;
+    if (fitsControls(document) and refcount.layoutWatched(document.registeredInstance() orelse return)) changedIn(document, element, .attribute);
 }
 
 /// The layout has read what `select` has in it, or an option, for one box: it is told of the next change of each list and text there again (`readNow`), and of
@@ -1716,6 +1829,9 @@ pub fn pseudoName(pseudo: Pseudo) []const u8 {
         .first_letter => "first-letter",
         .details_content => "details-content",
         .picker => "picker",
+        .checkmark => "checkmark",
+        .picker_icon => "picker-icon",
+        .label => "",
         .before_marker => "before::marker",
         .after_marker => "after::marker",
         .none => "",
@@ -1822,6 +1938,9 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
             return false;
         };
     }
+    if (out.fits_contents) if (resolved.nodeBase()) |node| if (documentOf(node)) |document| if (style_hooks.engineOf(document)) |engine| if (engine.ensureRare()) |rare| {
+        rare.fits_controls = true;
+    } else |_| {};
     if (out.emphasis != .none) if (resolved.nodeBase()) |node| {
         if (emphasisIsUnder(held.style, node)) out.emphasis = .under;
     };
@@ -1844,7 +1963,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     };
     dropping.all(&source.pictures);
     switch (resolved.pseudo) {
-        .before, .after, .marker, .before_marker, .after_marker => picturesIn(source, id, resolved, held.style) catch {
+        .before, .after, .marker, .before_marker, .after_marker, .checkmark, .picker_icon => picturesIn(source, id, resolved, held.style) catch {
             noteOutOfMemory(source);
             return false;
         },
@@ -1865,7 +1984,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
             };
             out.list_style_none = picture == null;
         },
-        .backdrop, .first_letter, .details_content, .picker => {},
+        .backdrop, .first_letter, .details_content, .picker, .label => {},
     }
     if (zoom_of_it != 1) for (source.pictures.items) |*picture| {
         picture.size.width *= @floatCast(zoom_of_it);
@@ -1950,6 +2069,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     switch (own) {
         .its_styles, .img => {},
         .foreign => asForeign(out),
+        .embedded_drawing => asEmbedded(out),
         .fieldset => asFieldset(out),
         .list_box => asListBox(out),
         .button, .input => if (isPartOfTable(out.display)) asButton(out),
@@ -2265,7 +2385,7 @@ fn textLook(context: ?*anyopaque, id: LayoutNode, out: *platform.TextLook) callc
     defer arena.deinit();
     // (What stands right in a details element is in its ::details-content.)
     const pseudo: Pseudo = if (base.node_type != NodeBase.ELEMENT_NODE and hasContentStyle(element, bridge.getNodeBase(element) orelse base)) .details_content else resolved.pseudo;
-    const is_seen = box_paint.textLook(source, picturing, arena.allocator(), element, if (pseudo == .none) null else pseudoName(pseudo), out) catch return false;
+    const is_seen = box_paint.textLook(source, picturing, arena.allocator(), element, if (pseudo == .none or pseudo == .label) null else pseudoName(pseudo), out) catch return false;
     if (is_seen) zoomLook(out, @import("zoom.zig").used(element));
     const chosen = if (base.node_type == NodeBase.ELEMENT_NODE and resolved.pseudo == .none) @import("caret_paint.zig").selectedIn(element) else null;
     if (is_seen and (base.node_type != NodeBase.ELEMENT_NODE or chosen != null)) {
@@ -2320,11 +2440,8 @@ fn controlLabel(context: ?*anyopaque, id: LayoutNode, out: *platform.ControlLabe
     if (control_paint.kindOf(resolved.node)) |control| if (control == .text or control == .area) {
         const held = (source.readStyleOf(resolved.node, "placeholder") catch null) orelse return true;
         defer held.release();
-        dropping.all(&source.steps);
-        if (source.grids.queryCapacity() != 0) _ = source.grids.reset(.retain_capacity);
         out.hint = .{};
-        fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator, .grids = source.grids.allocator(), .zoom = zoom }, &out.hint.?) catch return false;
-        if (resolved.nodeBase()) |node| layout_fonts.fill(node, held.style, &out.hint.?);
+        hintStyle(source, resolved, held.style, zoom, &out.hint.?) catch return false;
     } else if (control == .file) {
         const held = (source.readStyleOf(resolved.node, "file-selector-button") catch null) orelse return true;
         defer held.release();
@@ -2527,6 +2644,8 @@ const OwnBox = enum {
     input,
     img,
     embed,
+    /// The root of a drawing that an object or an embed element shows.
+    embedded_drawing,
 
     fn of(element: *Instance) OwnBox {
         const data = element_data.of(element) orelse return .its_styles;
@@ -2539,7 +2658,7 @@ const OwnBox = enum {
                 8 => if (name_of_it.is(.html, "fieldset")) .fieldset else .its_styles,
                 else => .its_styles,
             },
-            .svg => if (name_of_it.is(.svg, "foreignObject")) .foreign else .its_styles,
+            .svg => if (name_of_it.is(.svg, "foreignObject")) .foreign else if (name_of_it.is(.svg, "svg") and isEmbeddedRoot(bridge.getNodeBase(element) orelse return .its_styles)) .embedded_drawing else .its_styles,
             else => .its_styles,
         };
     }
@@ -2548,7 +2667,7 @@ const OwnBox = enum {
     fn isAnother(self: OwnBox, element: *Instance, computed: *const ComputedStyle) bool {
         return switch (self) {
             .its_styles => false,
-            .foreign, .fieldset, .list_box => true,
+            .foreign, .fieldset, .list_box, .embedded_drawing => true,
             .button => isPartOfTable(displayOf(computed.display())),
             // (A file's is as large as its button, whose style is no part of its own: GitHub #2414.)
             .input => isPartOfTable(displayOf(computed.display())) or isFile(element) or showsItsText(element),
@@ -2797,7 +2916,7 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
                 if (state.pseudo.items.len != 0 or (state.cached orelse return true).generated != element_style.Generated{}) changed(element, .inherited);
                 return state.layout.own or source.stateOf(id, element, held.style).bits() != state.layout.state;
             }
-            inline for (.{ "before", "after", "marker", "backdrop" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
+            inline for (.{ "before", "after", "marker", "backdrop", "checkmark", "picker-icon" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
                 const pseudo = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
             };
@@ -2865,8 +2984,8 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
     const node = bridge.getNodeBase(element) orelse return .{};
     const data = element_data.ofNode(node) orelse return .{};
     var out: ElementState = .{ .line_if_empty = lineIfEmpty(source, element, node, data) };
-    if (std.mem.eql(u8, data.localName(), "select") and (Read{ .style = computed }).keyword(.appearance) == .base_select) {
-        out.base_select = true;
+    if (std.mem.eql(u8, data.localName(), "select") and ((Read{ .style = computed }).keyword(.appearance) == .base_select or selector_matching.isPopupOfMany(data))) {
+        out.base_select = (Read{ .style = computed }).keyword(.appearance) == .base_select;
         out.picker_open = html_pseudo_classes.matches(element, .open) or style_engine.pickerLeaves(element);
     } else if (details_contents.isDetails(node)) {
         out.details = true;
@@ -3244,6 +3363,33 @@ fn asItsText(element: *Instance, out: *LayoutStyle) void {
     out.aspect_ratio = 0;
 }
 
+/// Whether `svg` is the root of a drawing that an object or an embed element shows.
+fn isEmbeddedRoot(svg: *NodeBase) bool {
+    const document = svg.parent_node orelse return false;
+    if (document.node_type != NodeBase.DOCUMENT_NODE) return false;
+    const container = containerOf(document.registeredInstance() orelse return false) orelse return false;
+    const data = element_data.of(container) orelse return false;
+    return data.name.is(.html, "object") or data.name.is(.html, "embed");
+}
+
+/// The style of such a root: it is as large as its place, whatever it says of its size, which is the natural one of the object that shows it (SVG 2 8.6, "the width and height of the embedding";
+/// Chrome 160, Firefox 162 and Safari 27.3: outer-svg-resize-001o.html).
+fn asEmbedded(out: *LayoutStyle) void {
+    out.width = .percentage(100);
+    out.height = .percentage(100);
+    out.min_width = .{};
+    out.min_height = .{};
+    out.max_width = .{ .kind = .none };
+    out.max_height = .{ .kind = .none };
+}
+
+/// What says how large the drawing `svg` is, if it is a document's root, has changed: an object or an embed element that shows it may have another size now.
+pub fn drawingsSizeChanged(svg: *Instance) void {
+    const node = bridge.getNodeBase(svg) orelse return;
+    if (!isEmbeddedRoot(node)) return;
+    changed(containerOf(node.parent_node.?.instance()).?, .attribute);
+}
+
 /// The size of the document that an object or an embed element shows, which one of HTML has not: that of a drawing is what its root says (SVG 2 8.6). An iframe has none of any (HTML 4.8.5; Chrome 160,
 /// Firefox 162 and Safari 27.3).
 fn embeddedDrawing(container: *Instance) platform.NaturalSize {
@@ -3552,7 +3698,7 @@ pub const layout_longhands = [_]Longhand{
     .grid_lanes_direction,    .grid_lanes_pack,           .fit_tolerance,             .column_rule_style,
     .row_rule_style,          .font_synthesis_small_caps, .font_variant_emoji,        .ruby_overhang,
     .overflow_anchor,         .anchor_name,               .anchor_scope,              .position_anchor,
-    .position_area,           .position_try_fallbacks,    .position_try_order,
+    .position_area,           .position_try_fallbacks,    .position_try_order,        .field_sizing,
 } ++ longhands_of_own_fonts ++ snapping_longhands;
 
 /// Where a scroll container comes to rest (`noteSnapped`): it is snapped anew behind a layout, and so a change of one of these asks for one.
@@ -4159,6 +4305,7 @@ fn fillIn(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem
         else => .mixed,
     };
     out.appearance_none = computed.keyword(.appearance) == .none;
+    out.fits_contents = computed.keyword(.field_sizing) == .content;
     out.content_visibility_hidden = computed.keyword(.content_visibility) == .hidden;
     const containment: Containment = .of(computed, out.display);
     out.size_containment = containment.size;

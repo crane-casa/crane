@@ -3202,6 +3202,7 @@ fn noticeMemoryPressure(agent: *Agent, level: engine.MemoryPressure, trees: cont
             // Its lists are written, and their room is the page's no more (node_wrappers.zig `giveRoomBack`).
             if (@import("node_wrappers.zig").registryOf(entered.isolate)) |registry| registry.giveRoomBack();
         },
+        .rests => if (recordOf(entered.isolate)) |record| memory_limit.rest(entered.isolate, &record.memory_limit, memoryLimitAgentOf),
         .moderate => {
             // It takes the pages that the back/forward cache let go, too.
             if (@import("isolate_templates.zig").getTemplateStorage(entered.isolate)) |storage| storage.let_go.asked();

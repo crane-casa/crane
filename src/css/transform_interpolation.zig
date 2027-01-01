@@ -80,6 +80,11 @@ pub fn combine(allocator: Allocator, a: Value, b: Value, p: f64, op: Op) Allocat
         a.retain();
         return a;
     }
+    // And V_B at the other end in the same way.
+    if (op == .interpolate and p == 1 and lb.len != 0 and !endsInMatrix(la, lb) and (box_transform_values.matrixOf(la) == null or box_transform_values.matrixOf(lb) == null)) {
+        b.retain();
+        return b;
+    }
     const items = (try combineFunctions(allocator, la, lb, p, op)) orelse return null;
     return try listValue(allocator, items);
 }
@@ -441,16 +446,8 @@ fn combineRotations(allocator: Allocator, x: Function, y: Function, p: f64, op: 
         .interpolate => angle_a * (1 - p) + angle_b * p,
         .accumulate => angle_a + angle_b,
     };
-    // About a principal axis the result is rotateX/Y/Z() - the function of
-    // the side whose angle is used, as Blink's RotateTransformOperation::
-    // Blend keeps its type - so whole turns compose exactly
-    // (box_transform_values' non-arbitrary rotation); otherwise rotate3d().
-    const principal: ?Kind = if (axis[0] == 1 and axis[1] == 0 and axis[2] == 0) .rotateX else if (axis[0] == 0 and axis[1] == 1 and axis[2] == 0) .rotateY else if (axis[0] == 0 and axis[1] == 0 and axis[2] == 1) .rotateZ else null;
-    if (principal) |kind| {
-        const arguments = try allocator.alloc(Number, 1);
-        arguments[0] = .{ .literal = .{ .value = angle, .unit = .deg } };
-        return .{ .allocator = allocator, .kind = kind, .arguments = arguments, .computed = true };
-    }
+    // "The computed value will be the primitive with the resulting interpolated arguments" (Transforms 1 10), whatever axis it
+    // is about (GitHub #1911).
     const arguments = try allocator.alloc(Number, 4);
     for (arguments[0..3], axis) |*n, v| n.* = Number.scalar(v);
     arguments[3] = .{ .literal = .{ .value = angle, .unit = .deg } };
@@ -535,7 +532,7 @@ pub fn combineMatrices(allocator: Allocator, a: Matrix, b: Matrix, p: f64, op: O
             .interpolate => interpolate2d(&da, &db, p),
             .accumulate => accumulate2d(da, db),
         };
-        const m = recompose2d(d);
+        const m = atAnEnd(a, b, p, op) orelse recompose2d(d);
         return try matrixFunction(allocator, .matrix, &.{ m[0], m[1], m[4], m[5], m[12], m[13] });
     }
     const da = decompose3d(a) orelse return null;
@@ -544,8 +541,14 @@ pub fn combineMatrices(allocator: Allocator, a: Matrix, b: Matrix, p: f64, op: O
         .interpolate => interpolate3d(da, db, p),
         .accumulate => accumulate3d(da, db),
     };
-    const m = recompose3d(d);
+    const m = atAnEnd(a, b, p, op) orelse recompose3d(d);
     return try matrixFunction(allocator, .matrix3d, &m);
+}
+
+/// The matrix at either end, to its last digit: an identity that was taken apart and put together is none any more, and no 2D matrix.
+fn atAnEnd(a: Matrix, b: Matrix, p: f64, op: Op) ?Matrix {
+    if (op != .interpolate) return null;
+    return if (p == 0) a else if (p == 1) b else null;
 }
 
 fn matrixFunction(allocator: Allocator, kind: Kind, entries: []const f64) Allocator.Error!Function {
@@ -569,63 +572,34 @@ fn multiply(a: Matrix, b: Matrix) Matrix {
 
 // --- 2D (Transforms 1 11.2) ------------------------------------------------
 
+/// translate * rotate * skew * scale.
 const Decomposed2d = struct {
     translate: [2]f64,
-    scale: [2]f64,
+    /// In degrees.
     angle: f64,
-    m11: f64,
-    m12: f64,
-    m21: f64,
-    m22: f64,
+    /// How far the y axis leans along the x axis, for each unit of y.
+    skew: f64,
+    scale: [2]f64,
 };
 
-/// Transforms 1 11.2.1 "Decomposing a 2D matrix" (unmatrix).
+/// DEPARTURE from Transforms 1 11.2.1, whose "unmatrix" takes a scale off each axis first and keeps what is left as four numbers, which are mixed one by one: a skew is then a part of a
+/// length, so `skewX(45deg)` half way is 1.49 where its scale is 4, and not 2. Here the matrix is a translation, a rotation, a skew and a scale, as 13.1.1 of Transforms 2 takes one of three
+/// dimensions apart: a 2D matrix moves as the same one written as matrix3d(). docs/deviations.md has the browsers.
 fn decompose2d(m: Matrix) ?Decomposed2d {
-    var row0x = m[0];
-    var row0y = m[1];
-    var row1x = m[4];
-    var row1y = m[5];
-    var d: Decomposed2d = .{ .translate = .{ m[12], m[13] }, .scale = undefined, .angle = 0, .m11 = 1, .m12 = 0, .m21 = 0, .m22 = 1 };
-    d.scale = .{ @sqrt(row0x * row0x + row0y * row0y), @sqrt(row1x * row1x + row1y * row1y) };
-    // If determinant is negative, one axis was flipped.
-    const det = row0x * row1y - row0y * row1x;
+    const det = m[0] * m[5] - m[1] * m[4];
     // A singular matrix cannot be decomposed (Transforms 1 section 11).
     if (det == 0) return null;
-    if (det < 0) {
-        // Flip axis with minimum unit vector dot product.
-        if (row0x < row1y) d.scale[0] = -d.scale[0] else d.scale[1] = -d.scale[1];
-    }
-    // Renormalize matrix to remove scale.
-    if (d.scale[0] != 0) {
-        row0x *= 1 / d.scale[0];
-        row0y *= 1 / d.scale[0];
-    }
-    if (d.scale[1] != 0) {
-        row1x *= 1 / d.scale[1];
-        row1y *= 1 / d.scale[1];
-    }
-    // Compute rotation and renormalize matrix.
-    var angle = std.math.atan2(row0y, row0x);
-    if (angle != 0) {
-        const sn = -row0y;
-        const cs = row0x;
-        const m11 = row0x;
-        const m12 = row0y;
-        const m21 = row1x;
-        const m22 = row1y;
-        row0x = cs * m11 + sn * m21;
-        row0y = cs * m12 + sn * m22;
-        row1x = -sn * m11 + cs * m21;
-        row1y = -sn * m12 + cs * m22;
-    }
-    d.m11 = row0x;
-    d.m12 = row0y;
-    d.m21 = row1x;
-    d.m22 = row1y;
-    // Convert into degrees because our rotation functions expect it.
-    angle = angle * 180 / std.math.pi;
-    d.angle = angle;
-    return d;
+    // "If determinant is negative, one axis was flipped. Flip axis with minimum unit vector dot product."
+    var x = std.math.hypot(m[0], m[1]);
+    if (det < 0 and m[0] < m[5]) x = -x;
+    const y = det / x;
+    const axis = [2]f64{ m[0] / x, m[1] / x };
+    return .{
+        .translate = .{ m[12], m[13] },
+        .angle = std.math.atan2(axis[1], axis[0]) * 180 / std.math.pi,
+        .skew = (axis[0] * m[4] + axis[1] * m[5]) / y,
+        .scale = .{ x, y },
+    };
 }
 
 /// Transforms 1 11.2.2: the angle and flip fix-ups, then every component
@@ -646,60 +620,36 @@ fn interpolate2d(a: *Decomposed2d, b: *Decomposed2d, p: f64) Decomposed2d {
     }
     return .{
         .translate = .{ lerp(a.translate[0], b.translate[0], p), lerp(a.translate[1], b.translate[1], p) },
-        .scale = .{ lerp(a.scale[0], b.scale[0], p), lerp(a.scale[1], b.scale[1], p) },
         .angle = lerp(a.angle, b.angle, p),
-        .m11 = lerp(a.m11, b.m11, p),
-        .m12 = lerp(a.m12, b.m12, p),
-        .m21 = lerp(a.m21, b.m21, p),
-        .m22 = lerp(a.m22, b.m22, p),
+        .skew = lerp(a.skew, b.skew, p),
+        .scale = .{ lerp(a.scale[0], b.scale[0], p), lerp(a.scale[1], b.scale[1], p) },
     };
 }
 
 /// Transforms 2 section 15 for decomposed 2D values: components add, the
-/// one-based ones (scales, m11, m22) as a + b - 1.
+/// one-based ones (the scales) as a + b - 1.
 fn accumulate2d(a: Decomposed2d, b: Decomposed2d) Decomposed2d {
     return .{
         .translate = .{ a.translate[0] + b.translate[0], a.translate[1] + b.translate[1] },
-        .scale = .{ a.scale[0] + b.scale[0] - 1, a.scale[1] + b.scale[1] - 1 },
         .angle = a.angle + b.angle,
-        .m11 = a.m11 + b.m11 - 1,
-        .m12 = a.m12 + b.m12,
-        .m21 = a.m21 + b.m21,
-        .m22 = a.m22 + b.m22 - 1,
+        .skew = a.skew + b.skew,
+        .scale = .{ a.scale[0] + b.scale[0] - 1, a.scale[1] + b.scale[1] - 1 },
     };
 }
 
-/// Transforms 1 11.2.3 "Recomposing to a 2D matrix": the 2x2 residual,
-/// then the translation, rotation and scale post-multiplied.
+/// The matrix of the four, multiplied in their order. Whole quarter turns are
+/// exact (the 0 -> 360 fix-up of 11.2.2 must not leave sin(2pi)'s rounding in
+/// the result), as Crane's transform functions compose them
+/// (box_transform_values, after Chromium's SinCosDegrees).
 fn recompose2d(d: Decomposed2d) Matrix {
+    const sin_angle, const cos_angle = sinCosDegrees(d.angle);
     var m = identity();
-    m[0] = d.m11;
-    m[1] = d.m12;
-    m[4] = d.m21;
-    m[5] = d.m22;
-    // Translate matrix. The spec text multiplies the translation by the
-    // 2x2 residual; Chrome and Firefox keep it as decomposed (Gecko servo
-    // MatrixDecomposed2D -> Matrix3D sets m41/m42 directly), and WPT
-    // transform-interpolation-005's matrix(1, 0.36, 0, 1, 200, 200) pairs,
-    // which both pass and Safari fails, need that.
+    m[0] = cos_angle * d.scale[0];
+    m[1] = sin_angle * d.scale[0];
+    m[4] = (cos_angle * d.skew - sin_angle) * d.scale[1];
+    m[5] = (sin_angle * d.skew + cos_angle) * d.scale[1];
     m[12] = d.translate[0];
     m[13] = d.translate[1];
-    // Rotate matrix. Whole quarter turns are exact (the 0 -> 360 fix-up of
-    // 11.2.2 must not leave sin(2pi)'s rounding in the result), as Crane's
-    // transform functions compose them (box_transform_values, after
-    // Chromium's SinCosDegrees).
-    const sin_angle, const cos_angle = sinCosDegrees(d.angle);
-    var rotate = identity();
-    rotate[0] = cos_angle;
-    rotate[1] = sin_angle;
-    rotate[4] = -sin_angle;
-    rotate[5] = cos_angle;
-    m = multiply(m, rotate);
-    // Scale matrix.
-    m[0] *= d.scale[0];
-    m[1] *= d.scale[0];
-    m[4] *= d.scale[1];
-    m[5] *= d.scale[1];
     return m;
 }
 
@@ -1000,8 +950,14 @@ pub fn mixAxisAngle(a: AxisAngle, b: AxisAngle, p: f64) ?AxisAngle {
     if (same or a.angle == 0 or b.angle == 0) {
         return .{ .axis = sharedAxis(a, na, nb, same), .angle = lerp(a.angle, b.angle, p) };
     }
-    const q = slerp(quaternionOf(na, a.angle), quaternionOf(nb, b.angle), p);
-    return axisAngleOf(q);
+    var qa = quaternionOf(na, a.angle);
+    const qb = quaternionOf(nb, b.angle);
+    // A rotation is two quaternions, one the other's negative: from the nearer one, the way is not the long one round. (A whole turn is the negative of the identity. 13.1.2 says nothing of it:
+    // docs/deviations.md.)
+    if (qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3] < 0) for (&qa) |*part| {
+        part.* = -part.*;
+    };
+    return axisAngleOf(slerp(qa, qb, p));
 }
 
 /// Addition of two rotations: the same axis adds the angles; otherwise the
@@ -1024,17 +980,13 @@ pub fn addAxisAngle(a: AxisAngle, b: AxisAngle) ?AxisAngle {
     });
 }
 
-/// The axis of two rotations that combine by their angles: the same
-/// normalized axis keeps the first one as written; a zero rotation about
-/// another axis is the identity, so the result turns about the other
-/// rotation's axis, NORMALIZED, as slerp from the identity gives it (Blink
-/// gfx::Rotation; web-animations interpolation-, addition- and
-/// accumulation-per-property-002 "rotate with different rotation axes"
-/// expect 0 0.707107 0.707107 from 0 1 1, and Chrome 157, Firefox 159 and
-/// Safari 27.2 pass all three).
+/// The axis of two rotations that combine by their angles, a direction of
+/// length 1 (Transforms 2 14: "the direction vectors of the transform
+/// functions get normalized first ... and the rotation vector of the non-zero
+/// angle is used"; GitHub #1907): the one of both, or, as a rotation by
+/// nothing is the identity, the other's.
 fn sharedAxis(a: AxisAngle, na: [3]f64, nb: [3]f64, same: bool) [3]f64 {
-    if (same) return a.axis;
-    return if (a.angle != 0) na else nb;
+    return if (same or a.angle != 0) na else nb;
 }
 
 fn normalizeAxis(v: [3]f64) ?[3]f64 {
@@ -1046,9 +998,8 @@ fn normalizeAxis(v: [3]f64) ?[3]f64 {
 /// The unit quaternion of a rotation by `angle` degrees about the unit
 /// `axis`: (axis * sin(angle / 2), cos(angle / 2)).
 fn quaternionOf(axis: [3]f64, angle: f64) [4]f64 {
-    const half = angle * std.math.pi / 360;
-    const s = @sin(half);
-    return .{ axis[0] * s, axis[1] * s, axis[2] * s, @cos(half) };
+    const sin, const cos = sinCosDegrees(angle / 2);
+    return .{ axis[0] * sin, axis[1] * sin, axis[2] * sin, cos };
 }
 
 /// A unit quaternion back to an axis and an angle in degrees; the identity
@@ -1058,5 +1009,10 @@ fn axisAngleOf(q: [4]f64) AxisAngle {
     const angle = 2 * std.math.acos(w) * 180 / std.math.pi;
     const s = @sqrt(1 - w * w);
     if (s < 1e-8) return .{ .axis = .{ 0, 0, 1 }, .angle = 0 };
-    return .{ .axis = .{ q[0] / s, q[1] / s, q[2] / s }, .angle = angle };
+    var axis = [3]f64{ q[0] / s, q[1] / s, q[2] / s };
+    // (What is left of a part that is none after a few products is none: `y 25deg` is written so.)
+    for (&axis) |*part| if (@abs(part.*) < 1e-12) {
+        part.* = 0;
+    };
+    return .{ .axis = axis, .angle = angle };
 }

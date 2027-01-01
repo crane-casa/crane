@@ -208,7 +208,7 @@ pub const BlobData = struct {
     pub fn outsideBytes(self: *const BlobData) usize {
         if (self.ref_count.load(.monotonic) > 1) return 0;
         switch (self.storage) {
-            .memory => |memory| return if (memory.whose == .own) memory.bytes.len else 0,
+            .memory => |memory| return if (memory.whose == .own or memory.whose == .here) memory.bytes.len else 0,
             .parts => |parts| {
                 var bytes = std.mem.sliceAsBytes(parts.items).len;
                 for (parts.items) |part| switch (part) {
@@ -224,6 +224,8 @@ pub const BlobData = struct {
     pub const Whose = union(enum) {
         /// This one's: freed with it.
         own,
+        /// This one's, and in its own block, behind the type of so many bytes that it was made with (`make`).
+        here: usize,
         /// Somebody's who outlives it.
         borrowed,
         /// Another one's, whose bytes they are a part of or all of: a slice's, a Blob's that was made of one Blob. A reference to it. Bytes never change once
@@ -267,9 +269,30 @@ pub const BlobData = struct {
     /// The bytes are copied, and the MIME type is validated and normalized.
     /// Invalid MIME type characters result in an empty type string.
     pub fn init(allocator: std.mem.Allocator, bytes: []const u8, mime_type: []const u8) !*BlobData {
-        const owned_bytes = try allocator.dupe(u8, bytes);
-        errdefer allocator.free(owned_bytes);
-        return initTaking(allocator, owned_bytes, mime_type);
+        const made = try make(allocator, bytes.len, mime_type, .normalized);
+        @memcpy(made.bytes, bytes);
+        return made.data;
+    }
+
+    /// One of `length` bytes, which the caller writes before anybody reads them: the data, its type and its bytes are one block (GitHub #2433).
+    pub fn make(allocator: std.mem.Allocator, length: usize, mime_type: []const u8, how: enum { normalized, as_it_is }) error{OutOfMemory}!struct { data: *BlobData, bytes: []u8 } {
+        const type_length = if (how == .normalized and !isValidType(mime_type)) 0 else mime_type.len;
+        const block = try allocator.alignedAlloc(u8, .of(BlobData), std.math.add(usize, @sizeOf(BlobData) + type_length, length) catch return error.OutOfMemory);
+        const text = block[@sizeOf(BlobData)..][0..type_length];
+        const bytes = block[@sizeOf(BlobData) + type_length ..];
+        switch (how) {
+            .normalized => for (text, mime_type[0..type_length]) |*to, from| {
+                to.* = std.ascii.toLower(from);
+            },
+            .as_it_is => @memcpy(text, mime_type),
+        }
+        const self: *BlobData = @ptrCast(block.ptr);
+        self.* = .{
+            .storage = .{ .memory = .{ .bytes = bytes, .whose = .{ .here = type_length } } },
+            .mime_type = text,
+            .allocator = allocator,
+        };
+        return .{ .data = self, .bytes = bytes };
     }
 
     /// `init` of bytes that are `allocator`'s, and the Blob's from here on, unless this fails.
@@ -298,7 +321,7 @@ pub const BlobData = struct {
         const bytes = memory.bytes[start..][0..length];
         // (The one that has them, and never a chain.)
         const owner = switch (memory.whose) {
-            .own => whole,
+            .own, .here => whole,
             .of => |other| other,
             .borrowed => return init(allocator, bytes, mime_type),
         };
@@ -312,17 +335,9 @@ pub const BlobData = struct {
     /// Unlike the public constructor, this preserves the given DOMString
     /// (UTF-8), including MIME parameter-value case. The caller validates it.
     pub fn initWithType(allocator: std.mem.Allocator, bytes: []const u8, mime_type: []const u8) !*BlobData {
-        const self = try allocator.create(BlobData);
-        errdefer allocator.destroy(self);
-        const owned_bytes = try allocator.dupe(u8, bytes);
-        errdefer allocator.free(owned_bytes);
-        const owned_type = if (mime_type.len > 0) try allocator.dupe(u8, mime_type) else "";
-        self.* = .{
-            .storage = .{ .memory = .{ .bytes = owned_bytes, .whose = .own } },
-            .mime_type = owned_type,
-            .allocator = allocator,
-        };
-        return self;
+        const made = try make(allocator, bytes.len, mime_type, .as_it_is);
+        @memcpy(made.bytes, bytes);
+        return made.data;
     }
 
     /// `initWithType` with `bytes` (`allocator`'s) themselves, taken where it succeeds.
@@ -500,6 +515,11 @@ pub const BlobData = struct {
         switch (self.storage) {
             .memory => |mem| switch (mem.whose) {
                 .own => self.allocator.free(@constCast(mem.bytes)),
+                .here => |type_length| {
+                    self.freeType();
+                    const block: [*]align(@alignOf(BlobData)) u8 = @ptrCast(self);
+                    return self.allocator.free(block[0 .. @sizeOf(BlobData) + type_length + mem.bytes.len]);
+                },
                 .of => |owner| owner.deinit(),
                 .borrowed => {},
             },
@@ -511,10 +531,21 @@ pub const BlobData = struct {
                 self.allocator.free(parts.items);
             },
         }
-        if (self.mime_type.len > 0) {
-            self.allocator.free(@constCast(self.mime_type));
-        }
+        self.freeType();
         self.allocator.destroy(self);
+    }
+
+    /// Its type is `mime_type` from here, as it is. Nobody else has it yet.
+    pub fn setType(self: *BlobData, mime_type: []const u8) error{OutOfMemory}!void {
+        const own = if (mime_type.len > 0) try self.allocator.dupe(u8, mime_type) else "";
+        self.freeType();
+        self.mime_type = own;
+    }
+
+    /// A type that is in the data's own block goes with that.
+    fn freeType(self: *BlobData) void {
+        const in_block = self.storage == .memory and self.storage.memory.whose == .here and self.mime_type.ptr == @as([*]const u8, @ptrCast(self)) + @sizeOf(BlobData);
+        if (self.mime_type.len > 0 and !in_block) self.allocator.free(@constCast(self.mime_type));
     }
 
     /// runtime.VTable.ends_plainly, for the Blob object that has this as its internal state: one whose bytes are in memory has nothing to end but its
@@ -821,15 +852,7 @@ pub const BlobData = struct {
     /// - If type contains characters outside U+0020-U+007E, return empty string
     /// - Convert to ASCII lowercase
     fn normalizeMimeType(allocator: std.mem.Allocator, mime_type: []const u8) ![]const u8 {
-        if (mime_type.len == 0) {
-            return "";
-        }
-
-        for (mime_type) |c| {
-            if (c < 0x20 or c > 0x7E) {
-                return "";
-            }
-        }
+        if (mime_type.len == 0 or !isValidType(mime_type)) return "";
 
         const normalized = try allocator.alloc(u8, mime_type.len);
         for (mime_type, 0..) |c, i| {
@@ -837,6 +860,11 @@ pub const BlobData = struct {
         }
 
         return normalized;
+    }
+
+    fn isValidType(mime_type: []const u8) bool {
+        for (mime_type) |c| if (c < 0x20 or c > 0x7E) return false;
+        return true;
     }
 };
 

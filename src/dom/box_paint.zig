@@ -548,7 +548,7 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
         .box => {
             try it.decorations(!(asked.pseudo == null and isOnCanvas(asked.source, asked.node, style)));
             // (A background of the page's own is seen, as the rule of the browser's sheet for a chosen option is under it in Chrome 160 and Firefox 162.)
-            if (isChosenRow(asked) and box_picture.color.used(style, .background_color).alpha == 0) try asked.to.add(.fill_rect, .{ .rect = it.box.border, .paint = .of(.hex(if (style.flags.used_color_scheme == .dark) 0x545454 else 0xCECECE)) });
+            if (!style.flags.in_base_appearance and isChosenRow(asked) and box_picture.color.used(style, .background_color).alpha == 0) try asked.to.add(.fill_rect, .{ .rect = it.box.border, .paint = .of(.hex(if (style.flags.used_color_scheme == .dark) 0x545454 else 0xCECECE)) });
             // (One that is written, or a picture, the layout has in the box.)
             if (is_marker) try control_paint.marker(&it, true, style.keyword(.direction) == .rtl) else if (asked.pseudo != null) try filling(&it);
             // (Two sheets: the box's letters go on the second.)
@@ -646,7 +646,7 @@ fn rules(asked: *const Asked, it: *const box_picture.Asked, gaps: *const platfor
     }, all);
 }
 
-/// Whether the box is an option's that is chosen in a list box, which its style does not say (HTML 15.5.16).
+/// Whether the box is an option's that is chosen in a list box, which its style does not say (HTML 15.5.16). (With `appearance: base-select` its ::checkmark does.)
 fn isChosenRow(asked: *const Asked) bool {
     if (asked.pseudo != null) return false;
     const data = element_data.of(asked.node) orelse return false;

@@ -40,6 +40,7 @@ const targets = @import("targets.zig");
 const host_bridge = @import("host_bridge.zig");
 const browser_side = @import("browser_side.zig");
 const browser_target = @import("browser_target.zig");
+const screens_domain = @import("domains/screens.zig");
 const memory_domain = @import("domains/memory.zig");
 const storage_domain = @import("domains/storage.zig");
 const permissions_domain = @import("domains/permissions.zig");
@@ -294,6 +295,8 @@ pub const Server = struct {
     downloads: downloads_domain.State = .{},
     /// What a client records (tracing.zig). The devtools thread's.
     tracing: tracing.State = .{},
+    /// The screens beside the platform's own.
+    screens: screens_domain.Screens = .{},
     /// What was asked of pages whose threads may not come to it (`PageWatch`).
     page_watches: std.ArrayList(PageWatch) = .empty,
     /// The pages that `stopHungScripts` looked after last. References.
@@ -576,6 +579,7 @@ pub const Server = struct {
         self.cancelled_tabs.deinit(self.allocator);
         self.downloads.deinit(self.allocator);
         self.tracing.deinit(self.allocator);
+        self.screens.deinit(self.allocator);
         for (self.page_watches.items) |w| w.release();
         self.page_watches.deinit(self.allocator);
         _ = self.letGoOfStopped();
@@ -1252,7 +1256,10 @@ pub const Server = struct {
             .post => browser_side.InstallTask.post(side) catch |err| log.warn("devtools: the Browser did not take the remote end's listener: {t}", .{err}),
             .none => {},
         }
-        if (install != .none) tracing.began(self, side);
+        if (install != .none) {
+            tracing.began(self, side);
+            screens_domain.began(self, side);
+        }
         return context;
     }
 
@@ -1283,6 +1290,7 @@ pub const Server = struct {
         // And what its person asks for, which has changed perhaps since it was made ready.
         if (config.global_privacy_control) @import("domains/privacy_control.zig").say(context.side, true);
         tracing.began(self, context.side);
+        screens_domain.began(self, context.side);
         return context;
     }
 
@@ -3198,7 +3206,7 @@ pub const Server = struct {
         };
         const devtools_side = std.mem.eql(u8, domain, "Target") or std.mem.eql(u8, domain, "Browser") or
             session.kind == .browser or session.kind == .tab or
-            (session.kind == .page and (std.mem.eql(u8, domain, "IO") or std.mem.eql(u8, domain, "Tracing") or memory_domain.answeredOnDevtoolsThread(command.method) or storage_domain.answeredOnDevtoolsThread(command.method)));
+            (session.kind == .page and (std.mem.eql(u8, domain, "IO") or std.mem.eql(u8, domain, "Tracing") or screens_domain.has(command.method) or memory_domain.answeredOnDevtoolsThread(command.method) or storage_domain.answeredOnDevtoolsThread(command.method)));
         if (devtools_side) {
             // A command may end its own session (`running`).
             self.running = session;
@@ -4238,6 +4246,7 @@ pub const Server = struct {
         self.updatePopupHolds();
         self.updateWorkerHolds();
         tracing.began(self, side);
+        screens_domain.began(self, side);
     }
 
     // ------------------------------------------------------------------

@@ -858,6 +858,12 @@ lays an anchor out before the box that asks for it, and a box with a default anc
 nothing else is laid out for a scroll. `usedBox` says what became of the lengths (`limits`). What is in a drop-down select's popover is in a node of
 its own (`LayoutNodeKind.picker`), which `topLayer` names, and whose anchor is the select.
 
+**What a select that the page draws is made of** (`appearance: base-select`; HTML 15.5.16, CSS Forms 1 4; GitHub #2447).
+`children` of the select has a `LayoutNodeKind.label` where the page gives it no button: the text of the option that is taken, a
+text as any other and in the select's own style. Behind `::after` stands a `picker_icon`, and first in an option its `checkmark`:
+boxes that are written by their `content`, as `::before` is (`LayoutNodeKind.isWritten`). When another option is taken the select is
+told of as `tree`.
+
 **Size containers** (CSS Conditional 5 5.1; GitHub #1046). `@container (width > 400px)` and `10cqw` are answered by the
 content box of a container, which is laid out by the styles around it and decides those in it. Nothing in the container
 makes its box another one (`size_containment` holds the axes that can be asked for), so there is an order, and a
@@ -1063,6 +1069,7 @@ picker is dismissed with `cancel`). kit/headless, and so a platform built withou
 
 | Operation | Signature | Notes |
 |---|---|---|
+| `primaryScreen` | `() ScreenInfo` | sync, any thread: the screen that a window stands on unless somebody has put it elsewhere, asked beside all Browsers (CDP's Emulation.getScreenInfos; GitHub #2377). Default: as `screenInfo`. |
 | `screenInfo` | `(browser) ScreenInfo` | sync, the platform's current snapshot: width, height, availWidth/Height, colorDepth, pixelDepth, devicePixelRatio, orientation type and angle (CSSOM View 2.3 and 4.3; Screen Orientation). Darwin reads UIScreen/NSScreen on the main queue and caches; changes arrive as events (section 7). Default: 1920x1080 (src/webidl/impls/Screen.zig:42-46). |
 | `isOnline` | `(browser) bool` | HTML 8.10.1.3. Default true. |
 | `userPreferences` | `(browser) UserPreferences` | prefers-color-scheme, -reduced-motion, -contrast, -reduced-transparency, forced-colors (Media Queries 5 section 12). The built-in platforms answer the Browser's `BrowserOptions.preferences` (3.1, kit/browser_state): the embedder's, never the OS appearance. Default: light, no-preference, no forced colors. |

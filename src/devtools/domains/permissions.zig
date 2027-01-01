@@ -55,7 +55,7 @@ pub fn dispatchRaw(session: *Session, arena: std.mem.Allocator, command: *const 
 }
 
 fn answer(session: *Session, arena: std.mem.Allocator, which: Which, command: *const json_rpc.Command) error{ Protocol, OutOfMemory }!void {
-    const server: *Server = @ptrCast(@alignCast(session.server));
+    const server: *Server = @ptrCast(@alignCast(session.server.?));
     const asked: struct { context: *targets.Context, change: Change } = switch (which) {
         .grantPermissions => asked: {
             const params = try decode(Grant, session, arena, command);
@@ -90,7 +90,7 @@ fn refuse(session: *Session, arena: std.mem.Allocator, comptime text: []const u8
 
 /// BrowserHandler::FindBrowserContext.
 fn contextOf(session: *Session, arena: std.mem.Allocator, id: ?[]const u8) error{ Protocol, OutOfMemory }!*targets.Context {
-    const server: *Server = @ptrCast(@alignCast(session.server));
+    const server: *Server = @ptrCast(@alignCast(session.server.?));
     return server.findContext(id) orelse {
         if (id) |named| return refuse(session, arena, "Failed to find browser context for id {s}", named);
         return session.fail("Browser context management is not supported.");

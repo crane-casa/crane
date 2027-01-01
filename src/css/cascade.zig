@@ -354,7 +354,10 @@ pub const Slot = enum { none, contents, block };
 /// InBaseAppearance is inherited, and cleared only on an element that itself
 /// supports base appearance - the nested select of a base select).
 /// A select is one of two kinds, a drop-down box or a list box.
-pub const AppearanceSupport = enum { none, drop_down, list_box, picker };
+///
+/// `always`: the popup of a select of many choices, which is drawn so whatever the
+/// `appearance` of either is (GitHub #2446).
+pub const AppearanceSupport = enum { none, drop_down, list_box, picker, always };
 
 const Candidate = struct {
     decl: *const Declaration,
@@ -2370,6 +2373,7 @@ const Builder = struct {
             .none => inherited,
             .drop_down, .list_box => self.style.keyword(.appearance) == .base_select,
             .picker => inherited and self.style.keyword(.appearance) == .base_select,
+            .always => true,
         };
     }
 
@@ -3534,6 +3538,8 @@ const Builder = struct {
     /// that comes from the parent's smaller than 6px, and WebKit none smaller
     /// than 9px (its minimumLogicalFontSize).
     fn computeFontSize(self: *const Builder, v: Value) f64 {
+        // "Special mathematical scaling rules" (CSS Fonts 4 2.5) scale the parent's size by how much deeper `math-depth` is: no formula is laid out yet (GitHub #2435), and nothing is deeper.
+        if (v.isKeyword(.math)) return self.inheritedFontSize();
         const origin = &self.style.font_size_origin;
         const keyword: computed_mod.SizeKeyword = switch (v) {
             .keyword => |k| switch (k) {
@@ -3828,11 +3834,15 @@ fn fixOverflow(k: Keyword) Keyword {
 }
 
 /// CSS Values 4 "snap as a border width" at a device pixel ratio of 1: a
-/// width between 0 and 1px is 1px, a larger one is floored.
+/// width between 0 and 1px is 1px, a larger one is floored. (In the seven digits
+/// that a layout can show: 100 times 0.29 is 28.999999999999996 for a computer,
+/// and "how they are rounded to match that precision, is generally
+/// implementation-defined", CSS Values 4 6. Chrome 160 and WebKit 27.2 hold a length so
+/// before they cut it, Firefox 162 in sixtieths of a pixel; GitHub #1913.)
 fn snapBorderWidth(px: f64) f64 {
     if (px <= 0) return 0;
     if (px < 1) return 1;
-    return @floor(px);
+    return @floor(@as(f32, @floatCast(px)));
 }
 
 // Conditional Rules 5 §7 / Q136: geometry lengths may retain an unresolved

@@ -827,9 +827,10 @@ select optgroup legend {
 }
 
 /* 15.5.16 The select element: "as a drop-down box with base appearance".
- * TODO(css-values-5 calc-size()): the block's min-inline-size
- * calc-size(auto, max(size, 24px)) and min-block-size calc-size(auto,
- * max(size, 24px, 1lh)) wait for calc-size(), which Crane does not parse.
+ * TODO(css-values-5 calc-size()): the block's min-inline-size is
+ * calc-size(auto, max(size, 24px)) and its min-block-size calc-size(auto,
+ * max(size, 24px, 1lh)), which Crane does not parse: what is here is the same but
+ * for an item of a flex container.
  * The first-child button rule and the picker's own box values apply in
  * either appearance, as in Blink and WebKit (the button and the picker are
  * not rendered with native appearance); the picker's color, which its
@@ -842,6 +843,8 @@ select:not(:-internal-list-box) {
  padding-inline: -internal-auto-base(revert-rule, 0.5em);
  gap: -internal-auto-base(revert-rule, 0.5em);
  field-sizing: -internal-auto-base(revert-rule, content) !important;
+ min-inline-size: -internal-auto-base(revert-rule, 24px);
+ min-block-size: -internal-auto-base(revert-rule, max(24px, 1lh));
 }
 
 select:not(:-internal-list-box) > button:first-child {
@@ -892,6 +895,32 @@ select:not(:-internal-list-box):not(:open)::picker(select) {
 
 select:not(:-internal-list-box):open::picker(select) {
  overlay: auto !important;
+}
+
+/* A select of many choices with a popup (GitHub #2446), as Chrome 160 has it: a
+ * thin round frame, and a check box before each option. */
+select[multiple]:not(:-internal-list-box)::picker(select) {
+ border-color: light-dark(rgb(118, 118, 118), rgb(133, 133, 133));
+ border-radius: 2px;
+}
+select[multiple]:not(:-internal-list-box) option::checkmark {
+ content: '';
+ box-sizing: border-box;
+ inline-size: 13px;
+ block-size: 13px;
+ flex: none;
+ border: 1px solid light-dark(rgb(118, 118, 118), rgb(133, 133, 133));
+ border-radius: 2px;
+ visibility: visible;
+}
+select[multiple]:not(:-internal-list-box) option:checked::checkmark {
+ content: '\2713' / '';
+ border-color: AccentColor;
+ background-color: AccentColor;
+ color: AccentColorText;
+ font-size: 11px;
+ line-height: 11px;
+ text-align: center;
 }
 
 select:not(:-internal-list-box)::picker-icon {
