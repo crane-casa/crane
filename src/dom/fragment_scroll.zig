@@ -4,8 +4,7 @@
 //!
 //! Spec: https://html.spec.whatwg.org/multipage/browsing-the-web.html#scroll-to-the-fragment-identifier
 //!
-//! Ancestor revealing runs through the DOM hook to open closed details; its
-//! hidden-until-found pairs (steps 3.1 and 4.2) are TODO.
+//! Ancestor revealing runs through the DOM hook (src/html/details.zig).
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -46,9 +45,10 @@ fn indicate(document: *runtime.Instance, does: enum { scroll, stay }) void {
         .element => |target| {
             target_element.set(document, target);
             // Step 3.4: "Run the ancestor revealing algorithm on target."
-            @import("ancestor_revealing.zig").reveal(target);
-            if (does == .stay) return;
             const live = same_object.Link.to(target);
+            @import("ancestor_revealing.zig").reveal(target);
+            // (A listener of its beforematch may have taken the target out.)
+            if (does == .stay or !live.isLive() or !(interfaces.Node.get_isConnected(target) catch false)) return;
             // Step 3.5: "Scroll target into view, with behavior set to "auto",
             // block set to "start", and inline set to "nearest"."
             const html = @import("html");
