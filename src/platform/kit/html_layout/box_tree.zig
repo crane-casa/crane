@@ -898,6 +898,8 @@ pub const Item = struct {
         height: f64 = nan,
         contents: f64 = nan,
         baseline: f64 = nan,
+        /// How high a table's captions were then, above it and below (`Tree.captionsOf` has them as they were laid out last).
+        captions: f64 = 0,
         /// `Tree.subgridNumber`.
         tracks: u64 = 0,
 
@@ -1629,6 +1631,14 @@ pub const Tree = struct {
         self.mark(index);
         const box = self.get(index);
         box.more.asked = .first;
+        // (Out of its grid it has tracks of its own: CSS Grid 2 9. What is in it, where its lines run another way than those around it, was laid out in those that it was handed.)
+        if (self.subgrids.count() != 0) {
+            const inside = subgrid_mod.Inside.of(self, index).box;
+            if (self.subgrids.contains(inside)) {
+                self.dropSubgrid(allocator, inside);
+                self.mark(inside);
+            }
+        }
         if (self.itemOf(index) == null) return;
         self.free_items.appendAssumeCapacity(box.fragment_start - 1);
         box.fragment_start = 0;

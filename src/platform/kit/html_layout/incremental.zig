@@ -2145,7 +2145,14 @@ const Pass = struct {
                 if (other.id == 0 or !self.isMadeWith(index, self.reader.parent(other))) continue;
                 slot.* = .none;
                 const at = tree.of(other) orelse continue;
-                if (!try self.checked.add(self.scratch, other.id) or !try self.check(at)) continue;
+                if (!try self.checked.add(self.scratch, other.id)) continue;
+                const is_another = try self.check(at);
+                // (The document's first size container may have come of that: from then on no box that is in its old place has anything read for it, `stands`, nor is it linked again.)
+                if (!leaves_none and self.leavesNone()) {
+                    if (is_another) try self.remade.put(self.scratch, other);
+                    return self.goneFrom(index);
+                }
+                if (!is_another) continue;
                 try self.remade.put(self.scratch, other);
                 again = true;
             }
