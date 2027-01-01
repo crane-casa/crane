@@ -677,6 +677,19 @@ pub fn generate(global: *runtime.Instance, kind: []const u8, destination: []cons
     loop.queueTask(.{ .callback = DeliveryTask.run, .context = task, .drop = DeliveryTask.drop, .source = .networking });
 }
 
+/// The report that a client asks for: Reporting 7.1 "Generate Test Report" steps 6 to 10, for
+/// WebDriver's command and DevTools' `Page.generateTestReport`. Step 7 calls the body's member
+/// "body_message"; the IDL of no specification has it, and the three browsers and the web tests
+/// say `message` (specs/supplementary/report-bodies.idl).
+pub fn generateTest(global: *runtime.Instance, message: []const u8, group: ?[]const u8) !void {
+    const allocator = global.ctx.allocator;
+    const body = try std.json.Stringify.valueAlloc(allocator, .{ .message = message }, .{});
+    defer allocator.free(body);
+    const url = try csp.violation_events.stripUrlForReports(allocator, global.ctx.documentUrl() orelse "");
+    defer allocator.free(url);
+    try generate(global, "test", group orelse "default", url, body);
+}
+
 /// A report made for a URL with no settings object: what the queue for an
 /// endpoint list (`queueForEndpoint`) takes. Every field is borrowed for
 /// the call.
