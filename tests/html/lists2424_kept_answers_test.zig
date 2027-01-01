@@ -1,6 +1,6 @@
 //! What a document keeps of the searches that a page has made (GitHub #2424): nothing but what the page keeps the lists of. The answer
-//! of a search is remembered beside its text's parse for as long as a list of it lives, and no longer: a thousand different searches
-//! left the document with arrays that nobody asked for again. And the document's book of the static lists that count on a tree of it,
+//! of a search is remembered beside its text's parse for as long as a list of it lives, and no longer, unless the page asks for it again: a
+//! thousand different searches left the document with arrays that nobody asked for again. And the document's book of the static lists that count on a tree of it,
 //! which grew with every list of a loop that asks the same again, is as long as the lists that stand.
 const std = @import("std");
 const testing = std.testing;
@@ -27,6 +27,8 @@ fn differentSearches() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(page_start);
+    const document = page.browser.current_context.?.document_instance.?;
+    const scope = runtime.BrowserScope.ofInstance(document);
     try page.run("(() => { for (let i = 0; i < 1000; i++) ask(i); })()");
     try page.run("collectNow()");
     // The last of them have their parses still.
@@ -37,10 +39,25 @@ fn differentSearches() !void {
     try page.run("collectNow()");
     try testing.expectEqual(@as(u64, 0), try searches(page, "must('all', ask(999).length === 20)"));
     try page.run("kept = null; collectNow();");
+    // It was asked again, and then no more: the second collection since ends it.
+    dom.query_index.collectionOver(scope);
+    try testing.expectEqual(@as(usize, 1), dom.tree_ordered_map.heldAnswers(document));
+    dom.query_index.collectionOver(scope);
+    try testing.expectEqual(@as(usize, 0), dom.tree_ordered_map.heldAnswers(document));
     try testing.expectEqual(@as(u64, 1), try searches(page, "must('all', ask(999).length === 20)"));
+    // Or a change does, with the next collection; or the page rests.
+    try page.run("ask(999); ask(1); ask(1);");
+    try testing.expectEqual(@as(usize, 2), dom.tree_ordered_map.heldAnswers(document));
+    try page.run("document.body.title = 'x'");
+    dom.query_index.collectionOver(scope);
+    try testing.expectEqual(@as(usize, 0), dom.tree_ordered_map.heldAnswers(document));
+    try page.run("for (let i = 0; i < 40; i++) { ask(i); ask(i); }");
+    try testing.expect(dom.tree_ordered_map.heldAnswers(document) >= 1);
+    dom.query_index.releaseAll(scope);
+    try testing.expectEqual(@as(usize, 0), dom.tree_ordered_map.heldAnswers(document));
 }
 
-test "an answer is kept as long as a list of it, and no longer" {
+test "an answer is kept as long as a list of it, or as long as the page asks on" {
     try helpers.onFreshThread(differentSearches);
 }
 
@@ -52,14 +69,24 @@ fn sameSearch() !void {
     const book = dom.tree_ordered_map.treeLists(document).?;
     try page.run("(() => { for (let i = 0; i < 4000; i++) ask(0); })(); globalThis.kept = [ask(0), ask(1)];");
     try testing.expect(book.entries.items.len > 4000);
-    // The engine collects, and the event loop turns.
+    // The engine collects, and the event loop turns. A page that goes on needs the room again; the next collection finds that it did not.
+    try page.run("collectNow()");
+    try page.turn();
     try page.run("collectNow()");
     try page.turn();
     try testing.expect(book.entries.items.len >= 2 and book.entries.items.len < 16);
     try testing.expect(book.entries.capacity <= 64);
-    // Or the page rests.
+    // One that goes on keeps it, and it does not grow.
+    const scope = runtime.BrowserScope.ofInstance(document);
     try page.run("(() => { for (let i = 0; i < 4000; i++) ask(0); })(); collectNow();");
-    try testing.expect(book.entries.capacity > 4000);
+    const room = book.entries.capacity;
+    try testing.expect(room > 4000);
+    for (0..4) |_| {
+        dom.query_index.collectionOver(scope);
+        try page.run("(() => { for (let i = 0; i < 4000; i++) ask(0); })(); collectNow();");
+        try testing.expectEqual(room, book.entries.capacity);
+    }
+    // Or the page rests.
     dom.query_index.releaseAll(runtime.BrowserScope.ofInstance(document));
     try testing.expect(book.entries.items.len >= 2 and book.entries.items.len < 16);
     try testing.expect(book.entries.capacity <= 64);

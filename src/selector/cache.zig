@@ -97,6 +97,9 @@ pub const SelectorQueryCache = struct {
     /// nobody may keep an entry then.
     stamp: u64 = no_stamp,
     stamps: ?*Stamps = null,
+    /// The entries whose answers were asked for again and hold their arrays (`hold`), and the words of these.
+    held: std.ArrayListUnmanaged(*Entry) = .empty,
+    held_words: usize = 0,
     /// Debug builds: what the lookups did (`stats`); nothing in a release
     /// build.
     counts: if (debug_checks) Stats else void = if (debug_checks) .{} else {},
@@ -128,20 +131,6 @@ pub const SelectorQueryCache = struct {
         hash: u32,
         /// How a DOM query uses `list`, decided when it was kept.
         plan: QueryPlan,
-
-        /// The answer of the text is `answer` from now on, until the array that it may have goes.
-        pub fn remember(self: *Entry, answer: Answer) void {
-            self.forget();
-            self.plan.answer = answer;
-            if (answer.isShared()) Shared.answers(answer.found.shared, &self.plan.answer);
-        }
-
-        /// The text has no answer from now on.
-        fn forget(self: *Entry) callconv(hot) void {
-            const answer = &self.plan.answer;
-            if (answer.stamp != 0 and answer.isShared()) Shared.answers(answer.found.shared, null);
-            answer.stamp = 0;
-        }
     };
 
     const Slot = struct {
@@ -191,12 +180,74 @@ pub const SelectorQueryCache = struct {
         self.slots = &.{};
         self.by_hash.deinit(self.allocator);
         self.by_hash = .empty;
+        invariant.assert(self.held.items.len == 0 and self.held_words == 0, @src());
+        self.held.clearAndFree(self.allocator);
         self.len = 0;
         self.recent = null;
     }
 
+    /// The answer of `entry` is `answer` from now on, until the array that it may have goes.
+    pub fn remember(self: *SelectorQueryCache, entry: *Entry, answer: Answer) void {
+        self.forget(entry);
+        entry.plan.answer = answer;
+        if (answer.isShared()) Shared.answers(answer.found.shared, &entry.plan.answer);
+    }
+
+    /// `entry` has no answer from now on.
+    fn forget(self: *SelectorQueryCache, entry: *Entry) callconv(hot) void {
+        const answer = &entry.plan.answer;
+        if (answer.held_at != Answer.not_held) self.letGo(entry);
+        if (answer.stamp != 0 and answer.isShared()) Shared.answers(answer.found.shared, null);
+        answer.stamp = 0;
+    }
+
+    /// The answer of `entry`, which has an array, was given again: it holds that from now on, whatever becomes of the lists. The arrays of
+    /// all that do take `most_words` or fewer: none is held before they would take more.
+    pub fn hold(self: *SelectorQueryCache, entry: *Entry, most_words: usize) void {
+        const answer = &entry.plan.answer;
+        invariant.assert(answer.stamp != 0 and answer.isShared() and answer.held_at == Answer.not_held, @src());
+        const words = Shared.wordsOf(answer.found.shared);
+        if (words > most_words) return;
+        if (self.held_words + words > most_words) self.letAllGo();
+        self.held.append(self.allocator, entry) catch return;
+        Shared.hold(answer.found.shared);
+        answer.held_at = @intCast(self.held.items.len - 1);
+        self.held_words += words;
+    }
+
+    /// The answer of `entry` holds its array no more, which goes with the last list of it: now, where there is none.
+    fn letGo(self: *SelectorQueryCache, entry: *Entry) void {
+        const answer = &entry.plan.answer;
+        const at = answer.held_at;
+        invariant.assert(self.held.items[at] == entry, @src());
+        _ = self.held.swapRemove(at);
+        if (at < self.held.items.len) self.held.items[at].plan.answer.held_at = at;
+        answer.held_at = Answer.not_held;
+        answer.asked = false;
+        self.held_words -= Shared.wordsOf(answer.found.shared);
+        Shared.letGo(answer.found.shared, self.allocator);
+    }
+
+    /// No answer holds its array: the page rests.
+    pub fn letAllGo(self: *SelectorQueryCache) void {
+        while (self.held.items.len != 0) self.letGo(self.held.items[self.held.items.len - 1]);
+        self.held.clearAndFree(self.allocator);
+    }
+
+    /// A collection is over: an answer that nobody has asked for since the last one lets its array go, and so does one that `stands` says
+    /// is not of the document as it is.
+    pub fn collectionOver(self: *SelectorQueryCache, document: anytype) void {
+        var at = self.held.items.len;
+        while (at > 0) {
+            at -= 1;
+            const entry = self.held.items[at];
+            const answer = &entry.plan.answer;
+            if (answer.asked and document.stands(answer)) answer.asked = false else self.letGo(entry);
+        }
+    }
+
     fn destroyEntry(self: *SelectorQueryCache, entry: *Entry) void {
-        entry.forget();
+        self.forget(entry);
         entry.list.deinit();
         self.allocator.free(entry.source);
         self.allocator.destroy(entry);
