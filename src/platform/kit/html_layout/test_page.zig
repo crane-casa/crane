@@ -289,7 +289,11 @@ const Reader = struct {
         const name = tree.at(node).name;
         if (std.mem.eql(u8, name, "select")) {
             const rows = std.fmt.parseInt(u32, tree.attributeValue(node, "size") orelse "0", 10) catch 0;
-            if (rows <= 1 and tree.attributeValue(node, "multiple") == null) return;
+            if (rows == 1 or rows == 0 and tree.attributeValue(node, "multiple") == null) {
+                // (A drop-down box: `appearance: auto`.)
+                style.appearance_none = false;
+                return;
+            }
             style.display = .{ .outer = .inline_, .inner = .flow_root };
             style.box_sizing = .border_box;
             style.border = @splat(1);

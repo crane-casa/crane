@@ -8188,7 +8188,8 @@ fn appearanceSupport(element: *runtime.Instance, pseudo: ?[]const u8) css.cascad
     const kind = selectKind(element);
     if (kind == .none) return .none;
     const p = pseudo orelse return if (kind == .drop_down) .drop_down else .list_box;
-    return if (kind == .drop_down and std.mem.eql(u8, p, "picker")) .picker else .none;
+    if (kind != .drop_down or !std.mem.eql(u8, p, "picker")) return .none;
+    return if (selector_matching.isPopupOfMany(element_data.of(element) orelse return .picker)) .always else .picker;
 }
 
 /// The entries of a read's lineage kept on the stack (`appendLineage`):

@@ -1294,7 +1294,7 @@ pub fn skipsContents(element: *Instance, node: *const NodeBase, computed: *const
     const data = element_data.ofNode(node) orelse return false;
     if (data.name.namespace == .svg) return data.name.is(.svg, "svg");
     // (The options of a list box have boxes, and what is in one is its label's.)
-    if (data.name.is(.html, "select")) return selector_matching.selectKindOf(data) != .list_box and read.keyword(.appearance) != .base_select;
+    if (data.name.is(.html, "select")) return selector_matching.selectKindOf(data) != .list_box and read.keyword(.appearance) != .base_select and !(selector_matching.isPopupOfMany(data) and html_pseudo_classes.matches(element, .open));
     if (data.name.is(.html, "option")) return isRow(node);
     if (data.name.is(.html, "object")) return !embedded_rendering.representsNestedContent(element);
     inline for (.{ "video", "audio", "canvas", "iframe", "embed", "textarea", "meter", "progress" }) |replaced| if (data.name.is(.html, replaced)) return true;
@@ -1668,7 +1668,9 @@ pub fn takenChanged(option: *Instance) void {
     const select = option_list.selectAround(bridge.getNodeBase(option) orelse return) orelse return;
     const state = element_style.existingOfNode(select) orelse return;
     const cached = if (state.cached) |*cached| cached else return;
-    if (cached.style.flags.in_base_appearance) changed(select.registeredInstance() orelse return, .tree);
+    if (cached.style.flags.in_base_appearance) return changed(select.registeredInstance() orelse return, .tree);
+    // (The words of a popup of many choices are of what its box is wide by: `optionLabels`.)
+    if (selector_matching.isPopupOfMany(element_data.ofElement(select))) changed(select.registeredInstance() orelse return, .attribute);
 }
 
 /// What the row of an option or of a group shows in a list box (HTML 15.5.16); null for any other node.
@@ -1700,6 +1702,11 @@ fn optionLabels(source: *Source, resolved: Resolved) []const u8 {
     dropping.all(&source.scratch);
     labelsRead(select);
     option_list.writeLabels(select, markOf, source.allocator, &source.scratch) catch {
+        noteOutOfMemory(source);
+        return "";
+    };
+    // (And how many are taken, which the button of a popup of many choices says.)
+    if (selector_matching.isPopupOfMany(element_data.ofElement(select))) option_list.writeCount(select, platform.LayoutLabel.count, source.allocator, &source.scratch) catch {
         noteOutOfMemory(source);
         return "";
     };
@@ -2874,8 +2881,8 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
     const node = bridge.getNodeBase(element) orelse return .{};
     const data = element_data.ofNode(node) orelse return .{};
     var out: ElementState = .{ .line_if_empty = lineIfEmpty(source, element, node, data) };
-    if (std.mem.eql(u8, data.localName(), "select") and (Read{ .style = computed }).keyword(.appearance) == .base_select) {
-        out.base_select = true;
+    if (std.mem.eql(u8, data.localName(), "select") and ((Read{ .style = computed }).keyword(.appearance) == .base_select or selector_matching.isPopupOfMany(data))) {
+        out.base_select = (Read{ .style = computed }).keyword(.appearance) == .base_select;
         out.picker_open = html_pseudo_classes.matches(element, .open) or style_engine.pickerLeaves(element);
     } else if (details_contents.isDetails(node)) {
         out.details = true;

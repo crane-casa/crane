@@ -452,7 +452,8 @@ pub const Box = struct {
     /// Whether its element's children have no box: it is replaced, or a button,
     /// an option or a picture whose contents are its label, or the root of a drawing.
     pub fn isChildless(self: *const Box) bool {
-        return self.replaced != .no or self.html_role == .input_button or self.html_role == .option or self.html_role == .alternative or self.html_role == .drawing;
+        // (But for a select whose popup is shown: `Builder.selectChildren`.)
+        return self.replaced != .no and !(self.replaced == .select and self.style.picker_open) or self.html_role == .input_button or self.html_role == .option or self.html_role == .alternative or self.html_role == .drawing;
     }
 
     /// Whether nothing in its element has a box: it `isChildless`, or `isBarren`.
@@ -1910,7 +1911,7 @@ pub const Tree = struct {
         const own = self.naturals.getPtr(index) orelse return null;
         const box = self.get(index);
         if (box.replaced == .select and !own.has_width) {
-            own.width = replaced_mod.widthOfLabels(box, if (box.style.text_transform == .none) reader.text(box.node) else reader.shownText(box.node, .none).shown);
+            own.width, own.height = replaced_mod.widthOfLabels(box, if (box.style.text_transform == .none) reader.text(box.node) else reader.shownText(box.node, .none).shown);
             own.has_width = true;
             self.measured_labels += 1;
         }
@@ -3841,6 +3842,8 @@ pub const Builder = struct {
         if (replaced != .no) {
             if (replaced == .select) self.tree.selects += 1;
             try self.tree.naturals.put(self.allocator, index, try self.naturalOf(node, replaced));
+            // (Its popup is there, whatever its button is drawn as.)
+            if (replaced == .select and style.picker_open) inside.* = .select;
             if (replaced != .svg) return index;
         }
         if (replaced == .svg or role == .drawing) {
@@ -3896,7 +3899,8 @@ pub const Builder = struct {
     fn rowsOf(self: *Builder, node: LayoutNode) Allocator.Error!f64 {
         const multiple = (try self.reader.attribute(node, "multiple")) != null;
         const rows = try self.number(node, "size", if (multiple) 4 else 1);
-        return if (multiple or rows > 1) rows else 0;
+        // (One row of many choices is the button of a popup.)
+        return if (rows > 1) rows else 0;
     }
 
     /// The boxes in `parent`, option group `node`'s: a row with its label, one with nothing in it
