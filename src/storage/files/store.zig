@@ -203,8 +203,9 @@ pub const FileStore = struct {
     opens: std.AutoArrayHashMapUnmanaged(Id, *Open) = .empty,
     last_open: Id = 0,
     locks: std.AutoArrayHashMapUnmanaged(Id, Lock) = .empty,
-    /// Who waits for the word of another process on the file it has open.
-    asked: std.ArrayListUnmanaged(struct { open: Id, waiter: *Waiter }) = .empty,
+    /// What the processes that have a file open were asked and have not answered, in that order: each answer is the first's of its file. Who waits
+    /// for it; null: nobody any more.
+    asked: std.ArrayListUnmanaged(struct { open: Id, waiter: ?*Waiter }) = .empty,
     /// How often the handles of this Browser have written into a content, by its number (`State.change`).
     changes: std.AutoArrayHashMapUnmanaged(Id, u64) = .empty,
     /// By storage key, OWNED.
@@ -730,47 +731,59 @@ pub const FileStore = struct {
             switch (open.holder.?.contend(open.holder.?.context, id)) {
                 .stays => way = .closed,
                 .breaks => ends.appendAssumeCapacity(id),
-                // (What it answers holds, whoever waits for it.)
-                .asked => if (waiter) |its| {
-                    self.asked.appendAssumeCapacity(.{ .open = id, .waiter = its });
-                } else {
-                    way = .closed;
+                .asked => {
+                    self.asked.appendAssumeCapacity(.{ .open = id, .waiter = waiter });
+                    if (waiter == null) way = .closed;
                 },
             }
         }
-        const asked = self.asked.items.len - others;
-        if (way == .closed) self.asked.shrinkRetainingCapacity(others);
-        if (way == .closed or asked == 0) return way;
-        waiter.?.left = asked;
+        const asked = self.asked.items[others..];
+        // (What it answers holds all the same.)
+        if (way == .closed) for (asked) |*one| {
+            one.waiter = null;
+        };
+        if (way == .closed or asked.len == 0) return way;
+        waiter.?.left = asked.len;
         return .asked;
     }
 
-    /// The process that has `id` open says whether it gives it up (`Contention.asked`), or has gone. Any thread.
+    /// The process that has `id` open answers what it was asked first (`Contention.asked`): whether it gives it up. Any thread.
     pub fn contentionAnswered(self: *FileStore, id: Id, breaks: bool) void {
-        if (breaks) self.endOpen(id);
-        self.settle(id, breaks);
+        if (breaks) return self.holderGone(id);
+        if (self.takeAnswered(id, false)) |answered| answered.tell();
     }
 
-    fn settle(self: *FileStore, id: Id, breaks: bool) void {
-        while (self.takeWaiter(id, breaks)) |waiter| waiter.ready(waiter, waiter.is_free);
+    /// Whoever had `id` open has gone, or is given up. Any thread.
+    pub fn holderGone(self: *FileStore, id: Id) void {
+        self.endOpen(id);
+        self.settle(id, true);
     }
 
-    /// Who has heard of all that he waited for.
-    fn takeWaiter(self: *FileStore, id: Id, breaks: bool) ?*Waiter {
+    /// `id` is open no more, so nobody asks for it again: all who wait for it hear whether it is free for them.
+    fn settle(self: *FileStore, id: Id, is_free: bool) void {
+        while (self.takeAnswered(id, is_free)) |answered| answered.tell();
+    }
+
+    const Answered = struct {
+        /// Who has heard of all that he waited for.
+        waiter: ?*Waiter,
+
+        fn tell(self: Answered) void {
+            if (self.waiter) |waiter| waiter.ready(waiter, waiter.is_free);
+        }
+    };
+
+    /// The first question about `id` is answered. Null: there is none.
+    fn takeAnswered(self: *FileStore, id: Id, is_free: bool) ?Answered {
         lock(&self.mutex);
         defer unlock(&self.mutex);
-        var at: usize = 0;
-        while (at < self.asked.items.len) {
-            const waiter = self.asked.items[at].waiter;
-            if (self.asked.items[at].open != id) {
-                at += 1;
-                continue;
-            }
+        for (self.asked.items, 0..) |one, at| if (one.open == id) {
             _ = self.asked.orderedRemove(at);
+            const waiter = one.waiter orelse return .{ .waiter = null };
             waiter.left -= 1;
-            if (!breaks) waiter.is_free = false;
-            if (waiter.left == 0) return waiter;
-        }
+            if (!is_free) waiter.is_free = false;
+            return .{ .waiter = if (waiter.left == 0) waiter else null };
+        };
         return null;
     }
 
