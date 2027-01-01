@@ -138,6 +138,11 @@ pub fn currentLayout(browser: *BrowserPlatform, document: LayoutNode) u32 {
     return 0;
 }
 
+pub fn layoutStands(browser: *BrowserPlatform, document: LayoutNode, number: u32) bool {
+    _ = .{ browser, document, number };
+    return false;
+}
+
 pub fn contentBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.ContentBox {
     _ = .{ browser, document, node };
     return null;

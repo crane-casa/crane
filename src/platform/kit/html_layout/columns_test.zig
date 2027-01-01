@@ -3841,6 +3841,21 @@ test "an article in columns: headings, paragraphs, lists, quotes, floats and a t
     });
 }
 
+test "a fixed box in a positioned one stands there also where the columns above a box across them hold another one (CSS Fragmentation 3 5.5; CSS Multicol 1 6; GitHub #2443)" {
+    // (Asked on December 31, 2026: Chrome 159, Firefox 162 and Safari 27.3 alike.)
+    try test_page.expectPieces(&.{
+        .{
+            .what = "below the box across",
+            .in = "",
+            .page =
+            \\<div t=m style="columns:3;column-gap:0;width:300px"><div style="position:relative;height:30px"><div><div t=b style="position:absolute;top:0;width:10px;height:10px"></div></div></div><div t=s style="column-span:all;height:20px"></div>
+            \\<div t=q style="position:relative;height:30px"><div t=o style="position:absolute;top:4px;left:3px;width:10px;height:10px"><div t=f style="position:fixed;width:5px;height:5px"></div></div></div></div>
+            ,
+            .browser = "m=0,0,300,40 | b=0,0,10,10 | s=0,10,300,20 | q=0,30,100,10 + 100,30,100,10 + 200,30,100,10 | o=3,34,10,6 + 103,30,10,4 | f=3,34,5,5",
+        },
+    });
+}
+
 test "what is not to be parted sticks out, and what is cut off is not parted (CSS Fragmentation 3 4.1, CSS Overflow 4 3)" {
     // Of 28 pages the three are alike on 12; Chrome and Firefox on 7 more, Chrome and Safari on 4, Firefox and Safari on 1.
     try test_page.expectPieces(&.{

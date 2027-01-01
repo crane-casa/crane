@@ -27,7 +27,7 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const webidl = @import("webidl");
-const clock = @import("clock");
+const trace = @import("dom").trace;
 const printer = @import("console").printer;
 const developer_console = @import("dom").developer_console;
 const Level = developer_console.Level;
@@ -269,6 +269,11 @@ pub fn call_groupEnd(ctx: runtime.Context) anyerror!void {
     }
 }
 
+/// `ns` of the timers' clock in whole milliseconds.
+fn millis(ns: i64) i64 {
+    return @divFloor(ns, std.time.ns_per_ms);
+}
+
 /// console.time(label)
 ///
 /// WHATWG Console Standard: Start timer with label
@@ -286,7 +291,7 @@ pub fn call_time(ctx: runtime.Context, label: webidl.Opt(runtime.DOMString)) any
             return;
         };
         gop.key_ptr.* = owned_label;
-        gop.value_ptr.* = clock.monotonicMillis();
+        gop.value_ptr.* = trace.nowNs();
     } else {
         printIndented(ctx, .warn, "Timer '{s}' already exists", .{label_str});
     }
@@ -309,7 +314,7 @@ pub fn call_timeLog(ctx: runtime.Context, label: webidl.Opt(runtime.DOMString), 
 
     if (ctx.console_state.timer_table.get(label_str)) |start_time| {
         // 3. Let duration be the time since startTime.
-        const elapsed = clock.monotonicMillis() - start_time;
+        const elapsed = millis(trace.nowNs()) - millis(start_time);
         // 4. Let concat be label, ": " and duration.
         const concat = std.fmt.allocPrint(ctx.allocator, "{s}: {d}ms", .{ label_str, elapsed }) catch return;
         defer ctx.allocator.free(concat);
@@ -335,8 +340,9 @@ pub fn call_timeEnd(ctx: runtime.Context, label: webidl.Opt(runtime.DOMString)) 
 
     if (ctx.console_state.timer_table.fetchRemove(label_str)) |entry| {
         const start_time = entry.value;
-        const now = clock.monotonicMillis();
-        const elapsed = now - start_time;
+        const now = trace.nowNs();
+        const elapsed = millis(now) - millis(start_time);
+        if (trace.onIn(ctx, .console_time)) |recorder| recorder.span(.{ .console_time = .{ .name = label_str } }, start_time, now);
         printIndented(ctx, .timeEnd, "{s}: {d}ms - timer ended", .{ label_str, elapsed });
         ctx.allocator.free(entry.key); // Free the owned label string
     } else {

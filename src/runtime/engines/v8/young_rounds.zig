@@ -23,6 +23,8 @@
 //! then, and no collection came between, one runs for whatever there is, if that is not too little to look at (`least_at_rest`). A page
 //! that had dropped its nodes in tasks of 200,000 held 20 MB at rest without this, and 15 when every collection was a full one.
 //!
+//! The array buffers of the agent count beside its objects, with a judgement of their own (`Buffers`).
+//!
 //! The loop is woken for what there is once, and not again whatever a collection left of it: a page at rest costs no wake-up. What ends
 //! a rest is objects and not time: a page whose timer makes nothing every 50 ms has rested after 100 as any other. One whose timer makes a
 //! little each time does not rest, and has no wake-up for it either, for the timer comes sooner: what it drops waits until it comes to
@@ -259,10 +261,61 @@ pub const Hooks = extern struct {
 /// What an agent's objects that are no nodes hold which were made since the last collection, of an agent that nobody counts them for.
 pub const none_counted: usize = 0;
 
+/// What an agent's array buffers hold (v8_wrapper.cpp CraneBufferCount, field for field; GitHub #1942): its allocator counts them, on whatever thread one is made or
+/// freed. V8 counts their bytes toward its next full collection alone, and a page that reads a body as a stream makes 4 MB of them for 4 MB of it: a full collection
+/// came for every 12 MB, for buffers that were dead since the turn after their making. A young one finds them as well.
+///
+/// THEIR OWN JUDGEMENT. V8 frees the dead ones beside the page, so that right after a collection nobody knows how many there were. When the next begins that is
+/// long over, and says whether the last was worth it: where less than half of what was new then has gone, the page keeps its buffers, and the next is due at
+/// twice as much, up to `most_due`. Any collection says it, a full one of V8's as well: that finds what the page kept for a while and then dropped.
+pub const Buffers = extern struct {
+    held: usize = 0,
+    /// The least that they held since the last collection.
+    after: usize = 0,
+    /// What they held when the last one began, and what of that was new.
+    before: usize = 0,
+    new: usize = 0,
+    /// By how much they may grow until the next; 0: `most_grown`.
+    due: usize = 0,
+
+    const most_due = 16 * most_grown;
+    const least_judged = most_grown / 4;
+
+    /// By how much they have grown since the last collection.
+    fn grown(self: *Buffers) callconv(hot) usize {
+        const held = @atomicLoad(usize, &self.held, .monotonic);
+        self.after = @min(self.after, held);
+        return held - self.after;
+    }
+
+    fn mostGrown(self: *const Buffers) callconv(hot) usize {
+        return if (self.due == 0) most_grown else self.due;
+    }
+
+    /// Whether they call for a collection.
+    fn isDue(self: *Buffers) callconv(hot) bool {
+        return self.grown() >= self.mostGrown();
+    }
+
+    /// One begins, for whatever: whether the last was worth it, and what this one has before it. (After one that had little new nothing is known.)
+    fn begins(self: *Buffers) void {
+        const new = self.grown();
+        if (self.new >= least_judged) self.due = if (self.before -| self.after >= self.new / 2) most_grown else @min(2 * self.mostGrown(), most_due);
+        self.new = new;
+        self.before = @atomicLoad(usize, &self.held, .monotonic);
+    }
+
+    /// A collection is over: what is there now is what it left, until it is known what of that was dead.
+    fn collected(self: *Buffers) void {
+        self.after = @atomicLoad(usize, &self.held, .monotonic);
+    }
+};
+
 /// The collections of the agent whose isolate and storage these are are told to it from here (isolate_templates.
 /// getOrCreateTemplateStorage), until `uninstall`.
 pub fn install(isolate: *ffi.Isolate, storage: *isolate_templates.IsolateTemplates) void {
     if (ffi.v8_Isolate_SetRoundHooks(isolate, &.{ .begins = &beginsHook, .over = &overHook }, storage)) |young| storage.young_others = young;
+    storage.buffers = ffi.v8_Isolate_BufferCount(isolate);
 }
 
 pub fn uninstall(isolate: *ffi.Isolate) void {
@@ -275,6 +328,7 @@ fn beginsHook(raw: ?*anyopaque, collection: u32, full: bool, live: usize) callco
     if (full and storage.let_go.collected()) if (storage.external_isolate) |isolate| ffi.v8_Isolate_OweNavigationCollection(@ptrCast(isolate));
     const memory = storage.external_memory;
     const grown = storage.young_others.* + if (memory) |m| m.grown() else 0;
+    if (storage.buffers) |buffers| buffers.begins();
     storage.young_pace.begins(collection, full, if (memory) |m| m.live else 0, live, grown);
 }
 
@@ -283,6 +337,7 @@ fn overHook(raw: ?*anyopaque, live: usize) callconv(.c) void {
     // Of a page whose nodes have no wrappers no collection finds any dead, and no safe point says that it was here. What the dead of any
     // other hold goes at the next one (`ExternalMemory.collected`).
     if (storage.external_memory) |memory| memory.countsFromHere();
+    if (storage.buffers) |buffers| buffers.collected();
     storage.young_pace.over(live);
 }
 
@@ -296,7 +351,14 @@ pub fn betweenTasks(isolate: *ffi.Isolate) callconv(hot) void {
     pace.before_task = grown;
     if (pace.rest.due != 0 and collectsAtRest(isolate, storage, nodes)) return;
     if (pace.last != null and canBeJudged(storage)) pace.judge(if (memory) |m| m.after_collection else 0);
-    if (grown < pace.due() or !pace.mayAsk()) return ffi.v8_Isolate_YoungCollectionWhenFull(isolate);
+    if (grown < pace.due() or !pace.mayAsk()) {
+        const buffers = storage.buffers orelse return ffi.v8_Isolate_YoungCollectionWhenFull(isolate);
+        if (!buffers.isDue()) return ffi.v8_Isolate_YoungCollectionWhenFull(isolate);
+        // (What it finds dead of the objects says nothing of whether these are worth one. While V8 marks for a full one its task does nothing.)
+        const last = pace.collection;
+        if (ffi.v8_Isolate_RunYoungCollection(isolate, nodes + buffers.grown(), 1) and pace.collection == last) buffers.collected();
+        return;
+    }
     const before = pace.collection;
     if (!ffi.v8_Isolate_RunYoungCollection(isolate, nodes, pace.due())) return;
     // While V8 marks for a full one its task does nothing, and the next is due when there is as much more.
@@ -350,7 +412,7 @@ noinline fn collectsAtRest(isolate: *ffi.Isolate, storage: *isolate_templates.Is
     pace.looked();
     switch (what) {
         .young => {
-            if (!ffi.v8_Isolate_RunYoungCollection(isolate, nodes, least_at_rest)) return false;
+            if (!ffi.v8_Isolate_RunYoungCollection(isolate, nodes + if (storage.buffers) |buffers| buffers.grown() else 0, least_at_rest)) return false;
             // What a page has at rest, one that has just loaded, say, tells nothing of what it drops while it works.
             pace.last = null;
             if (storage.external_memory) |memory| memory.countsFromHere();
@@ -381,5 +443,5 @@ pub fn untilRest(isolate: *ffi.Isolate) ?u64 {
 
 /// `nodes`: what of it the agent's nodes hold.
 fn objectsOf(storage: *const isolate_templates.IsolateTemplates, nodes: usize) Pace.Objects {
-    return .{ .grown = nodes + storage.young_others.*, .collection = storage.young_pace.collection };
+    return .{ .grown = nodes + storage.young_others.* + if (storage.buffers) |buffers| buffers.grown() else 0, .collection = storage.young_pace.collection };
 }

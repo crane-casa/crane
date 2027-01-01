@@ -50,6 +50,8 @@ pub const always = @import("runtime").BrowserPause.always;
 
 /// The stand-in until lane cdph's BrowserHost lands: it starts nothing.
 const StubHost = struct {
+    engine_trace: @import("browser").EngineTrace = .{},
+
     pub fn start(allocator: std.mem.Allocator, config: BrowserConfig) (Error || std.mem.Allocator.Error)!*StubHost {
         _ = .{ allocator, config };
         return error.HostApiMissing;

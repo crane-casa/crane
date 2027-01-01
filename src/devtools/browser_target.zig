@@ -515,7 +515,7 @@ pub const TargetDomain = struct {
             error.OutOfMemory => return err,
             error.BrowserGone => return session.fail("Failed to open a new tab"),
         };
-        server.addTab(context, tab, null, false, true, server.wouldWait(context));
+        server.addTab(context, tab, null, false, true, server.wouldWait(context), .{ .has_own_window = params.newWindow orelse false, .is_behind = params.background orelse false });
         const id = ids.frameId(context.side.token, tab);
         return .{ .targetId = try session.arena.?.dupe(u8, id.slice()) };
     }
@@ -549,6 +549,7 @@ pub const TargetDomain = struct {
         // A worker is no tab to bring to the front: answered, nothing done
         // (Chrome 157: result-chrome-1.txt).
         if (target.relay != null) return .{};
+        server.bringToFront(target);
         ActivateTabTask.post(target.context.side, target.tab);
         return .{};
     }

@@ -1499,6 +1499,9 @@ pub const EventLoop = struct {
     /// the sink was posted to or notified since the turn read `wake_seen`.
     fn waitForWork(self: *Self, wake_seen: u32, wait_ns: u64) void {
         if (self.before_wait) |hook| hook.run(hook.context, wait_ns);
+        // (Who samples the page's scripts is told that there is nothing to do.)
+        engine.setIdle(self.agent, true);
+        defer engine.setIdle(self.agent, false);
         self.sink.waitForWorkSince(wake_seen, wait_ns);
     }
 

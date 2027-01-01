@@ -1678,7 +1678,7 @@ fn targetOf(item: *Item, history: *JointHistory, step: u32) ?u32 {
     if (apply.phase != .start) return apply.target_step;
     return switch (apply.target) {
         .delta => |delta| history.stepFrom(step, delta),
-        .step => |target| history.usedStepAtOrBefore(target),
+        .step => |target| if (history.isAdded(target)) target else history.usedStepAtOrBefore(target),
     };
 }
 
@@ -1698,10 +1698,13 @@ pub fn goToStep(top: *BrowsingContext, allocator: Allocator, step: u32) void {
         if (queue.running) |item| if (givesWay(item, .user)) abandonInto(queue, top, item, allocator, &ended);
     }
     const history = top.joint_history orelse return;
-    // An entry that the page has just added has its step once the queue comes to it, before this traversal: the history is past `step` then.
-    if (history.usedStepAtOrBefore(history.viewStep()) != step or history.hasPendingPush()) {
+    // An entry that the page has just added has its step once the queue comes to it, before this traversal.
+    var ahead = history.ahead(allocator) catch return tellStopped(top, ended.items);
+    defer if (ahead) |*its| its.deinit();
+    const from = if (ahead) |*its| its else history;
+    if (from.usedStepAtOrBefore(from.viewStep()) != step) {
         return traverse(top, allocator, .{ .step = step }, .{
-            .cross_document_delta = changesDocument(top, history, step),
+            .cross_document_delta = changesDocument(top, from, step),
             .delta_navigable = top.id,
             .browser_ui = true,
         });

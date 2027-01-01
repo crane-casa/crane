@@ -167,9 +167,11 @@ test "conformance: the bound platform matches every operation" {
     // laid out for the question; GitHub #2249); 320 since lineEnds (6.9: whether a line
     // is cut off, or ends within a word; GitHub #2370); 321 since currentProcessNumber
     // (what a client's trace of the pages calls each of them; GitHub #415); 322 since
-    // withLetterWriter (6.9: the letters of a drawing that no page shows; GitHub #1798); 323
-    // since primaryScreen (6.10.4: the screen that windows stand on, asked beside all Browsers; GitHub #2377).
-    try testing.expectEqual(@as(usize, 323), count);
+    // withLetterWriter (6.9: the letters of a drawing that no page shows; GitHub #1798);
+    // 323 since layoutStands (6.9: whether a layout is the one of that number still, at a
+    // look; GitHub #2292); 324 since primaryScreen (6.10.4: the screen that windows stand on,
+    // asked beside all Browsers; GitHub #2377).
+    try testing.expectEqual(@as(usize, 324), count);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {
@@ -983,6 +985,8 @@ test "every built-in platform lays out through the source it is handed: the HTML
     // reported leaves none, until a read has laid it out: another one, whose
     // number no earlier one had. Asking lays nothing out: it is asked twice.
     try testing.expectEqual(first, platform.adapter.currentLayout(browser, document));
+    // layoutStands: a look at the same, with nothing reported (GitHub #2292).
+    try testing.expect(!platform.adapter.layoutStands(browser, document, first + 1) and !platform.adapter.layoutStands(browser, document, 0));
     var had: [6]u32 = undefined;
     had[0] = first;
     var layouts: usize = 1;
@@ -994,6 +998,7 @@ test "every built-in platform lays out through the source it is handed: the HTML
         if (reason == .text or reason == .tree) try testing.expect(read_again);
         try testing.expectEqual(@as(u32, 0), platform.adapter.currentLayout(browser, document));
         try testing.expectEqual(@as(u32, 0), platform.adapter.currentLayout(browser, document));
+        try testing.expect(!platform.adapter.layoutStands(browser, document, had[layouts - 1]));
         try testing.expect(platform.adapter.layoutBox(browser, document, root) != null);
         const number = platform.adapter.currentLayout(browser, document);
         try testing.expect(number != 0 and std.mem.indexOfScalar(u32, had[0..layouts], number) == null);
