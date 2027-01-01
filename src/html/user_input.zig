@@ -460,6 +460,13 @@ fn followLinkOf(target: *Instance, event: *Instance) void {
     }
 }
 
+/// Whether `hit` is a link or something in one.
+fn isInLink(hit: *Instance) bool {
+    var current: ?*Instance = hit;
+    while (current) |element| : (current = form_associated.flatParentOf(element)) if (isHyperlink(element)) return true;
+    return false;
+}
+
 /// Whether `element` is a link, as `:any-link` has it.
 fn isHyperlink(element: *Instance) bool {
     return dom.element_data.isHyperlink(dom.element_data.of(element) orelse return false);
@@ -1728,8 +1735,12 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     // (field_press.zig), and in the text of the page (page_press.zig). With no
     // renderer nothing says which letter that is, but in an element without any
     // (selection_focus.caretAtHit).
+    // The middle button puts the caret there too, and Shift with it selects up to there; it selects nothing as it moves, nor words.
+    // Shift on a link is for the link, and what is selected stays, or in an editor the caret goes into it (selection/contenteditable/
+    // modifying-selection-with-*-mouse-button.tentative.html).
     // (A lock leaves no place that the press would be at.)
-    if ((button == 0 or button == 2) and device.locked() == null) if (mouseTargetNow(pointer, target)) |hit| {
+    if (button <= 2 and device.locked() == null) if (mouseTargetNow(pointer, target)) |hit| {
+        const on_link = modifiers.shift and isInLink(hit);
         if (textControlAncestor(hit)) |control| {
             if (nodeDocument(control)) |document| if (focus.designatedAreaOf(document) == control) {
                 dom.selection.enterControl(control);
@@ -1740,6 +1751,8 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
                 };
                 if (button == 2) {
                     field_press.pressedForMenu(control, device.point);
+                } else if (button == 1) {
+                    if (field_press.pressed(control, device.point, 1, modifiers.shift, field_caret.isChosenSince(control, selections))) |held| held.ended();
                 } else if (field_press.pressed(control, device.point, device.press_click_count, modifiers.shift, field_caret.isChosenSince(control, selections))) |held| {
                     if (pointer) |p| {
                         p.selecting = .{ .field = held };
@@ -1760,7 +1773,11 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
             if (button == 0) @import("selection_focus.zig").caretAtHit(hit);
         } else if (button == 2) {
             page_press.pressedForMenu(hit, device.point);
-        } else if (page_press.pressed(hit, device.point, .{ .count = device.press_click_count, .extends = modifiers.shift, .is_tap = pointer == null })) |held| {
+        } else if (on_link and !@import("execcommand/root.zig").isEditableTarget(hit)) {
+            // (Shift and a press of a link open it in a window of its own.)
+        } else if (button == 1) {
+            _ = page_press.pressed(hit, device.point, .{ .extends = modifiers.shift and !on_link });
+        } else if (page_press.pressed(hit, device.point, .{ .count = device.press_click_count, .extends = modifiers.shift and !on_link, .is_tap = pointer == null })) |held| {
             if (pointer) |p| p.selecting = .{ .page = held } else held.released();
         }
     };
@@ -1779,8 +1796,10 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
 
 /// How far a key takes the caret of an editing host.
 const CaretStep = union(enum) {
-    /// By a granularity of Selection.modify().
+    /// By a granularity of Selection.modify(), on in the text or back in it.
     by: []const u8,
+    /// By one, to the right or the left as it is seen (caret_sides.zig).
+    to_side: []const u8,
     /// By a page of so many pixels (GitHub #1137).
     page: f64,
 };
@@ -1819,7 +1838,8 @@ fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, step: CaretS
 /// How far down a page took the caret.
 fn modifySelection(selection: *Instance, extend: bool, right: bool, step: CaretStep) f64 {
     switch (step) {
-        .by => |granularity| dom.selection.modify(selection, extend, right, granularity) catch {},
+        .by => |granularity| dom.selection.modify(selection, extend, if (right) .forward else .backward, granularity) catch {},
+        .to_side => |granularity| dom.selection.modify(selection, extend, if (right) .right else .left, granularity) catch {},
         .page => |by| {
             var from = dom.selection.caretOf(selection) orelse return 0;
             // From the end of what is selected that the key goes to, as in a text area.
@@ -3350,7 +3370,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
                 if (!isWordModifier(platform.asSlice(), modifiers)) return;
                 granularity = "word";
             }
-            _ = moveSelectionByKey(target, right, modifiers.shift, .{ .by = granularity });
+            _ = moveSelectionByKey(target, right, modifiers.shift, .{ .to_side = granularity });
             return;
         }
     }

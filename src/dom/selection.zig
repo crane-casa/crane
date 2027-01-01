@@ -35,8 +35,11 @@ pub const Operations = struct {
     select_children: *const fn (selection: *runtime.Instance, node: *runtime.Instance) anyerror!void,
     collapse_to: *const fn (selection: *runtime.Instance, side: Side) anyerror!void,
     take_range: *const fn (selection: *runtime.Instance, range: *runtime.Instance) anyerror!void,
-    modify: *const fn (selection: *runtime.Instance, is_extend: bool, is_forward: bool, granularity: []const u8) anyerror!void,
+    modify: *const fn (selection: *runtime.Instance, is_extend: bool, heading: Heading, granularity: []const u8) anyerror!void,
 };
+
+/// Which way Selection.modify() goes: in the order of the text, or to a side as it is seen.
+pub const Heading = enum { forward, backward, right, left };
 
 /// What gave a selected range other ends: an operation of its own, or a change of the tree that it is in.
 pub const ChangedBy = enum {
@@ -130,8 +133,8 @@ pub fn takeRange(selection: *runtime.Instance, range: *runtime.Instance) !void {
 }
 
 /// Selection.modify().
-pub fn modify(selection: *runtime.Instance, is_extend: bool, is_forward: bool, granularity: []const u8) !void {
-    if (operations()) |steps| try steps.modify(selection, is_extend, is_forward, granularity);
+pub fn modify(selection: *runtime.Instance, is_extend: bool, heading: Heading, granularity: []const u8) !void {
+    if (operations()) |steps| try steps.modify(selection, is_extend, heading, granularity);
 }
 
 /// Bind the wrapped selection to the document that keeps it.

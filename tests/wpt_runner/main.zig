@@ -56,14 +56,19 @@
 //! - `--server-places=N` - How many files at once, of all the runs on this
 //!   host, have the test server hand their pages' messages about (default and
 //!   reason: server_share.zig; 0: as many as there are).
+//! - `--first=page` - A page under the WPT root that each new browser opens
+//!   before the files, in no journal and no report: what files that are asked
+//!   again are given, never a run whose numbers count (docs/wpt.md, "Asked
+//!   Again").
 //! - `--handle-baseline=path` - The bug-finding runner's per-file V8 handle
 //!   caps (handle_gate.zig; default tools/wpt_handle_leaks_baseline.txt from
 //!   the run's directory, or 0 / 0 for every file when there is none). Each
 //!   runner process ends with a `handle gate:` summary line, which
 //!   wpt_build_compare reconciles with the run's OK files.
 //! - `--capabilities` - Print what this runner supports (`shared-queue
-//!   stop-file resume files-per-runner handle-baseline server-places`) and
-//!   exit: how a sweep script tells it from a frozen runner without them.
+//!   stop-file resume files-per-runner handle-baseline server-places
+//!   first-page`) and exit: how a sweep script tells it from a frozen runner
+//!   without them.
 //!
 //! Flakiness (repeat.zig):
 //! - `--repeat=N` - Run the worklist (normally one file: name it as an
@@ -980,6 +985,8 @@ pub fn executeTests(
     }
     var handle_before: ?handle_gate.Snapshot = null;
 
+    try openFirstPage(allocator, options, browser, server, &heartbeat, deadline, discovery.base_index);
+
     while (try source.next()) |file_offset| {
         const test_file = discovery.test_files.items[file_offset];
         if (comptime !wpt_options.production) {
@@ -1279,6 +1286,7 @@ pub fn executeTests(
             browser.deinit();
             browser = try browser_adapter.BrowserAdapter.init(allocator, options.wpt_root, .{ .poison_freed_state = poisoning != null, .process_per_tab = options.process_per_tab });
             handle_before = null;
+            try openFirstPage(allocator, options, browser, server, &heartbeat, deadline, discovery.base_index + file_offset);
         }
     }
     if (comptime !wpt_options.production) {
@@ -1613,6 +1621,27 @@ fn openLockNotes(io: std.Io) ?std.Io.Dir {
     const path = "/tmp/crane-wpt-file-locks";
     host.cwd().createDirPath(io, path) catch return null;
     return host.cwd().openDir(io, path, .{}) catch null;
+}
+
+/// `--first`: the page that a new browser opens before the files that it is asked about. Its results go nowhere, and it holds no
+/// lock on its file: it is a page that changes nothing on the test server.
+fn openFirstPage(
+    allocator: std.mem.Allocator,
+    options: Options,
+    browser: *browser_adapter.BrowserAdapter,
+    server: *wpt_server.WptServer,
+    heartbeat: *stall_watchdog.Heartbeat,
+    deadline: *stall_watchdog.SelfWatchdog,
+    index: usize,
+) !void {
+    const page = options.first_page orelse return;
+    heartbeat.beat();
+    deadline.mark(index, page);
+    const url = try server.buildTestUrl(allocator, page, .window, "");
+    defer allocator.free(url);
+    var result = try browser.runTestFromUrl(url, page, .normal, .window);
+    defer result.deinit(allocator);
+    if (result.status != .ok) print("wpt_runner: the first page {s} ended with {s}: {s}\n", .{ page, @tagName(result.status), result.message orelse "" });
 }
 
 fn executeTestFileInContext(
@@ -2403,7 +2432,7 @@ fn runShard(allocator: std.mem.Allocator, shard: Shard) !void {
 }
 
 /// What `--capabilities` prints: the options a sweep script may rely on.
-const capabilities = "shared-queue stop-file resume files-per-runner handle-baseline server-places";
+const capabilities = "shared-queue stop-file resume files-per-runner handle-baseline server-places first-page";
 
 /// The exit status of a run its `--stop-file` stopped with files left: what
 /// finished is journalled, and `--resume` runs the rest.

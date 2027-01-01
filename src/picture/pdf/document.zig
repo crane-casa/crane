@@ -343,9 +343,11 @@ fn writePage(doc: *Document, page: *const root.Page, ref: Ref, tree: Ref, places
     defer text.deinit();
     var body: Text = .init(allocator);
     defer body.deinit();
-    try body.print("<</Type/Page/Parent {d} 0 R/MediaBox[0 0 ", .{tree});
+    try body.print("<</Type/Page/Parent {d} 0 R/MediaBox [0 0 ", .{tree});
     try body.place(width * points_per_pixel);
     try body.place(height * points_per_pixel);
+    // (Programs look for this one as text, with the spaces that Chrome's files have: GitHub #2585.)
+    _ = body.bytes.pop();
     try body.add("]");
     if (page.turn != 0) try body.print("/Rotate {d}", .{page.turn});
     // (Colours are mixed as the page's are.)

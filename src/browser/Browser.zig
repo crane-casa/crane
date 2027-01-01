@@ -1730,6 +1730,11 @@ pub const Browser = struct {
         return self.network_idleness.inFlight(navigable);
     }
 
+    /// Those of them for a picture, a sheet or a font: not what a script of its asks for, which may be open for as long as the page is.
+    pub fn shownRequestsInFlight(self: *Browser, navigable: u64) u32 {
+        return self.network_idleness.shownInFlight(navigable);
+    }
+
     /// A host waits for navigable `navigable`'s network idleness: its
     /// document's detector starts now if it has none - a document past its
     /// DOMContentLoaded, or one that fires none, as a navigable's initial

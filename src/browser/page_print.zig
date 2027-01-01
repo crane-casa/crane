@@ -75,7 +75,7 @@ pub const Request = struct {
 fn loadAll(browser: *Browser, id: u64, request: *const Request) bool {
     const window = browser.traversableWindow(id) orelse return false;
     const waited = html.page_print.loadAll(interfaces.Window.get_document(window) catch return false, &request.paper());
-    return waited or !isAtRest(browser, id);
+    return waited or !hasWhatItShows(browser, id);
 }
 
 /// Whether the page has a frame coming, in which it may do something still (page_picture.zig `Coming`).
@@ -84,13 +84,13 @@ fn hasFrameComing(browser: *Browser, id: u64) bool {
     return rendering.renderingExpectedOf(interfaces.Window.get_document(window) catch return false);
 }
 
-const isAtRest = @import("page_picture.zig").isAtRest;
+const hasWhatItShows = @import("page_picture.zig").hasWhatItShows;
 
-/// A page that is still loading by then is printed as it is.
-const most_looks = 200;
+/// A page that has not got all by then is printed as it is: two seconds, as in Chrome 160, whether a picture is missing, a sheet or a font (GitHub #2584).
+const most_looks = 40;
 const look_ms = 50;
 
-/// A print that waits for what the page has on paper, and for the frame that it has coming: until nothing is on its way, twice in a row.
+/// A print that waits for what the page has on paper, and for the frame that it has coming: until nothing that it shows is on its way, twice in a row.
 pub const Ready = struct {
     allocator: Allocator,
     browser: *Browser,
@@ -123,7 +123,7 @@ pub const Ready = struct {
     fn look(data: ?*anyopaque) void {
         const self: *Ready = @ptrCast(@alignCast(data.?));
         self.looks += 1;
-        self.quiet = if (isAtRest(self.browser, self.id)) self.quiet + 1 else 0;
+        self.quiet = if (hasWhatItShows(self.browser, self.id)) self.quiet + 1 else 0;
         if (self.quiet < 2 and self.looks < most_looks) {
             self.timer = self.timers.setTimeout(look_ms, look, self);
             if (self.timer != 0) return;
@@ -149,7 +149,7 @@ pub fn settle(browser: *Browser, id: u64, request: *const Request) !void {
     var quiet: u32 = 0;
     for (0..most_looks) |_| {
         _ = try browser.spinEventLoopUntil(.{ .context = &rest, .met = Rest.met }, look_ms);
-        quiet = if (isAtRest(browser, id)) quiet + 1 else 0;
+        quiet = if (hasWhatItShows(browser, id)) quiet + 1 else 0;
         if (quiet == 2) return;
     }
 }
