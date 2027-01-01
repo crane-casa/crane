@@ -2374,7 +2374,11 @@ fn analyzeTests(b: *std.Build, launch: *const TestLaunch, running: []const *std.
         program.generated_bin = .none;
         program.generated_pdb = .none;
     }
-    for (running) |step| step.dependOn(&b.addFail(b.fmt("`{s}` runs tests, and -Danalyzed-tests makes no program that could: it is for `check-tests`", .{step.name})).step);
+    for (running) |step| {
+        // What they would run asks for a program that is not there, and the build ends without a word of why.
+        step.dependencies.clearRetainingCapacity();
+        step.dependOn(&b.addFail(b.fmt("`{s}` runs tests, and -Danalyzed-tests makes no program that could: it is for `check-tests`", .{step.name})).step);
+    }
 
     // Whatever else `check-tests` comes to makes no test program either.
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
