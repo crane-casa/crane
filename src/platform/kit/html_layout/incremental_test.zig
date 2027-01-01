@@ -8047,3 +8047,37 @@ test "a fuzz round that once differed (version 53): a cell came around a table w
 test "a fuzz round that once differed (version 31): a cell came around a table in lines that go down, of which a column has a width in percent (GitHub #2509)" {
     try fuzzRoundWith(0xf0cad4846d89d1ce, 31, .{ .marks = true, .changes = 40 });
 }
+
+test "a padding in percent of a table whose lines run in another way than those around it stays of what the table is in, where something in it is another one (GitHub #2517)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    f.tree.at(body).style.writing_mode = .sideways_rl;
+    var of_table = test_tree.block();
+    of_table.display.inner = .table;
+    var outer = of_table;
+    outer.padding[3] = LayoutLength.percentage(10);
+    const table = try f.tree.element(body, "div", outer);
+    // A table that is out of the flow, whose lines begin to turn, and a word more in another one: so the outer one is laid out by itself and is as large as it was.
+    var out = test_tree.block();
+    out.position = .absolute;
+    const turned_one = try f.tree.element(try f.tree.element(try f.tree.element(table, "div", out), "div", of_table), "span", test_tree.inlineBox());
+    const block = try f.tree.element(try f.tree.element(table, "div", of_table), "div", test_tree.block());
+    try f.start();
+    // A tenth of how long the lines around it are: Chrome 159, Firefox 162 and Safari 27.3.
+    const at = (try f.rect(block)).x;
+    try testing.expect(at >= 60);
+    f.inserted(block, try f.tree.element(block, "wbr", test_tree.inlineBox()));
+    f.tree.at(turned_one).style.writing_mode = .vertical_rl;
+    f.restyled(turned_one);
+    try f.expectWhole();
+    try testing.expectEqual(at, (try f.rect(block)).x);
+}
+
+test "a fuzz round that once differed (version 53): a padding in percent of a table in lines that turn was of the table itself (GitHub #2517)" {
+    try fuzzRoundWith(0xbb039f1385bceeb9, 53, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 53): a part of a table in lines that turn was as wide as before a cell came around it (GitHub #2432)" {
+    try fuzzRoundWith(0x4deebec4b8df2a88, 53, .{ .marks = true, .changes = 40 });
+}
