@@ -232,7 +232,8 @@ fn writeWordsOf(w: *Io.Writer, gpa: Allocator, io: Io, spawner: *Spawner, name: 
             break;
         };
     } else ending = "and more";
-    const said = mr.reader(0).buffered();
+    // (`sample` ends with a list of everything that is loaded.)
+    const said = if (std.mem.cut(u8, mr.reader(0).buffered(), "\nBinary Images:")) |parts| parts[0] else mr.reader(0).buffered();
     try w.print("launcher: stacks ({s}):\n{s}\n", .{ name, said[0..@min(said.len, most_stacks)] });
     if (ending.len > 0) try w.print("(... {s})\n", .{ending});
     // Why it could not look: with that there is little else.
