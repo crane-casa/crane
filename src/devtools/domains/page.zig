@@ -1402,8 +1402,8 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
     switch (milestone.event) {
         // Settled replies first: they need no frame to exist any more.
         .ready_to_commit => |ready| {
-            // (Crane's own WebDriver server hears why no page comes of a reload or of a step of the history too, which no command of this protocol says.)
-            if (ready.outcome == .network_error and navigable == session.tab and session.link.is_local) session.emit(@import("crane_webdriver.zig").NoPage, .{ .errorText = failureOf(ready.error_text) });
+            // (Who has enabled Crane's own domain hears why no page comes of a reload or of a step of the history too, which no command of Chrome's protocol says.)
+            if (ready.outcome == .network_error and navigable == session.tab and session.states.Crane.webdriver.is_enabled) session.emit(@import("crane_webdriver.zig").NavigationFailed, .{ .errorText = failureOf(ready.error_text) });
             return answerPending(session, milestone.navigation_id, ready.outcome, ready.error_text);
         },
         .aborted => {
