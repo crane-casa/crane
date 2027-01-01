@@ -346,6 +346,88 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
     return .{ .id = pid, .channel = pair[0], .copier = copier[0] };
 }
 
+/// The path of `name`, or, where that has no folder, of the program of that name that lies beside this one.
+fn besideOwnProgram(text: []u8, used: *usize, name: []const u8) Error![:0]const u8 {
+    if (std.mem.indexOfScalar(u8, name, '/') != null) return copyText(text, used, name);
+    var buffer: [darwin_most_path]u8 = undefined;
+    const own: []const u8 = if (is_linux) blk: {
+        const length = c.readlink("/proc/self/exe", &buffer, buffer.len);
+        if (length <= 0) return error.NotFound;
+        break :blk buffer[0..@intCast(length)];
+    } else whereItIs(&buffer) orelse return error.NotFound;
+    const folder = std.mem.lastIndexOfScalar(u8, own, '/') orelse return error.NotFound;
+    var path: [text_bytes]u8 = undefined;
+    return copyText(text, used, std.fmt.bufPrint(&path, "{s}/{s}", .{ own[0..folder], name }) catch return error.OutOfMemory);
+}
+
+/// A pipe, its end for reading first, clear of what the started program has its own descriptors for.
+fn newPipe() Error![2]c.fd_t {
+    var ends: [2]c.fd_t = undefined;
+    // Closed from the first moment in what another thread starts meanwhile: that one would hold this pipe open.
+    if ((if (is_linux) c.pipe2(&ends, .{ .CLOEXEC = true }) else c.pipe(&ends)) != 0) return mapError(lastError());
+    for (&ends) |*fd| {
+        setCloseOnExec(fd.*);
+        if (fd.* > copier_descriptor) continue;
+        const moved = c.fcntl(fd.*, c.F.DUPFD_CLOEXEC, @as(c_int, copier_descriptor + 1));
+        if (moved < 0) {
+            const err = lastError();
+            for (ends) |each| _ = c.close(each);
+            return mapError(err);
+        }
+        _ = c.close(fd.*);
+        fd.* = moved;
+    }
+    return ends;
+}
+
+/// Where a browser finds its DevTools pipe: what it reads, and what it writes. Puppeteer and Playwright give Chrome's there.
+const devtools_read_descriptor: c.fd_t = 3;
+const devtools_write_descriptor: c.fd_t = 4;
+
+pub fn startDrivenBrowser(options: *const platform.DrivenBrowserOptions) Error!platform.DrivenBrowser {
+    var text: [text_bytes]u8 = undefined;
+    var used: usize = 0;
+    const program = try besideOwnProgram(&text, &used, options.program.slice());
+    const arguments = options.arguments.slice();
+    if (arguments.len > max_arguments) return error.OutOfMemory;
+    var argv: [max_arguments + 2]?[*:0]const u8 = @splat(null);
+    argv[0] = program.ptr;
+    for (arguments, 1..) |argument, i| argv[i] = (try copyText(&text, &used, argument.slice())).ptr;
+
+    var pipes: [3][2]c.fd_t = undefined;
+    var made: usize = 0;
+    errdefer for (pipes[0..made]) |ends| for (ends) |fd| {
+        _ = c.close(fd);
+    };
+    while (made < pipes.len) : (made += 1) pipes[made] = try newPipe();
+    const commands, const answers, const errors = pipes;
+
+    var actions: SpawnRecord = undefined;
+    if (posix_spawn_file_actions_init(&actions) != 0) return error.OutOfMemory;
+    defer _ = posix_spawn_file_actions_destroy(&actions);
+    const read_only: c_int = 0;
+    const write_only: c_int = 1;
+    if (posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", read_only, 0) != 0) return error.OutOfMemory;
+    if (posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", write_only, 0) != 0) return error.OutOfMemory;
+    for ([_][2]c.fd_t{ .{ errors[1], 2 }, .{ commands[0], devtools_read_descriptor }, .{ answers[1], devtools_write_descriptor } }) |its| {
+        if (posix_spawn_file_actions_adddup2(&actions, its[0], its[1]) != 0) return error.OutOfMemory;
+    }
+
+    var attributes: SpawnRecord = undefined;
+    if (posix_spawnattr_init(&attributes) != 0) return error.OutOfMemory;
+    defer _ = posix_spawnattr_destroy(&attributes);
+    const none = std.mem.zeroes(c.sigset_t);
+    if (posix_spawnattr_setsigmask(&attributes, &none) != 0) return error.Io;
+    if (posix_spawnattr_setflags(&attributes, spawn_set_sigmask | spawn_cloexec_default) != 0) return error.Io;
+
+    var pid: c.pid_t = 0;
+    const failed = posix_spawn(&pid, program.ptr, &actions, &attributes, @ptrCast(&argv), @ptrCast(c.environ));
+    if (failed != 0) return mapError(@fromBackingInt(@intCast(failed)));
+    // The browser's ends are its own from here.
+    for ([_]c.fd_t{ commands[0], answers[1], errors[1] }) |fd| _ = c.close(fd);
+    return .{ .id = pid, .pipe = .{ .read = .{ .handle = answers[0] }, .write = .{ .handle = commands[1] } }, .errors = .{ .handle = errors[0] } };
+}
+
 /// macOS: one pool of blocks for all processors, in place of one for each, and no pools beside it. A page's process has
 /// three threads and little to share out: 0.9 MB of its 9.7 were pages that a pool had begun and not filled. Apple's
 /// allocator has the setting for its own small programs, and one that does not know the name goes on without it. (Chrome
