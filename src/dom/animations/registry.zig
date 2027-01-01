@@ -976,6 +976,7 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
     var snapshot = registry.awakeTimedBy(document) catch return;
     defer snapshot.deinit(registry.allocator);
     var some_wait = false;
+    var around: @import("css_events.zig").Around = .{};
     for (snapshot.items) |link| {
         const instance = link.get() orelse continue;
         const animation = hooks.animationOf(instance) orelse continue;
@@ -985,7 +986,7 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
         const is_finished = animation.holdAtItsEnd(false);
         // (Nothing moves its time from here on.)
         const at = if (animation.css != null) @import("css_events.zig").ask(animation) else null;
-        if (@import("css_events.zig").noteWaits(animation, at)) {
+        if (@import("css_events.zig").noteWaits(animation, at, &around)) {
             some_wait = true;
             animation.settle();
             continue;
@@ -1043,6 +1044,7 @@ fn commitWhatWaits(document: *runtime.Instance, which: Look) void {
     defer snapshot.deinit(registry.allocator);
     // (The styles are those of now: one that waited may be seen, and tells in the next frame.)
     const waited = if (registry.entryFor(document)) |entry| entry.some_wait else false;
+    var around: @import("css_events.zig").Around = .{};
     for (snapshot.items) |link| {
         const instance = link.get() orelse continue;
         const animation = hooks.animationOf(instance) orelse continue;
@@ -1066,7 +1068,7 @@ fn commitWhatWaits(document: *runtime.Instance, which: Look) void {
         // change when the start time is set, PendingAnimations::Update).
         if (animation.css != null) {
             const at = @import("css_events.zig").ask(animation);
-            if (@import("css_events.zig").noteWaits(animation, at)) {
+            if (@import("css_events.zig").noteWaits(animation, at, &around)) {
                 if (registry.entryFor(document)) |entry| entry.some_wait = true;
             } else @import("css_events.zig").updateAt(animation, at);
         }

@@ -56,7 +56,7 @@ fn whatGoesByTheColor() !void {
         .{ "", "rgb(100, 50, 0) rgb(100, 50, 0) rgb(100, 50, 0) rgba(0, 0, 0, 0)|rgb(100, 50, 0) rgb(100, 50, 0) rgb(100, 50, 0) rgba(0, 0, 0, 0)" },
         .{ "label { border: 2px solid; background: currentcolor }", "rgb(100, 50, 0) rgb(100, 50, 0) rgb(100, 50, 0) rgb(100, 50, 0)|rgb(100, 50, 0) rgb(100, 50, 0) rgb(100, 50, 0) rgba(0, 0, 0, 0)" },
         // Two at once, of which one goes by the other.
-        .{ "label { transition: color 100s linear, background-color 100s linear } .on label { background-color: currentcolor }", "rgb(100, 50, 0) rgb(100, 50, 0) rgb(100, 50, 0) color(srgb 0.196078 0.0980392 0 / 0.5)|rgb(100, 50, 0) rgb(100, 50, 0) rgb(100, 50, 0) rgba(0, 0, 0, 0)" },
+        .{ "label { transition: color 100s linear, background-color 100s linear } .on label { background-color: currentcolor }", "rgb(100, 50, 0) rgb(100, 50, 0) rgb(100, 50, 0) rgba(100, 50, 0, 0.5)|rgb(100, 50, 0) rgb(100, 50, 0) rgb(100, 50, 0) rgba(0, 0, 0, 0)" },
         // An important rule goes before no transition (CSS Transitions 2 4.2).
         .{ ".on label { color: rgb(200, 100, 0) !important }", "rgb(100, 50, 0) rgb(100, 50, 0) rgb(100, 50, 0) rgba(0, 0, 0, 0)|rgb(100, 50, 0) rgb(100, 50, 0) rgb(100, 50, 0) rgba(0, 0, 0, 0)" },
         // And an animation of the color before its transition.

@@ -218,24 +218,31 @@ fn currentPhase(animation: *const model.Animation, state: *const State, of_effec
 /// seen where its element is, and an animation of a script tells everything at once.
 ///
 /// `at`: what `ask` says of it now.
-pub fn waitsToBeSeen(animation: *const model.Animation, at: ?timing_mod.Computed) bool {
+/// `row`: what is known of what is around the one before, null for who asks of one alone.
+fn waitsToBeSeen(animation: *const model.Animation, at: ?timing_mod.Computed, row: ?*Around) bool {
     const state = animation.css orelse return false;
     const element = (state.owning_element orelse return false).get() orelse return false;
     // (Where the element is, is looked at only when there is something to tell.)
-    return hasNews(animation, state, at) and isSkipped(element);
+    return hasNews(animation, state, at) and isSkipped(element, row);
 }
 
 /// Whether nobody sees `element` for being in what an element around it skips. One that has left the document with that element is skipped no more, though the two
 /// are as they were: it is seen by nobody again, and what waited for that waited for ever.
-fn isSkipped(element: *runtime.Instance) bool {
+fn isSkipped(element: *runtime.Instance, row: ?*Around) bool {
     const node = @import("../instance_bridge.zig").getNodeBase(element) orelse return false;
-    return node.is_connected and @import("../style/content_visibility.zig").isInSkipped(element, .any);
+    if (!node.is_connected) return false;
+    return if (row) |around| around.skips(element) else content_visibility.isInSkipped(element, .any);
 }
 
+const content_visibility = @import("../style/content_visibility.zig");
+pub const Around = content_visibility.Around;
+
 /// `waitsToBeSeen`, kept for `Animation.attend`.
-pub fn noteWaits(animation: *model.Animation, at: ?timing_mod.Computed) bool {
+pub fn noteWaits(animation: *model.Animation, at: ?timing_mod.Computed, row: *Around) bool {
     const state = animation.css orelse return false;
-    state.waits = waitsToBeSeen(animation, at);
+    // (One that a script has in hand may run some when it is told of.)
+    if (!animation.is_unseen) row.forget();
+    state.waits = waitsToBeSeen(animation, at, row);
     return state.waits;
 }
 
@@ -243,7 +250,7 @@ pub fn noteWaits(animation: *model.Animation, at: ?timing_mod.Computed) bool {
 pub fn isToTell(animation: *const model.Animation) bool {
     const state = animation.css orelse return false;
     const element = (state.owning_element orelse return false).get() orelse return false;
-    return hasNews(animation, state, ask(animation)) and !isSkipped(element);
+    return hasNews(animation, state, ask(animation)) and !isSkipped(element, null);
 }
 
 /// Whether `update` has an event to queue, but that of a cancel, or `finished` is to be resolved.
