@@ -1,0 +1,12 @@
+// move() of a file or directory handle: renames what the handle stands for, or
+// puts it into another directory, and the handle stands for it there. It is in
+// no standard yet (the File System standard's repository discusses it). Chrome
+// has it for the site's own files since 102, Firefox since 111 and Safari since
+// 15.2, and the web tests hold it (fs/FileSystemFileHandle-move.https.any.js).
+//
+// GitHub #273.
+partial interface FileSystemHandle {
+  Promise<undefined> move(USVString name);
+  Promise<undefined> move(FileSystemDirectoryHandle parent);
+  Promise<undefined> move(FileSystemDirectoryHandle parent, USVString name);
+};

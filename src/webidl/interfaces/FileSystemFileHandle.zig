@@ -13,6 +13,7 @@ const dictionaries = @import("dictionaries");
 const FileSystemHandle = @import("interfaces").FileSystemHandle;
 const PermissionState = @import("enums").PermissionState;
 const FileSystemCreateWritableOptions = @import("dictionaries").FileSystemCreateWritableOptions;
+const FileSystemDirectoryHandle = @import("interfaces").FileSystemDirectoryHandle;
 const FileSystemHandlePermissionDescriptor = @import("dictionaries").FileSystemHandlePermissionDescriptor;
 const File = @import("interfaces").File;
 const FileSystemHandleKind = @import("enums").FileSystemHandleKind;
@@ -65,6 +66,9 @@ pub const FileSystemFileHandle = struct {
             "isSameEntry",
             "queryPermission",
             "requestPermission",
+            "move",
+            "move",
+            "move",
         };
 
         /// Properties to define eagerly (frequently accessed) - ONLY own properties
@@ -250,7 +254,7 @@ pub const FileSystemFileHandle = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .call_createSyncAccessHandle = false, // FileSystemFileHandleImpl.call_createSyncAccessHandle is a NotImplemented stub
+        .call_createSyncAccessHandle = @hasDecl(FileSystemFileHandleImpl, "call_createSyncAccessHandle"),
         .call_getFile = @hasDecl(FileSystemFileHandleImpl, "call_getFile"),
         .call_createWritable = @hasDecl(FileSystemFileHandleImpl, "call_createWritable"),
     };

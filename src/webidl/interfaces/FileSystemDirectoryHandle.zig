@@ -73,6 +73,9 @@ pub const FileSystemDirectoryHandle = struct {
             "isSameEntry",
             "queryPermission",
             "requestPermission",
+            "move",
+            "move",
+            "move",
         };
 
         /// Properties to define eagerly (frequently accessed) - ONLY own properties

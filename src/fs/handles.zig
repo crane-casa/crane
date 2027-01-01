@@ -17,6 +17,7 @@ const steps = @import("steps.zig");
 const Source = steps.Source;
 const Outcome = steps.Outcome;
 const writable = @import("writable.zig");
+const sync_access = @import("sync_access.zig");
 const blob_bytes = dom.blob_bytes;
 
 /// "File system locator" (2.1). Its root is the site: `site` is the storage key, serialized, whose files they are.
@@ -119,8 +120,7 @@ pub fn getDirectory(manager: *runtime.Instance) !runtime.JSValue {
 
 /// The storage key of `realm`'s global, serialized. OWNED (`realm.allocator`).
 fn siteOf(realm: runtime.Context) ![]u8 {
-    const record = realm.getRealm() orelse return error.InvalidStateError;
-    const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return error.InvalidStateError));
+    const global = globalOf(realm) orelse return error.InvalidStateError;
     const key = (try dom.global_settings.storageKeyOf(global)) orelse return error.SecurityError;
     return key.serialize(realm.allocator);
 }
@@ -140,6 +140,110 @@ pub fn isSameEntry(handle: *runtime.Instance, other: *runtime.Instance) !runtime
     const mine = locatorOf(handle) orelse return error.InvalidStateError;
     const its = locatorOf(other) orelse return error.InvalidStateError;
     return (try engine.createResolvedPromise(handle.ctx, .fromBoolean(mine.equals(its)))).take();
+}
+
+/// move(): what the handle stands for is the entry `name` of the directory `parent` from here on - its own name or its own directory where one is
+/// not given - and so is the handle. In no standard yet (specs/supplementary/file-system-move.idl).
+pub fn move(handle: *runtime.Instance, parent: ?*runtime.Instance, name: ?[]const u8) !runtime.JSValue {
+    const realm = handle.ctx;
+    const locator = locatorOf(handle) orelse return error.InvalidStateError;
+    if (name) |its| if (!files.calls.isValidName(its)) return steps.rejected(realm, error.TypeError);
+    // The root has no name, and no directory.
+    if (locator.path.len == 0) return steps.rejected(realm, error.NotEmpty);
+    const into = if (parent) |directory| into: {
+        const its = locatorOf(directory) orelse return error.InvalidStateError;
+        // Another site's, as a page of the same origin below another one may have sent it.
+        if (!std.mem.eql(u8, its.site, locator.site)) return steps.rejected(realm, error.NotEmpty);
+        break :into its.path;
+    } else locator.path[0 .. locator.path.len - 1];
+    const source = try Source.of(realm);
+    const Moved = struct {
+        /// The handle, which a page may have let go meanwhile.
+        hold: runtime.ObjectHold,
+        /// Where it stands then. OWNED, until it is the handle's.
+        locator: ?Locator,
+
+        fn settle(self: *@This(), _: runtime.Context, _: *Outcome) anyerror!engine.Owned {
+            if (self.hold.alive()) if (locatorOf(self.hold.instance)) |its| {
+                its.deinit();
+                its.* = self.locator.?;
+                self.locator = null;
+            };
+            return .{ .value = .undefined };
+        }
+
+        pub fn deinit(self: *@This(), _: runtime.Context) void {
+            if (self.locator) |*its| its.deinit();
+            self.hold.give();
+        }
+    };
+    const new_name = name orelse locator.path[locator.path.len - 1];
+    const work = try (steps.Work{ .move = .{ .path = locator.path, .into = into, .name = new_name } }).clone(source.allocator());
+    const moved: Moved = made: {
+        errdefer {
+            var its = work;
+            its.deinit(source.allocator());
+        }
+        var its = try Locator.init(realm.allocator, locator.site, locator.kind, into, new_name);
+        errdefer its.deinit();
+        break :made .{ .hold = try .take(handle), .locator = its };
+    };
+    return steps.promise(realm, source, locator.site, work, moved, Moved.settle);
+}
+
+/// The serialization steps (2.2), of both heirs: the origin, and the locator, whose root is the site.
+pub fn serialize(handle: *runtime.Instance, serialized: *runtime.SerializationRecord) !void {
+    const locator = locatorOf(handle) orelse return error.DataCloneError;
+    const origin = try originOf(handle.ctx);
+    defer handle.ctx.allocator.free(origin);
+    try serialized.writeString(origin);
+    try serialized.writeString(locator.site);
+    try serialized.writeUint32(@backingInt(locator.kind));
+    try serialized.writeUint32(@intCast(locator.path.len));
+    for (locator.path) |name| try serialized.writeString(name);
+}
+
+/// The deserialization steps, for `handle`, a new one of `kind`.
+pub fn deserialize(serialized: *runtime.DeserializationRecord, handle: *runtime.Instance, kind: Kind, target_realm: runtime.Context) !void {
+    // HTML StructuredDeserialize step 22.2: where the interface is not exposed. It is [SecureContext].
+    if (!isSecureContext(target_realm)) return error.DataCloneError;
+    // 1. Another origin's.
+    const origin = try originOf(target_realm);
+    defer target_realm.allocator.free(origin);
+    if (!std.mem.eql(u8, try serialized.readString(), origin)) return error.DataCloneError;
+    // 2.
+    const site = try serialized.readString();
+    if (try serialized.readUint32() != @backingInt(kind)) return error.DataCloneError;
+    const length = try serialized.readUint32();
+    if (length > serialized.remaining().len) return error.DataCloneError;
+    const path = try target_realm.allocator.alloc([]const u8, length);
+    defer target_realm.allocator.free(path);
+    for (path) |*name| {
+        name.* = try serialized.readString();
+        // (The record may come from another process, or from a database.)
+        if (!files.calls.isValidName(name.*)) return error.DataCloneError;
+    }
+    var locator = try Locator.init(target_realm.allocator, site, kind, path, null);
+    (slots.create(handle) catch |err| {
+        locator.deinit();
+        return err;
+    }).* = locator;
+}
+
+fn isSecureContext(realm: runtime.Context) bool {
+    const global = globalOf(realm) orelse return false;
+    return (dom.global_settings.of(global) orelse return false).is_secure_context(global);
+}
+
+/// The serialized origin of `realm`'s settings object. OWNED (`realm.allocator`).
+fn originOf(realm: runtime.Context) ![]const u8 {
+    const global = globalOf(realm) orelse return error.DataCloneError;
+    return (dom.global_settings.of(global) orelse return error.DataCloneError).origin(global);
+}
+
+fn globalOf(realm: runtime.Context) ?*runtime.Instance {
+    const record = realm.getRealm() orelse return null;
+    return @ptrCast(@alignCast(record.global_object orelse return null));
 }
 
 // ----------------------------------------------------------------------
@@ -237,6 +341,28 @@ pub fn createWritable(file: *runtime.Instance, keep_existing: bool) !runtime.JSV
     return steps.promise(realm, source, locator.site, work, Stream{ .source = source }, Stream.settle);
 }
 
+/// createSyncAccessHandle() (2.3.3). (5: it is in a bucket file system, as every handle is here.)
+pub fn createSyncAccessHandle(file: *runtime.Instance) !runtime.JSValue {
+    const realm = file.ctx;
+    const locator = locatorOf(file) orelse return error.InvalidStateError;
+    const source = try Source.of(realm);
+    const work = try (steps.Work{ .open_handle = locator.path }).clone(source.allocator());
+    const Handle = struct {
+        source: Source,
+
+        // 6.8.2-3.
+        fn settle(self: *@This(), its_realm: runtime.Context, outcome: *Outcome) anyerror!engine.Owned {
+            const open = outcome.opened.open;
+            // The handle's from here on, whatever comes of it.
+            outcome.* = .done;
+            return sync_access.create(its_realm, self.source, open);
+        }
+
+        pub fn deinit(_: *@This(), _: runtime.Context) void {}
+    };
+    return steps.promise(realm, source, locator.site, work, Handle{ .source = source }, Handle.settle);
+}
+
 /// getFile() (2.3.1).
 pub fn getFile(file: *runtime.Instance) !runtime.JSValue {
     const realm = file.ctx;
@@ -272,7 +398,7 @@ fn fileOf(realm: runtime.Context, source: Source, locator: *const Locator, state
     const name = locator.path[locator.path.len - 1];
     const memory = source.allocator();
     const bytes = try memory.create(Bytes);
-    bytes.* = .{ .allocator = memory, .source = source, .content = state.content, .locator = Locator.init(memory, locator.site, .file, locator.path, null) catch |err| {
+    bytes.* = .{ .allocator = memory, .source = source, .content = state.content, .change = state.change, .locator = Locator.init(memory, locator.site, .file, locator.path, null) catch |err| {
         memory.destroy(bytes);
         return err;
     } };
@@ -292,6 +418,7 @@ const Bytes = struct {
     allocator: Allocator,
     source: Source,
     content: files.store.Id,
+    change: u64,
     /// OWNED (`allocator`).
     locator: Locator,
 
@@ -316,11 +443,11 @@ const Bytes = struct {
     fn readInto(context: *anyopaque, offset: u64, into: []u8, _: blob_bytes.ReadMode) blob_bytes.FileReadError!usize {
         const self = of(context);
         const store = self.source.store;
-        const away = store.away orelse return store.read(self.source.browser, self.locator.site, self.locator.path, self.content, offset, into) catch |err| return refusal(err);
+        const away = store.away orelse return store.read(self.source.browser, self.locator.site, self.locator.path, self.content, self.change, offset, into) catch |err| return refusal(err);
         var done: usize = 0;
         while (true) {
             const length = @min(into.len - done, piece);
-            var answer = away.askAndWait(self.locator.site, &.{ .read = .{ .path = self.locator.path, .content = self.content, .offset = offset + done, .length = @intCast(length) } }) catch |err| return refusal(err);
+            var answer = away.askAndWait(self.locator.site, &.{ .read = .{ .path = self.locator.path, .content = self.content, .change = self.change, .offset = offset + done, .length = @intCast(length) } }) catch |err| return refusal(err);
             defer answer.deinit();
             const got = switch (answer.value) {
                 .bytes => |got| got,

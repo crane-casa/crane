@@ -82,7 +82,7 @@ const Page = struct {
         var state = try self.ask(.{ .state = path });
         defer state.deinit();
         try testing.expectEqual(bytes.len, state.value.state.size);
-        var answer = try self.ask(.{ .read = .{ .path = path, .content = state.value.state.content, .offset = 0, .length = @intCast(bytes.len) } });
+        var answer = try self.ask(.{ .read = .{ .path = path, .content = state.value.state.content, .change = 0, .offset = 0, .length = @intCast(bytes.len) } });
         defer answer.deinit();
         try testing.expect(std.mem.eql(u8, bytes, answer.value.bytes));
     }
@@ -167,7 +167,7 @@ test "a page's process that asks for an open file which it was not given, for a 
         .{ site, .{ .child = .{ .path = &.{".."}, .name = "a", .kind = .file, .create = true } } },
         .{ site, .{ .child = .{ .path = &.{}, .name = "a/b", .kind = .file, .create = true } } },
         .{ site, .{ .remove = .{ .path = &.{}, .name = "", .recursive = true } } },
-        .{ site, .{ .read = .{ .path = &.{"a"}, .content = 1, .offset = 0, .length = std.math.maxInt(u32) } } },
+        .{ site, .{ .read = .{ .path = &.{"a"}, .content = 1, .change = 0, .offset = 0, .length = std.math.maxInt(u32) } } },
     };
     for (asked) |ask| {
         const key, const work = ask;
@@ -185,4 +185,106 @@ test "a page's process that asks for an open file which it was not given, for a 
     try one.expect(&.{"a"}, "");
     try other.done(.{ .close = theirs });
     try one.expect(&.{"a"}, "theirs");
+}
+
+/// A page that is kept (`kept`), or shown, and whether it was asked.
+const KeptPage = struct {
+    kept: std.atomic.Value(bool) = .init(true),
+    asked: std.atomic.Value(u32) = .init(0),
+    holders: std.atomic.Value(u32) = .init(0),
+
+    fn holder(self: *KeptPage) files.store.Holder {
+        _ = self.holders.fetchAdd(1, .monotonic);
+        return .{ .context = self, .contend = contend, .deinit = gone };
+    }
+
+    fn contend(context: *anyopaque, _: u64) files.store.Contention {
+        const self: *KeptPage = @ptrCast(@alignCast(context));
+        _ = self.asked.fetchAdd(1, .monotonic);
+        return if (self.kept.load(.monotonic)) .breaks else .stays;
+    }
+
+    fn gone(context: *anyopaque) void {
+        const self: *KeptPage = @ptrCast(@alignCast(context));
+        _ = self.holders.fetchSub(1, .monotonic);
+    }
+};
+
+test "who wants a file waits for the word of the process whose page has it, and has it where that page is given up or its process goes" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var home: Home = undefined;
+    try home.start();
+    defer home.stop();
+    var page: KeptPage = .{};
+    defer testing.expectEqual(0, page.holders.load(.monotonic)) catch @panic("a holder is left");
+    var one: Page = undefined;
+    try one.start(&home);
+    defer one.end();
+    var other: Page = undefined;
+    try other.start(&home);
+    defer other.end();
+
+    try one.done(a_file);
+    const first = try one.open(&.{"a"}, false);
+    one.channel.hold(first, page.holder());
+    page.kept.store(false, .monotonic);
+    try testing.expectError(error.Locked, other.done(.{ .remove = .{ .path = &.{}, .name = "a", .recursive = false } }));
+    try testing.expectEqual(1, page.asked.load(.monotonic));
+    page.kept.store(true, .monotonic);
+    try other.done(.{ .remove = .{ .path = &.{}, .name = "a", .recursive = false } });
+    try testing.expectEqual(2, page.asked.load(.monotonic));
+    try testing.expectEqual(0, home.files.opens.count());
+    try testing.expectError(error.NotFound, one.done(.{ .write = .{ .open = first, .offset = 0, .bytes = "x" } }));
+}
+
+test "each answer of a process is that of the one who was asked for first, and its end answers all" {
+    var home: Home = undefined;
+    try home.start();
+    defer home.stop();
+    const store = &home.files;
+    const Kept = struct {
+        fn contend(_: *anyopaque, _: u64) files.store.Contention {
+            return .asked;
+        }
+        fn gone(_: *anyopaque) void {}
+    };
+    const Wants = struct {
+        waiter: files.store.Waiter = .{ .ready = ready },
+        heard: ?bool = null,
+
+        fn ready(waiter: *files.store.Waiter, is_free: bool) void {
+            const self: *@This() = @fieldParentPtr("waiter", waiter);
+            std.debug.assert(self.heard == null);
+            self.heard = is_free;
+        }
+    };
+    try store.getChild(home.browser, site, &.{}, "a", .file, true);
+    var nobody: u8 = 0;
+    var asking: files.store.Asking = .{ .holder = .{ .context = &nobody, .contend = Kept.contend, .deinit = Kept.gone } };
+    defer asking.deinit(testing.allocator);
+    const open = (try store.openStream(home.browser, site, &.{"a"}, false, &asking)).open;
+    try testing.expectError(error.Locked, store.openHandle(home.browser, site, &.{"a"}, &asking));
+    const in_way = asking.in_way.items;
+    try testing.expectEqual(1, in_way.len);
+
+    var wants: [4]Wants = @splat(.{});
+    for (wants[0..2]) |*one| try testing.expectEqual(.asked, store.makeWay(in_way, &one.waiter));
+    // Nobody waits for the third answer, and it is not the fourth's.
+    try testing.expectEqual(.closed, store.makeWay(in_way, null));
+    for (wants[2..]) |*one| try testing.expectEqual(.asked, store.makeWay(in_way, &one.waiter));
+    const Said = struct {
+        fn expect(all: *const [4]Wants, heard: [4]?bool) !void {
+            for (all, heard) |*one, its| try testing.expectEqual(its, one.heard);
+        }
+    };
+    store.contentionAnswered(open, false);
+    try Said.expect(&wants, .{ false, null, null, null });
+    store.contentionAnswered(open, false);
+    store.contentionAnswered(open, false);
+    try Said.expect(&wants, .{ false, false, null, null });
+    store.holderGone(open);
+    try Said.expect(&wants, .{ false, false, true, true });
+    try testing.expectEqual(.free, store.makeWay(in_way, null));
+    // An answer to nothing is nothing.
+    store.contentionAnswered(open, true);
 }

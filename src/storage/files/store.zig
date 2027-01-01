@@ -53,14 +53,14 @@ pub const Kind = enum(u8) { file, directory };
 
 pub const Id = u64;
 
-/// Of a file, as it was when it was asked for.
-pub const State = struct { content: Id, size: u64, modified_ms: i64 };
+/// Of a file, as it was when it was asked for. `change`: how often a synchronous handle has written into the content by then.
+pub const State = struct { content: Id, size: u64, modified_ms: i64, change: u64 = 0 };
 
 /// An entry of a directory.
 pub const Child = struct { name: []const u8, kind: Kind };
 
-/// What a file is opened for.
-const Use = enum { stream };
+/// What a file is opened for: a writable stream's, which has a content of its own, or a synchronous handle's, which has the file's.
+const Use = enum { stream, handle };
 
 /// A value of the store.
 const Entry = struct {
@@ -89,25 +89,78 @@ const Entry = struct {
     }
 };
 
-/// Who has a file open.
-const Lock = union(enum) { shared: u32 };
+/// Who has a file open: streams, or one handle alone.
+const Lock = union(enum) { shared: u32, exclusive };
 
-/// A file that a stream has open.
+/// Whose page or worker has a file open, which another wants. (A page that the back/forward cache keeps is given up for him: Chrome.)
+pub const Holder = struct {
+    context: *anyopaque,
+    /// `FileStore.mutex` is held: it asks, posts and never calls back. Any thread.
+    contend: *const fn (context: *anyopaque, open: Id) Contention,
+    deinit: *const fn (context: *anyopaque) void,
+};
+
+pub const Contention = enum {
+    /// Its page is shown.
+    stays,
+    /// Its page will never be shown again: the file is not its any more.
+    breaks,
+    /// Another process says it (`FileStore.contentionAnswered`).
+    asked,
+};
+
+/// Who asks for a step that a file which somebody has open may be in the way of.
+pub const Asking = struct {
+    /// Of what is opened, which takes it. OWNED.
+    holder: ?Holder = null,
+    /// Who hears that the way is free, where another process says it. BORROWED.
+    waiter: ?*Waiter = null,
+    /// The files that are in the way, where the step fails with error.Locked. OWNED, by the files' allocator.
+    in_way: std.ArrayListUnmanaged(Id) = .empty,
+
+    pub fn deinit(self: *Asking, allocator: Allocator) void {
+        if (self.holder) |holder| holder.deinit(holder.context);
+        self.in_way.deinit(allocator);
+        self.* = .{};
+    }
+};
+
+pub const Waiter = struct {
+    /// Once, on any thread, and as early as in `makeWay`: whether every file that was in the way is free.
+    ready: *const fn (waiter: *Waiter, is_free: bool) void,
+    /// Under `FileStore.mutex`.
+    left: usize = 0,
+    is_free: bool = true,
+};
+
+/// A file that is open.
 const Open = struct {
     /// Under `FileStore.mutex`: `opens` has one, and each operation that is under way.
     refs: u32 = 1,
     use: Use,
+    /// BORROWED: the files' own.
+    browser: *platform.BrowserPlatform,
     /// OWNED.
     site: []u8,
     directory: Id,
     /// OWNED.
     name: []u8,
     file: Id,
+    /// A handle's is the file's. A stream's is its own until it is closed, and 0 behind that.
     content: Id,
     /// A reference.
     bytes: *Content,
     /// The site's data was cleared: there is nothing any more that it could write to.
     is_gone: bool = false,
+    /// A handle's: when it wrote last. Null: never.
+    written_ms: ?i64 = null,
+    /// OWNED. Null: nobody gives it up.
+    holder: ?Holder = null,
+
+    /// Whose the bytes are that it adds.
+    fn share(self: *const Open) FileStore.Share {
+        return if (self.use == .stream) .open else .kept;
+    }
 };
 
 /// What is counted for a site, once it was asked for.
@@ -150,6 +203,11 @@ pub const FileStore = struct {
     opens: std.AutoArrayHashMapUnmanaged(Id, *Open) = .empty,
     last_open: Id = 0,
     locks: std.AutoArrayHashMapUnmanaged(Id, Lock) = .empty,
+    /// What the processes that have a file open were asked and have not answered, in that order: each answer is the first's of its file. Who waits
+    /// for it; null: nobody any more.
+    asked: std.ArrayListUnmanaged(struct { open: Id, waiter: ?*Waiter }) = .empty,
+    /// How often the handles of this Browser have written into a content, by its number (`State.change`).
+    changes: std.AutoArrayHashMapUnmanaged(Id, u64) = .empty,
     /// By storage key, OWNED.
     sites: std.StringArrayHashMapUnmanaged(Site) = .empty,
     /// What a client or the host has set for a site, by its storage key, OWNED.
@@ -166,6 +224,9 @@ pub const FileStore = struct {
         for (self.contents.values()) |content| content.release();
         self.contents.deinit(self.allocator);
         self.locks.deinit(self.allocator);
+        invariant.assert(self.asked.items.len == 0, @src());
+        self.asked.deinit(self.allocator);
+        self.changes.deinit(self.allocator);
         for (self.sites.keys()) |key| self.allocator.free(key);
         self.sites.deinit(self.allocator);
         for (self.quotas.keys()) |key| self.allocator.free(key);
@@ -223,7 +284,7 @@ pub const FileStore = struct {
     }
 
     /// removeEntry() (2.4.4). Nothing of a directory goes where a file in it is open.
-    pub fn removeChild(self: *FileStore, browser: *platform.BrowserPlatform, site: []const u8, path: []const []const u8, name: []const u8, recursive: bool) Error!void {
+    pub fn removeChild(self: *FileStore, browser: *platform.BrowserPlatform, site: []const u8, path: []const []const u8, name: []const u8, recursive: bool, asking: ?*Asking) Error!void {
         lock(&self.queue);
         defer unlock(&self.queue);
         var txn = (try Txn.beginExisting(browser, .write, self.allocator)) orelse return error.NotFound;
@@ -232,11 +293,65 @@ pub const FileStore = struct {
         const child = (try txn.entry(site, directory, name)) orelse return error.NotFound;
         var gone: Gone = .{};
         defer gone.deinit(self.allocator);
-        try gone.add(self.allocator, try rowKey(self.allocator, site, directory, name), child);
-        // All that is below it, a directory after the one that it is in.
+        try self.gatherFree(&txn, site, directory, name, child, &gone, asking);
+        // (Behind the locks: a directory that could not go either way says so, as in Chrome, Firefox and Safari.)
+        if (!recursive and gone.entries.items.len != 1) return error.NotEmpty;
+        for (gone.entries.items) |one| try txn.delete(one.row);
+        try txn.commit();
+        self.letGoOf(site, &gone);
+    }
+
+    /// move(), which is in no standard yet, and in Chrome, Firefox and Safari: what has the path
+    /// `path` is the entry `name` of the directory `into` from here on. A file takes the place of a file, and a directory that of an empty one.
+    /// Nothing that is open moves, nor anything onto what is open.
+    pub fn moveChild(self: *FileStore, browser: *platform.BrowserPlatform, site: []const u8, path: []const []const u8, into: []const []const u8, name: []const u8, asking: ?*Asking) Error!void {
+        lock(&self.queue);
+        defer unlock(&self.queue);
+        // The root has no name, and is in nothing.
+        if (path.len == 0) return error.NotEmpty;
+        var txn = (try Txn.beginExisting(browser, .write, self.allocator)) orelse return error.NotFound;
+        defer txn.end();
+        const old_name = path[path.len - 1];
+        const from = try txn.directoryAt(site, path[0 .. path.len - 1]);
+        const entry = (try txn.entry(site, from, old_name)) orelse return error.NotFound;
+        // Into itself, or into what is in it.
+        if (entry.kind == .directory and into.len >= path.len) {
+            for (path, into[0..path.len]) |mine, its| {
+                if (!std.mem.eql(u8, mine, its)) break;
+            } else return error.NotEmpty;
+        }
+        const to = try txn.directoryAt(site, into);
+        var moved: Gone = .{};
+        defer moved.deinit(self.allocator);
+        try self.gatherFree(&txn, site, from, old_name, entry, &moved, asking);
+        if (to == from and std.mem.eql(u8, old_name, name)) return;
+        var gone: Gone = .{};
+        defer gone.deinit(self.allocator);
+        if (try txn.entry(site, to, name)) |there| {
+            if (there.kind != entry.kind) return error.TypeMismatch;
+            try self.gatherFree(&txn, site, to, name, there, &gone, asking);
+            if (gone.entries.items.len != 1) return error.NotEmpty;
+        }
+        try self.know(&txn, site);
+        const row = try rowKey(self.allocator, site, to, name);
+        defer self.allocator.free(row);
+        // What is in a directory names it by its number, and stays as it is.
+        try txn.delete(moved.entries.items[0].row);
+        try txn.put(row, &entry.bytes());
+        try txn.commit();
+        self.letGoOf(site, &gone);
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        if (self.sites.getPtr(site)) |its| its.kept = its.kept + name.len -| old_name.len;
+    }
+
+    /// Adds the entry `name` of `directory` to `all`, and everything that is below it, a directory after the one that it is in. error.Locked where
+    /// a file of it is open.
+    fn gatherFree(self: *FileStore, txn: *Txn, site: []const u8, directory: Id, name: []const u8, entry: Entry, all: *Gone, asking: ?*Asking) Error!void {
+        try all.add(self.allocator, try rowKey(self.allocator, site, directory, name), entry);
         var at: usize = 0;
-        while (at < gone.entries.items.len) : (at += 1) {
-            const one = gone.entries.items[at].entry;
+        while (at < all.entries.items.len) : (at += 1) {
+            const one = all.entries.items[at].entry;
             if (one.kind != .directory) continue;
             const prefix = try rowKey(self.allocator, site, one.id, "");
             defer self.allocator.free(prefix);
@@ -245,19 +360,17 @@ pub const FileStore = struct {
             while (try cursor.next(self.allocator)) |row| {
                 defer self.allocator.free(row.value);
                 // (`add` has the key, whatever comes of it.)
-                try gone.add(self.allocator, row.key, Entry.of(row.value) catch .{ .kind = .file, .id = 0 });
+                try all.add(self.allocator, row.key, Entry.of(row.value) catch .{ .kind = .file, .id = 0 });
             }
         }
-        {
-            lock(&self.mutex);
-            defer unlock(&self.mutex);
-            for (gone.entries.items) |one| if (self.locks.contains(one.entry.id)) return error.Locked;
-        }
-        // (Behind the locks: a directory that could not go either way says so, as in Chrome, Firefox and Safari.)
-        if (!recursive and gone.entries.items.len != 1) return error.NotEmpty;
-        for (gone.entries.items) |one| try txn.delete(one.row);
-        try txn.commit();
-        self.letGoOf(site, &gone);
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        var is_free = true;
+        for (all.entries.items) |one| if (self.locks.contains(one.entry.id)) {
+            is_free = false;
+            if (asking) |its| try its.in_way.append(self.allocator, one.entry.id);
+        };
+        if (!is_free) return error.Locked;
     }
 
     /// Up to `most` of the entries of the directory `path`, by name, those after the name `after`: what is made or removed between two of
@@ -303,15 +416,36 @@ pub const FileStore = struct {
         lock(&self.queue);
         defer unlock(&self.queue);
         const entry = try self.fileAt(browser, site, path);
-        return .{ .content = entry.content, .size = entry.size, .modified_ms = entry.modified_ms };
+        var state: State = .{ .content = entry.content, .size = entry.size, .modified_ms = entry.modified_ms };
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        state.change = self.changes.get(entry.content) orelse 0;
+        // The row has what a handle writes once it is closed.
+        if (self.handleOn(entry.id)) |open| {
+            state.size = open.bytes.length();
+            state.modified_ms = open.written_ms orelse state.modified_ms;
+        }
+        return state;
     }
 
-    /// The bytes of a `File` that getFile() made when the file `path` had the content `content`: from `offset` on, as many as `into` takes
-    /// and the file has. Any thread; it waits for nobody's operation.
-    pub fn read(self: *FileStore, browser: *platform.BrowserPlatform, site: []const u8, path: []const []const u8, content: Id, offset: u64, into: []u8) Error!usize {
+    /// The handle that has `file` open. `mutex` is held.
+    fn handleOn(self: *FileStore, file: Id) ?*Open {
+        if ((self.locks.get(file) orelse return null) != .exclusive) return null;
+        for (self.opens.values()) |open| if (open.use == .handle and open.file == file) return open;
+        return null;
+    }
+
+    /// The bytes of a `File` that getFile() made when the file `path` had the content `content`, after `change` writes into it: from `offset` on,
+    /// as many as `into` takes and the file has. Any thread; it waits for nobody's operation.
+    pub fn read(self: *FileStore, browser: *platform.BrowserPlatform, site: []const u8, path: []const []const u8, content: Id, change: u64, offset: u64, into: []u8) Error!usize {
         // By its name, each time: who asks may be another program than Crane's, and the number alone would do for any site's.
         const entry = try self.fileAt(browser, site, path);
         if (entry.content != content) return error.Changed;
+        {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            if ((self.changes.get(content) orelse 0) != change) return error.Changed;
+        }
         if (content == 0) return 0;
         const bytes = self.contentOf(content) catch |err| return if (err == error.NotFound) error.Changed else err;
         defer bytes.release();
@@ -334,7 +468,7 @@ pub const FileStore = struct {
 
     /// createWritable() (2.3.2): a shared lock on the file `path`, and a content for the stream, with what the file has where `keep`. The caller
     /// ends it, with `closeStream` or `letGo`.
-    pub fn openStream(self: *FileStore, browser: *platform.BrowserPlatform, site: []const u8, path: []const []const u8, keep: bool) Error!Opened {
+    pub fn openStream(self: *FileStore, browser: *platform.BrowserPlatform, site: []const u8, path: []const []const u8, keep: bool, asking: ?*Asking) Error!Opened {
         lock(&self.queue);
         defer unlock(&self.queue);
         try self.haveNumbers(browser);
@@ -352,6 +486,14 @@ pub const FileStore = struct {
         const bytes = try self.makeContent(content);
         errdefer self.removeContent(content);
         defer bytes.release();
+        {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            if (self.locks.get(entry.its.id)) |held| if (held == .exclusive) {
+                if (asking) |its| try its.in_way.append(self.allocator, entry.its.id);
+                return error.Locked;
+            };
+        }
         const size = if (keep) entry.its.size else 0;
         try self.grow(site, size, .open);
         errdefer self.shrink(site, size, .open);
@@ -360,58 +502,51 @@ pub const FileStore = struct {
             defer old.release();
             try bytes.copyFrom(old);
         }
-        const allocator = self.allocator;
-        const open = try allocator.create(Open);
-        errdefer allocator.destroy(open);
-        const its_site = try allocator.dupe(u8, site);
-        errdefer allocator.free(its_site);
-        const its_name = try allocator.dupe(u8, path[path.len - 1]);
-        errdefer allocator.free(its_name);
-        open.* = .{ .use = .stream, .site = its_site, .directory = entry.directory, .name = its_name, .file = entry.its.id, .content = content, .bytes = bytes.retain() };
-        errdefer bytes.release();
-        lock(&self.mutex);
-        defer unlock(&self.mutex);
-        try self.opens.ensureUnusedCapacity(allocator, 1);
-        // "Take a lock" with "shared".
-        const held = try self.locks.getOrPut(allocator, open.file);
-        if (held.found_existing) held.value_ptr.shared += 1 else held.value_ptr.* = .{ .shared = 1 };
-        self.last_open += 1;
-        self.opens.putAssumeCapacity(self.last_open, open);
-        return .{ .open = self.last_open, .size = size };
+        const open = try self.addOpen(.{ .use = .stream, .browser = browser, .site = &.{}, .directory = entry.directory, .name = &.{}, .file = entry.its.id, .content = content, .bytes = bytes }, site, path[path.len - 1], asking);
+        return .{ .open = open, .size = size };
     }
 
-    /// Puts `data` at `offset` into the stream's content ("write a chunk" 3.2.3): whole, or nothing of it.
-    pub fn writeStream(self: *FileStore, id: Id, offset: u64, data: []const u8) Error!void {
+    /// Puts `data` at `offset` into what is open: whole, or nothing of it. Of a stream "write a chunk" 3.2.3, of a handle write() (2.6.2).
+    pub fn write(self: *FileStore, id: Id, offset: u64, data: []const u8) Error!void {
         const open = try self.openOf(id);
         defer self.releaseOpen(open);
         const size = open.bytes.length();
         const end = std.math.add(u64, offset, data.len) catch return error.QuotaExceeded;
         const more = if (data.len == 0) 0 else end -| size;
-        try self.grow(open.site, more, .open);
-        errdefer self.shrink(open.site, more, .open);
+        try self.grow(open.site, more, open.share());
+        errdefer self.shrink(open.site, more, open.share());
+        try self.noteChange(open);
         try open.bytes.write(offset, data);
     }
 
-    /// The stream's content has `size` bytes from now on ("write a chunk" 3.2.5).
-    pub fn resizeStream(self: *FileStore, id: Id, size: u64) Error!void {
+    /// What is open has `size` bytes from now on ("write a chunk" 3.2.5, and truncate(), 2.6.3).
+    pub fn resize(self: *FileStore, id: Id, size: u64) Error!void {
         const open = try self.openOf(id);
         defer self.releaseOpen(open);
         const old = open.bytes.length();
-        try self.grow(open.site, size -| old, .open);
-        errdefer self.shrink(open.site, size -| old, .open);
+        try self.grow(open.site, size -| old, open.share());
+        errdefer self.shrink(open.site, size -| old, open.share());
+        try self.noteChange(open);
         try open.bytes.resize(size);
-        self.shrink(open.site, old -| size, .open);
+        self.shrink(open.site, old -| size, open.share());
+    }
+
+    /// A handle is about to write: a File of before has changed.
+    fn noteChange(self: *FileStore, open: *Open) Error!void {
+        if (open.use != .handle) return;
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        const count = try self.changes.getOrPutValue(self.allocator, open.content, 0);
+        count.value_ptr.* += 1;
+        open.written_ms = platform.wallMillis();
     }
 
     /// The stream's closeAlgorithm (2.5): the file has the stream's content from now on, and the lock is released - that too where it fails.
     pub fn closeStream(self: *FileStore, browser: *platform.BrowserPlatform, id: Id) Error!void {
+        defer self.settle(id, false);
         lock(&self.queue);
         defer unlock(&self.queue);
-        const open = open: {
-            lock(&self.mutex);
-            defer unlock(&self.mutex);
-            break :open (self.opens.fetchSwapRemove(id) orelse return error.NotFound).value;
-        };
+        const open = self.takeOpen(id) orelse return error.NotFound;
         defer self.releaseOpen(open);
         if (open.is_gone) return error.NotFound;
         const size = open.bytes.length();
@@ -439,15 +574,254 @@ pub const FileStore = struct {
         if (old.content != 0) self.removeContent(old.content);
     }
 
-    /// A stream that is not closed: its abortAlgorithm, or nobody has it any more. What it wrote is gone, and its lock. Any thread; waits for
-    /// nothing but the file's removal.
-    pub fn letGo(self: *FileStore, id: Id) void {
-        const open = open: {
+    // ------------------------------------------------------------------
+    // Synchronous handles (2.3.3, 2.6)
+    // ------------------------------------------------------------------
+
+    /// createSyncAccessHandle() (2.3.3): an exclusive lock on the file `path`, whose own content the handle reads and writes. The caller ends it,
+    /// with `letGo`.
+    pub fn openHandle(self: *FileStore, browser: *platform.BrowserPlatform, site: []const u8, path: []const []const u8, asking: ?*Asking) Error!Opened {
+        lock(&self.queue);
+        defer unlock(&self.queue);
+        if (path.len == 0) return error.NotFound;
+        const name = path[path.len - 1];
+        try self.haveNumbers(browser);
+        var txn = (try Txn.beginExisting(browser, .write, self.allocator)) orelse return error.NotFound;
+        defer txn.end();
+        const directory = try txn.directoryAt(site, path[0 .. path.len - 1]);
+        var entry = (try txn.entry(site, directory, name)) orelse return error.NotFound;
+        if (entry.kind != .file) return error.NotFound;
+        {
             lock(&self.mutex);
             defer unlock(&self.mutex);
-            break :open (self.opens.fetchSwapRemove(id) orelse return).value;
+            if (self.locks.contains(entry.id)) {
+                if (asking) |its| try its.in_way.append(self.allocator, entry.id);
+                return error.Locked;
+            }
+        }
+        try self.know(&txn, site);
+        const is_new = entry.content == 0;
+        if (is_new) entry.content = self.takeNumber();
+        const bytes = if (is_new) try self.makeContent(entry.content) else self.contentOf(entry.content) catch |err| return if (err == error.NotFound) error.StoreFailed else err;
+        defer bytes.release();
+        errdefer if (is_new) self.removeContent(entry.content);
+        // The file has it from here on, whatever becomes of the handle.
+        if (is_new) {
+            const row = try rowKey(self.allocator, site, directory, name);
+            defer self.allocator.free(row);
+            try txn.put(row, &entry.bytes());
+            try txn.commit();
+        }
+        const open = try self.addOpen(.{ .use = .handle, .browser = browser, .site = &.{}, .directory = directory, .name = &.{}, .file = entry.id, .content = entry.content, .bytes = bytes }, site, name, asking);
+        return .{ .open = open, .size = bytes.length() };
+    }
+
+    /// read() (2.6.1): fills `into` from `offset` on. How many bytes there were.
+    pub fn readHandle(self: *FileStore, id: Id, offset: u64, into: []u8) Error!usize {
+        const open = try self.openOf(id);
+        defer self.releaseOpen(open);
+        return open.bytes.read(offset, into);
+    }
+
+    /// getSize() (2.6.4).
+    pub fn sizeOfHandle(self: *FileStore, id: Id) Error!u64 {
+        const open = try self.openOf(id);
+        defer self.releaseOpen(open);
+        return open.bytes.length();
+    }
+
+    /// flush() (2.6.5): what was written is on the disk. (The row's size is put right at the next start, if it has to be: `removeLost`.)
+    pub fn flushHandle(self: *FileStore, id: Id) Error!void {
+        const open = try self.openOf(id);
+        defer self.releaseOpen(open);
+        return open.bytes.sync();
+    }
+
+    /// Nobody has the open file `id` any more: a stream's abortAlgorithm, a handle's close(), or what had it is gone. A stream's text is nobody's,
+    /// what a handle wrote is the file's. Its lock is free for every step that is asked for behind this. Any thread.
+    pub fn letGo(self: *FileStore, id: Id) void {
+        self.endOpen(id);
+        self.settle(id, false);
+    }
+
+    fn endOpen(self: *FileStore, id: Id) void {
+        const open = self.takeOpen(id) orelse return;
+        if (open.written_ms != null) if (self.sequence) |sequence| if (!sequence.onSequence()) if (self.allocator.create(CloseJob)) |job| {
+            job.* = .{ .files = self, .open = open };
+            return sequence.post(&job.job);
+        } else |_| {};
+        self.endHandle(open);
+    }
+
+    const CloseJob = struct {
+        job: sequence_mod.Job = .{ .run = run, .drop = drop },
+        files: *FileStore,
+        open: *Open,
+
+        fn run(job: *sequence_mod.Job) void {
+            const self: *CloseJob = @fieldParentPtr("job", job);
+            self.files.endHandle(self.open);
+            self.files.allocator.destroy(self);
+        }
+
+        fn drop(job: *sequence_mod.Job) void {
+            const self: *CloseJob = @fieldParentPtr("job", job);
+            self.files.releaseOpen(self.open);
+            self.files.allocator.destroy(self);
+        }
+    };
+
+    /// The reference that `opens` had goes. The file's row learns what a handle has written, and then its lock is released.
+    fn endHandle(self: *FileStore, open: *Open) void {
+        defer self.releaseOpen(open);
+        const written = open.written_ms orelse return;
+        if (open.is_gone) return;
+        lock(&self.queue);
+        defer unlock(&self.queue);
+        self.updateRow(open, written) catch |err| log.warn("the size of a site's file was not written down ({s})", .{@errorName(err)});
+    }
+
+    fn updateRow(self: *FileStore, open: *Open, written: i64) Error!void {
+        var txn = (try Txn.beginExisting(open.browser, .write, self.allocator)) orelse return;
+        defer txn.end();
+        var entry = (try txn.entry(open.site, open.directory, open.name)) orelse return;
+        if (entry.id != open.file) return;
+        entry.size = open.bytes.length();
+        entry.modified_ms = written;
+        const row = try rowKey(self.allocator, open.site, open.directory, open.name);
+        defer self.allocator.free(row);
+        try txn.put(row, &entry.bytes());
+        try txn.commit();
+    }
+
+    // ------------------------------------------------------------------
+    // Files that are open, and wanted by another
+    // ------------------------------------------------------------------
+
+    pub const Way = enum {
+        /// Nobody has them any more.
+        free,
+        /// Somebody shows the page that has one.
+        closed,
+        /// The waiter hears it.
+        asked,
+    };
+
+    /// The files `in_way` are open, and wanted. A page that the back/forward cache keeps with one of them is given up, and what it has open ends:
+    /// it would stand in the way of a page that is shown, for as long as it is kept. Chrome does so for these files, and for Web Locks and
+    /// IndexedDB as here. In `.asked` `waiter` may have been ready before this returns.
+    pub fn makeWay(self: *FileStore, in_way: []const Id, waiter: ?*Waiter) Way {
+        var ends: std.ArrayListUnmanaged(Id) = .empty;
+        defer ends.deinit(self.allocator);
+        const way = self.contend(in_way, waiter, &ends) catch .closed;
+        for (ends.items) |id| self.letGo(id);
+        return way;
+    }
+
+    fn contend(self: *FileStore, in_way: []const Id, waiter: ?*Waiter, ends: *std.ArrayListUnmanaged(Id)) Allocator.Error!Way {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        for (self.opens.values()) |open| if (open.holder == null and std.mem.findScalar(Id, in_way, open.file) != null) return .closed;
+        try ends.ensureUnusedCapacity(self.allocator, self.opens.count());
+        try self.asked.ensureUnusedCapacity(self.allocator, self.opens.count());
+        var way: Way = .free;
+        const others = self.asked.items.len;
+        for (self.opens.keys(), self.opens.values()) |id, open| {
+            if (std.mem.findScalar(Id, in_way, open.file) == null) continue;
+            switch (open.holder.?.contend(open.holder.?.context, id)) {
+                .stays => way = .closed,
+                .breaks => ends.appendAssumeCapacity(id),
+                .asked => {
+                    self.asked.appendAssumeCapacity(.{ .open = id, .waiter = waiter });
+                    if (waiter == null) way = .closed;
+                },
+            }
+        }
+        const asked = self.asked.items[others..];
+        // (What it answers holds all the same.)
+        if (way == .closed) for (asked) |*one| {
+            one.waiter = null;
         };
-        self.releaseOpen(open);
+        if (way == .closed or asked.len == 0) return way;
+        waiter.?.left = asked.len;
+        return .asked;
+    }
+
+    /// The process that has `id` open answers what it was asked first (`Contention.asked`): whether it gives it up. Any thread.
+    pub fn contentionAnswered(self: *FileStore, id: Id, breaks: bool) void {
+        if (breaks) return self.holderGone(id);
+        if (self.takeAnswered(id, false)) |answered| answered.tell();
+    }
+
+    /// Whoever had `id` open has gone, or is given up. Any thread.
+    pub fn holderGone(self: *FileStore, id: Id) void {
+        self.endOpen(id);
+        self.settle(id, true);
+    }
+
+    /// `id` is open no more, so nobody asks for it again: all who wait for it hear whether it is free for them.
+    fn settle(self: *FileStore, id: Id, is_free: bool) void {
+        while (self.takeAnswered(id, is_free)) |answered| answered.tell();
+    }
+
+    const Answered = struct {
+        /// Who has heard of all that he waited for.
+        waiter: ?*Waiter,
+
+        fn tell(self: Answered) void {
+            if (self.waiter) |waiter| waiter.ready(waiter, waiter.is_free);
+        }
+    };
+
+    /// The first question about `id` is answered. Null: there is none.
+    fn takeAnswered(self: *FileStore, id: Id, is_free: bool) ?Answered {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        for (self.asked.items, 0..) |one, at| if (one.open == id) {
+            _ = self.asked.orderedRemove(at);
+            const waiter = one.waiter orelse return .{ .waiter = null };
+            waiter.left -= 1;
+            if (!is_free) waiter.is_free = false;
+            return .{ .waiter = if (waiter.left == 0) waiter else null };
+        };
+        return null;
+    }
+
+    fn takeOpen(self: *FileStore, id: Id) ?*Open {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return (self.opens.fetchSwapRemove(id) orelse return null).value;
+    }
+
+    /// `of` is open from here on, with a copy of `site` and `name` and a reference to its content, and has its lock. Its number. `queue` is held, and
+    /// nobody has a lock that is in the way.
+    fn addOpen(self: *FileStore, of: Open, site: []const u8, name: []const u8, asking: ?*Asking) Error!Id {
+        const allocator = self.allocator;
+        const open = try allocator.create(Open);
+        errdefer allocator.destroy(open);
+        open.* = of;
+        open.site = try allocator.dupe(u8, site);
+        errdefer allocator.free(open.site);
+        open.name = try allocator.dupe(u8, name);
+        errdefer allocator.free(open.name);
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        try self.opens.ensureUnusedCapacity(allocator, 1);
+        // "Take a lock" (2.1).
+        const held = try self.locks.getOrPut(allocator, open.file);
+        switch (open.use) {
+            .stream => if (held.found_existing) {
+                held.value_ptr.shared += 1;
+            } else {
+                held.value_ptr.* = .{ .shared = 1 };
+            },
+            .handle => held.value_ptr.* = .exclusive,
+        }
+        _ = open.bytes.retain();
+        if (asking) |its| std.mem.swap(?Holder, &open.holder, &its.holder);
+        self.last_open += 1;
+        self.opens.putAssumeCapacity(self.last_open, open);
+        return self.last_open;
     }
 
     /// The last of its references ends it: what it wrote goes, unless a file has it by now, and its lock.
@@ -460,7 +834,7 @@ pub const FileStore = struct {
         }
         const size = open.bytes.length();
         const allocator = self.allocator;
-        if (open.content != 0) self.removeContent(open.content);
+        if (open.use == .stream and open.content != 0) self.removeContent(open.content);
         {
             lock(&self.mutex);
             defer unlock(&self.mutex);
@@ -470,11 +844,13 @@ pub const FileStore = struct {
                     count.* -= 1;
                     if (count.* == 0) _ = self.locks.swapRemove(open.file);
                 },
+                .exclusive => _ = self.locks.swapRemove(open.file),
             };
-            if (!open.is_gone) if (self.sites.getPtr(open.site)) |site| {
+            if (open.use == .stream and !open.is_gone) if (self.sites.getPtr(open.site)) |site| {
                 site.open -|= size;
             };
         }
+        if (open.holder) |holder| holder.deinit(holder.context);
         open.bytes.release();
         allocator.free(open.site);
         allocator.free(open.name);
@@ -483,7 +859,8 @@ pub const FileStore = struct {
 
     /// At the end of everything.
     fn destroyOpen(self: *FileStore, open: *Open) void {
-        if (self.folder != null and open.content != 0) self.removeContent(open.content);
+        if (self.folder != null and open.use == .stream and open.content != 0) self.removeContent(open.content);
+        if (open.holder) |holder| holder.deinit(holder.context);
         open.bytes.release();
         self.allocator.free(open.site);
         self.allocator.free(open.name);
@@ -661,6 +1038,10 @@ pub const FileStore = struct {
         for (gone.entries.items) |one| try txn.delete(one.row);
         try txn.commit();
         self.letGoOf(site, &gone);
+        // (A handle may have written more than its file's row has.)
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        if (self.sites.getPtr(site)) |its| its.kept = 0;
     }
 
     /// The entries of `gone` have no rows any more.
@@ -715,6 +1096,11 @@ pub const FileStore = struct {
 
     /// No row names it, and no stream: who still reads it may finish.
     fn removeContent(self: *FileStore, id: Id) void {
+        {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            _ = self.changes.swapRemove(id);
+        }
         if (self.folder != null) {
             // (Else it goes at the next start, `removeLost`.)
             const path = self.pathOf(id) catch return;
@@ -757,8 +1143,9 @@ pub const FileStore = struct {
         return self.next_number;
     }
 
-    /// The profile's contents that no row names: of streams that an earlier Browser ended with, and of files whose removal it did not come to.
-    /// The storage sequence's first job here, before any page has a file.
+    /// The profile's contents that no row names go: of streams that an earlier Browser ended with, and of files whose removal it did not come to.
+    /// And a file that it ended with while a handle had written into it has the size that it has. The storage sequence's first job here, before
+    /// any page has a file.
     fn removeLost(self: *FileStore, browser: *platform.BrowserPlatform) Error!void {
         const entries = platform.listDirectory(self.allocator, .from(self.folder.?)) catch |err| return switch (err) {
             error.NotFound => {},
@@ -771,18 +1158,37 @@ pub const FileStore = struct {
         }
         var named: std.AutoHashMapUnmanaged(Id, void) = .empty;
         defer named.deinit(self.allocator);
+        var wrong: Gone = .{};
+        defer wrong.deinit(self.allocator);
         if (try Txn.beginExisting(browser, .read, self.allocator)) |begun| {
             var txn = begun;
             defer txn.end();
             var cursor = try txn.cursorUnder(&.{entry_tag}, &.{entry_tag});
             defer cursor.close();
             while (try cursor.next(self.allocator)) |row| {
-                defer {
+                defer self.allocator.free(row.value);
+                errdefer self.allocator.free(row.key);
+                var entry = try Entry.of(row.value);
+                try named.put(self.allocator, entry.content, {});
+                const size = if (entry.content == 0) 0 else size: {
+                    const path = try self.pathOf(entry.content);
+                    defer self.allocator.free(path);
+                    break :size (platform.fileInfo(.from(path)) catch break :size entry.size).size;
+                };
+                if (size == entry.size) {
                     self.allocator.free(row.key);
-                    self.allocator.free(row.value);
+                    continue;
                 }
-                try named.put(self.allocator, (try Entry.of(row.value)).content, {});
+                entry.size = size;
+                try wrong.entries.ensureUnusedCapacity(self.allocator, 1);
+                wrong.entries.appendAssumeCapacity(.{ .row = row.key, .entry = entry });
             }
+        }
+        if (wrong.entries.items.len != 0) {
+            var txn = try Txn.begin(browser, .write, self.allocator);
+            defer txn.end();
+            for (wrong.entries.items) |one| try txn.put(one.row, &one.entry.bytes());
+            try txn.commit();
         }
         for (entries) |entry| {
             const number = std.fmt.parseUnsigned(Id, entry.name.slice(), 10) catch continue;

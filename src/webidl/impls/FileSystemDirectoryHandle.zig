@@ -46,3 +46,13 @@ pub fn call_keys(instance: *runtime.Instance) anyerror!runtime.JSValue {
 pub fn call_values(instance: *runtime.Instance) anyerror!runtime.JSValue {
     return iteration.start(instance, .values);
 }
+
+/// The serialization steps (2.2).
+pub fn serializationSteps(value: *runtime.Instance, serialized: *runtime.SerializationRecord) !void {
+    return handles.serialize(value, serialized);
+}
+
+/// The deserialization steps (2.2).
+pub fn deserializationSteps(serialized: *runtime.DeserializationRecord, value: *runtime.Instance, target_realm: runtime.Context) !void {
+    return handles.deserialize(serialized, value, .directory, target_realm);
+}

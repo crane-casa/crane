@@ -8,4 +8,5 @@ pub const handles = @import("handles.zig");
 pub const Locator = handles.Locator;
 pub const iteration = @import("iteration.zig");
 pub const writable = @import("writable.zig");
+pub const sync_access = @import("sync_access.zig");
 pub const environmentEnded = @import("steps.zig").environmentEnded;
