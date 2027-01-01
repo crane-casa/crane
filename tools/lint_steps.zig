@@ -5,9 +5,9 @@
 const std = @import("std");
 
 /// The checks that do not carry the lints' prefix: the committed generated
-/// trees against a regeneration, a src/ test block no suite runs, and an
-/// import of the impls from outside the generated layer.
-pub const checks = [_][]const u8{ "codegen-check", "check-src-tests", "check-impls-boundary" };
+/// trees against a regeneration, and an import of the impls from outside the
+/// generated layer.
+pub const checks = [_][]const u8{ "codegen-check", "check-impls-boundary" };
 
 /// Whether the step named `name` is one of them. A lint is known by its
 /// name, `lint-<what>`, so one added later needs no list.

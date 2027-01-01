@@ -259,7 +259,8 @@ fn checkEveryTestDirectoryIsASuite(b: *std.Build, suite_dirs: []const []const u8
 /// held to this without being listed anywhere.
 ///
 /// And fails it when a test program has to be made for a lint: the lints are asked for by themselves, by each
-/// proof of a change, and the programs of src/ took it from two minutes to fifteen and more (GitHub #2035).
+/// proof of a change, and the 99 programs of src/ were six of every seven instructions of that after a change of one
+/// line (GitHub #2035).
 fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step, test_programs: []const *std.Build.Step.Compile) void {
     const gpa = b.allocator;
     const needed = stepsUnder(gpa, lints);
@@ -916,10 +917,12 @@ fn addSuiteRuntimeInputs(b: *std.Build, run: *std.Build.Step.Run, launch: *const
 /// not the imports': every executable `addSuiteRun` was given whose root is
 /// in src/ lists its tests (`test_launcher <exe> --list`, cached with the
 /// executable), and the tool fails on any src/ file whose blocks none lists,
-/// but for tools/src_test_reach_baseline.txt's. Part of `lints` where `test` makes
-/// every suite (`full`, no -Dtest-file); `check-src-tests` runs it alone, and
-/// `check-src-tests -- --update` lowers the baseline. `not_built`: src/
-/// directories this configuration compiles nothing of.
+/// but for tools/src_test_reach_baseline.txt's. Part of `test` where that makes
+/// every suite (`full`, no -Dtest-file) and has the executables; `check-src-tests`
+/// runs it alone, and `check-src-tests -- --update` lowers the baseline.
+/// `lints` asks the sources (`lint-src-tests`, GitHub #2035): a file that no
+/// executable's root imports by its path is in none, and no executable is made
+/// for that. `not_built`: src/ directories this configuration compiles nothing of.
 fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, lints_step: *std.Build.Step, full: bool, whole: bool, not_built: []const []const u8) void {
     const module = b.createModule(.{
         .root_source_file = b.path("tools/src_test_reach.zig"),
@@ -937,12 +940,19 @@ fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
         return;
     }
     const exe = b.addExecutable(.{ .name = "src_test_reach", .root_module = module });
+    // (A program of its own by its name, for `checkLints`: of what `lints` runs `test` runs nothing beside it.)
+    const by_imports_exe = b.addExecutable(.{ .name = "src_test_imports", .root_module = module });
+    const by_imports = b.addRunArtifact(by_imports_exe);
+    by_imports.setName("lint src/ test blocks are imported");
+    by_imports.addArg("--by-imports");
+    b.step("lint-src-tests", "Fail on a src/ test block whose file no test program's root imports (tools/src_test_reach.zig; lints' form of check-src-tests, which asks the programs)").dependOn(&by_imports.step);
+    lints_step.dependOn(&by_imports.step);
     // The check `test` runs (never with --update), and the named step's,
     // which takes `-- --update` or `-- --list`.
     const check = b.addRunArtifact(exe);
     check.setName("check src/ test blocks run");
     const by_hand = b.addRunArtifact(exe);
-    for ([_]*std.Build.Step.Run{ check, by_hand }) |run| {
+    for ([_]*std.Build.Step.Run{ by_imports, check, by_hand }) |run| {
         // It reads src/ and the baseline, which the build graph does not track.
         run.has_side_effects = true;
         run.setCwd(b.path("."));
@@ -961,6 +971,7 @@ fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
         // One listing per executable.
         if (std.mem.indexOfScalar(*std.Build.Step.Compile, listed.items, test_exe) != null) continue;
         listed.append(b.allocator, test_exe) catch @panic("OOM");
+        by_imports.addArg(b.fmt("--{s}={s}", .{ if (own != null) "own-root" else "root", sub_path }));
         const list = b.addRunArtifact(launch.launcher);
         list.setName(b.fmt("list the tests of {s} ({s})", .{ test_exe.name, sub_path }));
         list.addArtifactArg(test_exe);
@@ -973,7 +984,7 @@ fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
     }
     by_hand.addPassthruArgs();
     check_step.dependOn(&by_hand.step);
-    lints_step.dependOn(&check.step);
+    test_step.dependOn(&check.step);
 }
 
 /// The file whose tests alone `test_exe` runs (test_launcher `--own`): a module of the WPT runner's, which is a program's root and is
@@ -4659,7 +4670,7 @@ pub fn build(b: *std.Build) void {
     // minutes before a long gate is what the gate runs. Each adds itself
     // where it is defined; checkLints, at the end of build(), fails the step
     // when one did not.
-    const lints_step = b.step("lints", "Run every lint and generated-file check of the test step - each lint-*, codegen-check, check-src-tests, check-impls-boundary - and no test suite");
+    const lints_step = b.step("lints", "Run every lint and generated-file check of the test step - each lint-*, codegen-check, check-impls-boundary - and no test suite");
     test_step.dependOn(lints_step);
     // The storage engines' test executables, compiled and not run (lane
     // prof1, the integrator 2026-11-21 9:03 PM ET: a compile break in a test
