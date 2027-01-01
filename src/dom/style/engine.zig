@@ -2619,6 +2619,14 @@ pub const StyleEngine = struct {
         return areaHasFocus(self, focused, &stamp.key) == stamp.focus_matches;
     }
 
+    /// Whether a sheet of `document`'s own tree may have an @view-transition rule (SheetRecord.mayAskForTransition).
+    fn mayAskForTransition(self: *const StyleEngine, document: *runtime.Instance) bool {
+        for (self.owners.items) |owner| if (owner.root.node_type == NodeBase.DOCUMENT_NODE and owner.record.mayAskForTransition()) return true;
+        const adopted = hooks.adoptedSheetsOf(document) orelse return false;
+        for (adopted.records.items) |record| if (record.mayAskForTransition()) return true;
+        return false;
+    }
+
     /// The active sheets, rebuilt first if anything they depend on moved.
     pub fn ensureActive(self: *StyleEngine, document: *runtime.Instance) Error!*Active {
         if (builtin.mode == .debug) if (self.rare) |rare| {
@@ -13343,6 +13351,24 @@ pub fn setViewTransitionSheet(document: *runtime.Instance, text: ?[]const u8) Er
     // Its rules have animations, which begin with no read.
     if (made != null) engine.noteAnimationDeclaration(document);
     engine.moveGeneration(.view_transition);
+}
+
+/// The @view-transition rule of `document` that counts (View Transitions 2 12.3): the last one whose conditions hold, of the strongest cascade layer. Not a shadow tree's. BORROWED, until script runs.
+pub fn viewTransitionRule(document: *runtime.Instance) Error!?*const css.view_transition_rule.Data {
+    const engine = hooks.engineOf(document) orelse return null;
+    // (To build the sheets asks for the size of the window, a frame's of the boxes around it: not for a page that has no such rule.)
+    if (!engine.mayAskForTransition(document)) return null;
+    const active = try engine.ensureActive(document);
+    var best: ?*const css.view_transition_rule.Data = null;
+    var best_layer: u16 = 0;
+    for (active.sheets.items) |*s| for (s.contents.view_transition_rules.items) |entry| {
+        if (!s.contents.conditionHolds(entry.condition, &active.media)) continue;
+        const layer: u16 = if (entry.layer) |l| s.layer_order[l] else s.import_layer orelse css.cascade.unlayered;
+        if (best != null and layer < best_layer) continue;
+        best = entry.rule.data.view_transition;
+        best_layer = layer;
+    };
+    return best;
 }
 
 /// Whether `document`'s style engine matches Fullscreen 5.2's user-agent

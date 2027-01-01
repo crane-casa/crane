@@ -70,12 +70,15 @@ pub const DocumentState = struct {
     /// its own (`queueSlot`).
     queue: std.ArrayList(QueueEntry) = .empty,
     next_queue_id: u64 = 0,
+    /// "inbound view transition params": what the page before this one looked like (Level 2 12.1.1), until the document is revealed. OWNED.
+    inbound: ?*Params = null,
 
     pub const QueueEntry = struct { transition: Link, id: u64 };
 
     pub fn deinit(self: *DocumentState, allocator: Allocator) void {
         // The edges die with the document's wrapper; nothing else is held.
         self.queue.deinit(allocator);
+        if (self.inbound) |params| params.destroy();
         self.* = .{};
     }
 };
@@ -217,6 +220,19 @@ pub const Captured = struct {
         self.* = undefined;
     }
 
+    /// What the next page gets of it: all but the new element, which there is none of. The picture goes over and is not copied.
+    fn handOver(self: *Captured, allocator: Allocator) Allocator.Error!Captured {
+        var copy: Captured = .{ .name = try allocator.dupe(u8, self.name), .has_old_image = self.has_old_image, .old_box = self.old_box };
+        errdefer copy.deinit(allocator);
+        for (&copy.old_values, self.old_values) |*to, from| if (from) |value| {
+            to.* = try allocator.dupe(u8, value);
+        };
+        copy.classes = try copyNames(allocator, self.classes);
+        copy.old_picture = self.old_picture;
+        self.old_picture = null;
+        return copy;
+    }
+
     /// Its new element, as long as that is there: what `::view-transition-new()` shows, live.
     pub fn newElement(self: *const Captured) ?*runtime.Instance {
         return (self.new_element orelse return null).get();
@@ -246,6 +262,54 @@ fn freeClasses(allocator: Allocator, classes: [][]u8) void {
     if (classes.len != 0) allocator.free(classes);
 }
 
+/// OWNED by the caller.
+fn copyNames(allocator: Allocator, names: []const []const u8) Allocator.Error![][]u8 {
+    if (names.len == 0) return &.{};
+    const copies = try allocator.alloc([]u8, names.len);
+    var made: usize = 0;
+    errdefer {
+        for (copies[0..made]) |copy| allocator.free(copy);
+        allocator.free(copies);
+    }
+    for (names) |name| {
+        copies[made] = try allocator.dupe(u8, name);
+        made += 1;
+    }
+    return copies;
+}
+
+/// Level 2 12.1.4 "view transition params": what the page that is left looked like, for the one that comes. Nothing in it is of the old page's realm (GitHub #2505).
+pub const Params = struct {
+    allocator: Allocator,
+    named: std.ArrayList(Captured) = .empty,
+    size: [2]f64,
+    /// When the navigation began to wait for it: a page that is revealed `update_timeout_ms` later does without.
+    began: u64,
+
+    pub fn destroy(self: *Params) void {
+        for (self.named.items) |*captured| captured.deinit(self.allocator);
+        self.named.deinit(self.allocator);
+        self.allocator.destroy(self);
+    }
+
+    fn isLate(began: u64) bool {
+        return now() -| began > update_timeout_ms * std.time.ns_per_ms;
+    }
+
+    fn now() u64 {
+        return @import("platform").monotonicNow().ns;
+    }
+};
+
+/// "outbound post-capture steps": the navigation that waits until the page it leaves is captured. `go` is called once, whatever becomes of the transition: with what was captured, which is its to
+/// destroy, or null. It runs in the middle of a frame, and leaves the navigation itself for a task.
+pub const Outbound = struct {
+    context: *anyopaque,
+    go: *const fn (context: *anyopaque, params: ?*Params) void,
+    /// The params' own.
+    allocator: Allocator,
+};
+
 pub const Transition = struct {
     allocator: Allocator,
     /// The ViewTransition object.
@@ -267,6 +331,11 @@ pub const Transition = struct {
     /// §7.5 step 8 waits on the update callback done promise; it had not
     /// settled when the transition was skipped.
     finish_after_update: bool = false,
+    /// The navigation that waits for its capture, and when it began to: a transition to another page, in the old one.
+    outbound: ?Outbound = null,
+    outbound_began: u64 = 0,
+    /// It is one, whether that navigation waits still or not: this document's own frames do nothing more for it.
+    is_outbound: bool = false,
     /// What ends the wait for the update callback (§7.4 step 9), while that goes on.
     timeout: ?*Timeout = null,
     /// The rules of the dynamic style sheet as they were written last. Owned.
@@ -297,6 +366,7 @@ pub const Transition = struct {
     /// With its owner, whatever became of the owner's realm: the edges it has go by name (engine.forgetTracedChild).
     pub fn deinit(self: *Transition) void {
         self.endTimeout();
+        self.proceed(null);
         if (self.rules) |rules| self.allocator.free(rules);
         self.rules = null;
         self.update_callback_done.deinit(self.owner);
@@ -319,6 +389,13 @@ pub const Transition = struct {
             captured.deinit(self.allocator);
         }
         self.named.clearRetainingCapacity();
+    }
+
+    /// The navigation that waited goes on, with `params`.
+    fn proceed(self: *Transition, params: ?*Params) void {
+        const outbound = self.outbound orelse return;
+        self.outbound = null;
+        outbound.go(outbound.context, params);
     }
 
     fn endTimeout(self: *Transition) void {
@@ -485,8 +562,9 @@ pub fn performPendingTransitionOperations(document: *runtime.Instance, frame: up
     };
     const transition = transitionOf(instance) orelse return;
     switch (transition.phase) {
-        // 1.1
-        .pending_capture => setup(transition) catch {},
+        // (Level 2 12.5.1.5.)
+        .pending_capture => if (transition.is_outbound) captureOutbound(transition, document) else setup(transition) catch {},
+        // 1.1 above.
         // 1.2
         .animating => handleTransitionFrame(transition) catch {},
         else => {},
@@ -552,7 +630,9 @@ const Task = struct {
             // §7.6 (`pageVisibilityChanged`).
             .page_hidden => skipWithException(transition, "InvalidStateError", "The document became hidden.") catch {},
             // §7.4 steps 9.2.1 and 9.2.2. (Its callback may have answered since: it is no wait any more.)
-            .timed_out => if (transition.phase == .update_callback_called and transition.update_callback_done.status == .pending) skipWithException(transition, "TimeoutError", "The update callback took too long.") catch {},
+            .timed_out => if (transition.outbound != null) {
+                skipWithException(transition, "TimeoutError", "The page was not captured in time.") catch {};
+            } else if (transition.phase == .update_callback_called and transition.update_callback_done.status == .pending) skipWithException(transition, "TimeoutError", "The update callback took too long.") catch {},
         }
     }
 
@@ -919,6 +999,124 @@ fn activate(transition: *Transition) !void {
 }
 
 // ============================================================================
+// Level 2 §12.5: from one page to the next
+// ============================================================================
+
+/// 12.3 "resolve @view-transition rule": the types of `document`'s rule, or null for "skip transition". BORROWED, until script runs.
+fn ruleOf(document: *runtime.Instance) ?[]const []const u8 {
+    // 1.
+    if ((interfaces.Document.get_visibilityState(document) catch ._hidden_) != ._visible_) return null;
+    // 2-5.
+    const rule = (style_engine.viewTransitionRule(document) catch null) orelse return null;
+    if (rule.navigation != .auto) return null;
+    // 6-8.
+    return rule.typeList();
+}
+
+/// "can initiate outbound view transition" of `document`, which has been revealed. (Asked when it is wanted: a navigation ends in the thread of the page that it leaves.)
+pub fn canStartOutbound(document: *runtime.Instance) bool {
+    return ruleOf(document) != null;
+}
+
+/// A new ViewTransition that is `document`'s active one, with `types`, which are copied.
+fn newActive(document: *runtime.Instance, types: []const []const u8) !*Transition {
+    const state = (try style_engine.ensureViewTransitionState(document)) orelse return error.InvalidStateError;
+    const copies = try copyNames(document.ctx.allocator, types);
+    const instance = interfaces.ViewTransition.init(document.ctx.allocator, document.ctx) catch |err| {
+        freeClasses(document.ctx.allocator, copies);
+        return err;
+    };
+    const transition = transitionOf(instance) orelse {
+        freeClasses(document.ctx.allocator, copies);
+        return error.InvalidStateError;
+    };
+    transition.active_types = copies;
+    transition.document = Link.to(document);
+    setActive(document, state, instance);
+    stateMoved(document);
+    return transition;
+}
+
+/// 12.5.1.2 "setup cross-document view-transition" in `document`, which a navigation is about to replace: its new ViewTransition, which `pageswap` is fired with, or null where there is none; only
+/// then is `outbound` not called. The document is captured at its next frame.
+pub fn startOutbound(document: *runtime.Instance, outbound: Outbound) ?*runtime.Instance {
+    // 2-4.
+    if (ruleOf(document) == null) return null;
+    // 5. "If oldDocument's active view transition is not null, then skip [it] with an "AbortError" DOMException".
+    if (activeOf(document)) |previous| if (transitionOf(previous)) |transition| skipWithException(transition, "AbortError", "The page is left.") catch {};
+    // 6, 7 and 9.
+    const transition = newActive(document, ruleOf(document) orelse return null) catch return null;
+    // 8.
+    transition.is_outbound = true;
+    transition.outbound = outbound;
+    transition.outbound_began = Params.now();
+    // (One that gets no frame.)
+    Timeout.start(transition);
+    update_the_rendering.requestFrame(document);
+    // 11.
+    return transition.owner;
+}
+
+/// 12.5.1.5: `document`, which a navigation waits for, is captured, and the navigation goes on. What the page does from then on is in no picture, and its ViewTransition is skipped as the page is hidden.
+fn captureOutbound(transition: *Transition, document: *runtime.Instance) void {
+    const outbound = transition.outbound orelse return;
+    transition.endTimeout();
+    // 2-6. (The page stands still for no longer than this takes.)
+    transition.proceed(captureFor(transition, document, outbound.allocator) catch null);
+}
+
+fn captureFor(transition: *Transition, document: *runtime.Instance, allocator: Allocator) !?*Params {
+    if (Params.isLate(transition.outbound_began) or try captureOldState(transition, document) != null) return null;
+    const params = try allocator.create(Params);
+    params.* = .{ .allocator = allocator, .size = transition.initial_size orelse .{ 0, 0 }, .began = transition.outbound_began };
+    errdefer params.destroy();
+    try params.named.ensureTotalCapacityPrecise(allocator, transition.named.items.len);
+    for (transition.named.items) |*captured| params.named.appendAssumeCapacity(try captured.handOver(allocator));
+    transition.clearNamed();
+    return params;
+}
+
+/// `document`, just made or about to be shown again, comes after a page that looked like `params`, which are its from here on.
+pub fn setInbound(document: *runtime.Instance, params: *Params) void {
+    const state = (style_engine.ensureViewTransitionState(document) catch null) orelse return params.destroy();
+    if (state.inbound) |old| old.destroy();
+    state.inbound = params;
+}
+
+/// 12.5.2 "resolve inbound cross-document view-transition" for `document`, which is being revealed: its ViewTransition, for `pagereveal`, or null.
+pub fn resolveInbound(document: *runtime.Instance) !?*runtime.Instance {
+    const state = stateOf(document) orelse return null;
+    // 4-6.
+    const params = state.inbound orelse return null;
+    state.inbound = null;
+    defer params.destroy();
+    if (Params.isLate(params.began)) return null;
+    // 7.
+    if (activeOf(document) != null) return null;
+    // 8-11 and 14.
+    const transition = try newActive(document, ruleOf(document) orelse return null);
+    errdefer clear(transition, document);
+    transition.initial_size = params.size;
+    try transition.named.ensureTotalCapacityPrecise(transition.allocator, params.named.items.len);
+    for (params.named.items) |*captured| transition.named.appendAssumeCapacity(try captured.handOver(transition.allocator));
+    // 12.
+    transition.update_callback_done.resolve(transition.owner, .undefined);
+    // 13.
+    transition.phase = .update_callback_called;
+    return transition.owner;
+}
+
+/// HTML "reveal" step 5: `instance`, which `resolveInbound` made, is activated, and what its promises are waited for with runs before the frame goes on.
+pub fn activateInbound(instance: *runtime.Instance) void {
+    engine.runTaskInRealm(instance.ctx, struct {
+        fn steps(data: ?*anyopaque) void {
+            const transition = transitionOf(@ptrCast(@alignCast(data.?))) orelse return;
+            activate(transition) catch {};
+        }
+    }.steps, instance) catch {};
+}
+
+// ============================================================================
 // §7.3.3 and §7.9: the dynamic view transition style sheet
 // ============================================================================
 
@@ -1201,6 +1399,8 @@ pub fn skip(transition: *Transition, reason: runtime.JSValue) !void {
     };
     // 6.
     transition.phase = .done;
+    // (Level 2 12.5.1.4.)
+    transition.proceed(null);
     // 7. "Reject transition's ready promise with reason."
     transition.ready.reject(owner, reason);
     // 8. "Resolve transition's finished promise with the result of reacting
@@ -1228,9 +1428,14 @@ pub fn skip(transition: *Transition, reason: runtime.JSValue) !void {
 /// with the transition that it was left with. So the state is asked here, and the
 /// task skips the transition that it was queued for.
 pub fn pageVisibilityChanged(document: *runtime.Instance) void {
+    if ((interfaces.Document.get_visibilityState(document) catch ._hidden_) == ._visible_) return;
+    // What the page before it looked like is for one that is seen at once (Level 2 12.3, asked as it is revealed): one that was hidden meanwhile does without.
+    if (stateOf(document)) |state| if (state.inbound) |params| {
+        state.inbound = null;
+        params.destroy();
+    };
     const transition = transitionOf(activeOf(document) orelse return) orelse return;
     if (transition.phase == .done) return;
-    if ((interfaces.Document.get_visibilityState(document) catch ._hidden_) == ._visible_) return;
     queueTask(transition, .page_hidden) catch {};
 }
 
@@ -1285,6 +1490,7 @@ pub fn documentDestroyed(document: *runtime.Instance) void {
     const transition = transitionOf(instance) orelse return setActive(document, state, null);
     transition.phase = .done;
     transition.endTimeout();
+    transition.proceed(null);
     state.rendering_suppression = false;
     // (No style of a document that goes hears of it.)
     setActive(document, state, null);
