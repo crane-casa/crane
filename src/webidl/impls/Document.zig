@@ -2544,6 +2544,7 @@ pub fn set_designMode(instance: *runtime.Instance, value: runtime.DOMString) any
     // second is every element's, and the layout keeps an empty editing host
     // a line, so it reads them all again.
     if (was_on != is_on) {
+        if (is_on) if (@import("dom").instance_bridge.getNodeBase(instance)) |base| @import("dom").editors_seen.note(base);
         @import("html").focus.focusVisibleInputsChanged(instance);
         internal.style_engine.notifyDynamicStateChanged(instance);
     }
