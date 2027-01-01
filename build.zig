@@ -1568,11 +1568,11 @@ fn makeWithLlvm(b: *std.Build) void {
 /// Has every Debug program with the whole browser in it that LLVM makes - on x86-64
 /// one with the thread checker or without debug information - made in `parts` parts
 /// (tools/llvm_parts/program_in_parts.zig): the analysis ends before LLVM begins, and
-/// LLVM gets a part at a time. Read once every step exists, and after every check of
+/// LLVM gets a part at a time, whose object is in `kept`, or null in this tree's own cache. Read once every step exists, and after every check of
 /// the programs' modules: it changes what they are made from. Fails `check` with the names
 /// of the programs that say in their own code where the startup data is
 /// (src/runtime/engine_startup_of_tests.zig); the engine adapter's own tests may.
-fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath, tool: *std.Build.Step.Compile, parts: u32, stay: bool, check: *std.Build.Step) void {
+fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath, tool: *std.Build.Step.Compile, parts: u32, kept: ?std.Build.LazyPath, stay: bool, check: *std.Build.Step) void {
     const makers = startupDataMakers(b, startup_inputs);
     var programs: std.ArrayList(*std.Build.Step.Compile) = .empty;
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
@@ -1596,7 +1596,7 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
     const bare: Memory = .{ .analysis = 6_300_000_000, .of_four = 4_000_000_000, .of_many = 900_000_000 };
     const with_names: Memory = .{ .analysis = 8_000_000_000, .of_four = 6_100_000_000, .of_many = 1_800_000_000 };
     const thread_checked: Memory = .{ .analysis = 8_000_000_000, .of_four = 5_800_000_000, .of_many = 1_800_000_000 };
-    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = tool, .parts = parts };
+    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = tool, .parts = parts, .kept = kept };
     var waiting: std.ArrayList(u8) = .empty;
     for (programs.items) |program| {
         const root = program.root_module;
@@ -7121,7 +7121,7 @@ pub fn build(b: *std.Build) void {
         "Build crane-release, wpt-runner and crane-webdriver-release QUICKLY, for an answer and never to ship: the release's own source, modes and checks, but LLVM optimizes the program in many parts, each by itself, and keeps the object of each, so that after a change only the parts with the change are made again: a tenth of the work of a release. It runs a quarter more instructions than the release, and has no counted profile and no debug information. The programs are in zig-out/quick/, each says what it is (crane.modes, the web tests' journal), and everything that publishes, times or proves refuses it (docs/building.md, \"A quick build\")",
     ) orelse b.option(bool, "counting-console", "The name that -Dquick-release had until January 2027") orelse false;
     releases.kept_parts = b.option(u32, "quick-parts", "In how many parts LLVM gets such a program (default 128; 1: in one)") orelse 128;
-    releases.kept = if (b.option([]const u8, "kept-objects", "Where the objects of its parts are kept, for every tree of this machine (default: in this tree's own cache)")) |path| .{ .cwd_relative = path } else null;
+    releases.kept = if (b.option([]const u8, "kept-objects", "Where the objects of a program in parts are kept, a quick build's and a Debug one's, for every tree of this machine (default: in this tree's own cache)")) |path| .{ .cwd_relative = path } else null;
     const crane_release_modes = if (quick_release) runner_build_mode.quickBuild(production_build.modes) else production_build.modes;
     const crash_handler_release_mod = b.createModule(.{
         .root_source_file = b.path("tools/crash_handler.zig"),
@@ -11137,7 +11137,7 @@ pub fn build(b: *std.Build) void {
     makeWithLlvm(b);
     compileReleasesApart(b, &module_graph, &engine, &copied_by_llvm, &releases);
     if (llvm_parts > 0) {
-        compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts, programs_stay, llvm_parts_check);
+        compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts, releases.kept, programs_stay, llvm_parts_check);
         checkNoneIsWhole(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_check);
     }
     claimMemory(b, &module_graph, &engine, engine_startup_inputs.items);
