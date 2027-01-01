@@ -2560,6 +2560,10 @@ pub const LayoutStyle = extern struct {
     /// `text-box-edge` (6.3), of which `auto` is `text`.
     text_box_over: TextEdge = .text,
     text_box_under: TextEdge = .text,
+    /// `initial-letter` (CSS Inline 3 7.3) of a ::first-letter: as high as so many lines, 0 where it is `normal`; and so many lines go down with it, 0 where that is the same number without its
+    /// fraction (`drop`), 1 for `raise`.
+    initial_size: f32 = 0,
+    initial_sink: u32 = 0,
     /// `overflow-anchor: none` (CSS Scroll Anchoring 1 3): neither the box nor what is in it keeps the place that a scroll container around it is scrolled to, and as a
     /// scroll container it is not held.
     overflow_anchor_none: bool = false,
@@ -3569,6 +3573,10 @@ pub const LayoutSource = extern struct {
     ///
     /// Asked for a layout, once the float has its size. That it is another one says the style. Optional: every line goes around the margin box.
     floatShape: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, width: f64, lines: ShapeLines, out: [*]ShapeRow, capacity: u32) callconv(.c) u32 = null,
+    /// What the letters of `text`, as they are shown, cover on a line in `style`: the rectangle around their outlines, from where the text begins on the baseline to the right and down, in `out`; of no size
+    /// where nobody sees any. Asked for an initial letter in a font of the page's own, or of the machine's, whose outlines the layout has not read: it is as large as what is seen of it (CSS Inline 3
+    /// 7.5.5). False, or null: nobody knows it.
+    lettersInk: ?*const fn (context: ?*anyopaque, style: *const LayoutStyle, text: Str, out: *Rect) callconv(.c) bool = null,
     /// The foreignObject elements that the drawing of `svg`, an svg element with a box,
     /// shows, in the order that it paints them in (SVG 2 12.1; GitHub #1117): the count,
     /// as `children` has it. Each is a block container in the box of `svg`, with the
