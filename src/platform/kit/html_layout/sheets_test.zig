@@ -216,6 +216,63 @@ test "a positioned box goes on from sheet to sheet with what it is in, where tha
     try expect("<div t=a style=\"display:inline-block;width:50px;height:250px;vertical-align:top\"><div t=b style=\"position:absolute;width:10px;height:150px\"></div></div>", "a=0:0,0,50,100 a=1:0,0,50,100 a=2:0,0,50,50 b=0:0,0,10,100 b=1:0,0,10,50 3");
 }
 
+test "what is in the top layer is on its sheets once, whatever it stands in: what is behind a dialog, on every one (GitHub #2487)" {
+    const long = "<div t=a style=\"height:250px\"></div>";
+    for ([_]struct { []const u8, []const u8 }{
+        // As a dialog has its ::backdrop, which is fixed as the dialog is.
+        .{ "<div t=d style=\"position:fixed;top:5px;width:10px;height:10px\"><div t=b style=\"position:fixed;top:0;left:0;width:200px;height:100px\"></div></div>" ++ long, "a=0:0,0,200,100 a=1:0,0,200,100 a=2:0,0,200,50 d=0:0,5,10,10 d=1:0,5,10,10 d=2:0,5,10,10 b=0:0,0,200,100 b=1:0,0,200,100 b=2:0,0,200,100 3" },
+        // One that is absolute is on the first sheet, though it stands in a box that is on all of them, or in one that is moved on each, by 3 px.
+        .{ "<div t=d style=\"position:fixed;top:5px;width:10px;height:10px\"><div t=b style=\"position:absolute;top:20px;left:0;width:10px;height:10px\"></div></div>" ++ long, "a=0:0,0,200,100 a=1:0,0,200,100 a=2:0,0,200,50 d=0:0,5,10,10 d=1:0,5,10,10 d=2:0,5,10,10 b=0:0,20,10,10 3" },
+        .{ "<div t=d style=\"transform:translate(0,0);height:250px\"><div t=b style=\"position:absolute;top:20px;left:0;width:10px;height:10px\"></div></div>", "d=0:3,0,200,100 d=1:3,0,200,100 d=2:3,0,200,50 b=0:0,20,10,10 3" },
+    }) |row| {
+        const html, const wanted = row;
+        var printed: Printed = try .init(html, "");
+        defer printed.deinit();
+        const tree = &printed.page.tree;
+        const top = printed.page.node("b");
+        tree.at(top).style.top_layer = true;
+        try tree.top_layer.append(tree.allocator, top);
+        const around = printed.page.node("d");
+        if (tree.at(around).style.position == .static) {
+            tree.at(around).style.transformed = true;
+            tree.at(around).moves.own[12] = 3;
+        }
+        var buffer: [4096]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&buffer);
+        try printed.say(&out, sheet);
+        testing.expectEqualStrings(wanted, out.buffered()) catch |err| {
+            std.debug.print("{s}\n", .{html});
+            return err;
+        };
+    }
+}
+
+test "what is behind an element of the top layer is on every sheet once, where that is no box in it: of a picture, and where what is in it is skipped (GitHub #2487)" {
+    const long = "<div t=a style=\"height:250px\"></div>";
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "position:fixed", "d=0:0,5,10,10 d=1:0,5,10,10 d=2:0,5,10,10" },
+        .{ "position:absolute", "d=0:0,5,10,10" },
+    }) |row| {
+        const position, const own = row;
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var printed: Printed = try .init(try std.fmt.allocPrint(arena.allocator(), "<div t=d style=\"{s};top:5px;width:10px;height:10px\"></div>{s}", .{ position, long }), "");
+        defer printed.deinit();
+        const tree = &printed.page.tree;
+        const top = printed.page.node("d");
+        tree.at(top).style.top_layer = true;
+        tree.at(top).style.content_visibility_hidden = true;
+        try tree.top_layer.append(tree.allocator, top);
+        const behind = try tree.create(.{ .kind = .backdrop, .style = .{ .display = .{ .outer = .block }, .position = .fixed, .top_layer = true } });
+        try tree.insertBefore(top, behind, 0);
+        try printed.page.names.append(testing.allocator, .{ .name = "b", .node = behind });
+        var buffer: [4096]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&buffer);
+        try printed.say(&out, sheet);
+        try testing.expectEqualStrings(try std.fmt.allocPrint(arena.allocator(), "a=0:0,0,200,100 a=1:0,0,200,100 a=2:0,0,200,50 b=0:0,0,200,100 b=1:0,0,200,100 b=2:0,0,200,100 {s} 3", .{own}), out.buffered());
+    }
+}
+
 test "the header of a table is on each sheet that the table goes on on" {
     const style = "style=\"padding:0;height:30px\"";
     const table = "<table t=t style=\"border-spacing:0;width:100px\"><thead t=h><tr><td style=\"padding:0;height:20px\"></td></tr></thead><tbody>" ++
