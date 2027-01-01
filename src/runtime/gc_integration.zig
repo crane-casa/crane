@@ -958,7 +958,7 @@ pub const DeferredTeardown = struct {
         self.queued_total += 1;
         // The memory bounds: past one, the next safe points free down to it.
         if (self.isFresh(item)) self.fresh_scan_spent = false;
-        if (!self.owed.drain and (self.overBound() or self.smallTreesWait())) self.owed.relief = true;
+        if (self.overBound() or self.smallTreesWait()) self.oweRelief();
         return true;
     }
 
@@ -1689,6 +1689,14 @@ pub const DeferredTeardown = struct {
         self.closed = true;
     }
 
+    /// What waits is over a bound: the next safe points free down to it.
+    /// Where all of it is owed to depth zero (`Owed.drain`) that is enough
+    /// there - but a callback, which may go on for long before then, has what
+    /// it made itself freed as it goes all the same (GitHub #2625).
+    fn oweRelief(self: *DeferredTeardown) void {
+        if (!self.owed.drain or self.callback.active != 0) self.owed.relief = true;
+    }
+
     /// The memory bound, at a safe point that just queued `added` nodes: under
     /// `high_water`, nothing; over it, free `added` nodes and a slice more -
     /// inline, as before there was a queue - so the queue shrinks instead of
@@ -1697,7 +1705,7 @@ pub const DeferredTeardown = struct {
         if (self.slicing or self.pending <= high_water) return;
         // A DOM algorithm on the stack: owed to its outermost exit.
         if (self.algorithm_depth != 0) {
-            if (!self.owed.drain) self.owed.relief = true;
+            self.oweRelief();
             return;
         }
         _ = self.runSlice(added +| slice_budget);
