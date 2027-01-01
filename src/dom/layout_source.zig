@@ -2026,6 +2026,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     switch (own) {
         .its_styles, .img => {},
         .foreign => asForeign(out),
+        .embedded_drawing => asEmbedded(out),
         .fieldset => asFieldset(out),
         .list_box => asListBox(out),
         .button, .input => if (isPartOfTable(out.display)) asButton(out),
@@ -2600,6 +2601,8 @@ const OwnBox = enum {
     input,
     img,
     embed,
+    /// The root of a drawing that an object or an embed element shows.
+    embedded_drawing,
 
     fn of(element: *Instance) OwnBox {
         const data = element_data.of(element) orelse return .its_styles;
@@ -2612,7 +2615,7 @@ const OwnBox = enum {
                 8 => if (name_of_it.is(.html, "fieldset")) .fieldset else .its_styles,
                 else => .its_styles,
             },
-            .svg => if (name_of_it.is(.svg, "foreignObject")) .foreign else .its_styles,
+            .svg => if (name_of_it.is(.svg, "foreignObject")) .foreign else if (name_of_it.is(.svg, "svg") and isEmbeddedRoot(bridge.getNodeBase(element) orelse return .its_styles)) .embedded_drawing else .its_styles,
             else => .its_styles,
         };
     }
@@ -2621,7 +2624,7 @@ const OwnBox = enum {
     fn isAnother(self: OwnBox, element: *Instance, computed: *const ComputedStyle) bool {
         return switch (self) {
             .its_styles => false,
-            .foreign, .fieldset, .list_box => true,
+            .foreign, .fieldset, .list_box, .embedded_drawing => true,
             .button => isPartOfTable(displayOf(computed.display())),
             // (A file's is as large as its button, whose style is no part of its own: GitHub #2414.)
             .input => isPartOfTable(displayOf(computed.display())) or isFile(element) or showsItsText(element),
@@ -3315,6 +3318,33 @@ fn asItsText(element: *Instance, out: *LayoutStyle) void {
     out.width = .{};
     out.height = .{};
     out.aspect_ratio = 0;
+}
+
+/// Whether `svg` is the root of a drawing that an object or an embed element shows.
+fn isEmbeddedRoot(svg: *NodeBase) bool {
+    const document = svg.parent_node orelse return false;
+    if (document.node_type != NodeBase.DOCUMENT_NODE) return false;
+    const container = containerOf(document.registeredInstance() orelse return false) orelse return false;
+    const data = element_data.of(container) orelse return false;
+    return data.name.is(.html, "object") or data.name.is(.html, "embed");
+}
+
+/// The style of such a root: it is as large as its place, whatever it says of its size, which is the natural one of the object that shows it (SVG 2 8.6, "the width and height of the embedding";
+/// Chrome 160, Firefox 162 and Safari 27.3: outer-svg-resize-001o.html).
+fn asEmbedded(out: *LayoutStyle) void {
+    out.width = .percentage(100);
+    out.height = .percentage(100);
+    out.min_width = .{};
+    out.min_height = .{};
+    out.max_width = .{ .kind = .none };
+    out.max_height = .{ .kind = .none };
+}
+
+/// What says how large the drawing `svg` is, if it is a document's root, has changed: an object or an embed element that shows it may have another size now.
+pub fn drawingsSizeChanged(svg: *Instance) void {
+    const node = bridge.getNodeBase(svg) orelse return;
+    if (!isEmbeddedRoot(node)) return;
+    changed(containerOf(node.parent_node.?.instance()).?, .attribute);
 }
 
 /// The size of the document that an object or an embed element shows, which one of HTML has not: that of a drawing is what its root says (SVG 2 8.6). An iframe has none of any (HTML 4.8.5; Chrome 160,

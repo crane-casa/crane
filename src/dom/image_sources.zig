@@ -636,10 +636,19 @@ pub fn svgPicture(image: *runtime.Instance) ?*const available_images.Image {
 }
 
 /// The size of that (dom.svg_geometry), from its header.
-pub fn svgPictureSize(image: *runtime.Instance) ?[2]u32 {
-    const picture = svgPicture(image) orelse return null;
-    return .{ picture.width, picture.height };
+pub fn svgPictureSize(image: *runtime.Instance) ?PictureSize {
+    return .of(svgPicture(image) orelse return null);
 }
+
+pub const PictureSize = struct {
+    size: [2]u32,
+    /// One side says how long the other is.
+    has_ratio: bool,
+
+    pub fn of(picture: *const available_images.Image) PictureSize {
+        return .{ .size = .{ picture.width, picture.height }, .has_ratio = if (picture.sizeless or picture.lacks != .nothing) picture.ratio > 0 else true };
+    }
+};
 
 /// HTMLInputElement's installHooks.
 pub fn installImageButton(picture: *const fn (*runtime.Instance) ?*const available_images.Image, instead: *const fn (*runtime.Instance) Instead) void {

@@ -228,6 +228,21 @@ fn figure(ctx: Context, of_root: bool, metric: @import("css").font_size_adjust.M
     return own orelse assumed;
 }
 
+/// Whether a "0" in the text of the element, or of the root element, stands upright in a vertical line, whose advance is its height (CSS Values 4 6.1.1, as css.math_values has it).
+fn standsUpright(ctx: Context, of_root: bool) bool {
+    var element = ctx.element orelse return false;
+    if (of_root) {
+        const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
+        element = (interfaces.Document.get_documentElement(document) catch null) orelse return false;
+    }
+    const held = (style_engine.computedStyle(element, null) catch null) orelse return false;
+    defer held.release();
+    return switch (held.style.keyword(.writing_mode)) {
+        .vertical_rl, .vertical_lr => held.style.keyword(.text_orientation) == .upright,
+        else => false,
+    };
+}
+
 /// How high a line of `element` is, or of the root element, as the same length is in CSS; 1.2 em of the initial font for an element without a style.
 fn lineHeight(ctx: Context, of_root: bool) f64 {
     const element = ctx.element orelse return initial_font_size * 1.2;
@@ -253,9 +268,9 @@ fn unitPixels(unit: LengthUnit, ctx: Context, depth: u8) ?f64 {
         .em => fontSize(ctx.element),
         .rem => rootFontSize(ctx.element),
         .ex => fontSize(ctx.element) * figure(ctx, false, .ex_height, 0.5),
-        .ch => fontSize(ctx.element) * figure(ctx, false, .ch_width, 0.5),
+        .ch => fontSize(ctx.element) * if (standsUpright(ctx, false)) figure(ctx, false, .ch_height, 1) else figure(ctx, false, .ch_width, 0.5),
         .rex => rootFontSize(ctx.element) * figure(ctx, true, .ex_height, 0.5),
-        .rch => rootFontSize(ctx.element) * figure(ctx, true, .ch_width, 0.5),
+        .rch => rootFontSize(ctx.element) * if (standsUpright(ctx, true)) figure(ctx, true, .ch_height, 1) else figure(ctx, true, .ch_width, 0.5),
         .ic => fontSize(ctx.element) * figure(ctx, false, .ic_width, 1),
         .ric => rootFontSize(ctx.element) * figure(ctx, true, .ic_width, 1),
         .cap => fontSize(ctx.element) * figure(ctx, false, .cap_height, 0.9),
