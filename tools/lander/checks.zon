@@ -35,9 +35,10 @@
 .{
     .{
         .name = "tests",
-        .command = "zig build test -Dtools-tests=false -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j24 --maxrss 24000000000 --summary line",
+        .command = "zig build test -Dtools-tests=false -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j24 --maxrss 50000000000 --summary line",
         // A program is an analysis of some 3 GB and sixteen parts of 0.2, and beside them a thousand small files of C: ten at a time kept 4 to 6
-        // of 32 processors busy, for 23 to 31 minutes. What each analysis says it holds (build.zig `claimMemory`) goes into 24 GB.
+        // of 32 processors busy, for 23 to 31 minutes. Each says that it may hold 6.3 GB (build.zig `compileInParts`): 50 GB
+        // are seven side by side. With 24 they were three, and the last six minutes of a round waited for them; the whole job held 16 GB.
         // The new and changed tests ten times, and by themselves. A job of its own built their programs once more: 8.8 hours in a day.
         .also = "test-verify -Dverify-files={tests} -Dverify-touched={touched}",
         .retry = "zig build crane-check lints check-src-tests -j4 --summary line",

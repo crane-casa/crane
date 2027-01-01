@@ -679,6 +679,8 @@ pub const List = struct {
             switch (box.html_role) {
                 .input_button, .button, .ticked, .drawing, .frameset, .foreign_object, .list_box => return .whole,
                 .other, .root, .body, .table, .cell, .column, .word_break, .alternative, .fieldset, .legend, .option, .drawn_option, .option_group, .group_label, .turned => {},
+                // (A formula is one thing to look at, and its parts stand by one baseline.)
+                .formula, .space => return .whole,
             }
             // "Scrollable elements", which "the UA may treat as monolithic" (CSS Fragmentation 3
             // 4.1), as Chrome 160 and Firefox 162 do; Safari 27.3 parts one. (No row of a table is

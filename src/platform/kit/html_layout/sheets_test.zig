@@ -423,6 +423,18 @@ test "the header of a table is on each sheet that the table goes on on" {
         "<tbody><tr><td style=\"padding:0\">" ++ line ++ line ++ "</td></tr><tr><td style=\"padding:0;height:40px\">" ++ line ++ line ++ "</td></tr></tbody></table>", "h=0:0,0,100,10 h=1:0,0,100,10 x=0:0,10,100,20 x=0:0,30,100,20 x=0:0,50,100,20 x=1:0,10,100,20 f=1:0,30,100,20 f=0:0,80,100,20 2");
 }
 
+test "a formula is on one sheet, with all that is in it, and one that is higher than a sheet goes on (GitHub #2435)" {
+    const before = "<div t=d style=\"height:70px\"></div>";
+    const space = "<mspace t=a width=10px height=20px depth=20px></mspace>";
+    const after = "<div t=e style=\"height:10px\"></div>";
+    // A block of its own, a row; then one that is a table, which has rows to part a table at.
+    try expect(before ++ "<math t=m display=block><mrow>" ++ space ++ "<mspace t=b width=10px height=30px></mspace></mrow></math>" ++ after, "d=0:0,0,200,70 m=1:0,0,200,50 a=1:90,10,10,40 b=1:100,0,10,30 e=1:0,50,200,10 2");
+    try expect(before ++ "<math display=block><mtable t=m rowspacing=0 columnspacing=0><mtr><mtd style=\"padding:0\"><mspace t=a width=10px height=30px></mspace></mtd></mtr><mtr><mtd style=\"padding:0\"><mspace t=b width=10px height=30px></mspace></mtd></mtr></mtable></math>" ++ after, "d=0:0,0,200,70 m=1:95,0,10,60 a=1:95,0,10,30 b=1:95,30,10,30 e=1:0,60,200,10 2");
+    // On a line, whose other words go with it.
+    try expect(before ++ "<div><i t=x style=\"display:inline-block;width:10px;height:10px\"></i><math t=m>" ++ space ++ "</math></div>" ++ after, "d=0:0,0,200,70 e=1:0,40,200,10 x=1:0,10,10,10 m=1:10,0,10,40 a=1:10,0,10,40 2");
+    try expect(before ++ "<math t=m display=block><mspace t=a width=10px height=150px></mspace></math>" ++ after, "d=0:0,0,200,70 m=1:0,0,200,100 a=1:95,0,10,100 m=2:0,0,200,50 a=2:95,0,10,50 e=2:0,50,200,10 3");
+}
+
 test "a footer of a table that has no rows of its own" {
     const before = "<div style=\"display:table;width:100px\"><div style=\"display:table-footer-group;break-inside:avoid\"><div t=f style=\"height:20px\"></div></div><div t=a style=\"contain:size;height:";
     try expect(before ++ "150px\"></div><div t=b style=\"height:10px\"></div></div>", "f=1:0,60,100,20 f=0:0,80,100,20 a=0:0,0,100,100 a=1:0,0,100,50 b=1:0,50,100,10 2");

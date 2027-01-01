@@ -808,7 +808,7 @@ const Name = struct {
             const display = computed.style.display();
             // Shipping engines separate atomic inline boxes as well as
             // block boxes; AccName #225 tracks the whitespace prose.
-            separate = separate or display.outer == .block or display.box == .internal or display.inner == .flow_root or display.inner == .flex or display.inner == .grid or display.inner == .table;
+            separate = separate or (display.outer == .block and display.inner != .math) or display.box == .internal or display.inner == .flow_root or display.inner == .flex or display.inner == .grid or display.inner == .table;
         }
         const value = try self.given(node, walk);
         if (separate) out.apart = true;

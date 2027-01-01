@@ -1,10 +1,13 @@
-//! Makes the fonts that Crane draws with where a page has none of its own (src/picture/glyphs/faces, GitHub #717): of each of fourteen released files the outlines
+//! Makes the fonts that Crane draws with where a page has none of its own (src/picture/glyphs/faces, GitHub #717): of each of fifteen released files the outlines
 //! and the widths of the characters that the layout has widths of, and nothing else - no hints, no kerning, no other characters - under a name of its own, as
 //! both licences ask of who changes a font. The layout measures with the same files (font_advances.zig), so a letter is as wide as its room.
 //!
 //! Put the files that `inputs` names into one directory - Debian's and Ubuntu's fonts-liberation 2.1.5 and fonts-dejavu-core 2.37 have them - and run
 //!
-//!   zig build picture-faces -j2 -- <font directory> src/picture/glyphs/faces
+//!   zig build picture-faces -j2 -- <font directory> src/picture/glyphs/faces [the faces that are to be made, where not all are]
+//!
+//! The one for formulas is of the release 2.13 b171 of the STIX fonts, commit 744a22a4dd626cd14d75728aef34fc8ad7c85db0 of https://github.com/stipub/stixfonts,
+//! fonts/static_ttf/STIXTwoMath-Regular.ttf: of it the signs that grow, what they grow with, and what its MATH table says of those (GitHub #2435).
 //!
 //! It downloads nothing, takes no file whose sum is another, and looks at every letter that it made beside the one it was made of before it writes a file.
 
@@ -13,7 +16,7 @@ const glyphs = @import("glyphs");
 const font_advances = @import("font_advances");
 const Allocator = std.mem.Allocator;
 
-const Licence = enum { ofl, vera };
+const Licence = enum { ofl, stix, vera };
 const Input = struct { face: glyphs.builtin.Face, file: []const u8, sha256: *const [64]u8, family: []const u8, style: []const u8 = "Regular", licence: Licence };
 
 const inputs = [_]Input{
@@ -31,6 +34,7 @@ const inputs = [_]Input{
     .{ .face = .dejavu_sans, .file = "DejaVuSans.ttf", .sha256 = "b4c632e3cdf9acc7f28758fb5a323c8524d7fc6660d46904d9b6cbe2809c419c", .family = "Crane DejaVu Sans", .licence = .vera },
     .{ .face = .dejavu_sans_bold, .file = "DejaVuSans-Bold.ttf", .sha256 = "e1d733afbbfce842a1b43dced0c9885a76a4e67290dc7e690c4e9b76ebfc7d23", .family = "Crane DejaVu Sans", .style = "Bold", .licence = .vera },
     .{ .face = .dejavu_sans_mono, .file = "DejaVuSansMono.ttf", .sha256 = "a54dca07c76d6289e717e75e0a58c0128f6d7269ef3faf76417c9d7d3bba37ab", .family = "Crane DejaVu Sans Mono", .licence = .vera },
+    .{ .face = .math, .file = "STIXTwoMath-Regular.ttf", .sha256 = "49b22767985171bce579307b21d98f4d35012fa39e316acc4ffcab8644dfb69b", .family = "Crane Math", .licence = .stix },
 };
 
 /// Unicode's blocks that the layout has widths of (font_advances.zig, text_metrics.zig), the marks that stand on letters, the two old ligatures and what stands
@@ -46,6 +50,21 @@ const alike = [_][2]u16{
     .{ 0x2011, 0x2010 }, .{ 0x212A, 'K' }, .{ 0x212B, 0xC5 }, .{ 0x2000, ' ' }, .{ 0x2001, ' ' }, .{ 0x2002, ' ' }, .{ 0x2003, ' ' }, .{ 0x2004, ' ' }, .{ 0x2005, ' ' },
     .{ 0x2006, ' ' },    .{ 0x2008, ' ' }, .{ 0x2009, ' ' },  .{ 0x200A, ' ' }, .{ 0x202F, ' ' }, .{ 0x205F, ' ' },
 };
+
+/// Where the characters of the font for formulas are looked for: it has those of its letters that grow.
+const signs = [_][2]u16{.{ 0x20, 0xFFFD }};
+
+fn blocksOf(licence: Licence) []const [2]u16 {
+    return if (licence == .stix) &signs else &characters;
+}
+
+/// The letter of `character` that the font made of `font` has; 0 for none.
+fn letterIn(font: *const glyphs.Font, licence: Licence, character: usize) u16 {
+    if (licence != .stix) return letterOf(font, character);
+    const letter = font.glyphOf(@intCast(character));
+    const math = glyphs.math.Math.of(font) orelse return 0;
+    return if (letter != 0 and (math.construction(letter, .block) != null or math.construction(letter, .inline_) != null)) letter else 0;
+}
 
 fn letterOf(font: *const glyphs.Font, character: usize) u16 {
     const own = font.glyphOf(@intCast(character));
@@ -71,8 +90,8 @@ fn make(allocator: Allocator, source: []const u8, input: *const Input) ![]u8 {
     try letters.append(arena, 0);
     place[0] = 0;
     var pairs: std.ArrayList([2]u16) = .empty;
-    for (characters) |block| for (block[0]..@as(u32, block[1]) + 1) |character| {
-        const letter = letterOf(&font, character);
+    for (blocksOf(input.licence)) |block| for (block[0]..@as(u32, block[1]) + 1) |character| {
+        const letter = letterIn(&font, input.licence, character);
         if (letter == 0) continue;
         if (place[letter] == none) {
             place[letter] = @intCast(letters.items.len);
@@ -80,6 +99,7 @@ fn make(allocator: Allocator, source: []const u8, input: *const Input) ![]u8 {
         }
         try pairs.append(arena, .{ @intCast(character), place[letter] });
     };
+    const formulas: ?[]const u8 = if (input.licence == .stix) try mathTable(arena, &font, &letters, place) else null;
     var glyf: Bytes = .empty;
     var starts: std.ArrayList(u32) = .empty;
     var i: usize = 0;
@@ -132,10 +152,113 @@ fn make(allocator: Allocator, source: []const u8, input: *const Input) ![]u8 {
         .{ "hmtx".*, hmtx.items },
         .{ "loca".*, loca.items },
         .{ "maxp".*, maxp },
+    });
+    if (formulas) |table| try tables.append(arena, .{ "MATH".*, table });
+    try tables.appendSlice(arena, &.{
         .{ "name".*, try names(arena, input) },
         .{ "post".*, post },
     });
     return file(allocator, tables.items);
+}
+
+/// `MATH` of the signs among `letters`, to which it adds what these grow with: the constants as they are, and of each letter how far it leans, where an accent over it stands, and its
+/// larger forms. (OpenType 1.9.1, "MATH"; no device says anything of a font without hints.)
+fn mathTable(arena: Allocator, font: *const glyphs.Font, letters: *std.ArrayList(u16), place: []u16) ![]const u8 {
+    const Math = glyphs.math.Math;
+    const math = Math.of(font) orelse return error.BadFont;
+    const axes = [_]glyphs.math.Axis{ .block, .inline_ };
+    const own_count = letters.items.len;
+    for (1..own_count) |i| for (axes) |axis| {
+        const made = math.construction(letters.items[i], axis) orelse continue;
+        var n: usize = 0;
+        while (made.variant(n)) |variant| : (n += 1) try keep(arena, letters, place, variant.glyph);
+        const assembly = made.assembly() orelse continue;
+        for (0..assembly.count()) |part| try keep(arena, letters, place, assembly.part(part).glyph);
+    };
+    var out: Bytes = .empty;
+    try int(arena, &out, u32, 0x00010000);
+    // Where the three parts are.
+    try out.appendNTimes(arena, 0, 6);
+    put(out.items, u16, 4, @intCast(out.items.len));
+    const source = try font.table("MATH");
+    const constants = source[std.mem.readInt(u16, source[4..6], .big)..][0..214];
+    try out.appendSlice(arena, constants);
+    for (0..51) |i| put(out.items, u16, 10 + 8 + 4 * i + 2, 0);
+    const info = out.items.len;
+    put(out.items, u16, 6, @intCast(info));
+    try out.appendNTimes(arena, 0, 8);
+    for ([_]usize{ 0, 2 }) |at| {
+        var which: std.ArrayList(u16) = .empty;
+        var values: std.ArrayList(i16) = .empty;
+        for (letters.items, 0..) |letter, i| {
+            const value = (if (at == 0) math.italicCorrection(letter) else math.topAccent(letter)) orelse continue;
+            try which.append(arena, @intCast(i));
+            try values.append(arena, @intFromFloat(value));
+        }
+        const begin = out.items.len;
+        put(out.items, u16, info + at, @intCast(begin - info));
+        try int(arena, &out, u16, @intCast(4 + 4 * values.items.len));
+        try int(arena, &out, u16, @intCast(values.items.len));
+        for (values.items) |value| {
+            try int(arena, &out, i16, value);
+            try int(arena, &out, u16, 0);
+        }
+        try coverage(arena, &out, which.items);
+    }
+    const variants = out.items.len;
+    put(out.items, u16, 8, @intCast(variants));
+    const which = [2]std.ArrayList(u16){ try growing(arena, &math, letters.items[0..own_count], .block), try growing(arena, &math, letters.items[0..own_count], .inline_) };
+    const overlap = std.mem.readInt(u16, source[std.mem.readInt(u16, source[8..10], .big)..][0..2], .big);
+    for ([_]usize{ overlap, 0, 0, which[0].items.len, which[1].items.len }) |n| try int(arena, &out, u16, @intCast(n));
+    const offsets = out.items.len;
+    try out.appendNTimes(arena, 0, 2 * (which[0].items.len + which[1].items.len));
+    for (&which, 0..) |*list, a| {
+        put(out.items, u16, variants + 2 + 2 * a, @intCast(out.items.len - variants));
+        try coverage(arena, &out, list.items);
+    }
+    var number: usize = 0;
+    for (&which, axes) |*list, axis| for (list.items) |letter| {
+        const made = math.construction(letters.items[letter], axis).?;
+        const begin = out.items.len;
+        put(out.items, u16, offsets + 2 * number, @intCast(begin - variants));
+        number += 1;
+        try int(arena, &out, u16, 0);
+        try int(arena, &out, u16, made.variant_count);
+        var n: usize = 0;
+        while (made.variant(n)) |variant| : (n += 1) for ([_]u16{ place[variant.glyph], @intFromFloat(variant.size) }) |value| try int(arena, &out, u16, value);
+        const assembly = made.assembly() orelse continue;
+        put(out.items, u16, begin, @intCast(out.items.len - begin));
+        try int(arena, &out, i16, @intFromFloat(assembly.italic_correction));
+        try int(arena, &out, u16, 0);
+        try int(arena, &out, u16, @intCast(assembly.count()));
+        for (0..assembly.count()) |i| {
+            const part = assembly.part(i);
+            for ([_]u16{ place[part.glyph], @intFromFloat(part.start), @intFromFloat(part.end), @intFromFloat(part.size), @intFromBool(part.is_extender) }) |value| try int(arena, &out, u16, value);
+        }
+    };
+    return out.items;
+}
+
+/// Letter `letter` of the source has a place in the new font.
+fn keep(arena: Allocator, letters: *std.ArrayList(u16), place: []u16, letter: u16) !void {
+    if (letter >= place.len) return error.BadFont;
+    if (place[letter] != std.math.maxInt(u16)) return;
+    place[letter] = @intCast(letters.items.len);
+    try letters.append(arena, letter);
+}
+
+/// Which of `letters` grow along `axis`, by their places.
+fn growing(arena: Allocator, math: *const glyphs.math.Math, letters: []const u16, axis: glyphs.math.Axis) !std.ArrayList(u16) {
+    var out: std.ArrayList(u16) = .empty;
+    for (letters, 0..) |letter, i| if (i != 0 and math.construction(letter, axis) != null) try out.append(arena, @intCast(i));
+    return out;
+}
+
+/// A coverage table of `letters`, which are in order.
+fn coverage(arena: Allocator, out: *Bytes, letters: []const u16) !void {
+    try int(arena, out, u16, 1);
+    try int(arena, out, u16, @intCast(letters.len));
+    for (letters) |letter| try int(arena, out, u16, letter);
 }
 
 /// The letter's data without its instructions. The letters that it is made of get their place in the new font.
@@ -231,6 +354,7 @@ fn names(arena: Allocator, input: *const Input) ![]u8 {
     const texts = [_]struct { u16, []const u8 }{
         .{ 0, switch (input.licence) {
             .ofl => "Digitized data copyright (c) 2010 Google Corporation. Copyright (c) 2012 Red Hat, Inc.",
+            .stix => "Copyright 2001-2021 The STIX Fonts Project Authors (https://github.com/stipub/stixfonts).",
             .vera => "Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved. Copyright (c) 2006 by Tavmjong Bah. All Rights Reserved. DejaVu changes are in public domain.",
         } },
         .{ 1, input.family },
@@ -239,15 +363,16 @@ fn names(arena: Allocator, input: *const Input) ![]u8 {
         .{ 4, full },
         .{ 5, try std.fmt.allocPrint(arena, "Made of {s}, without its hints and most of its characters", .{switch (input.licence) {
             .ofl => "a font of the release 2.1.5 of 2021",
+            .stix => "a font of the release 2.13 b171 of 2021",
             .vera => "a font of the release 2.37 of 2016",
         }}) },
         .{ 6, try std.fmt.allocPrint(arena, "{s}-{s}", .{ plain, try std.mem.replaceOwned(u8, arena, input.style, " ", "") }) },
         .{ 13, switch (input.licence) {
-            .ofl => "This Font Software is licensed under the SIL Open Font License, Version 1.1.",
+            .ofl, .stix => "This Font Software is licensed under the SIL Open Font License, Version 1.1.",
             .vera => "The licence of the fonts that this one is made of: those of Bitstream and of Tavmjong Bah.",
         } },
         .{ 14, switch (input.licence) {
-            .ofl => "http://scripts.sil.org/OFL",
+            .ofl, .stix => "http://scripts.sil.org/OFL",
             .vera => "https://dejavu-fonts.github.io/License.html",
         } },
     };
@@ -304,17 +429,17 @@ fn put(bytes: []u8, comptime T: type, at: usize, value: T) void {
 }
 
 /// Whether every character of `characters` has the outline and the width in `made` that it has in `source`: how many there are.
-fn compare(allocator: Allocator, source: []const u8, made: []const u8) !usize {
+fn compare(allocator: Allocator, source: []const u8, made: []const u8, licence: Licence) !usize {
     var fonts: [2]glyphs.Font = undefined;
     for (&fonts, [_][]const u8{ source, made }) |*font, data| font.* = try .open(allocator, data, 0, &.{});
     defer for (&fonts) |*font| font.deinit(allocator);
     var outlines: [2]glyphs.Outline = .{ .{}, .{} };
     defer for (&outlines) |*outline| outline.deinit(allocator);
     var count: usize = 0;
-    for (characters) |block| for (block[0]..@as(u32, block[1]) + 1) |character| {
+    for (blocksOf(licence)) |block| for (block[0]..@as(u32, block[1]) + 1) |character| {
         var advances: [2]f32 = undefined;
         for (&fonts, &outlines, &advances) |*font, *outline, *advance| {
-            const letter = letterOf(font, character);
+            const letter = letterIn(font, licence, character);
             outline.clear();
             try font.outline(allocator, letter, font.units_per_em, .{}, outline);
             advance.* = font.advanceOf(letter);
@@ -345,9 +470,12 @@ pub fn main(init: std.process.Init) !void {
     _ = args.next();
     const from = args.next() orelse return error.FontDirectoryRequired;
     const to = args.next() orelse return error.OutputDirectoryRequired;
-    if (args.next() != null) return error.TooManyArguments;
+    var wanted: std.EnumSet(glyphs.builtin.Face) = .empty;
+    while (args.next()) |name| wanted.insert(std.meta.stringToEnum(glyphs.builtin.Face, name) orelse return error.NoSuchFace);
+    if (wanted.count() == 0) wanted = .full;
     var all: [2]usize = .{ 0, 0 };
     for (&inputs) |*input| {
+        if (!wanted.contains(input.face)) continue;
         const path = try std.fs.path.join(allocator, &.{ from, input.file });
         defer allocator.free(path);
         const source = try std.Io.Dir.cwd().readFileAlloc(init.io, path, allocator, .limited(8 * 1024 * 1024));
@@ -357,7 +485,7 @@ pub fn main(init: std.process.Init) !void {
         if (!std.mem.eql(u8, &std.fmt.bytesToHex(sum, .lower), input.sha256)) return error.FontIsAnother;
         const made = try make(allocator, source, input);
         defer allocator.free(made);
-        const count = try compare(allocator, source, made);
+        const count = try compare(allocator, source, made, input.licence);
         const small = try packed_(allocator, made);
         defer allocator.free(small);
         const name = try std.fmt.allocPrint(allocator, "{s}/{s}.ttf.gz", .{ to, @tagName(input.face) });
@@ -410,12 +538,32 @@ test "the faces' letters are as wide as the layout has them, and who has none fi
     try std.testing.expect(same > 31_000);
 }
 
+test "the font of formulas has a root, a parenthesis, a sum and an arrow that grow, each as in the font that it is made of, and the constants of that" {
+    const allocator = std.testing.allocator;
+    const data = try glyphs.builtin.data(allocator, .math);
+    defer allocator.free(data);
+    var font: glyphs.Font = try .open(allocator, data, 0, &.{});
+    defer font.deinit(allocator);
+    const math = glyphs.math.Math.of(&font).?;
+    // (Read of the released font with fontTools 4.62.1.)
+    for ([_]glyphs.math.Constant{ .axisHeight, .displayOperatorMinHeight, .fractionRuleThickness, .radicalKernAfterDegree, .subscriptShiftDown }, [_]f32{ 258, 1800, 68, -335, 210 }) |which, value| try std.testing.expectEqual(value, math.constant(which).?);
+    try std.testing.expectEqual(0.55, math.degreeRaise().?);
+    for ([_]u21{ '(', ')', '[', '{', '|', 0x2016, 0x2191, 0x221A, 0x2308, 0x27E8, 0x2211, 0x222B }) |character| {
+        const made = math.construction(font.glyphOf(character), .block).?;
+        try std.testing.expect(made.variant(0) != null);
+        // (A sum has two sizes, and a bracket of any shape is as high as it is asked to be.)
+        try std.testing.expectEqual(character != 0x2211 and character != 0x27E8, made.assembly() != null);
+    }
+    for ([_]u21{ 0x2192, 0x23DE, 0x203E, 0x302 }) |character| try std.testing.expect(math.construction(font.glyphOf(character), .inline_) != null);
+    try std.testing.expectEqual(0, font.glyphOf('x'));
+}
+
 test "a font of the letters that are asked for has their outlines and widths, and others' that they are made of" {
     const allocator = std.testing.allocator;
     const made = try make(allocator, glyphs.sample, &inputs[1]);
     defer allocator.free(made);
     // A space, A, B, O and the letter that is made of two others; and twelve more spaces, for which the first one stands.
-    try std.testing.expectEqual(17, try compare(allocator, glyphs.sample, made));
+    try std.testing.expectEqual(17, try compare(allocator, glyphs.sample, made, .ofl));
     var font: glyphs.Font = try .open(allocator, made, 0, &.{});
     defer font.deinit(allocator);
     try std.testing.expectEqual(6, font.glyph_count);

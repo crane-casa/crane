@@ -210,6 +210,13 @@ pub const Reader = struct {
         return ask(self.source.context, document, .{}, &none, 0) != 0;
     }
 
+    /// What element `node` of a formula says of its layout (LayoutSource.math).
+    pub fn math(self: Reader, node: LayoutNode) platform.LayoutMath {
+        var out: platform.LayoutMath = .{};
+        const ask = self.source.math orelse return out;
+        return if (ask(self.source.context, node, &out)) out else .{};
+    }
+
     pub fn viewportSize(self: Reader, document: LayoutNode) platform.Size {
         return self.source.viewportSize(self.source.context, document);
     }

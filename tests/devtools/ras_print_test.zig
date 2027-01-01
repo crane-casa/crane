@@ -44,7 +44,7 @@ fn dot(comptime color: []const u8) events.Page {
 /// A link to the page itself and one to a page that nobody has seen, by the colors of their letters: dark ones, which paper leaves as they are.
 const visited = "<!doctype html><style>a{color:#005}a:visited{color:#050}</style><a href='/visited'>here</a>";
 const unvisited = "<!doctype html><style>a{color:#005}a:visited{color:#050}</style><a href='/never'>there</a>";
-const pages = [_]events.Page{ .{ "/visited", visited, "" }, .{ "/unvisited", unvisited, "" }, dot("red"), dot("blue"), dot("lime"), .{ "/page", markup, "" }, .{ "/report", reported, "" }, .{ "/letter", letter, "" }, .{ "/cover", cover, "" }, .{ "/beside", beside, "" }, .{ "/named", named, "" }, .{ "/paper", paper_only, "" }, .{ "/read", read, "" } };
+const pages = [_]events.Page{ .{ "/visited", visited, "" }, .{ "/unvisited", unvisited, "" }, dot("red"), dot("blue"), dot("lime"), .{ "/page", markup, "" }, .{ "/report", reported, "" }, .{ "/letter", letter, "" }, .{ "/cover", cover, "" }, .{ "/beside", beside, "" }, .{ "/named", named, "" }, .{ "/paper", paper_only, "" }, .{ "/read", read, "" }, .{ "/closed", "<!doctype html><details>inside</details>", "" } };
 
 fn start(fx: *events.Fixture) !Tab {
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
@@ -528,6 +528,21 @@ test "a page whose list is written anew, for a highlight that asks how large a c
     const pdf = try file(page, .{});
     defer testing.allocator.free(pdf);
     try testing.expectEqual(1, count(pdf, "/Subtype/Image"));
+}
+
+test "a closed details element without a summary has its line on paper, with the triangle before it" {
+    var fx: events.Fixture = .{};
+    const page = try start(&fx);
+    defer fx.stop();
+    try page.go("/closed");
+    const pdf = try file(page, .{});
+    defer testing.allocator.free(pdf);
+    var texts: Texts = try .of(pdf);
+    defer texts.deinit();
+    try testing.expectEqualStrings("Details\n", texts.pages[0]);
+    // Three corners.
+    try testing.expectEqual(1, count(texts.streams[0], " m\n"));
+    try testing.expectEqual(2, count(texts.streams[0], " l\n"));
 }
 
 test "a link to the page itself is seen as visited on paper (GitHub #2595)" {

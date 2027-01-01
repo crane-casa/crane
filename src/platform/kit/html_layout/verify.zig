@@ -132,6 +132,15 @@ const Check = struct {
         const tops_b: []const f64 = self.b.line_tops.get(ib) orelse &.{};
         if (tops_a.len != tops_b.len) return self.say("node {d}: {d} lines in order, the whole layout {d}", .{ node, tops_a.len, tops_b.len });
         for (tops_a, tops_b, 0..) |x, y, i| if (!near(x, y)) return self.say("node {d}: line {d} at {d}, the whole layout {d}", .{ node, i, x, y });
+        const of_a = self.a.formulaOf(ia);
+        const of_b = self.b.formulaOf(ib);
+        if ((of_a == null) != (of_b == null)) return self.say("node {d}: an element of a formula={}, the whole layout {}", .{ node, of_a != null, of_b != null });
+        if (of_a) |own| {
+            const other = of_b.?;
+            if (!std.meta.eql(own.facts, other.facts)) return self.say("node {d}: what it says as a {t} of a formula is old, the whole layout has a {t}", .{ node, own.facts.kind, other.facts.kind });
+            if (!near(own.ink[0], other.ink[0]) or !near(own.ink[1], other.ink[1]) or !near(own.italic, other.italic))
+                return self.say("node {d}: its letters go {d} up, {d} down and {d} over, the whole layout {d}, {d}, {d}", .{ node, own.ink[0], own.ink[1], own.italic, other.ink[0], other.ink[1], other.italic });
+        }
         if (self.columns(ia, ib)) |difference| return difference;
         if (self.pieces(ia, ib)) |difference| return difference;
         if (self.a.shownFragments(ia).len != self.b.shownFragments(ib).len or self.a.isSuppressed(ia) != self.b.isSuppressed(ib))

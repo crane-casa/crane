@@ -269,6 +269,9 @@ pub const ToPage = union(enum) {
     leave,
     /// A client cancels the download of that id.
     cancel_download: [36]u8,
+    /// One that the page's process has let go of went on, or ended, which its tab's sessions hear of there
+    /// (domains/page.zig `WentOnTask`).
+    download_went_on: struct { tab: TabId, guid: [36]u8, state: Download.State, received: u64, total: u64 },
 
     pub const WorkerOrder = enum(u8) {
         in_order,

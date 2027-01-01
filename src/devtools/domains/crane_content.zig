@@ -43,7 +43,7 @@ const page_domain = @import("page.zig");
 const document_dump = html.document_dump;
 /// The domain's other method, and its event (GitHub #1494).
 const document_watch = @import("document_watch.zig");
-/// And the one of WebDriver's sessions (GitHub #691).
+/// And those of WebDriver's sessions, which every client has (GitHub #691, #2610).
 const crane_webdriver = @import("crane_webdriver.zig");
 
 const page_picture = @import("browser").page_picture;
@@ -66,17 +66,28 @@ pub fn sessionEnded(session: *PageSession) void {
     document_watch.sessionEnded(session);
 }
 
+/// What the browser keeps for the tab's next page (page_domains.Kept): whether the client hears of it.
+pub const Kept = struct { enabled: bool = false };
+
+pub fn keep(session: *PageSession, _: std.mem.Allocator) std.mem.Allocator.Error!Kept {
+    return .{ .enabled = session.states.Crane.webdriver.is_enabled };
+}
+
+pub fn restore(session: *PageSession, kept: *const Kept) void {
+    session.states.Crane.webdriver.is_enabled = kept.enabled;
+}
+
 pub const method = "Crane._craneDumpDocument";
 pub const served_method = "Crane._craneServedMarkdown";
 pub const settle_method = "Crane._craneSettle";
 
 pub fn dispatchRaw(session: *PageSession, arena: std.mem.Allocator, command: *const json_rpc.Command) bool {
+    if (crane_webdriver.dispatch(session, command)) return true;
     if (!session.link.is_local) return false;
-    const Which = enum { dump, served, watch, tell, webdriver, settle };
-    const which: Which = if (std.mem.eql(u8, command.method, crane_webdriver.method)) .webdriver else if (std.mem.eql(u8, command.method, document_watch.method)) .watch else if (std.mem.eql(u8, command.method, document_watch.tell_loaded)) .tell else if (std.mem.eql(u8, command.method, method)) .dump else if (std.mem.eql(u8, command.method, served_method)) .served else if (std.mem.eql(u8, command.method, settle_method)) .settle else return false;
+    const Which = enum { dump, served, watch, tell, settle };
+    const which: Which = if (std.mem.eql(u8, command.method, document_watch.method)) .watch else if (std.mem.eql(u8, command.method, document_watch.tell_loaded)) .tell else if (std.mem.eql(u8, command.method, method)) .dump else if (std.mem.eql(u8, command.method, served_method)) .served else if (std.mem.eql(u8, command.method, settle_method)) .settle else return false;
     const result = (switch (which) {
-        .webdriver => if (crane_webdriver.command(session, command.id, command.params)) return true else |err| @as(anyerror![]const u8, err),
-        .watch => watchDocument(session, command.params),
+        .watch => @as(anyerror![]const u8, watchDocument(session, command.params)),
         .tell => tellLoaded(session),
         .dump => dumpDocument(session, arena, command.params),
         .served => servedMarkdown(session, arena),

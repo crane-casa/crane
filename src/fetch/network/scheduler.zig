@@ -1415,14 +1415,14 @@ pub const Exchange = struct {
         self.allocator.destroy(self);
     }
 
-    /// The agent: `buffer`, which holds a piece of the body, for a reader that gives it back.
-    fn lend(self: *Exchange, buffer: *Bytes) Lent {
+    /// The agent, or who takes the body in its place (relay.zig `Taker`): `buffer`, which holds a piece of the body, for a reader that gives it back.
+    pub fn lend(self: *Exchange, buffer: *Bytes) Lent {
         const lent: Lent = .{ .bytes = buffer.items, .lender = self.retain(), .capacity = buffer.capacity, .takeBack = takeBack };
         buffer.* = .empty;
         return lent;
     }
 
-    /// The agent: it is filled again, by this response alone, as those of `recycle`.
+    /// It is filled again, by this response alone, as those of `recycle`. Any thread.
     fn takeBack(lent: Lent) void {
         const self: *Exchange = @ptrCast(@alignCast(lent.lender));
         defer self.release();

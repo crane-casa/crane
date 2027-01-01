@@ -161,7 +161,11 @@ fn chanceTest(line: []const u8) ?[]const u8 {
 /// The seed with which a test failed, where its launcher says it.
 pub fn seedOf(failure: Failure) ?[]const u8 {
     for (failure.lines) |line| {
-        const at = (std.mem.find(u8, line, ", seed 0x") orelse continue) + ", seed ".len;
+        // "  its seed: 0x5a3bf37e" stands below "VERIFY FAIL <test>". On January 1, 2027 a page that fails each time with its seed was asked for
+        // with three others, and landed as chance.
+        const at = for ([_][]const u8{ ", seed 0x", "  its seed: 0x" }) |w| {
+            if (std.mem.find(u8, line, w)) |at| break at + w.len - "0x".len;
+        } else continue;
         return line[at .. std.mem.findAnyPos(u8, line, at, ";)") orelse line.len];
     }
     return null;
@@ -771,6 +775,9 @@ test "a job that ended without a word of its build shows its last lines, and a g
     try expectNames(&.{"fetch/a.any.js"}, web[0].names);
     try expectNames(&.{ "fetch/a.any.js OK 244 -> OK 242", "fetch/a.any.js the two builds differed once: x" }, web[0].lines);
     try testing.expectEqual(null, seedOf(.{ .kind = .@"test", .step = "", .lines = &.{"VERIFY FAIL a_test.test.one: batched 9/10"} }));
+    // One that was repeated has the seed of the run that failed in a line of its own (tools/test_launcher/verify.zig).
+    const repeated = try failures(arena, "VERIFY FAIL a_test.test.fuzz: pages: batched 1/2 in one process, alone 1/1\n  first failure: batched run 2: fail\n  its seed: 0x5a3bf37e\n  | painted in fuzz round seed 0xf17432363d6206bf, version 24\n  | the test failed: error.TestExpectedEqual\ntest_launcher: kit_html_layout: verify: 1 of 2 tests PASS, 1 FAIL; 9 processes\ntest-verify\n+- test-verify kit_html_layout failure\nerror: process exited with code 1\nfailed command: x\n", 1);
+    try testing.expectEqualStrings("0x5a3bf37e", seedOf(repeated[0]) orelse "none");
     // A test that ran once has not failed each time.
     for ([_]struct { []const u8, bool }{ .{ "batched 0/10 in one process, alone 0/5", true }, .{ "batched 0/2 in one process, alone 0/1", true }, .{ "batched 0/10 in one process, alone 4/5", false }, .{ "batched 0/1 in one process, alone 0/0", false }, .{ "batched 0/1 in one process, alone 0/1", false } }) |said| {
         try testing.expectEqual(said[1], failedEachTime(.{ .kind = .@"test", .step = "", .lines = &.{try std.fmt.allocPrint(arena, "VERIFY FAIL a_test.test.one: {s}", .{said[0]})} }));
