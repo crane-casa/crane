@@ -310,7 +310,7 @@ src/webidl/*/WheelEvent.zig	dom/events	wheel
 src/webidl/*/TouchEvent.zig	dom/events	touch
 src/webidl/*/Touch*.zig	dom/events	touch
 src/webidl/*/DragEvent.zig	editing,dom/events	drag and drop
-src/webidl/*/DataTransfer*.zig	editing,clipboard-apis,entries-api,html/editing/dnd	drag and drop
+src/webidl/*/DataTransfer*.zig	editing,clipboard-apis,entries-api	drag and drop
 src/webidl/*/FileSystem*Entry.zig	entries-api	entries of a drop
 src/webidl/*/FileSystemDirectoryReader.zig	entries-api	entries of a drop
 src/webidl/*/FileSystem.zig	entries-api	entries of a drop
