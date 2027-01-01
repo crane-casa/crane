@@ -50,7 +50,7 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     event_construction.initializeUIEvent(instance, event_construction.mouseUIEventInitFrom(ui_init, mouse_init.button orelse 0));
 
     // Initialize MouseEvent attributes (in state.base.own)
-    event_construction.setMouseCoordinates(&state.base.own, mouse_init);
+    event_construction.setMouseCoordinates(&state.base.own, mouse_init, .whole);
     state.base.own.ctrlKey = modifier_init.ctrlKey orelse false;
     state.base.own.shiftKey = modifier_init.shiftKey orelse false;
     state.base.own.altKey = modifier_init.altKey orelse false;

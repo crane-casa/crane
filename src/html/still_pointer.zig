@@ -129,6 +129,12 @@ pub fn lookBefore(pointer: *Pointer, modifiers: user_input.Modifiers) void {
     lookUnderOne(pointer, focus.topLevelDocumentOf(document), modifiers);
 }
 
+/// `pointer` is no more over what it was told of last, though nothing has moved.
+pub fn look(pointer: *Pointer, modifiers: user_input.Modifiers) void {
+    pointer.found_in = 0;
+    lookBefore(pointer, modifiers);
+}
+
 fn lookUnderOne(pointer: *Pointer, top: *Instance, modifiers: user_input.Modifiers) void {
     // (With no page left to be over, it is over nothing until its next move.)
     const target = pointer.currentTarget() orelse return;

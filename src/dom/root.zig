@@ -443,6 +443,7 @@ pub const touch_points = @import("touch_points.zig");
 /// Pointer Events 4: a top-level traversable's active pointers and their
 /// pointer capture, which Element's capture methods and html.user_input
 /// share.
+pub const pointer_angles = @import("pointer_angles.zig");
 pub const pointer_capture = @import("pointer_capture.zig");
 /// HTML 6.11.2 the drag data store a DataTransfer owns, and the hooks its
 /// item list and items are made through.
