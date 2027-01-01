@@ -1093,6 +1093,10 @@ pub extern fn v8_Platform_HoldWorkers(held: bool) void;
 pub extern fn v8_Platform_LimitWorkers(most: u32) void;
 /// tests/v8 only: whether one of V8's worker threads has asked for the rate of the processor's clock.
 pub extern fn v8_test_Platform_ClockRateAsked() bool;
+/// tests/v8 only: keeps every worker thread of V8's busy, as other work of the machine may, until they are freed. The caller frees them.
+pub extern fn v8_test_Platform_OccupyWorkers() *OccupiedWorkers;
+pub extern fn v8_test_Platform_FreeWorkers(all: *OccupiedWorkers) void;
+pub const OccupiedWorkers = opaque {};
 /// tests/v8 only: how much waits for the first of V8's worker threads.
 pub extern fn v8_test_Platform_WaitingForWorkers() usize;
 /// `isolate`, the current one, has its random number generator from here on, and

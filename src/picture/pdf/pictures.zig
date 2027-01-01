@@ -2,6 +2,7 @@
 //! drawn, whole: a part of it is seen through a clip.
 
 const std = @import("std");
+const dropping = @import("dropping");
 const dl = @import("display_list");
 const files = @import("file.zig");
 const shapes = @import("shapes.zig");
@@ -18,13 +19,19 @@ const Error = files.Error;
 pub const Pictures = struct {
     allocator: Allocator,
     known: std.AutoHashMapUnmanaged(Key, Ref) = .empty,
-    /// Those that were made here or are in a list more than once, by what is on them: a shadow on each sheet, say, of what stands there on every one.
-    same: std.AutoHashMapUnmanaged(Print, Ref) = .empty,
+    /// Those that were made here or are in a list more than once, by what is on them: a shadow on each sheet, say, of what stands there on every one. So much of what was used last is remembered, and
+    /// compared byte for byte: a sum says only where to look.
+    same: std.ArrayList(Same) = .empty,
+    bytes: usize = 0,
+    clock: u64 = 0,
+
+    const most_bytes = 64 << 20;
+    const most = 1024;
 
     const Key = struct { pixels: usize, width: u32, height: u32, is_smooth: bool, times: u32 };
 
-    /// Two hashes of the pixels, 128 bits: two pictures that differ have not the same in any document that was ever made.
-    const Print = struct { hashes: [2]u64, width: u32, height: u32, is_smooth: bool };
+    /// `kind`: what the bytes are, its pixels or the file of it.
+    const Same = struct { sum: u64, data: []u8, width: u32, height: u32, is_smooth: bool, kind: dl.Encoding, ref: Ref, used: u64 };
 
     pub fn init(allocator: Allocator) Pictures {
         return .{ .allocator = allocator };
@@ -32,8 +39,45 @@ pub const Pictures = struct {
 
     pub fn deinit(self: *Pictures) void {
         self.known.deinit(self.allocator);
+        for (self.same.items) |own| self.allocator.free(own.data);
         self.same.deinit(self.allocator);
         self.* = undefined;
+    }
+
+    /// The lists are let go of: other pixels may be where theirs were.
+    pub fn forget(self: *Pictures) void {
+        dropping.all(&self.known);
+    }
+
+    const What = struct { data: []const u8, width: u32, height: u32, is_smooth: bool, kind: dl.Encoding };
+
+    fn sumOf(what: *const What) u64 {
+        return std.hash.Wyhash.hash(0, what.data);
+    }
+
+    fn find(self: *Pictures, what: *const What, sum: u64) ?Ref {
+        self.clock += 1;
+        for (self.same.items) |*own| if (own.sum == sum and own.width == what.width and own.height == what.height and own.is_smooth == what.is_smooth and own.kind == what.kind and std.mem.eql(u8, own.data, what.data)) {
+            own.used = self.clock;
+            return own.ref;
+        };
+        return null;
+    }
+
+    fn remember(self: *Pictures, what: *const What, sum: u64, ref: Ref) Allocator.Error!void {
+        if (what.data.len > most_bytes) return;
+        while (self.same.items.len == most or self.bytes + what.data.len > most_bytes) {
+            var oldest: usize = 0;
+            for (self.same.items, 0..) |*own, i| if (own.used < self.same.items[oldest].used) {
+                oldest = i;
+            };
+            const gone = self.same.swapRemove(oldest);
+            self.bytes -= gone.data.len;
+            self.allocator.free(gone.data);
+        }
+        try self.same.ensureUnusedCapacity(self.allocator, 1);
+        self.same.appendAssumeCapacity(.{ .sum = sum, .data = try self.allocator.dupe(u8, what.data), .width = what.width, .height = what.height, .is_smooth = what.is_smooth, .kind = what.kind, .ref = ref, .used = self.clock });
+        self.bytes += what.data.len;
     }
 
     /// Draws `image`, whose own part goes from the unit square, y down, through `to`; the path that the player has made is where that is.
@@ -101,12 +145,16 @@ fn addLarger(doc: *documents.Document, image: *const dl.Image, times: u32) Error
 
 fn add(doc: *documents.Document, image: *const dl.Image, is_smooth: bool) Error!Ref {
     if (image.encoding == .jpeg) if (jpeg.of(image.encoded, image.width, image.height)) |its| {
+        const what: Pictures.What = .{ .data = image.encoded, .width = image.width, .height = image.height, .is_smooth = is_smooth, .kind = .jpeg };
+        const sum = Pictures.sumOf(&what);
+        if (doc.pictures.find(&what, sum)) |ref| return ref;
         const ref = try doc.file.reserve();
         const body = &doc.body;
         body.clear();
         try head(body, image.width, image.height, if (its.is_grey) "DeviceGray" else "DeviceRGB", is_smooth);
         try body.add("/Filter/DCTDecode");
         try doc.file.stream(ref, body.bytes.items, image.encoded, .none);
+        try doc.pictures.remember(&what, sum, ref);
         return ref;
     };
     return addPixels(doc, image.pixels, image.width, image.height, is_smooth);
@@ -119,12 +167,11 @@ fn head(out: *Text, width: u32, height: u32, space: []const u8, is_smooth: bool)
 
 /// `width * height * 4` bytes, red, green, blue and alpha, not multiplied with it, as an image and, where it is see-through, its mask.
 pub fn addPixels(doc: *documents.Document, pixels: []const u8, width: u32, height: u32, is_smooth: bool) Error!Ref {
-    const its = &doc.pictures;
-    const print: Pictures.Print = .{ .hashes = .{ std.hash.Wyhash.hash(0, pixels), std.hash.Wyhash.hash(1, pixels) }, .width = width, .height = height, .is_smooth = is_smooth };
-    if (its.same.get(print)) |ref| return ref;
-    try its.same.ensureUnusedCapacity(its.allocator, 1);
+    const what: Pictures.What = .{ .data = pixels, .width = width, .height = height, .is_smooth = is_smooth, .kind = .none };
+    const sum = Pictures.sumOf(&what);
+    if (doc.pictures.find(&what, sum)) |ref| return ref;
     const ref = try addNew(doc, pixels, width, height, is_smooth);
-    its.same.putAssumeCapacity(print, ref);
+    try doc.pictures.remember(&what, sum, ref);
     return ref;
 }
 

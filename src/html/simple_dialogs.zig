@@ -276,8 +276,8 @@ pub fn cannotShow(window: *runtime.Instance) bool {
     // unload (Blink's "Blocked alert() during unload"), so Crane returns
     // true here.
     if (html_core.navigation.termination_nesting.active(dom.agent_hosts.of(window.ctx))) return true;
-    // 3. (No user option to ignore every dialog.)
-    return false;
+    // 3. "Optionally, return true" (the user ignores every dialog): nobody sees the page any more, and nobody would answer.
+    return if (window.ctx.browserScope()) |scope| scope.unseen.load(.acquire) else false;
 }
 
 /// Infra "normalize newlines": CR LF and lone CR become LF. OWNED.
@@ -318,6 +318,8 @@ pub fn show(allocator: Allocator, window: *runtime.Instance, kind: Kind, message
 
     pending.pause = pause;
     const serial = pending.begin(tab, navigable, kind, about_close, normalized, default_normalized) catch return .{ .accepted = false };
+    // Left between the look for that and here (`BrowserHost.goUnseen`, which looks for an open one behind it).
+    if (scope.unseen.load(.acquire)) _ = pending.answerSerial(serial, false, "");
 
     // WebDriver BiDi "user prompt opened": the Browser's hosts hear it; one
     // that will answer claims it. Its handler is "none" - shown to the user,
@@ -516,6 +518,8 @@ pub fn prompt(window: *runtime.Instance, message: []const u8, default_prompt: []
 pub fn promptToUnload(window: *runtime.Instance) bool {
     // The beforeunload steps checked the sandboxed modals flag themselves;
     // the termination nesting level is no condition of this prompt.
+    // Nobody is there to ask: it goes.
+    if (window.ctx.browserScope()) |scope| if (scope.unseen.load(.acquire)) return false;
     const answer = show(window.ctx.allocator, window, .beforeunload, "", "");
     if (answer.text) |t| window.ctx.allocator.free(t);
     return !answer.accepted;

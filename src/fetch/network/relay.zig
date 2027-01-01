@@ -124,6 +124,9 @@ pub const NetworkRelay = struct {
     /// How much all of that counts (`most_later`).
     later_counted: usize = 0,
     last: messages.Id = 0,
+    /// The tab of its page is another process's from now on, which asks the server for the next page: this one asks for none any more. A navigation that its
+    /// thread began in that very moment would ask the server a second time (devtools/remote_renderer.zig `beLeft`; GitHub #2559).
+    is_left: std.atomic.Value(bool) = .init(false),
     /// For one message at a time.
     arena: std.heap.ArenaAllocator,
 
@@ -482,6 +485,7 @@ pub const NetworkRelay = struct {
             log.warn("a page's process asked for what may not be sent: {s}", .{why});
             return self.sayEnd(said.id, NetworkError.InvalidUrl, .{});
         }
+        if (self.is_left.load(.acquire)) if (said.request.cookies) |facts| if (facts.is_top_level_navigation) return self.sayEnd(said.id, NetworkError.Aborted, .{});
         if (first.len == body_len) {
             _ = self.begin(said.id, &said.request.asked(), null);
             return;

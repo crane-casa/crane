@@ -307,7 +307,7 @@ fn bringsNone(element: *runtime.Instance, one: *const Looked.One) bool {
 
 /// Whether none of the effects on `element`, which `asksOnlyNames` all, has a var() that stands for an image there.
 fn standForNone(element: *runtime.Instance, style: *const ComputedStyle) bool {
-    for (effect_stack.effectsOf(element) orelse return false) |link| {
+    for (effect_stack.effectsOf(element, null) orelse return false) |link| {
         const effect = @import("../animations/hooks.zig").effectOf(link.get() orelse continue) orelse continue;
         if (mayBring(effect) and nameStandsForImage(effect, style)) return false;
     }

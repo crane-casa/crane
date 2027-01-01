@@ -1086,6 +1086,12 @@ pub inline fn createFile(path: Str, readers: FileReaders) Error!OpenFile {
     return impl.createFile(path, readers);
 }
 
+/// A new file for writing and for `readFileAt`, for its owner alone, which has no name from the moment on that it is there: nobody else opens it, and it is gone when it is closed, or with the process,
+/// however that ends. On the volume of `tempDirectory`. What a client reads piece by piece of a page's own (GitHub #2487).
+pub inline fn createUnnamedFile() Error!OpenFile {
+    return impl.createUnnamedFile();
+}
+
 /// Write all of `bytes` at the end of `file`. On an error some of them may be there.
 pub inline fn appendToFile(file: OpenFile, bytes: Bytes) Error!void {
     return impl.appendToFile(file, bytes);
@@ -3544,6 +3550,11 @@ pub const LayoutSource = extern struct {
     /// read of what is above what: no box moves by it, and nothing reports it. One whose
     /// style makes a stacking context may be among them (`LayoutStyle.stacks`). Optional.
     animatedLayers: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 = null,
+    /// The elements of `document` that are shown somewhere else than where they stand, in a picture of each ("captured in a view transition", CSS View Transitions 1 4): nothing of one is hit, nor of
+    /// what is in it, and it is a stacking context. The first is no such element but the one whose box, with all in it, shows those pictures (`::view-transition`), and is hit, whatever it is in; `none`
+    /// where there is no such box. The count, of which the first `capacity` are written to `out`; 0 for a document that shows all where it stands. Asked as `animatedLayers` is, and no box moves by it.
+    /// Optional.
+    captured: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 = null,
     /// The content box of `node`'s box, one with `LayoutStyle.size_container`, is
     /// `width` by `height` px now, which it was not when this was told last - 0 on
     /// an axis that `size_containment` does not hold -, or `node` has no such box
@@ -3691,6 +3702,17 @@ pub const PrintSheet = extern struct {
     look: ?*const fn (context: ?*anyopaque, n: u32, sheet: *const PrintedSheet, out: *PrintPage) callconv(.c) void = null,
     /// What sheet `n` has come to, each once, before anything of them is written.
     tell: ?*const fn (context: ?*anyopaque, n: u32, sheet: *const PrintedSheet) callconv(.c) void = null,
+    /// How many of them are written into the list before `written` is asked. 0: all.
+    at_once: u32 = 0,
+    /// All of them are told (`tell`) and nothing is written: whether they are to be. Null: they are.
+    told: ?*const fn (context: ?*anyopaque, all: *const PrintedSheets) callconv(.c) bool = null,
+    /// `count` of them from `first` on are in the list, and nothing of any other: who asked takes them, and lets the list begin anew. Null: nobody is asked.
+    written: ?*const fn (context: ?*anyopaque, first: u32, count: u32) callconv(.c) Next = null,
+    /// Whether sheet `n` is to be written, for who asked `written`. Null: all are.
+    wanted: ?*const fn (context: ?*anyopaque, n: u32) callconv(.c) bool = null,
+
+    /// `again`: the same ones once more. `ends`: no more of them.
+    pub const Next = enum(u8) { goes_on, again, ends };
 };
 
 /// One of them: how high, as `PrintSheet.height` is; how much further the page's own background goes than what is printed on, as the paper lies, from the top one round; and which side of a bound book it is.
@@ -4435,6 +4457,28 @@ pub inline fn lineEnds(browser: *BrowserPlatform, document: LayoutNode, node: La
 pub inline fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: Rect, to: *display_list.Builder) Error!bool {
     comptime gate(.layout, "displayList");
     return impl.displayList(browser, document, canvas, to);
+}
+
+/// The picture of an element of `document` that is captured (LayoutSource.captured), as `displayList` writes one: all that is in it but for what is captured itself, with what the element says of its own
+/// look - its opacity, its filter - and nothing that is around it, nor its own transform. Its border box begins at 0, 0; the document element's is the whole window, with the canvas of the page. False
+/// where the element has no box.
+pub inline fn elementList(browser: *BrowserPlatform, document: LayoutNode, element: LayoutNode, to: *display_list.Builder) Error!bool {
+    comptime gate(.layout, "elementList");
+    return impl.elementList(browser, document, element, to);
+}
+
+/// Whether the box of `node` is in one piece, or in several, in more than one column (CSS Fragmentation 4 2.1, "box fragment"; an inline box on several lines is in one).
+pub const BoxPieces = enum(u8) { no_box, one, several };
+
+pub inline fn boxPieces(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) BoxPieces {
+    comptime gate(.layout, "boxPieces");
+    return impl.boxPieces(browser, document, node);
+}
+
+/// Where each of `nodes` stands in the order in which `document` is painted, the lowest first: into `places`, as many. One without a box is before all others. False where nobody paints it.
+pub inline fn paintPlaces(browser: *BrowserPlatform, document: LayoutNode, nodes: []const LayoutNode, places: []u32) bool {
+    comptime gate(.layout, "paintPlaces");
+    return impl.paintPlaces(browser, document, nodes, places);
 }
 
 /// What there is to be seen of `document` on sheets of paper, written into `to` (`displayList`): how many of them. Where each is `sheet.tell` hears; a box that sticks out of one is between that and

@@ -94,6 +94,8 @@ pub const Change = struct {
     also: []const []const u8 = &.{},
     /// Whether it has to do with what a Crane without processes for its pages leaves out.
     in_both_forms: bool = false,
+    /// Whether the build of its commit knows -Danalyzed-tests.
+    analyzed_tests: bool = false,
 };
 
 pub const Check = struct {
@@ -142,8 +144,9 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
         try out.append(arena, .{
             .name = try std.fmt.allocPrint(arena, "tests-{s}", .{d}),
             .kind = .directory,
-            // Behind the first command, for its caches: half as long again, up to four and a half minutes.
-            .command = if (of_processes) try std.fmt.allocPrint(arena, "{s} && zig build check-tests -Dspec={s} -Dplatform-without=page_processes -j4 --summary line", .{ own, if (std.mem.eql(u8, d, "cli")) reaches.spec_of_cli else d }) else own,
+            // Behind the first command, for its caches. The analysis alone: for the code and the link of these programs
+            // a proof took five minutes more for each directory, and nobody ran them (GitHub #2603).
+            .command = if (of_processes) try std.fmt.allocPrint(arena, "{s} && zig build check-tests {s}-Dspec={s} -Dplatform-without=page_processes -j4 --summary line", .{ own, if (change.analyzed_tests) "-Danalyzed-tests " else "", if (std.mem.eql(u8, d, "cli")) reaches.spec_of_cli else d }) else own,
         });
     }
     const has_lists = for (change.paths) |p| {
@@ -513,6 +516,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         change.in_both_forms = true;
         break;
     };
+    change.analyzed_tests = std.mem.find(u8, (try reaches.textAt(arena, git, tip, "build.zig")) orelse "", "\"analyzed-tests\"") != null;
     const checks = try plan(arena, change);
     const asked = try arena.alloc(Asked, checks.len);
     const place = std.fs.path.basename(root);
@@ -794,6 +798,9 @@ test "a change's jobs come from its files" {
         const without = try plan(arena, .{ .paths = &.{path}, .also = &.{"browser"} });
         try testing.expectEqualStrings(both, without[0].command);
     }
+    // Nobody runs the second form here: its analysis says whether it compiles.
+    const analyzed = try plan(arena, .{ .paths = &.{"src/devtools/x.zig"}, .also = &.{"dom"}, .analyzed_tests = true });
+    try testing.expectEqualStrings("zig build test-launch -Dspec=dom -Dlaunch-seed=random -j4 --summary line && zig build check-tests -Danalyzed-tests -Dspec=dom -Dplatform-without=page_processes -j4 --summary line", analyzed[0].command);
     try testing.expectEqualStrings("zig build test-browser -Dlaunch-seed=random -j4 --summary line", (try plan(arena, .{ .paths = &.{"src/browser/AGENTS.md"}, .also = &.{"browser"} }))[0].command);
     try testing.expectEqualStrings("tests-storage check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/storage/x/y.zig"} })));
     // A list that the tools' tests hold against the tree is asked for, though no code changed.

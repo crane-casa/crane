@@ -13,6 +13,7 @@ const devtools = @import("devtools");
 const platform = @import("platform");
 const NetworkContext = @import("fetch").network.NetworkContext;
 const give_up = @import("give_up");
+const page_ways = @import("page_ways.zig");
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 
@@ -53,7 +54,7 @@ const Fixture = struct {
         // (A host that is short of memory for a moment takes no process away from a test.)
         const profile = try browser.Profile.create(allocator, .{ .profile_dir = profile_dir, .watches_memory = false });
         errdefer profile.release();
-        const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = program, .default_profile = profile, .renderer_limit = most });
+        const server = try devtools.Server.start(allocator, page_ways.patient(.{ .port = 0, .page_processes = program, .default_profile = profile, .renderer_limit = most }));
         errdefer server.stop();
         self.* = .{ .allocator = allocator, .profile = profile, .server = server, .client = undefined };
         self.client = try self.connect();
@@ -1327,6 +1328,8 @@ test "a tab whose script hangs in a microtask closes, or goes elsewhere, and the
         var buffer: [320]u8 = undefined;
         try client.sendText(try tab.commandText(&buffer, 9001, "Runtime.evaluate", "{\"expression\":\"Promise.resolve().then(() => { console.log('hangs'); for (;;); })\"}"));
         (try client.waitEventOn("Runtime.consoleAPICalled", tab.session)).deinit();
+        page_ways.setLimits(fixture.server, .short);
+        defer page_ways.setLimits(fixture.server, .{});
         if (closes) {
             (try send(client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{tab.target}), "")).deinit();
         } else {
@@ -2015,7 +2018,7 @@ test "V8's optimizing compiler makes code for a page's hot functions in the thir
         const host: ?*browser.BrowserHost = if (processes) null else try .start(allocator, .{ .profile = profile });
         defer if (host) |its| its.stop();
         if (host) |its| _ = try its.createTab(.{});
-        const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host, .page_processes = if (processes) .{ .keeps_one_ready = true } else null, .default_profile = profile });
+        const server = try devtools.Server.start(allocator, page_ways.patient(.{ .port = 0, .default_host = host, .page_processes = if (processes) .{ .keeps_one_ready = true } else null, .default_profile = profile }));
         defer server.stop();
         var path_buffer: [96]u8 = undefined;
         const client = try cdp.Client.openWebSocket(allocator, server.port, try std.fmt.bufPrint(&path_buffer, "/devtools/browser/{s}", .{server.browser_id.slice()}), null);

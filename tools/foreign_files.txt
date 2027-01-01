@@ -544,6 +544,7 @@ api-natives.cc node:open v8:open
 api.cc node:open v8:open
 append_node_command.cc chromium:open
 apply_style_command.cc chromium:open
+array-buffer-sweeper.cc node:open v8:open
 array_buffer.cc chromium:open
 ascii_ctype.h chromium:open
 assembler.h gecko:open node:open v8:open webkit:open

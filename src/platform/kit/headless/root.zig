@@ -185,6 +185,21 @@ pub fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: plat
     return false;
 }
 
+pub fn elementList(browser: *BrowserPlatform, document: LayoutNode, element: LayoutNode, to: *platform.display_list.Builder) Error!bool {
+    _ = .{ browser, document, element, to };
+    return false;
+}
+
+pub fn boxPieces(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.BoxPieces {
+    _ = .{ browser, document, node };
+    return .no_box;
+}
+
+pub fn paintPlaces(browser: *BrowserPlatform, document: LayoutNode, nodes: []const LayoutNode, places: []u32) bool {
+    _ = .{ browser, document, nodes, places };
+    return false;
+}
+
 pub fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: platform.PrintSheet, to: *platform.display_list.Builder) Error!platform.PrintedSheets {
     _ = .{ browser, document, sheet, to };
     return .{};
