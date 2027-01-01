@@ -201,3 +201,92 @@ fn cutsOff() !void {
 test "the picture of a captured element is cut off where its style says so, and the page's at the window (GitHub #2506)" {
     try helpers.onFreshThread(cutsOff);
 }
+
+/// A group in another one is cut off with that, where its `::view-transition-group-children()` is (GitHub #2507).
+fn nested() !void {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(begin);
+    try page.run("show('#a { view-transition-name: a; view-transition-group: contain; width: 50px; height: 50px; border: 10px solid #ff0000; overflow: clip } #i { view-transition-name: i; width: 100px; height: 20px; background: #00ff00 } ::view-transition-group-children(a) { overflow: clip }', '<div id=a><div id=i></div></div>'); go(() => {});");
+    try page.settle();
+    try expectColors(page, &.{ .{ 5, 5 }, .{ 15, 15 }, .{ 65, 15 }, .{ 90, 15 }, .{ 15, 40 } }, "ff0000 00ff00 ff0000 ffffff ffffff");
+    // And not without that.
+    try page.run("more.textContent = more.textContent.replace('::view-transition-group-children(a) { overflow: clip }', '');");
+    try expectColors(page, &.{ .{ 65, 15 }, .{ 90, 15 } }, "00ff00 00ff00");
+    // What is seen through the outer one is seen through the inner one too.
+    try page.run("more.textContent += '::view-transition-group(a) { opacity: .5 }';");
+    try expectColors(page, &.{ .{ 90, 15 }, .{ 5, 5 } }, "80ff80 ff8080");
+    try page.run("one.skipTransition();");
+}
+
+test "a group of a view transition that is in another one is cut off with it (GitHub #2507)" {
+    try helpers.onFreshThread(nested);
+}
+
+/// Until the callback of the transition runs, which ends when the test says so. (Once the loop has nothing left to do, the limit of 4 s for a callback is over too.)
+fn untilHeld(page: helpers.Page) !void {
+    for (0..10_000) |_| {
+        const said = try page.evaluate("String(isHeld)");
+        defer testing.allocator.free(said);
+        if (std.mem.eql(u8, said, "true")) return page.run("isHeld = false;");
+        try page.turn();
+    }
+    return error.NeverHeld;
+}
+
+/// From the capture of the old state to the new one a page looks as it did, though its script goes on with it, and so does a frame on a page that goes on itself (GitHub #2597).
+fn stands() !void {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(begin);
+    const wait = "globalThis.isHeld = false; globalThis.wait = (change, on = document) => on.startViewTransition(() => { change(); globalThis.isHeld = true; return new Promise((done) => { globalThis.goOn = done; }); });";
+    try page.run(wait ++ "show('::view-transition-new(*) { animation: none; opacity: 1 } ::view-transition-old(*) { animation: none; opacity: 0 } div { width: 50px; height: 50px; background: #ff0000 }', '<div id=a></div><div id=long style=\"height: 1000px; width: 10px\"></div>');");
+    // With no element captured, with one, and with the root alone.
+    for ([_][]const u8{ "none", "none", "root" }, [_][]const u8{ "none", "a", "none" }) |root, own| {
+        var script: std.ArrayList(u8) = .empty;
+        defer script.deinit(testing.allocator);
+        try script.print(testing.allocator, "document.activeViewTransition?.skipTransition(); root.style.viewTransitionName = '{s}'; a.style.cssText = 'view-transition-name: {s}'; document.body.style.background = '';", .{ root, own });
+        try page.run(script.items);
+        try page.settle();
+        try page.run("wait(() => { a.style.background = '#00ff00'; document.body.style.background = '#0000ff'; scrollTo(0, 100); });");
+        try untilHeld(page);
+        try expectColors(page, &.{ .{ 25, 25 }, .{ 200, 25 }, .{ 5, 100 } }, "ff0000 ffffff ff0000");
+        try page.run("scrollTo(0, 0); goOn();");
+        try page.settle();
+        try expectColors(page, &.{ .{ 25, 25 }, .{ 200, 25 } }, "00ff00 0000ff");
+    }
+    // One that is skipped goes on at once.
+    try page.run("wait(() => { a.style.background = '#ff0000'; });");
+    try untilHeld(page);
+    try expectColors(page, &.{.{ 25, 25 }}, "00ff00");
+    try page.run("document.activeViewTransition.skipTransition();");
+    try expectColors(page, &.{.{ 25, 25 }}, "ff0000");
+    // One whose document element is not displayed, and one that has none.
+    try page.run("root.style.display = 'none'; wait(() => { root.style.display = ''; a.style.background = '#00ff00'; });");
+    try untilHeld(page);
+    try expectColors(page, &.{.{ 25, 25 }}, "ffffff");
+    try page.run("goOn();");
+    try page.settle();
+    try expectColors(page, &.{.{ 25, 25 }}, "00ff00");
+    try page.run("wait(() => { document.append(root); }); root.remove();");
+    try untilHeld(page);
+    try expectColors(page, &.{.{ 25, 25 }}, "ffffff");
+    try page.run("document.activeViewTransition.skipTransition();");
+    try expectColors(page, &.{.{ 25, 25 }}, "00ff00");
+    // A frame.
+    try page.run("root.style.viewTransitionName = ''; show('iframe { display: block; border: 10px solid #ff0000; width: 50px; height: 50px } iframe.b { border-color: #00ff00 }', '<iframe id=f></iframe>'); f.contentDocument.body.style.background = '#0000ff'; f.contentDocument.body.textContent = ' ';");
+    try page.settle();
+    try page.run("wait(() => { f.contentDocument.body.style.background = '#ffff00'; f.className = 'b'; }, f.contentDocument);");
+    try untilHeld(page);
+    try expectColors(page, &.{ .{ 5, 5 }, .{ 35, 35 } }, "00ff00 0000ff");
+    try page.run("goOn();");
+    try page.settle();
+    try page.run("f.contentDocument.activeViewTransition?.skipTransition();");
+    try expectColors(page, &.{ .{ 5, 5 }, .{ 35, 35 } }, "00ff00 ffff00");
+}
+
+test "a page that is held for a view transition looks as it did, in a frame too (GitHub #2597)" {
+    try helpers.onFreshThread(stands);
+}
