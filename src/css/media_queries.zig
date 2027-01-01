@@ -50,6 +50,9 @@ const Token = tokenizer.Token;
 pub const MediaValues = struct {
     /// The media type the document is displayed on (section 2.3).
     media_type: enum { screen, print } = .screen,
+    /// Of a page that is printed: how large what is printed on of a sheet is by what the user asks for. The rules of the page say it anew by what is asked of these here (CSS Paged Media 3 7.1: "the
+    /// page size [...] that would be used if there were no @page rules"). Nothing: it is on no paper, whatever its media type is.
+    sheet: [2]f32 = .{ 0, 0 },
     /// Viewport size in CSS px (the `width` and `height` features, 4.1/4.2).
     width: f64 = 1024,
     height: f64 = 768,
@@ -60,9 +63,9 @@ pub const MediaValues = struct {
     resolution: f64 = 1,
     /// Bits per color component (the `color` feature, 6.1); 0 for a device
     /// that is not a color device.
-    color_bits: u32 = 8,
+    color_bits: u8 = 8,
     /// Entries in the color lookup table (`color-index`, 6.2).
-    color_index: u32 = 0,
+    color_index: u16 = 0,
     /// Bits per pixel of a monochrome frame buffer (`monochrome`, 6.3). (One byte: a
     /// document's style engine holds these values, and is as small as it can be.)
     monochrome_bits: u8 = 0,
@@ -84,12 +87,16 @@ pub const MediaValues = struct {
     fullscreen: bool = false,
     /// The initial value of `font-size`: what `em`, `rem`, `ex` and `ch` are
     /// relative to in a query (section 1.3).
-    font_size: f64 = 16,
+    font_size: f32 = 16,
 
     /// Whether two environments are the same (a change means queries must be
     /// re-evaluated, section 2).
     pub fn eql(a: MediaValues, b: MediaValues) bool {
         return std.meta.eql(a, b);
+    }
+
+    pub fn isOnPaper(self: *const MediaValues) bool {
+        return self.sheet[0] != 0;
     }
 };
 
@@ -613,10 +620,15 @@ fn relation(op: Op, fact: f64, value: f64) bool {
     };
 }
 
+/// What the queries for a size are of: the window, but on paper what `MediaValues.sheet` says.
+fn sizeAsked(values: *const MediaValues) [2]f64 {
+    return if (values.isOnPaper()) .{ values.sheet[0], values.sheet[1] } else .{ values.width, values.height };
+}
+
 fn lengthFact(id: FeatureId, values: *const MediaValues) f64 {
     return switch (id) {
-        .width => values.width,
-        .height => values.height,
+        .width => sizeAsked(values)[0],
+        .height => sizeAsked(values)[1],
         .device_width => values.device_width,
         .device_height => values.device_height,
         else => invariant.fail(@src(), "only length features reach this"),
@@ -648,7 +660,7 @@ fn saidRatio(numerator: f64, denominator: f64) f64 {
 /// value of the height media feature"; device-aspect-ratio likewise (A).
 fn ratioFact(id: FeatureId, values: *const MediaValues) f64 {
     return switch (id) {
-        .aspect_ratio => ratioOf(values.width, values.height),
+        .aspect_ratio => ratioOf(sizeAsked(values)[0], sizeAsked(values)[1]),
         .device_aspect_ratio => ratioOf(values.device_width, values.device_height),
         else => invariant.fail(@src(), "only ratio features reach this"),
     };
@@ -659,7 +671,7 @@ fn keywordFact(id: FeatureId, values: *const MediaValues) []const u8 {
     return switch (id) {
         // Section 4.4: portrait "when the height is greater than or equal to
         // the width".
-        .orientation => if (values.height >= values.width) "portrait" else "landscape",
+        .orientation => if (sizeAsked(values)[1] >= sizeAsked(values)[0]) "portrait" else "landscape",
         .prefers_color_scheme => switch (values.prefers_color_scheme) {
             .light => "light",
             .dark => "dark",
@@ -1856,6 +1868,8 @@ test "width and height: plain, min/max, range forms (sections 4.1, 4.2, 2.4.3, 2
     try expectT("(width: 1.024e3px)");
     // The feature is read from the environment.
     try expectMatch("(width: 500px)", .{ .width = 500 }, true);
+    // On paper it is the sheet that the user asks for, whatever the page makes of that.
+    try expectMatch("(width: 480px) and (height: 288px) and (orientation: landscape)", .{ .width = 500, .height = 600, .sheet = .{ 480, 288 } }, true);
     try expectMatch("(min-width: 500px) and (max-width: 600px)", .{ .width = 550 }, true);
     try expectMatch("(min-width: 500px) and (max-width: 600px)", .{ .width = 650 }, false);
     // Fractional viewports (section 2.4.4).

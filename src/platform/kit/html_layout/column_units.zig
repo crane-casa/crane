@@ -226,6 +226,8 @@ pub const Flow = struct {
     /// Of the box's content box, or of its border box.
     corner: Point,
     parent: u32 = no_unit,
+    /// The `.beside` that has it, on paper.
+    beside: u32 = no_unit,
     /// `Unit.avoid` of a break before it.
     avoid: u32 = no_unit,
     appeal: Appeal = .none,
@@ -288,9 +290,11 @@ pub const List = struct {
     most_trimmed: f64 = 0,
     /// The tables whose header or footer is said again on each sheet of paper that they are on, a table before those in it (`repeats` is of columns, where what is seen of a table's own borders is less).
     paper_repeats: std.ArrayList(Repeat) = .empty,
+    /// The units that are to begin a sheet of one side: whether that is a right one (`noteSide`).
+    sides: std.AutoHashMapUnmanaged(u32, bool) = .empty,
 
     /// The unit that the table begins with; its header, the last unit of that, and how far below the top of the header the next rows begin; its footer, the first unit of that, and how far below
-    /// the end of the rows it ends.
+    /// the end of the rows it ends, and begins (`border-spacing`).
     pub const Repeat = struct {
         table: u32,
         header: Index = box_tree.none,
@@ -299,6 +303,7 @@ pub const List = struct {
         footer: Index = box_tree.none,
         first: u32 = no_unit,
         below: f64 = 0,
+        apart: f64 = 0,
     };
 
     /// What is in `container`. The first flow is that of its contents.
@@ -455,6 +460,9 @@ pub const List = struct {
         var inside = i;
         var at = if (i < units.len) units[i].parent else no_unit;
         while (at != no_unit) {
+            // (A cell in no row is a flow of the table's.)
+            const flow = self.flowOf(inside);
+            if (at < flow.first and flow.beside != no_unit) inside = flow.beside;
             for (self.paper_repeats.items) |*one| {
                 if (one.table == at) switch (which) {
                     .above => if (inside > one.last) {
@@ -478,12 +486,16 @@ pub const List = struct {
         const its = items[if (which == .first) 0 else items.len - 1];
         const box = self.tree.get(its);
         if (box.style.display.box != .internal or box.style.display.internal != @as(@TypeOf(box.style.display.internal), if (which == .first) .table_header_group else .table_footer_group)) return null;
-        return if (box.height <= self.tree.sheets.?.height / 4) its else null;
+        return if (box.height <= self.tree.page.size(self.tree.sheets.?.window()).height / 4) its else null;
     }
 
     fn append(self: *List, unit: Unit) Allocator.Error!u32 {
         try self.units.append(self.scratch, unit);
-        return @intCast(self.units.items.len - 1);
+        const own: u32 = @intCast(self.units.items.len - 1);
+        if (unit.kind == .beside and self.is_paper) for (self.flows.items[unit.link..][0..unit.count]) |*flow| {
+            flow.beside = own;
+        };
+        return own;
     }
 
     const Before = struct { appeal: Appeal, forced: bool = false, margin: f64 = 0 };
@@ -549,7 +561,12 @@ pub const List = struct {
         const least = if (is_high or what == .nothing) inner_bottom - inner_top else if (is_grid) inner_bottom - content_end else @min(inner_bottom - inner_top, self.leastHeight(index, above + below));
         const rests = least > tiny or is_parted or most != null;
         // (What an alignment leaves below the items of a container is no margin.)
-        const margins = if (is_grid) 0 else @max(0, @min(inner_bottom - low, if (box.isItemContainer()) self.marginBelow(index) else if (tree.itemOf(index)) |item| inner.y + item.contents.height - low else self.marginHeld(index, what, below)));
+        const margins = if (is_grid) 0 else margins: {
+            const own = if (box.isItemContainer()) self.marginBelow(index) else if (tree.itemOf(index)) |item| inner.y + item.contents.height - low else self.marginHeld(index, what, below);
+            // (One that is less than nothing has the box end above the end of its last item.)
+            if (box.isItemContainer() and own < 0) break :margins @min(0, @max(own, inner_bottom - low));
+            break :margins @max(0, @min(inner_bottom - low, own));
+        };
         if (rests) _ = try self.append(.{ .kind = .rest, .avoid = in_it, .box = index, .parent = begin, .link = beside, .top = if (is_grid) content_end else inner_top, .bottom = inner_bottom, .margin = least, .margin_above = margins, .fills = is_parted, .most = most, .is_below = is_grid });
         // "Between the block-end content edge ... and the block-end edge" there is no place for a
         // break (CSS Fragmentation 3 4.1), but behind a height that may be parted.
@@ -752,7 +769,7 @@ pub const List = struct {
                 const strut = c.result().top;
                 const margins = @max(0, (if (before == box_tree.none) strut else tree.get(before).result().bottom.join(strut)).sum());
                 const first: u32 = @intCast(self.units.items.len);
-                try self.putBox(child, own, parent, avoid, if (before == box_tree.none) .{ .appeal = .last_resort } else if (is_broken) .{ .appeal = .perfect } else try self.between(&.{before}, &.{child}));
+                try self.putBox(child, own, parent, avoid, if (before == box_tree.none) .{ .appeal = .last_resort } else if (is_broken) .{ .appeal = .perfect } else try self.betweenBlocks(before, child));
                 // (What has no height there is no place for a break that is asked for: so in Chrome 160, Firefox 162 and Safari 27.3.)
                 if (is_nowhere and c.flags.collapses_through) self.units.items[first].forced = false;
                 is_nowhere = is_nowhere and c.flags.collapses_through;
@@ -761,6 +778,7 @@ pub const List = struct {
                 self.units.items[first].above = if (is_below_float) .float else .margins;
                 // ("If there is a (non-zero) gap": CSS Fragmentation 3 4.1, class C.)
                 if (is_below_float and before == box_tree.none) self.units.items[first].appeal = .perfect;
+                if (self.is_paper and self.units.items[first].forced) try self.noteSide(first, before, child);
                 before = child;
             }
             out = own.y + c.height;
@@ -795,6 +813,79 @@ pub const List = struct {
             .margin = @max(0, self.tree.get(below[0]).result().top.sum()),
         };
         return .{ .appeal = if (after == .avoid or before == .avoid) .avoided else .perfect };
+    }
+
+    /// `between` of two blocks: on paper "if [...] the end page value of the preceding sibling is not the same as the start page value of the following one, a page break must be generated between them"
+    /// (CSS Paged Media 3 8.1).
+    fn betweenBlocks(self: *List, above: Index, below: Index) Allocator.Error!Before {
+        const out = try self.between(&.{above}, &.{below});
+        if (!self.is_paper or out.forced or try self.pageOf(above, .last) == try self.pageOf(below, .first)) return out;
+        return .{ .appeal = .perfect, .forced = true, .margin = @max(0, self.tree.get(below).result().top.sum()) };
+    }
+
+    /// The page that box `index` begins on, or ends on: that of the first block in it, or of the last one, if it has blocks (8.1, "start page value").
+    fn pageOf(self: *List, index: Index, which: End) Allocator.Error!u32 {
+        const tree = self.tree;
+        var at = index;
+        while (tree.get(at).isFrame() and !tree.get(at).style.layout_containment) at = switch (self.insideOf(at)) {
+            .lines => lines: {
+                const block = self.blockAt(at, which);
+                break :lines if (block == box_tree.none) break else block;
+            },
+            .blocks => blocks: {
+                var found = box_tree.none;
+                var it = tree.children(at);
+                while (it.next()) |child| if (tree.get(child).inFlow()) {
+                    found = child;
+                    if (which == .first) break;
+                };
+                break :blocks if (found == box_tree.none) break else found;
+            },
+            .nothing, .whole, .columns, .beside, .table => break,
+        };
+        return tree.sheets.?.nameOf(tree, at);
+    }
+
+    /// The side of a bound book that the sheet is on which begins with unit `first`, where the box above that or the one below says so: `break-before: right` and its like (CSS Fragmentation 3 3.1).
+    fn noteSide(self: *List, first: u32, above: Index, below: Index) Allocator.Error!void {
+        const side = self.sideOf(below, .first) orelse self.sideOf(above, .last) orelse return;
+        try self.sides.put(self.scratch, first, side);
+    }
+
+    /// (By itself, or by the first or the last block in it: `asks`.)
+    fn sideOf(self: *const List, index: Index, which: End) ?bool {
+        var at = index;
+        while (true) {
+            const box = self.tree.get(at);
+            switch (if (which == .first) box.style.break_before else box.style.break_after) {
+                .left => return false,
+                .right => return true,
+                else => {},
+            }
+            if (!box.isFrame() or box.style.layout_containment or self.insideOf(at) != .blocks) return null;
+            var found = box_tree.none;
+            var it = self.tree.children(at);
+            while (it.next()) |child| if (self.tree.get(child).inFlow()) {
+                found = child;
+                if (which == .first) break;
+            };
+            if (found == box_tree.none) return null;
+            at = found;
+        }
+    }
+
+    /// The page that unit `i` is on where a sheet begins with it.
+    pub fn pageAt(self: *List, i: u32) Allocator.Error!u32 {
+        const unit = &self.units.items[i];
+        if (unit.kind == .begin or unit.kind == .solid) return self.pageOf(unit.box, .first);
+        return self.tree.sheets.?.nameOf(self.tree, if (unit.parent != no_unit) self.units.items[unit.parent].box else self.tree.sheets.?.page);
+    }
+
+    /// Sheet `n` begins with unit `i`, or that goes on on it from `from` in the one column. What is beside others does not say it for those that come after them in the page.
+    pub fn openSheet(self: *List, flow: u32, i: u32, n: u32, from: f64) Allocator.Error!void {
+        const unit = &self.units.items[i];
+        const begins = (unit.kind == .begin or unit.kind == .solid) and from <= unit.top + tiny;
+        try self.tree.sheets.?.open(n, .{ .name = try self.pageAt(i), .begins = if (begins) unit.box + 1 else 0 }, flow == 0);
     }
 
     const End = enum { first, last };
@@ -868,8 +959,12 @@ pub const List = struct {
         return box_tree.none;
     }
 
-    /// What there is between a line, which block `above` is if it is one, and the one below it.
-    fn betweenLines(self: *const List, above: Index, below: Index) Allocator.Error!Before {
+    /// What there is between a line of box `index`, which block `above` is if it is one, and the one below it.
+    fn betweenLines(self: *List, index: Index, above: Index, below: Index) Allocator.Error!Before {
+        if (self.is_paper and (above != box_tree.none or below != box_tree.none)) {
+            const own = try self.tree.sheets.?.nameOf(self.tree, index);
+            if ((if (above == box_tree.none) own else try self.pageOf(above, .last)) != if (below == box_tree.none) own else try self.pageOf(below, .first)) return .{ .appeal = .perfect, .forced = true };
+        }
         if (!self.tree.breaks_columns or (above == box_tree.none and below == box_tree.none)) return .{ .appeal = .perfect };
         const after: LayoutStyle.ColumnBreak = if (above == box_tree.none) .auto else try self.asks(above, .last);
         const before: LayoutStyle.ColumnBreak = if (below == box_tree.none) .auto else try self.asks(below, .first);
@@ -1162,7 +1257,7 @@ pub const List = struct {
             };
             if (footer) |its| if (above) |other| if (row[0] == its) {
                 const one = &self.paper_repeats.items[repeat];
-                one.footer, one.first, one.below = .{ its, @intCast(self.units.items.len), own.ends - other.ends };
+                one.footer, one.first, one.below, one.apart = .{ its, @intCast(self.units.items.len), own.ends - other.ends, own.y - other.ends };
             };
             // (The cells of a row are beside one another even if there is one of them: no column ends among its lines for what is below the row.)
             const is_alone = row.len == 1 and tree.get(row[0]).part() != .cell;
@@ -1288,7 +1383,7 @@ pub const List = struct {
             // (A positioned box is met on the line where it would be, or below the last one.)
             defer end = line.bottom;
             while (next_placed < placed.items.len and n != 0 and tree.positioned.get(placed.items[next_placed]).?.y < end - tiny) : (next_placed += 1) try self.meet(placed.items[next_placed], corner, parent, .inside);
-            const before: Before = if (is_first) .{ .appeal = .last_resort } else try self.betweenLines(above, line.block);
+            const before: Before = if (is_first) .{ .appeal = .last_resort } else try self.betweenLines(index, above, line.block);
             is_first = is_first and line.block == box_tree.none and line.bottom <= line.top;
             if (!is_first) above = line.block;
             // (A line that has no room beside a float is below it, and a break may be above the first

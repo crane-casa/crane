@@ -203,7 +203,6 @@
 5 src/platform/kit/html_layout/page_text.zig
 3 src/platform/kit/html_layout/paint.zig
 1 src/platform/kit/html_layout/paint_test.zig
-2 src/platform/kit/html_layout/sheets.zig
 3 src/platform/kit/html_layout/table.zig
 6 src/platform/kit/html_layout/test_tree.zig
 2 src/platform/kit/html_layout/unspaced.zig
