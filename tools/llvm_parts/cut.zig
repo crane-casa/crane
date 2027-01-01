@@ -25,7 +25,7 @@
 //!   for x86-64) stays together with them: an object cannot say how far it is to another one.
 //! - The link puts the functions down as the objects have them. So a thing goes to a part by its
 //!   place in the file: what stood side by side in the program still does.
-//! - Each part knows the values of the program's private constants, as the program in one part
+//! - Each part knows the values of the program's own constants, as the program in one part
 //!   did: LLVM then writes a few zeros where it would read them from another part's memory. It
 //!   makes such a constant in one part all the same.
 //!
@@ -57,6 +57,8 @@ const identification = 13;
 const places_of_bodies = 14;
 /// What a link needs to know of the file before it reads it: it makes that anew.
 const table_for_the_link = 25;
+/// The same of its functions, after the first of LLVM's optimizations.
+const summary_for_the_link = 24;
 
 /// Fields that split.zig has no need of.
 const function_field = struct {
@@ -227,7 +229,7 @@ pub const Cutter = struct {
                             try self.pieces.append(self.arena, .{ .body = .{ .of = of_bodies, .in = inner } });
                             of_bodies += 1;
                         },
-                        places_of_bodies => {},
+                        places_of_bodies, summary_for_the_link => {},
                         else => return error.UnknownTable,
                     }
                     self.reader.at = inner.end;
@@ -437,7 +439,11 @@ pub const Cutter = struct {
                     const value = v.fields[1 + split.variable_field.value] - 1;
                     if (try self.hasDistance(value, &found, 0)) {
                         for (found.items) |other| if (values[other].defined) try groups.join(i, other);
-                    } else values[n].known = v.local and v.fields[1 + split.variable_field.constant] & 1 == 1 and !self.block_of.contains(value);
+                    } else {
+                        // The file's own, or the program's: a part of it that LLVM made apart may use it as well (split.zig).
+                        const own = v.local or (v.fields[1 + split.variable_field.linkage] == linkage.external and v.fields[1 + split.variable_field.visibility] == split.hidden);
+                        values[n].known = own and v.fields[1 + split.variable_field.constant] & 1 == 1 and !self.block_of.contains(value);
+                    }
                 },
                 module_code.alias => {
                     const of = v.fields[1 + split.alias_field.named];

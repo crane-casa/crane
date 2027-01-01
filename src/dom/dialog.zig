@@ -5,7 +5,7 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const webidl = @import("webidl");
 const layer = @import("top_layer.zig");
-const Hook = @import("hook.zig").Hook;
+const Known = @import("hook.zig").Known;
 const Instance = runtime.Instance;
 
 pub const Implementation = struct {
@@ -19,9 +19,9 @@ pub const Implementation = struct {
     release_saved_nodes: *const fn (*Instance) void,
 };
 // process-wide: immutable dialog hook function pointers installed at process start, identical for every Browser and thread
-var implementation: Hook(?Implementation) = .init(null);
+var implementation: Known(Implementation) = .init(null);
 
-pub fn install(steps: Implementation) void {
+pub fn install(comptime steps: Implementation) void {
     implementation.install(steps);
 }
 

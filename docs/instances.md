@@ -358,7 +358,10 @@ impl fills so code that may not name the impl can reach a step. Since B0:
 - The generated interface (or mixin module) exposes it, and the generated root's
   `process_hooks.install()` calls each one. `crane.Process.init` calls that once, before any
   Browser exists; the browser layer's own hooks (Context.installHooks) follow.
-- Every hook slot and registration list is a `Hook(T)` (src/process/hook.zig, the `process` leaf
+- A hook that hot code reads, whose table is a constant that is installed whole, is a `Known(Table)`
+  (the same file): it keeps where the constant is, and LLVM then knows the table at every read. Its
+  installer takes the table as `comptime`.
+- Every other hook slot and registration list is a `Hook(T)` (src/process/hook.zig, the `process` leaf
   module; src/dom re-exports it as `dom.Hook`, and modules below dom write `@import("process").Hook`;
   lanes hookfreeze1 and hookfreeze2, 2026-11-03). A registration list is
   `Hook(hook.List(T, capacity))`, appended through `installing()` at start; an append past capacity

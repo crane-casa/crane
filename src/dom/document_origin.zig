@@ -12,7 +12,7 @@
 //!
 //! lint-impls: hook for Document
 const process_start = @import("process_start.zig");
-const Hook = @import("hook.zig").Hook;
+const Known = @import("hook.zig").Known;
 
 const runtime = @import("runtime");
 const OriginRecord = @import("origin_record.zig").OriginRecord;
@@ -31,10 +31,10 @@ pub const Implementation = struct {
     shareable: *const fn (document: *runtime.Instance) error{OutOfMemory}!?*OriginRecord,
 };
 
-var implementation: Hook(?Implementation) = .init(null);
+var implementation: Known(Implementation) = .init(null);
 
 /// Called by Document's installHooks, once, at process start (process_start.zig).
-pub fn install(impl: Implementation) void {
+pub fn install(comptime impl: Implementation) void {
     implementation.install(impl);
 }
 

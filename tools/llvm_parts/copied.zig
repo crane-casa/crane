@@ -143,6 +143,29 @@ pub fn isOneOf(functions: []const Declared, name: []const u8) bool {
     return false;
 }
 
+/// The same of a hundred thousand names: by its own name alone most are none of them.
+pub const Set = struct {
+    functions: []const Declared,
+    names: std.StringHashMapUnmanaged(void) = .empty,
+
+    pub fn of(gpa: Allocator, functions: []const Declared) Allocator.Error!Set {
+        var self: Set = .{ .functions = functions };
+        errdefer self.deinit(gpa);
+        for (functions) |f| try self.names.put(gpa, f.name, {});
+        return self;
+    }
+
+    pub fn deinit(self: *Set, gpa: Allocator) void {
+        self.names.deinit(gpa);
+    }
+
+    pub fn has(self: *const Set, name: []const u8) bool {
+        var buffer: [32][]const u8 = undefined;
+        const parts = partsOf(name, &buffer) orelse return false;
+        return self.names.contains(parts[parts.len - 1]) and isOneOf(self.functions, name);
+    }
+};
+
 fn same(a: []const []const u8, b: []const []const u8) bool {
     if (a.len != b.len) return false;
     for (a, b) |x, y| if (!std.mem.eql(u8, x, y)) return false;
@@ -195,6 +218,14 @@ fn isNumber(text: []const u8) bool {
 /// What LLVM's list says of each function in it.
 const attribute = "alwaysinline";
 
+/// The first comma of a line ends the name, so a name has this for each that it has.
+pub const in_place_of_comma = ';';
+
+/// Writes the line of a function whose name, `name` and `end`, has no comma.
+pub fn writeLine(w: *std.Io.Writer, name: []const u8, end: []const u8) std.Io.Writer.Error!void {
+    try w.print("{s}{s},{s}\n", .{ name, end, attribute });
+}
+
 /// LLVM's list of the functions of `code`, a file of the compiler's for LLVM, that are among
 /// `functions`: a line for each, its name and the attribute with a comma between them.
 ///
@@ -232,28 +263,24 @@ pub fn listOf(gpa: Allocator, arena: Allocator, functions: []const Declared, cod
     if (table.len > code.len - from or !std.mem.eql(u8, table, code[from..][0..table.len])) return error.NoStringTable;
     const in_code = code[from..][0..table.len];
 
-    // By its own name alone most are none of them.
-    var names: std.StringHashMapUnmanaged(void) = .empty;
-    defer names.deinit(gpa);
-    for (functions) |f| try names.put(gpa, f.name, {});
+    var set: Set = try .of(gpa, functions);
+    defer set.deinit(gpa);
     var all: std.StringHashMapUnmanaged(void) = .empty;
     defer all.deinit(gpa);
     var changed: std.ArrayList([]const u8) = .empty;
     defer changed.deinit(gpa);
     var list: std.Io.Writer.Allocating = .init(arena);
-    var buffer: [32][]const u8 = undefined;
     for (defined.items) |place| {
         if (place[0] > table.len or place[1] > table.len - place[0]) return error.NameOutsideTheTable;
         const name = table[place[0]..][0..place[1]];
         try all.put(gpa, name, {});
-        const parts = partsOf(name, &buffer) orelse continue;
-        if (!names.contains(parts[parts.len - 1]) or !isOneOf(functions, name)) continue;
+        if (!set.has(name)) continue;
         const written = in_code[place[0]..][0..place[1]];
         if (std.mem.indexOfScalar(u8, written, ',') != null) {
-            std.mem.replaceScalar(u8, written, ',', ';');
+            std.mem.replaceScalar(u8, written, ',', in_place_of_comma);
             try changed.append(gpa, written);
         }
-        try list.writer.print("{s},{s}\n", .{ written, attribute });
+        try writeLine(&list.writer, written, "");
     }
     for (changed.items) |name| if (all.contains(name)) return error.TwoOfOneName;
     return list.written();

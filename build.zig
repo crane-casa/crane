@@ -832,6 +832,8 @@ fn addSuiteRuntimeInputs(b: *std.Build, run: *std.Build.Step.Run, launch: *const
     if (std.mem.startsWith(u8, suite_name, "wpt_runner-")) {
         run.addFileInput(b.path("tests/wpt_0_1_worklist.txt"));
         run.addFileInput(b.path("tests/wpt_guard.txt"));
+        run.addFileInput(b.path("tests/wpt_reference_guard.txt"));
+        run.addFileInput(b.path("tests/wpt_reference_gone.txt"));
         run.addFileInput(b.path("tools/wpt_subset.py"));
         run.addFileInput(b.path("tools/wpt_build_differences.txt"));
         run.addFileInput(b.path("tools/wpt_handle_leaks_baseline.txt"));
@@ -4504,6 +4506,10 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/perf_bench/cdp.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
+        }) }, .{ .name = "what_runs", .module = b.createModule(.{
+            .root_source_file = b.path("tools/llvm_parts/what_runs.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
         }) } },
     });
     const counted_profile_tool = b.addExecutable(.{ .name = "counted_profile", .root_module = counted_profile_module });
@@ -4527,6 +4533,20 @@ pub fn build(b: *std.Build) void {
     ) orelse "pinned");
     // The modes say what the programs have, not what they would have.
     production_build.modes.counted_profile = release_counts != .none;
+    // Without counts a release is divided as with them: a comparison of two builds is of programs
+    // made as the one that ships.
+    releases.first_parts = b.option(u32, "release-parts", "In how many parts LLVM gets the release crane and the production WPT runner for the first of its two optimizations, each in a process of its own: what runs is in the first part, by the list in the counted profile, or in the pinned one with -Dcounted-profile=none (default 16; 1: in one, without such a list)") orelse 16;
+    releases.runs = if (releases.first_parts == 1) null else switch (release_counts) {
+        .profile => |profile| profile,
+        .none, .record => pinnedProfile(b, target.result)[0],
+    };
+    releases.linked = engine.facts.own_functions;
+    if (releases.runs != null) {
+        // 6.0 GB with debug information and 4.8 without, and 1.5 for another part.
+        releases.llvm_memory = 6_800_000_000;
+        releases.llvm_memory_bare = 5_300_000_000;
+        releases.rest_memory = 1_700_000_000;
+    }
     // gc_bench keeps the runner rule it was built with: the bug-finding
     // root's mode, or the release build under -Dwpt-runner-release.
     const gc_bench_modes = if (runner_release) |release| runner_build_mode.releaseRunner(release) else bug_finding_build.modes;
@@ -5123,7 +5143,7 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("counted_profile_tool", counted_profile_tool.getEmittedBin());
                     options.addOptionPath("llvm_parts_tool", llvm_parts_exe.getEmittedBin());
                     // A small program through the whole way of a counted profile. It takes no memory to speak of.
-                    var small: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1 };
+                    var small: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .first_parts = 4, .least = 1, .linked = "counted_library" };
                     const counted = countedFixture(b, &small, counted_profile_tool, target);
                     inline for (@typeInfo(CountedFixture).@"struct".field_names) |name| {
                         if (counted) |made| options.addOptionPath(name, @field(made, name)) else options.addOption([]const u8, name, "");
@@ -7121,6 +7141,9 @@ pub fn build(b: *std.Build) void {
         platform_build.linkArtifact(recording.exe.root_module, target);
         recording_step.dependOn(&b.addInstallArtifact(recording.exe, .{ .dest_dir = .{ .override = recording_dir }, .dest_sub_path = "crane" }).step);
         recording_step.dependOn(&b.addInstallFileWithDir(recording.functions, recording_dir, "crane.functions").step);
+        recording_step.dependOn(&b.addInstallFileWithDir(recording.made_of, recording_dir, "crane.made-of").step);
+        recording_step.dependOn(&b.addInstallFileWithDir(recording.names, recording_dir, "crane.names").step);
+        if (recording.divided_by) |profile| recording_step.dependOn(&b.addInstallFileWithDir(profile, recording_dir, "crane.divided-by").step);
         recording_step.dependOn(&b.addInstallArtifact(counted_profile_tool, .{ .dest_dir = .{ .override = recording_dir } }).step);
     } else recording_step.dependOn(&b.addFail("recording-crane: the release crane is not optimized as one program for this target, or is a counting console; there is no counted profile of it").step);
 
@@ -7716,6 +7739,7 @@ pub fn build(b: *std.Build) void {
             "tests/wpt_runner/build_compare.zig",
             "tests/wpt_runner/handle_gate.zig",
             "tests/wpt_runner/guard_list.zig",
+            "tests/wpt_runner/reference_list.zig",
             // Imported by several of the runner's modules: its own suite, so
             // that test-verify can take it (finishTestVerify).
             "tests/wpt_runner/test_harness.zig",
@@ -7908,6 +7932,22 @@ pub fn build(b: *std.Build) void {
     run_guard_list.addPassthruArgs();
     const guard_list_step = b.step("wpt-guard", "Write tests/wpt_guard.txt, the web tests that pass whole and are not in the worklist, from three runs (use -- --run=<dir> --run=<dir> --run=<dir> --commit=<sha> --date=<date>)");
     guard_list_step.dependOn(&run_guard_list.step);
+    // The reference tests that pass, tests/wpt_reference_guard.txt, from the results of three
+    // runs (tests/wpt_runner/reference_list.zig, GitHub #2442).
+    const reference_list_exe = b.addExecutable(.{
+        .name = "wpt_reference_guard",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/wpt_runner/reference_list.zig"),
+            .target = target,
+            .optimize = .ReleaseSafe,
+            .imports = &.{.{ .name = "host", .module = testing_graph.host }},
+        }),
+    });
+    const run_reference_list = b.addRunArtifact(reference_list_exe);
+    run_reference_list.setCwd(b.path("."));
+    run_reference_list.addPassthruArgs();
+    const reference_list_step = b.step("wpt-reference-guard", "Write tests/wpt_reference_guard.txt, the reference tests that pass, from three runs (use -- --run=<results> --run=<results> --run=<results> --commit=<sha> --date=<date>)");
+    reference_list_step.dependOn(&run_reference_list.step);
     // The A/B runner (tests/wpt_runner/ab.zig, lane tool1-ab): one committed
     // tool every lane runs for its targeted and full WPT A/B - base and tip
     // runners from frozen dirs, the worklist subset, the bug-finding run,
@@ -8091,6 +8131,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "static_server", .module = counted_profile_module.import_table.get("static_server").? },
                 .{ .name = "counted_bar", .module = counted_profile_module.import_table.get("counted_bar").? },
                 .{ .name = "cdp_ws", .module = counted_profile_module.import_table.get("cdp_ws").? },
+                .{ .name = "what_runs", .module = counted_profile_module.import_table.get("what_runs").? },
             },
         }),
     }), b.fmt("tools-{s}", .{name}), null).step);
@@ -8424,6 +8465,9 @@ pub fn build(b: *std.Build) void {
         record.addArg("record");
         record.addPrefixedArtifactArg("--program=", recording.exe);
         record.addPrefixedFileArg("--functions=", recording.functions);
+        record.addPrefixedFileArg("--made-of=", recording.made_of);
+        record.addPrefixedFileArg("--names=", recording.names);
+        if (recording.divided_by) |profile| record.addPrefixedFileArg("--divided-by=", profile);
         record.addPrefixedArtifactArg("--fw-matrix=", fw_matrix_exe);
         record.addArgs(&.{ b.fmt("--target={s}", .{kit_build.countedName(b, target.result)}), "--pages=tests/profile", "--wpt=tests/wpt" });
         record.addPassthruArgs();
@@ -10265,7 +10309,7 @@ pub fn build(b: *std.Build) void {
             },
         };
         var fixture_graph: ModuleGraph = .{ .gpa = b.allocator };
-        var one: program_in_parts.Programs = .{ .b = b, .graph = &fixture_graph, .tool = llvm_parts_exe, .parts = 1 };
+        var one: program_in_parts.Programs = .{ .b = b, .graph = &fixture_graph, .tool = llvm_parts_exe, .parts = 1, .as_it_is = true };
         var four: program_in_parts.Programs = .{ .b = b, .graph = &fixture_graph, .tool = llvm_parts_exe, .parts = 4, .least = 1 };
         const object = b.addObject(.{ .name = "llvm_parts_fixture", .use_llvm = true, .root_module = b.createModule(root) });
         const apart = b.addObject(.{ .name = "llvm_parts_fixture", .use_llvm = true, .root_module = b.createModule(root) });
@@ -11483,13 +11527,19 @@ fn releaseCounts(b: *std.Build, target: std.Target, modes: runner_build_mode.Run
     if (!modes.counted_profile or modes.linkTimeOptimization(kit_build.linkTimeOptimization(target)) == null)
         return .{ .none, "only a program that is optimized as one at its link can have one" };
     if (!std.mem.eql(u8, said, "pinned")) return .{ .{ .profile = .{ .cwd_relative = said } }, "" };
+    const profile, const why = pinnedProfile(b, target);
+    return .{ if (profile) |file| .{ .profile = file } else .none, why };
+}
+
+/// The counted profile that build.zig.zon names for `target`, or why there is none.
+fn pinnedProfile(b: *std.Build, target: std.Target) struct { ?std.Build.LazyPath, []const u8 } {
     const name = kit_build.countedName(b, target);
     for (kit_build.counted_targets) |counted| if (std.mem.eql(u8, counted, name)) {
         // Null once: the package is fetched, and the build configured again.
-        const package = b.lazyDependency("counted_profile", .{}) orelse return .{ .none, "its package has yet to be fetched" };
-        return .{ .{ .profile = package.path(b.fmt("{s}.profile", .{name})) }, "" };
+        const package = b.lazyDependency("counted_profile", .{}) orelse return .{ null, "its package has yet to be fetched" };
+        return .{ package.path(b.fmt("{s}.profile", .{name})), "" };
     };
-    return .{ .none, b.fmt("none has been recorded for {s} yet (GitHub #790)", .{name}) };
+    return .{ null, b.fmt("none has been recorded for {s} yet (GitHub #790)", .{name}) };
 }
 
 /// A program that links the engine, as `addProgram` made it.
@@ -11509,8 +11559,13 @@ const Program = struct {
 
     const Recording = struct {
         exe: *std.Build.Step.Compile,
-        /// The names of its functions, which the recorder needs.
+        /// The names of its functions, which the recorder needs, and what each is made of; and which
+        /// functions the compiler had (program_in_parts.zig `Code.names`).
         functions: std.Build.LazyPath,
+        made_of: std.Build.LazyPath,
+        names: std.Build.LazyPath,
+        /// The profile that said which of them run when the program was divided.
+        divided_by: ?std.Build.LazyPath,
     };
 };
 
@@ -11571,7 +11626,7 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
 
     // Not a step of the build: what the program is made from, as a compile step says it.
     const compiled = b.addExecutable(.{ .name = request.name, .root_module = program });
-    const code = request.apart.code(compiled);
+    const code = releaseCode(b, request.apart, compiled);
 
     const exe, const optimized = linkWhole(b, engine, request, compiled, code, request.name, request.counts);
     var made: Program = .{ .exe = exe, .program = program, .lto = lto, .counted = optimized.report };
@@ -11579,9 +11634,21 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
         const recording, const of_it = linkWhole(b, engine, request, compiled, code, b.fmt("{s}-recording", .{request.name}), .record);
         recording.root_module.addObject(countedRuntime(b, program.resolved_target.?));
         kit_build.keepRecords(recording);
-        made.recording = .{ .exe = recording, .functions = of_it.functions.? };
+        made.recording = .{ .exe = recording, .functions = of_it.functions.?, .made_of = request.apart.madeOf(request.name, code.parts), .names = code.names, .divided_by = request.apart.runs };
     }
     return made;
+}
+
+/// LLVM's work on `compiled`, a release, before its link.
+fn releaseCode(b: *std.Build, apart: *program_in_parts.Programs, compiled: *std.Build.Step.Compile) program_in_parts.Programs.Code {
+    const target = compiled.rootModuleTarget();
+    return apart.code(compiled, .{ .flags = kit_build.machineCodeFlags(b, target, .none), .vectorizes = kit_build.vectorizesAtLink(target) });
+}
+
+/// What the optimization at a link gets of `code`, and the machine code that is made already. The
+/// program that a profile is recorded in counts what each block of it does, in every part.
+fn dividedCode(code: program_in_parts.Programs.Code, counts: kit_build.Counts) struct { []const std.Build.LazyPath, []const std.Build.LazyPath } {
+    return if (counts == .record) .{ code.parts, &.{} } else .{ code.parts[0..1], code.rest };
 }
 
 /// What keeps the counters of a program that a counted profile is recorded in.
@@ -11622,22 +11689,25 @@ fn countedFixture(b: *std.Build, apart: *program_in_parts.Programs, tool: *std.B
         fn compile(owner: *std.Build, for_target: std.Build.ResolvedTarget, edited: bool) *std.Build.Step.Compile {
             const options = owner.addOptions();
             options.addOption(bool, "edited", edited);
+            const invariant = owner.createModule(.{ .root_source_file = owner.path("src/base/invariant.zig"), .imports = &.{.{ .name = "copied", .module = copiedModule(owner, true) }} });
+            const process = owner.createModule(.{ .root_source_file = owner.path("src/process/root.zig"), .imports = &.{.{ .name = "invariant", .module = invariant }} });
             const compiled = owner.addExecutable(.{ .name = "counted_program", .root_module = owner.createModule(.{
                 .root_source_file = owner.path("tests/release/counted_program.zig"),
                 .target = for_target,
                 .optimize = .ReleaseSafe,
                 .link_libc = true,
-                .imports = &.{.{ .name = "options", .module = options.createModule() }},
+                .imports = &.{ .{ .name = "options", .module = options.createModule() }, .{ .name = "process", .module = process } },
             }) });
             return compiled;
         }
-        fn program(owner: *std.Build, in_parts: *program_in_parts.Programs, optimizer: *std.Build.Step.Compile, compiled: *std.Build.Step.Compile, code: std.Build.LazyPath, name: []const u8, counts: kit_build.Counts, machine_code: MachineCode, strip: bool) Made {
+        fn program(owner: *std.Build, in_parts: *program_in_parts.Programs, optimizer: *std.Build.Step.Compile, compiled: *std.Build.Step.Compile, code: program_in_parts.Programs.Code, name: []const u8, counts: kit_build.Counts, machine_code: MachineCode, strip: bool) Made {
             const module = compiled.root_module;
             // C code that calls a function of the program by its name.
             const library = owner.addLibrary(.{ .name = "counted_library", .linkage = .static, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
             library.root_module.addCSourceFile(.{ .file = owner.path("tests/release/counted_library.c") });
             if (kit_build.inPieces(module.resolved_target.?.result, module.optimize.?)) kit_build.takeApart(library);
-            const optimized = optimizeWhole(owner, in_parts, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{code}, .archives = &.{library.getEmittedBin()}, .counts = counts, .least_counted_percent = counted_bar.least_percent }, machine_code);
+            const own_code, const beside = dividedCode(code, counts);
+            const optimized = optimizeWhole(owner, in_parts, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = own_code, .beside = beside, .archives = &.{library.getEmittedBin()}, .counts = counts, .least_counted_percent = counted_bar.least_percent }, machine_code);
             const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .strip = strip, .link_libc = true }) });
             exe.root_module.linkLibrary(library);
             linkArranged(exe, optimized);
@@ -11648,42 +11718,58 @@ fn countedFixture(b: *std.Build, apart: *program_in_parts.Programs, tool: *std.B
     };
 
     const compiled = make.compile(b, target, false);
-    const code = apart.code(compiled);
-    const recording = make.program(b, apart, tool, compiled, code, "counted_recording", .record, .in_parts, false);
-    recording.exe.root_module.addObject(countedRuntime(b, target));
-    kit_build.keepRecords(recording.exe);
-    const run = b.addRunArtifact(recording.exe);
-    run.addArg("record");
-    const counters = run.addOutputDirectoryArg("counters");
-    const merge = b.addRunArtifact(tool);
-    merge.addArg("merge");
-    merge.addPrefixedArtifactArg("--program=", recording.exe);
-    merge.addPrefixedFileArg("--functions=", recording.optimized.functions.?);
-    merge.addArgs(&.{ "--target=test", "--commit=none" });
-    const profile = merge.addPrefixedOutputFileArg("--out=", "counted.profile");
-    // What runs until it rests, and what with a page: it sums, and its library
-    // does.
-    if (kit_build.arrangesByUse(target.result)) {
-        const lists = b.addWriteFiles();
-        for ([_][]const u8{ "at-rest", "library" }, [_][]const []const u8{ &.{}, &.{"library"} }) |of, with| {
-            const calls = b.addRunArtifact(tool);
-            calls.addArg("calls");
-            calls.addPrefixedArtifactArg("--program=", recording.exe);
-            _ = lists.addCopyFile(calls.addPrefixedOutputFileArg("--out=", "calls"), of);
-            // As long as an agent may take in a session (training.zig).
-            calls.addArgs(&.{ "--quiet-ms=60000", "--" });
-            calls.addArgs(with);
-            // What the program prints.
-            _ = calls.captureStdOut(.{});
+    const recorded = struct {
+        /// The profile of runs of the program whose code this is. `divided_by`: the profile that said
+        /// which of its functions run when it was divided.
+        fn profile(owner: *std.Build, in_parts: *program_in_parts.Programs, optimizer: *std.Build.Step.Compile, of: *std.Build.Step.Compile, its_code: program_in_parts.Programs.Code, name: []const u8, divided_by: ?std.Build.LazyPath) std.Build.LazyPath {
+            const for_target = of.root_module.resolved_target.?;
+            const recording = make.program(owner, in_parts, optimizer, of, its_code, name, .record, .in_parts, false);
+            recording.exe.root_module.addObject(countedRuntime(owner, for_target));
+            kit_build.keepRecords(recording.exe);
+            const run = owner.addRunArtifact(recording.exe);
+            run.addArg("record");
+            const counters = run.addOutputDirectoryArg("counters");
+            const merge = owner.addRunArtifact(optimizer);
+            merge.addArg("merge");
+            merge.addPrefixedArtifactArg("--program=", recording.exe);
+            merge.addPrefixedFileArg("--functions=", recording.optimized.functions.?);
+            merge.addPrefixedFileArg("--made-of=", in_parts.madeOf(name, its_code.parts));
+            merge.addPrefixedFileArg("--names=", its_code.names);
+            if (divided_by) |other| merge.addPrefixedFileArg("--divided-by=", other);
+            merge.addArgs(&.{ "--target=test", "--commit=none" });
+            const out = merge.addPrefixedOutputFileArg("--out=", "counted.profile");
+            // What runs until it rests, and what with a page: it sums, and its library
+            // does.
+            if (kit_build.arrangesByUse(for_target.result)) {
+                const lists = owner.addWriteFiles();
+                for ([_][]const u8{ "at-rest", "library" }, [_][]const []const u8{ &.{}, &.{"library"} }) |when, with| {
+                    const calls = owner.addRunArtifact(optimizer);
+                    calls.addArg("calls");
+                    calls.addPrefixedArtifactArg("--program=", recording.exe);
+                    _ = lists.addCopyFile(calls.addPrefixedOutputFileArg("--out=", "calls"), when);
+                    // As long as an agent may take in a session (training.zig).
+                    calls.addArgs(&.{ "--quiet-ms=60000", "--" });
+                    calls.addArgs(with);
+                    // What the program prints.
+                    _ = calls.captureStdOut(.{});
+                }
+                merge.addPrefixedDirectoryArg("--lists=", lists.getDirectory());
+            }
+            merge.addDirectoryArg(counters);
+            // What it says of its work.
+            _ = merge.captureStdErr(.{});
+            return out;
         }
-        merge.addPrefixedDirectoryArg("--lists=", lists.getDirectory());
-    }
-    merge.addDirectoryArg(counters);
-    // What it says of its work.
-    _ = merge.captureStdErr(.{});
+    }.profile;
+    // As a release's profile is recorded the first time: in a program of one part, which says what
+    // runs; and then in one that is divided by that.
+    const first = recorded(b, apart, tool, compiled, releaseCode(b, apart, compiled), "counted_first", null);
+    apart.runs = first;
+    const code = releaseCode(b, apart, compiled);
+    const profile = recorded(b, apart, tool, compiled, code, "counted_recording", first);
     const counted = make.program(b, apart, tool, compiled, code, "counted", .{ .profile = profile }, .in_parts, false);
     const after_edit = make.compile(b, target, true);
-    const edited = make.program(b, apart, tool, after_edit, apart.code(after_edit), "counted_edited", .{ .profile = profile }, .in_parts, false);
+    const edited = make.program(b, apart, tool, after_edit, releaseCode(b, apart, after_edit), "counted_edited", .{ .profile = profile }, .in_parts, false);
     return .{
         .counted_profile = profile,
         .counted_report = counted.optimized.report.?,
@@ -11696,7 +11782,7 @@ fn countedFixture(b: *std.Build, apart: *program_in_parts.Programs, tool: *std.B
 
 /// The second and the third step of `addProgram` for `compiled` and its LLVM
 /// `code`: a program called `name`, whose optimizer is told `counts`.
-fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: ProgramRequest, compiled: *std.Build.Step.Compile, own_code: std.Build.LazyPath, name: []const u8, counts: kit_build.Counts) struct { *std.Build.Step.Compile, kit_build.Optimized } {
+fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: ProgramRequest, compiled: *std.Build.Step.Compile, divided: program_in_parts.Programs.Code, name: []const u8, counts: kit_build.Counts) struct { *std.Build.Step.Compile, kit_build.Optimized } {
     const program = request.program;
     var link = request.link;
     const exe = b.addExecutable(.{
@@ -11720,18 +11806,23 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
         .other_step => |made| if (!made.isDynamicLibrary()) archives.append(b.allocator, made.getEmittedBin()) catch @panic("OOM"),
         .system_lib, .assembly_file, .c_source_file, .c_source_files, .win32_resource_file => {},
     };
-    code.append(b.allocator, own_code) catch @panic("OOM");
+    const own_code, const beside = dividedCode(divided, counts);
+    code.appendSlice(b.allocator, own_code) catch @panic("OOM");
     const optimized = optimizeWhole(b, request.apart, .{
         .name = name,
         .target = program.resolved_target.?.result,
         .tool = request.optimizer,
         .code = code.items,
         .archives = archives.items,
+        .beside = beside,
         .counts = counts,
         .least_counted_percent = counted_bar.least_percent,
-        // 10.7 GB with debug information and 9.3 without, the most that was seen in December
-        // 2026, and a fifth more.
-        .memory = if (program.strip == true) 11_100_000_000 else 12_800_000_000,
+        // The most that was seen in December 2026, and a fifth more: 7.1 GB with debug information and 5.7 without
+        // where only what runs is optimized here, else 10.7 and 9.3. The program that a profile is recorded in counts
+        // what each block of it does, and is optimized whole.
+        .memory = if (request.apart.runs != null and counts != .record)
+            if (program.strip == true) 6_900_000_000 else 8_600_000_000
+        else if (program.strip == true) 11_100_000_000 else 13_700_000_000,
     }, .in_parts);
     linkArranged(exe, optimized);
     for (optimized.objects) |object| exe.root_module.addObjectFile(object);
@@ -11747,7 +11838,7 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
 fn optimizeWhole(b: *std.Build, apart: *program_in_parts.Programs, linked: kit_build.LinkedCode, machine_code: MachineCode) kit_build.Optimized {
     const whole = kit_build.optimizeAtLink(b, linked, if (machine_code == .by_linker) .objects else .code);
     const objects = switch (whole.leaves) {
-        .code => |code| apart.machineCode(linked.name, linked.target, code, machine_code_parts, kit_build.machineCodeFlags(b, linked)),
+        .code => |code| apart.machineCode(linked.name, linked.target, code, machine_code_parts, kit_build.machineCodeFlags(b, linked.target, linked.counts)),
         .objects => |made| made,
     };
     return kit_build.finish(b, linked, whole, objects);
