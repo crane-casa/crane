@@ -248,8 +248,8 @@ pub fn put(builder: *box_tree.Builder) Allocator.Error!void {
     var inner = box_tree.anonymousStyle(root.style);
     inner.writing_mode = root.style.writing_mode;
     const outer_style = try tree.styles.intern(builder.allocator, &outer);
-    const inner_style = try tree.styles.intern(builder.allocator, &inner);
     sheets.container = try builder.append(box_tree.none, .{ .node = .none, .node_kind = .none, .kind = .block, .style = outer_style });
+    const inner_style = try tree.styles.intern(builder.allocator, &inner);
     // (An anonymous block: what is in it is as high as a part of what it is in itself.)
     sheets.page = try builder.append(sheets.container, .{ .node = .none, .node_kind = .none, .kind = .anonymous_block, .style = inner_style });
     tree.link(sheets.page, tree.root);

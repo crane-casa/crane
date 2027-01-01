@@ -914,7 +914,8 @@ pub const Layout = struct {
                 if (doc.heldBack(src, document)) |node| std.debug.panic("html_layout: a layout of document {d} keeps boxes of what node {d} has, and its next change would not be told", .{ document.id, node.id });
                 self.check(doc, src, document);
             }
-            if (doc.tree.has_columns) columns.share(&doc.tree, self.allocator) catch {};
+            // (One whose columns are not filled is not the document's layout.)
+            if (doc.tree.has_columns) columns.share(&doc.tree, self.allocator) catch return self.failed(doc);
             if (doc.tree.anchors.anchored.count() == 0) break;
             // (A size container that has another size by that: what is in it is laid out by it.)
             if (!(self.placeByAnchors(doc, src, document) catch return self.failed(doc))) break;
@@ -1580,7 +1581,7 @@ pub const Layout = struct {
             var ctx: block.Context = .{ .tree = tree, .reader = .{ .source = src, .scratch = doc.scratch.allocator() }, .allocator = self.allocator, .scratch = &doc.contexts, .viewport = doc.frame.viewport, .quirks = doc.frame.quirks };
             try block.layoutPositioned(&ctx);
             if (tree.defers and (tree.containers != 0 or doc.containers.count() != 0) and try self.tellContainers(doc, src, document, false)) return true;
-            columns.share(tree, self.allocator) catch {};
+            try columns.share(tree, self.allocator);
         };
         var frame = doc.frame;
         frame.scroll = tree.anchors.scroll;
