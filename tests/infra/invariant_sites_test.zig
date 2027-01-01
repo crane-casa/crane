@@ -261,7 +261,8 @@ test "a message names its site as std.fmt would write it, whatever its numbers a
         const said = comptime std.fmt.comptimePrint("dom:style/engine.zig:{d}:{d} in restyle", .{ src.line, src.column });
         const message = invariant.siteMessage(invariant.assertion_kind, src);
         try testing.expectEqualStrings("assertion failed at " ++ said, message);
-        try testing.expectEqual(@as(u8, 0), message.ptr[message.len]);
         try testing.expectEqualStrings("invariant failed at " ++ said ++ "\nit holds", invariant.failMessage(src, "it holds"));
+        // The same constant too, which a program has once: an array with a zero behind it, as the formatter's is.
+        try testing.expectEqual(comptime @as([]const u8, std.fmt.comptimePrint("{s}", .{message})).ptr, message.ptr);
     }
 }
