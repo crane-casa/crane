@@ -1334,19 +1334,24 @@ pub const Layout = struct {
         // (What it takes is let go of with the picture: a page's fonts are open in it.)
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
+        const kept = arena.allocator();
+        var brief: scratch_arena.Arena = .init(self.allocator);
+        defer brief.deinit();
         const frame = self.frameOf(document, doc);
-        const reader: source.Reader = .{ .source = src, .scratch = arena.allocator() };
+        const reader: source.Reader = .{ .source = src, .scratch = brief.allocator() };
         var painter: paint.Painter = .{
             .tree = &doc.tree,
             .frame = frame,
             .reader = reader,
-            .cuts = .{ .asked = .{ .tree = &doc.tree, .frame = frame, .reader = reader } },
+            .brief = &brief,
+            .kept = kept,
+            .cuts = .{ .asked = .{ .tree = &doc.tree, .frame = frame, .reader = .{ .source = src, .scratch = kept } } },
             .to = to,
-            .text = .{ .to = to, .scratch = arena.allocator(), .files = &self.font_files, .font_file = src.fontFile, .font_context = src.context, .has_unseen = doc.tree.sheets != null },
+            .text = .{ .to = to, .scratch = brief.allocator(), .kept = kept, .files = &self.font_files, .font_file = src.fontFile, .font_context = src.context, .has_unseen = doc.tree.sheets != null },
             .doc = doc,
             .doc_allocator = self.allocator,
             .canvas = canvas,
-            .corners = .{ .tree = &doc.tree, .allocator = arena.allocator() },
+            .corners = .{ .tree = &doc.tree, .allocator = kept },
         };
         var caret: platform.TextCaret = .{};
         if (src.caret) |ask| if (ask(src.context, document, &caret)) {
@@ -1894,7 +1899,7 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             const files = &layoutOf(browser).font_files;
             var arena = std.heap.ArenaAllocator.init(files.allocator);
             defer arena.deinit();
-            var writer: text_writer.Writer = .{ .to = to, .scratch = arena.allocator(), .files = files, .font_file = font_file };
+            var writer: text_writer.Writer = .{ .to = to, .scratch = arena.allocator(), .kept = arena.allocator(), .files = files, .font_file = font_file };
             writer.oneLine(text_style, text, paint_of, outline) catch return error.OutOfMemory;
             return true;
         }
@@ -1903,7 +1908,7 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             const files = &layoutOf(browser).font_files;
             var arena = std.heap.ArenaAllocator.init(files.allocator);
             defer arena.deinit();
-            var writer: text_writer.Writer = .{ .to = to, .scratch = arena.allocator(), .files = files, .font_file = font_file };
+            var writer: text_writer.Writer = .{ .to = to, .scratch = arena.allocator(), .kept = arena.allocator(), .files = files, .font_file = font_file };
             return draw(context, &.{ .context = &writer, .write = &text_writer.Writer.writeLetters });
         }
 
