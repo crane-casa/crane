@@ -176,6 +176,23 @@ In the bug-finding runner a test can also name the place: `TestUtils.collectAt(p
 
 The bug-finding runner takes the two options too. With `-Dv8-extra-flags='--gc-global --compact-on-every-full-gc'` beside `-Dv8-collect-full=40` every collection is a full one that moves what it can. A file that ends in a crash is one that a page can meet. So is a subtest that the plain runner passes and this one does not, unless it is about time: #1652, #1671 and #1672 were found so. The numbers of subtests and the times of such a run are nobody's otherwise.
 
+### WebDriver's Own Tests, and the Reference Tests
+
+Crane's runner takes the tests of pages (testharness). The tests of WebDriver itself (`tests/wpt/webdriver/tests`) are written in Python, and the reference tests compare pictures: both are run by the suite's own runner, which starts `crane-webdriver` and speaks to it as any client does.
+
+```bash
+zig build crane-webdriver-release -j2
+cd tests/wpt
+./wpt --venv /tmp/wpt-venv run --yes --no-pause-after-test --no-manifest-update \
+  --webdriver-binary ../../zig-out/bin/crane-webdriver \
+  --log-wptreport /tmp/webdriver.json crane webdriver/tests/classic
+```
+
+- Name a folder or a file instead of `webdriver/tests/classic` for a part of it, or a folder of reference tests (`css/css-flexbox`). `--processes 4` runs four beside each other, each with a browser of its own.
+- The first run makes a Python environment in the folder of `--venv`, from the network. The suite's host names have to be in the machine's hosts file: `./wpt make-hosts-file` prints them.
+- `webdriver/tests/bidi` and `webdriver/tests/interop` want a WebSocket of the session, which `crane-webdriver` does not offer yet ([#297](https://github.com/crane-casa/crane/issues/297)): all but one of their tests end at their setup.
+- The report has each test with the first line of what failed (`message`).
+
 ## Understanding Results
 
 ### Output Location

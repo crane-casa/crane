@@ -425,6 +425,11 @@ runner crashing k of N single-process runs of the list that preceded the crash, 
 Otherwise it is unproven and stays open (2026-09-30: the WebSocket pump-token use-after-free was real, fixed,
 and not the sweep crash - main 1/6, the fixed tip 4/6).
 
+**WebDriver's own tests** (`tests/wpt/webdriver/tests/classic`, Python) **are run by the suite's runner, not by ours**: after a change in
+`src/webdriver`, `bash tmp/remote/crane-wdspec.sh [classic/<folder>...]` from your worktree, as one background command. It builds
+`crane-webdriver` of your tree, runs them (251 files, three minutes), runs what did not pass once more and lists each failure with its first
+line. By hand: [docs/wpt.md](../docs/wpt.md), "WebDriver's Own Tests, and the Reference Tests".
+
 **The trace of a runner or a crane built with `-Dstrip-programs` has no names** (the pool's builds leave the debug
 information out: the user, 2026-12-26; so does every Debug build but x86-64 Linux's, by default). Build the
 same commit with `-Dstrip-programs=false`, or one test file with `-Dstrip-tests=false`, and run there what crashed. Keep the stripped program and its trace too, from the line `Program: ... loaded at 0x...` on, for the case
