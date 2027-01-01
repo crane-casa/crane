@@ -67,6 +67,16 @@ fn until(browser: *browser_mod.Browser, condition: []const u8) !void {
     return error.ConditionNeverMet;
 }
 
+/// Run the page's tasks until the navigation of navigable `id` is over: what a page shows of it comes before.
+fn untilStopped(browser: *browser_mod.Browser, recorder: *const Recorder, id: u64) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("stopped_loading")) {
+        if (recorder.first(id, .stopped_loading) != null) return;
+        _ = try browser.runEventLoopBlocking(10);
+    }
+    return error.NeverStopped;
+}
+
 /// What the observer heard: each milestone's kind, navigable, navigation
 /// and (for those that carry one) URL and outcome.
 const Recorder = struct {
@@ -157,11 +167,13 @@ const Recorder = struct {
         if (current.context == @as(*anyopaque, self)) navigables.observer = null;
     }
 
-    /// The tags heard for navigable `id`, in order.
+    /// The tags heard for navigable `id`, in order, but for the two that come by time: that the network of a document is quiet is told half a
+    /// second after its last request (html/navigation/idleness.zig), so it stands behind, among or before the steps of a navigation, as fast as
+    /// the machine is.
     fn tagsOf(self: *const Recorder, id: u64, out: []Tag) []Tag {
         var n: usize = 0;
         for (self.seen.items) |s| {
-            if (s.navigable_id != id or n == out.len) continue;
+            if (s.navigable_id != id or s.tag == .network_almost_idle or s.tag == .network_idle or n == out.len) continue;
             out[n] = s.tag;
             n += 1;
         }
@@ -194,6 +206,7 @@ fn hostNavigationMilestones() !void {
 
     try page.loadHTML("<!doctype html><title>two</title><script>document.addEventListener('DOMContentLoaded', () => {});</script>", .{ .base_url = "http://example.test/two" });
     try until(browser, "document.title === 'two' && document.readyState === 'complete'");
+    try untilStopped(browser, &recorder, tab);
     var buffer: [16]Tag = undefined;
     const tags = recorder.tagsOf(tab, &buffer);
     // request_started: Chrome's DidStartNavigation point, after beforeunload
@@ -452,6 +465,7 @@ fn heldAt(where: observer.Hold, first: []const Tag) !void {
     const navigables = dom.browser_state.existingNavigablesIn(browser.scope) orelse return error.NoNavigables;
     observer.release(navigables, tab);
     try until(browser, "document.title === 'released'");
+    try untilStopped(browser, &recorder, tab);
     try testing.expectEqualSlices(Tag, &.{ .started, .request_started, .ready_to_commit, .committed, .dom_content_loaded, .load, .stopped_loading }, recorder.tagsOf(tab, &buffer));
 }
 
@@ -632,6 +646,7 @@ fn restoreMilestones() !void {
 
     try testing.expect(try browser.traverseHistoryByDelta(tab, -1));
     try until(browser, "document.title === 'a'");
+    try untilStopped(browser, &recorder, tab);
     try testing.expectEqualSlices(Tag, &restored, recorder.tagsOf(tab, &buffer));
     try expectStarted(&recorder, tab, .traverse, .browser_ui);
     try testing.expect(recorder.first(tab, .committed).?.restored and !recorder.first(tab, .committed).?.not_restored);
@@ -641,6 +656,7 @@ fn restoreMilestones() !void {
 
     try browser.current_context.?.runScript("history.forward();");
     try until(browser, "document.title === 'b'");
+    try untilStopped(browser, &recorder, tab);
     try testing.expectEqualSlices(Tag, &restored, recorder.tagsOf(tab, &buffer));
     try expectStarted(&recorder, tab, .traverse, .document);
     recorder.reset();
