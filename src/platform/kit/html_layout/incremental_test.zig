@@ -229,6 +229,11 @@ pub const Fixture = struct {
     pub fn expectWhole(self: *Fixture) !void {
         const laid_out = self.layout.ensure(TestTree.document) orelse return error.NoLayout;
         try self.expectStylesHeld();
+        if (laid_out.stillMarked()) |node| {
+            self.dump(TestTree.document.id, 0);
+            std.debug.print("after: {s}\nnode {d} is to be laid out still, after all has been\n", .{ self.log.items, node });
+            return error.TestUnexpectedResult;
+        }
         if (laid_out.heldBack(&self.tree.source(), TestTree.document)) |node| {
             self.dump(TestTree.document.id, 0);
             std.debug.print("after: {s}\nboxes of what node {d} has are kept, and its next change would not be told\n", .{ self.log.items, node.id });
@@ -4032,6 +4037,42 @@ test "what is in a details element that a batch opens takes its style, though th
     f.tell(passes, .inherited, 0);
     try f.expectWhole();
     try testing.expectEqual(@as(f64, 20), (try f.rect(p)).height);
+}
+
+test "a details without a box of its own in an inline box whose style is another one: what it holds is laid out again with the box of nobody around that, closed or open (GitHub #2464)" {
+    for ([_]bool{ false, true }) |is_open| for (0..5) |way| {
+        errdefer std.debug.print("{s}, way {d}\n", .{ if (is_open) "open" else "closed", way });
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const around = try f.tree.element(body, "span", test_tree.inlineBox());
+        var style = test_tree.contents();
+        style.details = true;
+        style.details_open = is_open;
+        const details = try f.tree.element(around, "details", style);
+        _ = try f.tree.text(try f.tree.element(details, "summary", test_tree.block()), "X");
+        const outer = try f.tree.element(details, "div", test_tree.block());
+        const inner = try f.tree.element(outer, "div", sized(test_tree.block(), null, 10));
+        try f.start();
+        // (Asked for, it is laid out also where nobody sees it.)
+        _ = try f.rect(inner);
+        try f.expectWhole();
+        const own = &f.tree.at(around).style;
+        switch (way) {
+            0 => own.margin[3] = LayoutLength.fixed(5),
+            1 => own.font_size = 20,
+            2 => own.line_height = .{ .kind = .length, .value = 30 },
+            3 => own.text_align = .center,
+            else => own.direction = .rtl,
+        }
+        f.restyled(around);
+        try f.expectWhole();
+        // What is in there has its own changes, before and behind.
+        f.tree.at(inner).style.height = LayoutLength.fixed(30);
+        f.restyled(inner);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 30), (try f.rect(outer)).height);
+    };
 }
 
 test "a pass that the source finds outdated is made again, whole (GitHub #1046)" {
