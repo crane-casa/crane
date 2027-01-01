@@ -779,6 +779,7 @@ const Lane = struct {
                 .events = try std.fmt.allocPrint(arena, "{s}/../{s}-out/events.jsonl", .{ here, sub_path }),
                 .ready = try std.fmt.allocPrint(arena, "{s}/../{s}-out/ready", .{ here, sub_path }),
                 .runs = try std.fmt.allocPrint(arena, "{s}/../{s}-out/runs", .{ here, sub_path }),
+                .state = try std.fmt.allocPrint(arena, "{s}/../{s}-out/state", .{ here, sub_path }),
                 .checkouts = try std.fmt.allocPrint(arena, "{s}/../{s}-out/checkouts", .{ here, sub_path }),
                 .job = &.{},
                 .message_check = &.{ "test", "-s", "{file}" },
@@ -895,6 +896,55 @@ test "a change that passes is handed in: its branch, a paper for whoever lands i
     for (1..5) |n| try testing.expect(std.mem.endsWith(u8, trees.next().?, &.{ '-', 'p', '0' + @as(u8, @intCast(n)) }));
     try testing.expectEqual(null, trees.next());
     try testing.expectEqual(1, std.mem.count(u8, (try lane.repository.git.run(arena, &.{ "worktree", "list" })).?, "\n") + 1);
+}
+
+test "a test that has an issue and passed alone ends no proof, and the paper names it; one that failed alone too does" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const known = "b_test.test.an icon is fetched in a worker";
+    const other = "b_test.test.nobody has asked for it";
+    for ([_]struct { name: []const u8, word: []const u8, alone: []const u8, handed_in: bool }{
+        .{ .name = known, .word = "FLAKY", .alone = "pass pass", .handed_in = true },
+        .{ .name = known, .word = "FAIL", .alone = "fail fail", .handed_in = false },
+        .{ .name = known, .word = "FLAKY", .alone = "pass fail", .handed_in = false },
+        .{ .name = other, .word = "FLAKY", .alone = "pass pass", .handed_in = false },
+    }) |case| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var lane: Lane = try .init(arena, &tmp.sub_path);
+        defer lane.deinit();
+        try Io.Dir.cwd().createDirPath(testing.io, lane.settings.state);
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/known.txt", .{lane.settings.state}), .data = known ++ "\t#2486\n" ++ other ++ "\twithout an issue\n" });
+        const said = try std.fmt.allocPrint(arena,
+            \\test-launch
+            \\+- test tests-csp 2 pass, 1 fail (3 total)
+            \\test_launcher: tests-csp: seed 0x1, batch 1: PASS 2 SKIP 0 FAIL 0 FLAKY 1; wall 1 s
+            \\error: '{s}' failed:
+            \\       {s} {s} (first run: timeout, batch 1 position 0, seed 0x1; alone: {s})
+            \\failed command: x
+            \\
+            \\Build Summary: 3/5 steps succeeded (1 failed); 2/3 tests passed (1 failed)
+        , .{ case.name, case.word, case.name, case.alone });
+        var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{
+            .{ .name = "tests-csp", .exit = 1, .log = try lane.log(lane.tip, 1, said) },
+            .{ .name = "check", .log = try lane.log(lane.tip, 0, "") },
+            .{ .name = "repeated", .log = try lane.log(lane.tip, 0, both_pass) },
+            .{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, one_fails) },
+        } };
+        defer fake.deinit();
+        errdefer std.debug.print("{s} {s}, alone {s}:\n{s}\n", .{ case.word, case.name, case.alone, lane.text.written() });
+        try testing.expectEqual(@as(u8, if (case.handed_in) 0 else 1), try lane.prove_(&fake, .{ .red = "HEAD~1", .message = try lane.message() }));
+        if (case.handed_in) {
+            try lane.expectSaid("known: " ++ known ++ ": #2486");
+            const paper = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/x.json", .{lane.settings.ready}), arena, .unlimited);
+            try testing.expect(std.mem.find(u8, paper, known ++ "\\t#2486") != null);
+        } else {
+            // What passed is kept, which nobody knew who proved the whole again.
+            try lane.expectSaid("1 of 4 jobs failed; the same command at this commit asks for what failed alone");
+            try testing.expectEqual(null, try lane.repository.git.commit(arena, "ready/x"));
+        }
+    }
 }
 
 test "a message without a branch in its first line is nobody else's: whoever joins the change writes it there" {
