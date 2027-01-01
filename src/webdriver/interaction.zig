@@ -100,6 +100,8 @@ pub const ActionsRun = struct {
     timer_id: ?runtime.TimerId = null,
     /// The request's strict file interactability.
     strict: bool = false,
+    /// What lies over the element of a click, for the client.
+    said: [240]u8 = undefined,
 
     /// Start `kind` in the current browsing context: its first step is
     /// queued as a task. `parameters` is the request's JSON (read now).
@@ -347,6 +349,7 @@ pub const ActionsRun = struct {
         scrollIntoView(container);
         // Steps 6 and 7: its container is in view, and nothing is before it.
         if (keptFromAClick(container)) |why| return why;
+        if (coverOf(container)) |cover| return .{ .code = .element_click_intercepted, .message = saidOf(cover, &self.said) };
         // Step 8, an option element: its container is what is clicked.
         if (is_option) return self.clickOption(element);
         // Step 8, otherwise: a pointer source of its own (8.3-8.5), then
@@ -738,8 +741,7 @@ fn selectOf(option: *Instance) ?*Instance {
 
 /// Element Click, steps 6 and 7: why nobody could click `element`, as far as that is certain without the page's layout. That is its style: not
 /// rendered, not visible, not for a pointer; and by its box, one that is empty and has nothing in it, and one that is placed before the start of
-/// the page, where no scrolling goes. An element that is under another one is clicked all the same: where Crane's boxes are guessed, it would
-/// refuse what a person can click (docs/deviations.md).
+/// the page, where no scrolling goes. (What lies over it: `coverOf`.)
 fn keptFromAClick(element: *Instance) ?Failure {
     // An area is drawn by the picture that uses its map.
     if (form_associated.isElementNamed(element, "area")) return null;
@@ -752,6 +754,38 @@ fn keptFromAClick(element: *Instance) ?Failure {
     if (isEmptyBox(element)) return .{ .code = .element_not_interactable, .message = "the element has no size" };
     if (!isInReach(element)) return .{ .code = .element_not_interactable, .message = "no part of the element can be scrolled into view" };
     return null;
+}
+
+/// What lies over the middle of `element` (12.5.1, step 7: "if element's container is obscured by another element"): it is "obscured if ... the first element from
+/// [its paint tree] is not an inclusive descendant of itself", in what is shown of it, a shadow tree or a frame. The label of a control and what is in that count as
+/// its own, for a click there is the control's; so does an area, for its picture. What takes no pointer events is not asked. (Nothing lies over an element
+/// without a size: `input.elementTarget`.) Null where nothing says what is there.
+fn coverOf(element: *Instance) ?*Instance {
+    if (form_associated.isElementNamed(element, "area") or !html.pointer_point.hasSize(element)) return null;
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
+    const hit = html.pointer_point.elementAt(focus.topLevelDocumentOf(document), html.pointer_point.centreOf(element) orelse return null) orelse return null;
+    var above: ?*Instance = hit;
+    while (above) |one| : (above = form_associated.flatParentOf(one) orelse focus.containerOf(one)) {
+        if (one == element) return null;
+        if (form_associated.isElementNamed(one, "label")) if (interfaces.HTMLLabelElement.get_control(one) catch null) |control| if (control == element) return null;
+    }
+    return hit;
+}
+
+/// "the element is under <div id="over" class="shade">", into `buffer`: as Chrome and Firefox name what has the click, so that who writes the test sees it.
+fn saidOf(cover: *Instance, buffer: []u8) []const u8 {
+    var writer: std.Io.Writer = .fixed(buffer);
+    write: {
+        writer.print("the element is under <{s}", .{(dom.element_data.of(cover) orelse break :write).localName()}) catch break :write;
+        inline for (.{ "id", "class" }) |name| if (dom.image_maps.attribute(cover, name)) |value| if (value.len != 0) {
+            var len = @min(value.len, 80);
+            // (Whole letters.)
+            while (len < value.len and len != 0 and value[len] & 0xC0 == 0x80) len -= 1;
+            writer.print(" {s}=\"{s}\"", .{ name, value[0..len] }) catch break :write;
+        };
+        writer.writeAll(">") catch break :write;
+    }
+    return writer.buffered();
 }
 
 /// Whether `element` has nothing in it and a box without a width or a height.

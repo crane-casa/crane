@@ -80,8 +80,8 @@ test "r3: a physical longhand is declared after the logical one it competes with
 }
 
 test "r3: !important in a keyframe value is rejected, never kept" {
-    try testing.expectEqual(@as(?[]u8, null), try keyframes.parsedValue(testing.allocator, "width", "10px !important"));
-    const ok = (try keyframes.parsedValue(testing.allocator, "width", "10px")).?;
-    defer testing.allocator.free(ok);
-    try testing.expectEqualStrings("10px", ok);
+    try testing.expect(try keyframes.parsedProperty(testing.allocator, "width", "10px !important") == null);
+    const ok = (try keyframes.parsedProperty(testing.allocator, "width", "10px")).?;
+    defer ok.deinit(testing.allocator);
+    try testing.expectEqualStrings("10px", ok.value);
 }

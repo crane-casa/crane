@@ -113,7 +113,7 @@ fn answer(session: *Session, arena: std.mem.Allocator, command: *const json_rpc.
     if (context_id != null and session.kind != .browser) {
         return dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "browserContextId is only allowed for Browser target", null);
     }
-    const server: *Server = @ptrCast(@alignCast(session.server));
+    const server: *Server = @ptrCast(@alignCast(session.server.?));
     const context = server.findContext(context_id) orelse {
         if (context_id) |id| {
             const message = try std.fmt.allocPrint(arena, "Failed to find browser context for id {s}", .{id});

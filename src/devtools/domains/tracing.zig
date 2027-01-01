@@ -99,7 +99,7 @@ fn isSaid(given: ?[]const u8, word: []const u8) bool {
 pub fn end(session: *Session, _: T.end.Params, reply: dispatch.Reply(T.end)) !void {
     try tracing.end(session);
     reply.ok(.{});
-    tracing.finishIfOver(@ptrCast(@alignCast(session.server)));
+    tracing.finishIfOver(@ptrCast(@alignCast(session.server.?)));
 }
 
 pub fn getCategories(session: *Session, _: T.getCategories.Params) !T.getCategories.Result {

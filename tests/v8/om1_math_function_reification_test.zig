@@ -201,68 +201,32 @@ test "Q95 hypot(1em, 1px) retains an opaque associated value" {
     );
 }
 
-test "Q95 round(2px, 1px) simplifies to a unit value" {
+test "round(2px, 1px) is a sum of the one value that is left of it (GitHub #2455)" {
     try run(
         \\(() => {
-        \\function checkWidth(source, opaque, number) {
-        \\  check(CSS.supports('width', source), 'valid CSS');
-        \\  el.style.width = source;
-        \\  const expected = el.style.width;
-        \\  check(expected !== '', 'specified value stored');
-        \\  const parsed = CSSStyleValue.parse('width', source);
-        \\  const got = el.attributeStyleMap.get('width');
-        \\  const all = CSSStyleValue.parseAll('width', source);
-        \\  check(all.length === 1, 'one parsed value');
-        \\  for (const value of [parsed, got, all[0]]) {
-        \\    check(value.constructor === (opaque ? CSSStyleValue : CSSUnitValue), 'concrete class');
-        \\    if (opaque) check(String(value) === expected, 'CSSOM serialization: ' + String(value) + ' != ' + expected);
-        \\    else check(value.value === number && value.unit === 'px' && String(value) === number + 'px', 'simplified numeric');
-        \\    const target = d.createElement('div');
-        \\    target.attributeStyleMap.set('width', value);
-        \\    check(target.style.width === (opaque ? expected : number + 'px'), 'same-property set');
-        \\    if (opaque) {
-        \\      target.style.height = '3px';
-        \\      typeError(() => target.attributeStyleMap.set('height', value), 'associated property');
-        \\      check(target.style.height === '3px', 'failed cross-property set is atomic');
-        \\    }
-        \\  }
-        \\  el.style.removeProperty('width');
-        \\  check(String(got) === (opaque ? expected : number + 'px'), 'value outlives source declaration');
+        \\el.style.width = 'round(2px, 1px)';
+        \\for (const value of [CSSStyleValue.parse('width', 'round(2px, 1px)'), el.attributeStyleMap.get('width'), CSSStyleValue.parseAll('width', 'round(2px, 1px)')[0]]) {
+        \\  check(value instanceof CSSMathSum && value.values.length === 1, 'a sum of one');
+        \\  check(value.values[0] instanceof CSSUnitValue && value.values[0].value === 2 && value.values[0].unit === 'px', 'its value');
+        \\  const target = d.createElement('div');
+        \\  target.attributeStyleMap.set('width', value);
+        \\  check(target.style.width === 'calc(2px)', 'set again: ' + target.style.width);
         \\}
-        \\checkWidth("round(2px, 1px)", false, 2);
         \\return "ok"; })()
     );
 }
 
-test "Q95 calc(sin(90deg) * 1px) simplifies to a unit value" {
+test "calc(sin(90deg) * 1px) is a sum of the one value that is left of it (GitHub #2455)" {
     try run(
         \\(() => {
-        \\function checkWidth(source, opaque, number) {
-        \\  check(CSS.supports('width', source), 'valid CSS');
-        \\  el.style.width = source;
-        \\  const expected = el.style.width;
-        \\  check(expected !== '', 'specified value stored');
-        \\  const parsed = CSSStyleValue.parse('width', source);
-        \\  const got = el.attributeStyleMap.get('width');
-        \\  const all = CSSStyleValue.parseAll('width', source);
-        \\  check(all.length === 1, 'one parsed value');
-        \\  for (const value of [parsed, got, all[0]]) {
-        \\    check(value.constructor === (opaque ? CSSStyleValue : CSSUnitValue), 'concrete class');
-        \\    if (opaque) check(String(value) === expected, 'CSSOM serialization: ' + String(value) + ' != ' + expected);
-        \\    else check(value.value === number && value.unit === 'px' && String(value) === number + 'px', 'simplified numeric');
-        \\    const target = d.createElement('div');
-        \\    target.attributeStyleMap.set('width', value);
-        \\    check(target.style.width === (opaque ? expected : number + 'px'), 'same-property set');
-        \\    if (opaque) {
-        \\      target.style.height = '3px';
-        \\      typeError(() => target.attributeStyleMap.set('height', value), 'associated property');
-        \\      check(target.style.height === '3px', 'failed cross-property set is atomic');
-        \\    }
-        \\  }
-        \\  el.style.removeProperty('width');
-        \\  check(String(got) === (opaque ? expected : number + 'px'), 'value outlives source declaration');
+        \\el.style.width = 'calc(sin(90deg) * 1px)';
+        \\for (const value of [CSSStyleValue.parse('width', 'calc(sin(90deg) * 1px)'), el.attributeStyleMap.get('width'), CSSStyleValue.parseAll('width', 'calc(sin(90deg) * 1px)')[0]]) {
+        \\  check(value instanceof CSSMathSum && value.values.length === 1, 'a sum of one');
+        \\  check(value.values[0] instanceof CSSUnitValue && value.values[0].value === 1 && value.values[0].unit === 'px', 'its value');
+        \\  const target = d.createElement('div');
+        \\  target.attributeStyleMap.set('width', value);
+        \\  check(target.style.width === 'calc(1px)', 'set again: ' + target.style.width);
         \\}
-        \\checkWidth("calc(sin(90deg) * 1px)", false, 1);
         \\return "ok"; })()
     );
 }

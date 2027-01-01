@@ -141,6 +141,39 @@ fn cloneContents(content: *runtime.Instance, option: ?*runtime.Instance) !void {
     try dom.mutation.replaceAll(@as(?*dom.NodeBase, fragment_base), parent);
 }
 
+/// Whether a selectedcontent of `select` shows what is taken: "if select has the multiple attribute, then return" (step 2), but for one whose options are in a popup, which has a button to show it in
+/// (Chrome 160, and web-platform-tests' selectedcontent-multiple.tentative.html; GitHub #2446).
+pub fn showsTaken(select: *runtime.Instance) bool {
+    return !associated.hasAttribute(select, "multiple") or @import("select_picker.zig").isPopupOfMany(select);
+}
+
+/// `updateAll` of a select of many choices: each selectedcontent has a `<div>` for each option that is taken, with a clone of what is in it.
+fn updateMany(select: *runtime.Instance) !void {
+    var list: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
+    defer list.deinit(select.ctx.allocator);
+    try options.collect(select, select.ctx.allocator, &list);
+    var node = try interfaces.Node.get_firstChild(select);
+    while (node) |element| {
+        const content = element.stateAs(interfaces.HTMLSelectedContentElement.State) != null;
+        const skip = content or element.stateAs(interfaces.HTMLSelectElement.State) != null or
+            element.stateAs(interfaces.HTMLOptionElement.State) != null;
+        if (content and !dom.selected_content.isDisabled(element)) {
+            const document = (try interfaces.Node.get_ownerDocument(element)) orelse return error.InvalidStateError;
+            const all = try interfaces.Document.call_createDocumentFragment(document);
+            const generation = runtime.SlabAllocator.generationOf(all);
+            defer dom.node_creation.releaseIfUnwrapped(all, generation);
+            for (list.items) |option| {
+                if (!(interfaces.HTMLOptionElement.get_selected(option) catch false)) continue;
+                const row = try interfaces.Document.call_createElementNS(document, runtime.DOMString.initInterned("http://www.w3.org/1999/xhtml"), runtime.DOMString.initInterned("div"), .notPassed());
+                _ = try dom.mutation.append(try nodeBase(row), try nodeBase(all));
+                try cloneContents(row, option);
+            }
+            try dom.mutation.replaceAll(@as(?*dom.NodeBase, try nodeBase(all)), try nodeBase(element));
+        }
+        node = associated.nextInTree(element, select, skip);
+    }
+}
+
 /// HTML "update a select's descendant selectedcontent elements", steps 1-4,
 /// with "update a selectedcontent" (steps 1-4) for each one.
 /// Updating contents cannot change this traversal: those subtrees, option
@@ -152,7 +185,8 @@ pub fn updateAll(select: *runtime.Instance) !void {
     // Fast path: no descendant selectedcontent, nothing to update.
     if (!dom.form_controls.selectedcontentInterest(select)) return;
     // 2. If select has the multiple attribute, then return.
-    if (associated.hasAttribute(select, "multiple")) return;
+    if (!showsTaken(select)) return;
+    if (associated.hasAttribute(select, "multiple")) return updateMany(select);
     // 3-4. Each descendant selectedcontent whose disabled is false, in tree
     // order: update a selectedcontent - clone the first selected option into
     // it, or clear it when there is none. Cloning changes no selectedness,

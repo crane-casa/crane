@@ -169,9 +169,8 @@ fn initialize(instance: *runtime.Instance, event_type: runtime.DOMString, event_
     // legacy which.
     event_construction.initializeUIEvent(instance, event_construction.mouseUIEventInitFrom(ui_init, event_init.button orelse 0));
 
-    // Initialize MouseEvent attributes (in state.own). MouseEventInit's
-    // coordinates are longs (pointerevents.idl, which now defines MouseEvent).
-    event_construction.setMouseCoordinates(&state.own, event_init);
+    // Initialize MouseEvent attributes (in state.own).
+    event_construction.setMouseCoordinates(&state.own, event_init, .whole);
     state.own.ctrlKey = modifier_init.ctrlKey orelse false;
     state.own.shiftKey = modifier_init.shiftKey orelse false;
     state.own.altKey = modifier_init.altKey orelse false;
@@ -242,9 +241,9 @@ pub fn call_initMouseEvent(instance: *runtime.Instance, typeArg: runtime.DOMStri
     if (event_construction.dispatchFlag(instance)) return;
     try interfaces.UIEvent.call_initUIEvent(instance, typeArg, bubblesArg, cancelableArg, viewArg, detailArg);
     const state = instance.getState(State);
-    state.own.screenX = screenXArg.getOrDefault(0);
-    state.own.screenY = screenYArg.getOrDefault(0);
-    event_construction.placeMouseEvent(&state.own, clientXArg.getOrDefault(0), clientYArg.getOrDefault(0), viewArg.getOrDefault(null));
+    state.own.screenX = @floatFromInt(screenXArg.getOrDefault(0));
+    state.own.screenY = @floatFromInt(screenYArg.getOrDefault(0));
+    event_construction.placeMouseEvent(&state.own, @floatFromInt(clientXArg.getOrDefault(0)), @floatFromInt(clientYArg.getOrDefault(0)), viewArg.getOrDefault(null));
     if (getInternal(instance)) |internal| internal.relative_to = null;
     state.own.ctrlKey = ctrlKeyArg.getOrDefault(false);
     state.own.altKey = altKeyArg.getOrDefault(false);

@@ -530,7 +530,7 @@ fn transitionable(allocator: Allocator, style: *const ComputedStyle, property: P
 fn currentValue(allocator: Allocator, style: *const ComputedStyle, animation: *model.Animation, transition: *const Transition) Allocator.Error!TransitionValue {
     const p = progressOf(animation);
     switch (transition.property) {
-        .longhand => |l| return .{ .value = css.interpolation.clampFinal(l, try css.interpolation.interpolate(allocator, l, transition.start.value, transition.end.value, p)) },
+        .longhand => |l| return .{ .value = try css.interpolation.clampFinal(allocator, l, try css.interpolation.interpolate(allocator, l, transition.start.value, transition.end.value, p)) },
         .custom => |n| return .{ .custom = try effect_stack.customInterpolate(allocator, style, n, transition.start.custom, transition.end.custom, p) },
     }
 }
@@ -1014,10 +1014,7 @@ fn make(
     effect.timing.deinit(allocator);
     effect.timing = .{ .duration = duration, .delay = delay, .fill = .backwards, .iterations = 1 };
     if (timing_item) |it| if (it == .easing) {
-        var text: std.ArrayList(u8) = .empty;
-        defer text.deinit(allocator);
-        try it.easing.serialize(&text, allocator);
-        if (try easing_mod.parse(allocator, text.items)) |parsed| effect.timing.easing = parsed;
+        effect.timing.easing = try easing_mod.ofValue(allocator, it.easing);
     };
     try appendFrame(allocator, &effect.keyframes, 0, property_name, from_text.items);
     try appendFrame(allocator, &effect.keyframes, 1, property_name, to_text.items);

@@ -190,7 +190,7 @@ pub const TestTree = struct {
         self.starts.deinit(self.allocator);
     }
 
-    fn add(self: *TestTree, parent: u64, node: Node) !u64 {
+    pub fn add(self: *TestTree, parent: u64, node: Node) !u64 {
         var added = node;
         added.parent = parent;
         try self.nodes.append(self.allocator, added);
@@ -487,11 +487,13 @@ pub const TestTree = struct {
     /// Whether `n` is a select that shows its options in rows.
     fn isListBox(n: *const Node) bool {
         if (!isSelect(n)) return false;
+        var is_of_many = false;
+        var rows: u32 = 0;
         for (n.attributes.items) |attribute| {
-            if (std.mem.eql(u8, attribute[0], "multiple")) return true;
-            if (std.mem.eql(u8, attribute[0], "size") and (std.fmt.parseInt(u32, attribute[1], 10) catch 0) > 1) return true;
+            if (std.mem.eql(u8, attribute[0], "multiple")) is_of_many = true;
+            if (std.mem.eql(u8, attribute[0], "size")) rows = std.fmt.parseInt(u32, attribute[1], 10) catch 0;
         }
-        return false;
+        return rows > 1 or rows == 0 and is_of_many;
     }
 
     /// As Crane's source has the box of one (dom.layout_source `asListBox`).
@@ -833,7 +835,7 @@ pub const TestTree = struct {
         for (n.children.items) |child| {
             const c = self.nodeOf(.{ .id = child }) orelse continue;
             switch (c.kind) {
-                .backdrop, .before, .after, .marker => if (self.isEarly(c)) return true,
+                .backdrop, .before, .after, .marker, .picker, .checkmark, .picker_icon => if (self.isEarly(c)) return true,
                 else => {},
             }
         }
@@ -906,7 +908,7 @@ pub const TestTree = struct {
         if (n.kind == .element and !self.isContainer(n)) for (n.children.items) |child| {
             const c = self.nodeOf(.{ .id = child }) orelse continue;
             switch (c.kind) {
-                .backdrop, .before, .after, .marker => {
+                .backdrop, .before, .after, .marker, .picker, .checkmark, .picker_icon => {
                     hasher.update(std.mem.asBytes(&child));
                     self.mix(&hasher, c);
                 },
@@ -959,6 +961,30 @@ pub const TestTree = struct {
 
 /// Styles the tests build trees from: UA-like defaults in Ahem, so text
 /// measures exactly (every glyph 1 em).
+/// `anchors` of the ::picker(select) of `select`, as HTML's style sheet has them (15.5.16), and the style of it: beside the select, on the side where there is
+/// room, and as wide as that at the least.
+pub fn picker(select: u64, anchors: *platform.LayoutAnchors) LayoutStyle {
+    const itself = struct {
+        const question = [1]platform.LayoutAnchors.Question{.{ .what = .self_inline }};
+        const steps = [1]platform.LayoutStep{.{ .kind = .question }};
+        const options: [3]platform.LayoutAnchors.Option = all: {
+            @setEvalBranchQuota(20_000);
+            break :all .{ .{ .area = .of("self-start", "span-self-end") }, .{ .area = .of("self-end", "span-self-start") }, .{ .area = .of("self-start", "span-self-start") } };
+        };
+    };
+    anchors.* = .{ .default = .auto, .implicit = .{ .id = select }, .area = .of("self-end", "span-self-end"), .order = .most_block_size, .questions = &itself.question, .question_count = 1, .options = &itself.options, .option_count = 3 };
+    var style = block();
+    style.position = .fixed;
+    style.top_layer = true;
+    style.anchors = anchors;
+    style.steps = &itself.steps;
+    style.step_count = 1;
+    style.min_width = .{ .kind = .length, .has_percent = true, .step_count = 1 };
+    style.max_height = .{ .kind = .stretch };
+    style.width = .{ .kind = .fit_content };
+    return style;
+}
+
 pub fn block() LayoutStyle {
     var style: LayoutStyle = .{};
     style.display = .{ .outer = .block };

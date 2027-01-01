@@ -139,3 +139,30 @@ test "a tab whose page has crashed is as large as it was when it is loaded again
         try page.expect("700,500,700,500", size);
     }
 }
+
+test "a client that asks at once for the window of a tab that it has made is told of it once the tab is there, though a script of another holds that up" {
+    for ([_][]const u8{ "Browser.getWindowForTarget", "Browser.getWindowBounds" }) |method| {
+        errdefer std.debug.print("{s}\n", .{method});
+        // (The two are on one thread.)
+        var fx: events.Fixture = .{ .renderer_limit = 1, .first_window = .{ .size = .{ .width = 1280, .height = 800 } } };
+        try fx.start(.{}, &pages);
+        defer fx.stop();
+        const page: Tab = .first(&fx);
+        const browser: Tab = .browser(&fx);
+        try page.go("/page");
+        const own = cdp.at(try page.ok("Browser.getWindowForTarget", .{}), "windowId").?.integer;
+        const from = fx.rec.log.items.len;
+        _ = try page.ok("Runtime.enable", .{});
+        try page.run("setTimeout(() => { console.log('in it'); for (;;) {} })");
+        _ = try page.hears("Runtime.consoleAPICalled", from, &.{});
+        // The thread that makes the tab is at work.
+        const made_tab = cdp.stringAt(try browser.ok("Target.createTarget", .{ .url = "about:blank" }), "targetId").?;
+        const asked = if (std.mem.endsWith(u8, method, "ForTarget")) try browser.tell(method, .{ .targetId = made_tab }) else try browser.tell(method, .{ .windowId = own + 1 });
+        // The page's own is told beside the script, after the other was asked for.
+        _ = try page.ok("Browser.getWindowForTarget", .{});
+        _ = try page.ok("Runtime.terminateExecution", .{});
+        const answer = fx.rec.at(try browser.answerAt(asked));
+        errdefer std.debug.print("{f}\n", .{std.json.fmt(answer, .{})});
+        try testing.expectEqual(1280, (cdp.at(answer, "result.bounds.width") orelse return error.NoWindow).integer);
+    }
+}

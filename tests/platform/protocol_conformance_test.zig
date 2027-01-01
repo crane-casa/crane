@@ -169,8 +169,9 @@ test "conformance: the bound platform matches every operation" {
     // (what a client's trace of the pages calls each of them; GitHub #415); 322 since
     // withLetterWriter (6.9: the letters of a drawing that no page shows; GitHub #1798);
     // 323 since layoutStands (6.9: whether a layout is the one of that number still, at a
-    // look; GitHub #2292).
-    try testing.expectEqual(@as(usize, 323), count);
+    // look; GitHub #2292); 324 since primaryScreen (6.10.4: the screen that windows stand on,
+    // asked beside all Browsers; GitHub #2377).
+    try testing.expectEqual(@as(usize, 324), count);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {

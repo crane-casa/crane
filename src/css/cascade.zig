@@ -352,7 +352,10 @@ pub const Slot = enum { none, contents, block };
 /// InBaseAppearance is inherited, and cleared only on an element that itself
 /// supports base appearance - the nested select of a base select).
 /// A select is one of two kinds, a drop-down box or a list box.
-pub const AppearanceSupport = enum { none, drop_down, list_box, picker };
+///
+/// `always`: the popup of a select of many choices, which is drawn so whatever the
+/// `appearance` of either is (GitHub #2446).
+pub const AppearanceSupport = enum { none, drop_down, list_box, picker, always };
 
 const Candidate = struct {
     decl: *const Declaration,
@@ -2368,6 +2371,7 @@ const Builder = struct {
             .none => inherited,
             .drop_down, .list_box => self.style.keyword(.appearance) == .base_select,
             .picker => inherited and self.style.keyword(.appearance) == .base_select,
+            .always => true,
         };
     }
 
@@ -3226,6 +3230,15 @@ const Builder = struct {
                 self.record("tree_scope");
                 if (source.tree_scope.serial != 0) return .{ .scoped_name = try @import("list_values.zig").ScopedName.create(self.ctx.allocator, v.text, source.tree_scope) };
             },
+            // CSS Anchor Positioning 1 2.1, 2.2 and 2.4: the names, and `anchor-scope: all`, are of the tree that says them (list_values.ScopedName).
+            .anchor_name, .anchor_scope, .position_anchor => if (v == .text or v == .keyword and v.keyword == .all) {
+                self.record("tree_scope");
+                if (source.tree_scope.serial != 0) {
+                    const said = if (v == .text) v.text else try values.SharedText.create(self.ctx.allocator, "all");
+                    defer if (v != .text) said.unref();
+                    return .{ .scoped_name = try @import("list_values.zig").ScopedName.create(self.ctx.allocator, said, source.tree_scope) };
+                }
+            },
             // SVG 2 §13.5.6: "numbers converted to absolute lengths first".
             .stroke_dasharray => if (v == .number) return Value.px(v.number),
             // Borders 4 §3.7: "the corresponding superellipse() value".
@@ -3376,6 +3389,10 @@ const Builder = struct {
     /// including every nested expression (`TreeCounts.alone`). No inherited value is recomputed.
     fn computationContext(self: *Builder, l: Longhand, v: Value, source: ValueSource) @import("math_values.zig").Context {
         var context = self.mathContext(l);
+        if (v == .calculation and v.calculation.namesAnchor()) {
+            self.record("tree_scope");
+            context.tree_scope = source.tree_scope.serial;
+        }
         if (v.needsTreeCounts()) {
             if (!source.tree_count_allowed) {
                 context.tree_counts = .alone;
@@ -3811,11 +3828,15 @@ fn fixOverflow(k: Keyword) Keyword {
 }
 
 /// CSS Values 4 "snap as a border width" at a device pixel ratio of 1: a
-/// width between 0 and 1px is 1px, a larger one is floored.
+/// width between 0 and 1px is 1px, a larger one is floored. (In the seven digits
+/// that a layout can show: 100 times 0.29 is 28.999999999999996 for a computer,
+/// and "how they are rounded to match that precision, is generally
+/// implementation-defined", CSS Values 4 6. Chrome 160 and WebKit 27.2 hold a length so
+/// before they cut it, Firefox 162 in sixtieths of a pixel; GitHub #1913.)
 fn snapBorderWidth(px: f64) f64 {
     if (px <= 0) return 0;
     if (px < 1) return 1;
-    return @floor(px);
+    return @floor(@as(f32, @floatCast(px)));
 }
 
 // Conditional Rules 5 §7 / Q136: geometry lengths may retain an unresolved

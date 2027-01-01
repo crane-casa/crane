@@ -20,6 +20,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const sorting = @import("sorting");
+const anchors = @import("anchors.zig");
 const box_tree = @import("box_tree.zig");
 const fragments = @import("fragments.zig");
 const scroll = @import("scroll.zig");
@@ -64,11 +65,29 @@ pub fn stick(tree: *Tree, frame: fragments.Frame, allocator: Allocator) Allocato
         try move(tree, allocator, entry.box, by);
     }
     if (any) for (tree.positioned.keys()) |box| try stay(tree, allocator, box);
+    if (tree.anchors.anchored.count() != 0) try follow(tree, frame, allocator);
+}
+
+/// Each box that is placed by an anchor goes where that has gone, one whose anchor goes with another anchor after that one (anchors.zig).
+noinline fn follow(tree: *Tree, frame: fragments.Frame, allocator: Allocator) Allocator.Error!void {
+    const known = &tree.anchors.anchored;
+    // (As many rounds as there are in a chain; the last one moves nothing.)
+    for (0..known.count() + 1) |_| {
+        var any = false;
+        for (known.keys(), known.values()) |box, *own| {
+            const by = anchors.shiftOf(tree, frame, box, own);
+            const was = tree.offsetOf(box);
+            if (by.x == was.x and by.y == was.y) continue;
+            any = true;
+            try move(tree, allocator, box, by);
+        }
+        if (!any) return;
+    }
 }
 
 /// Every box is where the flow puts it.
 pub fn unstick(tree: *Tree) void {
-    if (tree.sticky.count() == 0) return;
+    if (!tree.isStuck()) return;
     var i = tree.offsets.count();
     while (i > 0) {
         i -= 1;
