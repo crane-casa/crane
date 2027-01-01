@@ -110,6 +110,10 @@ const Page = struct {
         try self.areas.set(area, self.areas.modeFor(area), name, value, quota, "https://a.test/one");
     }
 
+    fn lastWords(self: *const Page) []const u8 {
+        return self.events.items[self.events.items.len -| 200..];
+    }
+
     fn hasTask(self: *Page) bool {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
@@ -138,6 +142,29 @@ const Fixture = struct {
         self.one.deinit();
         self.two.deinit();
         self.browser.deinit();
+    }
+
+    /// Both pages, which have heard of their own last writes, have what the browser has once they have heard all that it has said by now.
+    fn expectOneArea(self: *Fixture, areas: [2]*storage.CachedArea) !void {
+        for ([_]*Page{ &self.one, &self.two }) |page| {
+            // (A call is answered behind what was said before it.)
+            const behind = (try page.areas.acquire(&page.storage, .initBorrowed("https://nobody.test", "https://nobody.test", false))).?;
+            page.areas.release(behind);
+            while (page.hasTask()) _ = try page.runTask();
+        }
+        const kept = (try self.browser.localBottleLocked(key)).?;
+        for (areas, [_][]const u8{ "first", "second" }) |area, whose| {
+            errdefer for ([_]struct { []const u8, *const std.StringHashMap([]u8) }{ .{ "the browser", &kept.map }, .{ "the first page", &areas[0].map }, .{ "the second page", &areas[1].map } }) |one| {
+                std.debug.print("{s} has", .{one[0]});
+                var each = one[1].iterator();
+                while (each.next()) |entry| std.debug.print(" {s}={s}", .{ entry.key_ptr.*, entry.value_ptr.* });
+                std.debug.print("\n", .{});
+            };
+            errdefer std.debug.print("the {s} page has something else; what was said to each page, the last words: {s} | {s}\n", .{ whose, self.one.lastWords(), self.two.lastWords() });
+            try testing.expectEqual(kept.map.count(), area.map.count());
+            var each = kept.map.iterator();
+            while (each.next()) |entry| try testing.expectEqualStrings(entry.value_ptr.*, area.map.get(entry.key_ptr.*) orelse return error.NotThere);
+        }
     }
 };
 
@@ -205,28 +232,43 @@ test "two pages that write one name at the same time end with one value, the bro
             }
         };
     }
-    // What each has written is in the area, before either says its last word: then each hears its own, and all that the other one's was.
     for ([_]*Page{ &its.one, &its.two }) |page| try page.settle();
-    for ([_]*Page{ &its.one, &its.two }, [_]*storage.CachedArea{ one, two }, [_][]const u8{ "one", "two" }) |page, area, name| {
-        try page.set(area, name, "end");
-        page.areas.checkpointAll();
-        try page.settle();
-    }
-    while (one.map.count() != two.map.count() or !one.map.contains("one") or !one.map.contains("two") or !two.map.contains("one")) {
-        for ([_]*Page{ &its.one, &its.two }) |page| if (page.hasTask()) {
-            _ = try page.runTask();
-        };
-    }
-    for ([_]*Page{ &its.one, &its.two }) |page| while (page.hasTask()) {
-        _ = try page.runTask();
-    };
-    const kept = (try its.browser.localBottleLocked(key)).?;
-    for ([_]*storage.CachedArea{ one, two }) |area| {
-        try testing.expectEqual(kept.map.count(), area.map.count());
-        var each = kept.map.iterator();
-        while (each.next()) |entry| try testing.expectEqualStrings(entry.value_ptr.*, area.map.get(entry.key_ptr.*).?);
-    }
+    try its.expectOneArea(.{ one, two });
 }
+
+test "a page that hears of its write after another one's has the other one's, for it came later" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var its: Fixture = undefined;
+    try its.init();
+    defer its.deinit();
+    const one = (try its.one.areas.acquire(&its.one.storage, key)).?;
+    defer its.one.areas.release(one);
+    const two = (try its.two.areas.acquire(&its.two.storage, key)).?;
+    defer its.two.areas.release(two);
+    // The browser has taken what the first page wrote, and the thread that did it comes no further for a while. (What the second one writes is another thread's to take.)
+    var held: Held = .{};
+    its.one.relay.probe = .{ .context = &held, .applied = Held.applied };
+    for ([_][]const u8{ "the first's", "the second's" }, [_]*Page{ &its.one, &its.two }, [_]*storage.CachedArea{ one, two }) |value, page, area| {
+        try page.set(area, "a", value);
+        page.areas.checkpointAll();
+        if (page == &its.one) held.came.waitUncancelable(testing.io) else try page.settle();
+    }
+    held.goes.set(testing.io);
+    try its.one.settle();
+    try its.expectOneArea(.{ one, two });
+    try testing.expectEqualStrings("the second's", one.map.get("a").?);
+}
+
+const Held = struct {
+    came: std.Io.Event = .unset,
+    goes: std.Io.Event = .unset,
+
+    fn applied(context: *anyopaque) void {
+        const self: *Held = @ptrCast(@alignCast(context));
+        self.came.set(testing.io);
+        self.goes.waitUncancelable(testing.io);
+    }
+};
 
 test "a page hears the area that it asked to hear, and no other site's" {
     if (comptime !ipc.built_in) return error.SkipZigTest;

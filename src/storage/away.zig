@@ -27,6 +27,7 @@
 //! (Source/WebKit/WebProcess/WebStorage/StorageAreaMap.cpp, `m_pendingValueChanges`).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const ipc = @import("ipc");
 const standard = @import("standard.zig");
@@ -35,6 +36,13 @@ const UserAgentStorage = standard.UserAgentStorage;
 const StorageKey = standard.StorageKey;
 
 const log = std.log.scoped(.storage);
+
+/// What a test does between two steps of the browser's end (`LocalStorageRelay.probe`), on the thread that reads the page's channel.
+pub const Probe = if (builtin.is_test) struct {
+    context: *anyopaque,
+    /// A page's writes are applied, and the area is let go.
+    applied: *const fn (context: *anyopaque) void,
+} else noreturn;
 
 fn lock(mutex: *std.Io.Mutex) void {
     std.Io.Threaded.mutexLockUncancelable(mutex);
@@ -207,6 +215,8 @@ pub const LocalStorageRelay = struct {
     mutex: std.Io.Mutex = .init,
     /// Under `mutex`: the areas whose changes the page hears. OWNED.
     keys: std.ArrayListUnmanaged(StorageKey) = .empty,
+    /// Before the page writes.
+    probe: ?Probe = null,
 
     /// Before `channel` runs. It is let go (`destroy`) once that runs no more.
     pub fn create(allocator: Allocator, storage: *UserAgentStorage, channel: *ipc.Channel) Allocator.Error!*LocalStorageRelay {
@@ -243,6 +253,7 @@ pub const LocalStorageRelay = struct {
                     if (!std.unicode.wtf8ValidateSlice(text orelse continue)) return error.Malformed;
                 };
                 self.write(its.key.storageKey(), its.ops);
+                if (self.probe) |probe| probe.applied(probe.context);
                 self.say(.{ .written = .{ .key = its.key, .number = its.number } });
             },
             // (No memory for it: its windows hear nothing of the others'.)
