@@ -4053,6 +4053,8 @@ pub extern fn v8_Isolate_RunYoungCollection(isolate: *Isolate, grown: usize, mos
 /// for an isolate with no record.
 pub extern fn v8_Isolate_SetRoundHooks(isolate: *Isolate, hooks: ?*const @import("young_rounds.zig").Hooks, agent: ?*anyopaque) ?*const usize;
 /// That figure (tests).
+/// v8_wrapper.cpp CraneInSandboxAllocator::Rest. Any thread, started or not.
+pub extern fn v8_SandboxAllocator_Rest() void;
 pub extern fn v8_Isolate_BufferCount(isolate: *Isolate) ?*@import("young_rounds.zig").Buffers;
 pub extern fn v8_Isolate_YoungInstanceBytes(isolate: *Isolate) usize;
 /// How many wrappers of the agent's objects, nodes and others, its young collections have dropped since the last full one began.
@@ -6047,6 +6049,19 @@ pub extern fn v8_Isolate_RemoveCollectionEpilogue(isolate: *Isolate, callback: C
 /// (kModerate) from ANY thread, with no current-thread scope (protocol_agents
 /// nudgeAgents; v8_wrapper.cpp says why it may be called so).
 pub extern fn v8_Isolate_NudgeMemoryPressure(isolate: *Isolate) void;
+/// v8_wrapper.cpp CraneTraceHooks: engine.TraceHooks (agent_trace.zig).
+pub const TraceHooks = extern struct {
+    context: ?*const anyopaque,
+    collection_begins: *const fn (context: ?*const anyopaque) callconv(.c) void,
+    collection_over: *const fn (context: ?*const anyopaque, is_young: bool, before: usize, after: usize) callconv(.c) void,
+    samples: *const fn (context: ?*const anyopaque, profile: u64, begins: bool, data: [*]const u8, length: usize) callconv(.c) void,
+    now: *const fn () callconv(.c) i64,
+};
+/// engine.startTrace, stopSamples, stopTrace and setIdle, on the isolate's thread. The hooks are copied.
+pub extern fn v8_Isolate_StartTrace(isolate: *Isolate, hooks: *const TraceHooks, collections: bool, samples: bool) void;
+pub extern fn v8_Isolate_StopSamples(isolate: *Isolate) void;
+pub extern fn v8_Isolate_StopTrace(isolate: *Isolate) void;
+pub extern fn v8_Isolate_SetIdle(isolate: *Isolate, is_idle: bool) void;
 /// Isolate::RequestInterrupt: any thread, no lock (engine.requestInterrupt).
 /// `callback` is V8's InterruptCallback: (Isolate*, void* data).
 pub extern fn v8_Isolate_RequestInterrupt(isolate: *Isolate, callback: *const fn (isolate: *Isolate, data: ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;

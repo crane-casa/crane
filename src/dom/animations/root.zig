@@ -305,6 +305,10 @@ pub fn commitStyles(animation: *model.Animation) !void {
     loop_registry.commit = null;
     registry.valuesChanged(target.ctx);
     try read;
+    if (style_engine.baseStyle(target, null) catch null) |base| {
+        defer base.release();
+        try commit.finish(base.style);
+    }
     if (commit.values.count() == 0 and commit.customs.items.len == 0) return;
     // 3, 5.5-6. "Update style attribute for inline style", once and for the
     // properties set: a commit that changed nothing leaves the attribute as

@@ -45,6 +45,9 @@ pub const Wanted = struct {
     /// In bytes.
     size: usize = default_size,
     returns_stream: bool = false,
+    /// The pictures of the page, if they are asked for: their longer side at most, and how many.
+    picture_size: u32 = 500,
+    most_pictures: u32 = 450,
     /// How often it is told how full it is; null: never.
     usage_every_ms: ?i64 = null,
 
@@ -67,6 +70,8 @@ const Trace = struct {
     link: *outbound.SessionLink,
     /// The page that it is of; null for a trace of the whole browser. Compared alone.
     of: ?*const targets.Context,
+    /// The id of that page's target, if the trace has pictures of it.
+    page: ?[]const u8 = null,
     /// The kinds of records that it wants, as each recorder has them.
     kinds: u64,
     started_ns: i64,
@@ -273,6 +278,7 @@ pub fn start(session: *targets.Session, wanted: Wanted) Allocator.Error!void {
             .url = try arena.dupe(u8, trace_json.withoutFragment(target.url)),
         };
         self.frames = list;
+        if (wanted.filter.kinds().contains(.screenshot)) self.page = list[0].frame;
     }
     server.tracing.trace = self;
     for (server.contexts.items) |context| if (!context.disposed and !context.retired and !context.crashed) began(server, context.side);
@@ -328,7 +334,7 @@ fn close(server: *Server, self: *Trace) void {
 // ------------------------------------------------------------------
 
 /// What a side is told: as which thread of the trace it writes, and what.
-pub const Asked = struct { thread: u64, kinds: u64, names_frames: bool };
+pub const Asked = struct { thread: u64, kinds: u64, names_frames: bool, pictures: ?@import("trace_pictures.zig").Asked = null };
 
 /// `side`'s Browser is there: it writes, if somebody records it.
 pub fn began(server: *Server, side: *BrowserSide) void {
@@ -342,7 +348,7 @@ pub fn began(server: *Server, side: *BrowserSide) void {
         return;
     };
     server.tracing.last_thread = thread;
-    say(side, .{ .thread = thread, .kinds = self.kinds, .names_frames = self.of != null });
+    say(side, .{ .thread = thread, .kinds = self.kinds, .names_frames = self.of != null, .pictures = if (self.page) |page| .{ .page = page, .size = self.wanted.picture_size, .most = self.wanted.most_pictures } else null });
 }
 
 /// `side`'s Browser is about to end: what it has written comes first.
@@ -438,5 +444,5 @@ fn deliver(server: *Server, self: *Trace) !void {
 }
 
 fn serverOf(session: *const targets.Session) *Server {
-    return @ptrCast(@alignCast(session.server));
+    return @ptrCast(@alignCast(session.server.?));
 }

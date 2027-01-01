@@ -24,7 +24,7 @@ fn colorValue(v: CssValue) cv.Value {
 }
 
 fn expectColor(longhand: Longhand, v: cv.Value, r: u8, g: u8, b: u8, a: f32) !void {
-    const out = cv.finish(longhand, v);
+    const out = try cv.finish(testing.allocator, longhand, v);
     defer out.release();
     try testing.expect(out == .color and out.color == .rgba);
     const c = out.color.rgba;
@@ -78,12 +78,12 @@ test "numbers: from-to, accumulate and the final clamp (opacity)" {
     const zero: cv.Value = .{ .css = .{ .number = 0 } };
     const one: cv.Value = .{ .css = .{ .number = 1 } };
     const half = try run(.{ .from = "0", .to = "1" }, .opacity, &.{ zero, one }, 0.5, 0, zero);
-    const out = cv.finish(.opacity, half);
+    const out = try cv.finish(testing.allocator, .opacity, half);
     try testing.expectApproxEqAbs(@as(f64, 0.5), out.number, 1e-9);
     // Accumulated past 1, clamped to opacity's range at the end.
     const accumulated = try run(.{ .from = "0", .to = "1", .accumulate = "sum" }, .opacity, &.{ zero, one }, 0.5, 2, zero);
     try testing.expectApproxEqAbs(@as(f64, 2.5), accumulated.css.number, 1e-9);
-    const clamped = cv.finish(.opacity, accumulated);
+    const clamped = try cv.finish(testing.allocator, .opacity, accumulated);
     try testing.expectApproxEqAbs(@as(f64, 1), clamped.number, 1e-9);
     // by: from a delta of 0, added to the underlying value.
     const by = try run(.{ .by = "0.5" }, .opacity, &.{.{ .css = .{ .number = 0.5 } }}, 0.5, 0, .{ .css = .{ .number = 0.25 } });

@@ -165,7 +165,7 @@ pub fn rendererGone(server: *Server, context: *const targets.Context) void {
 
 /// BrowserHandler::FindBrowserContext.
 fn contextOf(session: *Session, id: ?[]const u8) error{ Protocol, OutOfMemory }!*targets.Context {
-    const server: *Server = @ptrCast(@alignCast(session.server));
+    const server: *Server = @ptrCast(@alignCast(session.server.?));
     return server.findContext(id) orelse session.failWithCode(.invalid_params, try std.fmt.allocPrint(session.arena.?, "Failed to find browser context for id {s}", .{id orelse ""}));
 }
 
@@ -217,7 +217,7 @@ pub fn dispatchRaw(session: *Session, arena: Allocator, command: *const json_rpc
 fn saveDownloads(session: *Session, arena: Allocator, command: *const json_rpc.Command) error{ Protocol, OutOfMemory }!void {
     const Params = struct { browserContextId: ?[]const u8 = null, downloadPath: ?[]const u8 = null, maxFiles: u32, maxBytes: u64 };
     const params = params_reader.readOwn(Params, arena, command.params) catch return session.failWithCode(.invalid_params, "Invalid parameters");
-    const server: *Server = @ptrCast(@alignCast(session.server));
+    const server: *Server = @ptrCast(@alignCast(session.server.?));
     const context = server.findContext(params.browserContextId) orelse return session.failWithCode(.invalid_params, "Failed to find browser context");
     session.download_events = true;
     const answer: Answer = .{ .link = session.link.retain(), .id = command.id };
@@ -228,7 +228,7 @@ fn saveDownloads(session: *Session, arena: Allocator, command: *const json_rpc.C
 /// `session` has it that way in `context` until it ends. `answer` is the caller's still on an
 /// error.
 fn say(session: *Session, context: *targets.Context, said: Said, answer: ?Answer) error{OutOfMemory}!void {
-    const server: *Server = @ptrCast(@alignCast(session.server));
+    const server: *Server = @ptrCast(@alignCast(session.server.?));
     for (session.download_contexts.items) |one| {
         if (one.eql(context.id.slice())) break;
     } else try session.download_contexts.append(server.allocator, context.id);
@@ -237,7 +237,7 @@ fn say(session: *Session, context: *targets.Context, said: Said, answer: ?Answer
 
 pub fn cancelDownload(session: *Session, params: B.cancelDownload.Params) !B.cancelDownload.Result {
     const context = try contextOf(session, params.browserContextId);
-    const server: *Server = @ptrCast(@alignCast(session.server));
+    const server: *Server = @ptrCast(@alignCast(session.server.?));
     const known = server.downloads.find(params.guid);
     if (known == null or !known.?.group.eql(context.group().id.slice())) return session.failWithCode(.invalid_params, "No download item found for the given GUID");
     if (known.?.context) |renderer| try CancelTask.post(renderer.side, known.?.guid);

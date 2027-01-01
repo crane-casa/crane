@@ -53,7 +53,7 @@ fn combined(allocator: Allocator, op: Op, name: []const u8, from: []const u8, to
         .add => try interpolation.add(allocator, l, a.get(l), b.get(l)),
         .accumulate => try interpolation.accumulate(allocator, l, a.get(l), b.get(l)),
     };
-    const result = interpolation.clampFinal(l, raw);
+    const result = try interpolation.clampFinal(allocator, l, raw);
     var block = Block.init(allocator);
     defer block.deinit();
     block.entries.append(allocator, .{ .typed = .{ .longhand = l, .value = .{ .value = result }, .important = false } }) catch |err| {

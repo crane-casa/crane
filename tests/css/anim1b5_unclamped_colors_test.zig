@@ -41,7 +41,7 @@ fn computed(allocator: Allocator, l: css.properties.Longhand, name: []const u8, 
 /// `raw` (OWNED, consumed) as the final value of `l`, serialized as
 /// getComputedStyle returns it.
 fn expectFinal(allocator: Allocator, l: css.properties.Longhand, raw: Value, expected: []const u8) !void {
-    const result = interpolation.clampFinal(l, raw);
+    const result = try interpolation.clampFinal(allocator, l, raw);
     var block = Block.init(allocator);
     defer block.deinit();
     block.entries.append(allocator, .{ .typed = .{ .longhand = l, .value = .{ .value = result }, .important = false } }) catch |err| {
@@ -140,7 +140,7 @@ test "anim1b5: the final value of an unclamped color is the legacy color it seri
     const grey = try computed(allocator, l, "color", "rgb(200, 200, 200)");
     defer grey.release();
     const sum = try interpolation.add(allocator, l, grey, grey);
-    const final = interpolation.clampFinal(l, sum);
+    const final = try interpolation.clampFinal(allocator, l, sum);
     defer final.release();
     // The final value is an ordinary legacy color again (CSS Color 4 12.1),
     // so a later transition compares it with rgb(255, 255, 255) as equal.

@@ -540,7 +540,9 @@ pub fn recordClassicScriptExecutionStartTime(created: ?Entered, muted: bool) voi
     // 6. If script's muted errors is false and the running script is null,
     //    set the pending script's execution start time to the unsafe shared
     //    current time.
-    if (!muted) pending.info.execution_start_ns = found.state.nowNs();
+    // (When it was compiled, a trace has of a muted one too.)
+    pending.compiled_ns = found.state.nowNs();
+    if (!muted) pending.info.execution_start_ns = pending.compiled_ns;
 }
 
 /// §3.2.2 "record module script execution start time" given a module script
@@ -744,7 +746,12 @@ noinline fn traceScript(allocator: Allocator, root: *Instance, pending: *const f
         .event_listener, .user_callback => .function_call,
         .resolve_promise, .reject_promise => return,
     };
-    const recorder = trace.on(runtime.BrowserScope.ofInstance(root), kind) orelse return;
+    const scope = runtime.BrowserScope.ofInstance(root);
+    if (pending.compiled_ns != 0) if (trace.on(scope, .compile_script)) |recorder| {
+        const url = if (pending.inputs == .script_block) pending.inputs.script_block.url orelse "" else pending.info.attribution.source_url;
+        recorder.span(.{ .compile_script = .{ .url = url, .line = 1, .column = 1 } }, pending.info.start_ns, pending.compiled_ns);
+    };
+    const recorder = trace.on(scope, kind) orelse return;
     const document = if (pending.info.window) |window| if (window.isLive()) interfaces.Window.get_document(window.instance) catch null else null else null;
     const frame = trace.frameOf(document orelse root);
     const its = &pending.info.attribution;

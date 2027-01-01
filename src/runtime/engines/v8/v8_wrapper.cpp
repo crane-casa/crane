@@ -331,12 +331,12 @@ static inline void uncountContextGlobal();
 // (NodeBase::ClearFields, src/handles/global-handles.cc), so a node V8 hands out
 // again starts at 0 (tests/v8/perf3_dispose_marks_test.zig). Nothing else in
 // Crane assigns wrapper class ids. The low byte is the ledger's KIND (a counted
-// object or string handle, below); the top two bits say whether either of the
-// process-wide maps a release consults holds an entry for the handle:
+// object or string handle, below); the top two bits say what a release has to
+// look for:
 //
-// - kArmedFlag: `armedWeakData` (a weak arm, or the record a `handle_survives`
-//   detach leaves): set by armWeakData in the critical section that inserts the
-//   entry, cleared where an erase leaves the handle alive;
+// - kArmedFlag: a weak arm, whose record is the node's parameter, or the record
+//   that a `handle_survives` detach leaves (`detachedOf`): set by armWeakData,
+//   cleared where the arm ends and the handle lives on;
 // - kRealmTaggedFlag: `realmTaggedHandles`: set by v8_Global_TagRealm with the
 //   insert, cleared by every erase.
 //
@@ -692,6 +692,12 @@ static Global<T>* trackHandle(Global<T>* handle) {
 /// Weak callback function type (matches Zig WeakCallbackFn)
 typedef void (*ZigWeakCallbackFn)(void* data, size_t length_in_bytes);
 
+/// THE V8 THAT WAS READ. Some of what the adapter leans on no header of V8's says: which
+/// wrappers a young collection drops, what a map's words are, what a frame looks like.
+/// Each such place names the files it was read of, and stops the build with a V8 that
+/// nobody has read them of again (GitHub #1354: with 16.0.141.32 on December 25, 2026).
+#define CRANE_READ_OF_V8(major, minor) (V8_MAJOR_VERSION == major && V8_MINOR_VERSION == minor)
+
 /// Weak callback data structure
 ///
 /// `handle` is the `Global<T>` this record was armed on. It is NULL once that
@@ -711,6 +717,15 @@ struct WeakCallbackData {
     // engine work is allowed - V8's first pass only queues it
     // (`queueFinalizer`). Null for a first-pass-only arm.
     ZigWeakCallbackFn finalize = nullptr;
+
+    /// Its owner is going, or has it no more: nothing of Zig's is called for it.
+    void silence() {
+        callback = nullptr;
+        finalize = nullptr;
+        user_data = nullptr;
+    }
+    /// Every arm calls one of the two at least.
+    bool isSilenced() const { return !callback && !finalize; }
 };
 // 40 bytes a weak arm. (A wrapper cache record's weak handle has none: V8
 // empties it, and the record says so at the collection's end -
@@ -1008,14 +1023,29 @@ class FinalizerList {
 //     The bytes in the freed handle were the test's own data.
 //
 // The rule now: a record is owned by the arm, and the arm ends when the handle
-// is disarmed or disposed, whichever comes first. `armedWeakData` is what makes
-// that enforceable - V8 cannot answer "is this handle still armed?" once the
-// node reaches NEAR_DEATH, because `IsWeak()` is false from that moment and
-// `ClearWeak()` can no longer reach the parameter.
+// is disarmed or disposed, whichever comes first. kArmedFlag says that a handle
+// has one, and THE NODE has the record: `ClearWeak<T>()` hands the parameter
+// back while the node is WEAK, and between the collection that found the object
+// dead and the first pass too, when the node is NEAR_DEATH and `IsWeak()` is
+// false. The header promises the first. The second is a fact of V8's code
+// (16.0.141.32, src/handles/global-handles.cc): Node::CollectPhantomCallbackData, inside the
+// collection, copies the parameter for the callback and leaves the node's own as
+// it is, and Node::ClearWeakness asks of a node only that it is in use. After the
+// first pass the node is free, and the handle, which the callback has reset,
+// empty. tests/v8/rows1_weak_arms_test.zig asks V8 for each of the three.
 //
-// Both maps are the process's: each Browser thread and each worker thread
-// (docs/instances.md) arms, releases and collects its own isolates' handles
-// here, so every access holds `weakDataLock()`. A record and its handle belong
+// Each record had an entry in one table of the process beside that, by its
+// handle, behind a lock: a block from the heap and a place in no cache, for each
+// weak handle made, 2,000 of the 10,900 cycles of a new shadow root whose sheets
+// are read (GitHub #2448). A Debug build has the table still, and compares.
+//
+// WITH A V8 THAT DOES ANOTHER THING, the table has to be back: revert the commit
+// that took it out, "perf(v8): a weak handle's record is where V8 has it"
+// (docs/building-v8.md, "When V8's Version Changes").
+//
+// The set of the rare case is the process's: each Browser thread and each
+// worker thread (docs/instances.md) releases and collects its own isolates'
+// handles, so every access holds `weakDataLock()`. A record and its handle belong
 // to one isolate, used by one thread; the lock only keeps the containers whole.
 //
 // They stay the process's (instances B2 moved the rest of the adapter's
@@ -1025,16 +1055,24 @@ class FinalizerList {
 // cannot say which isolate a Global<T> is of, so the only key a release has is
 // the handle itself.
 static std::mutex& weakDataLock() {
-    // process-wide: guards armedWeakData() and detachedWeakData(), which every isolate of the process shares; held for a find, an insert or an erase, never across a call into Zig or script.
+    // process-wide: guards detachedWeakData(), which every isolate of the process shares (and a Debug build's armedWeakData()); held for a find, an insert or an erase, never across a call into Zig or script.
     static std::mutex lock;
     return lock;
 }
 
+static_assert(CRANE_READ_OF_V8(16, 0),
+              "that a dead object's handle has its parameter until the first pass was read from 16.0.141.32 "
+              "(global-handles.cc CollectPhantomCallbackData, ClearWeakness): re-read both before upgrading");
+
+#if CRANE_CHECK_HANDLE_FLAGS
+/// Debug builds: every armed record by its handle, which must be what V8 says
+/// (`takeArm`), and the flag (checkHandleFlag).
 static std::unordered_map<const void*, WeakCallbackData*>& armedWeakData() {
-    // process-wide: every isolate's armed weak records, by their Global - a release (fifty-odd delete sites) has only the handle, and V8 cannot say which isolate a handle is of; under weakDataLock(), held for one find, insert or erase, never across a call into Zig or script.
+    // process-wide: a Debug build's copy of what each isolate's nodes hold, by handle; under weakDataLock(), held for one find, insert or erase.
     static std::unordered_map<const void*, WeakCallbackData*> map;
     return map;
 }
+#endif
 
 /// Records that a dispose detached from their Global while V8 still had their
 /// callback queued. They must outlive the dispose - V8 WILL invoke them - so the
@@ -1104,6 +1142,15 @@ static void countWeakData(const WeakCallbackData* data);
 /// The end of `data`, taken out of both counts.
 static void freeWeakData(WeakCallbackData* data);
 
+/// The same, of one that may be in the detached set: a silenced one alone is.
+static void endWeakData(WeakCallbackData* data) {
+    if (data->isSilenced()) {
+        std::lock_guard<std::mutex> guard(weakDataLock());
+        detachedWeakData().erase(data);
+    }
+    freeWeakData(data);
+}
+
 /// What happens to the `Global` once its arm is released.
 ///
 /// This is the difference between the two kinds of caller, and V8 cares about
@@ -1116,6 +1163,41 @@ enum class WeakArmEnd {
     /// The caller keeps the Global. `v8_Global_ClearWeak` is the only one.
     handle_survives,
 };
+
+/// The record that a `handle_survives` detach left to `handle`, whose callback
+/// V8 had queued: in the detached set, with its handle still. Null for none.
+/// Next to never is there one, and never many.
+static WeakCallbackData* detachedOf(const void* handle) {
+    std::lock_guard<std::mutex> guard(weakDataLock());
+    for (WeakCallbackData* data : detachedWeakData()) {
+        if (static_cast<const void*>(data->handle) == handle) return data;
+    }
+    return nullptr;
+}
+
+/// Debug builds: `data` is the record that `handle` was armed with; null where
+/// it says that it is not armed.
+static inline void checkArm(const void* handle, const WeakCallbackData* data) {
+#if CRANE_CHECK_HANDLE_FLAGS
+    std::lock_guard<std::mutex> guard(weakDataLock());
+    auto it = armedWeakData().find(handle);
+    const WeakCallbackData* armed = it == armedWeakData().end() ? nullptr : it->second;
+    if (armed != data) {
+        fprintf(stderr, "v8_wrapper: handle %p was armed with %p, and V8 has %p\n", handle, static_cast<const void*>(armed), static_cast<const void*>(data));
+        abort();
+    }
+#else
+    (void)handle; (void)data;
+#endif
+}
+static inline void forgetArm(const void* handle) {
+#if CRANE_CHECK_HANDLE_FLAGS
+    std::lock_guard<std::mutex> guard(weakDataLock());
+    armedWeakData().erase(handle);
+#else
+    (void)handle;
+#endif
+}
 
 /// End the weak arm on `global`, if it has one.
 ///
@@ -1160,8 +1242,7 @@ static void releaseWeakArm(Global<T>* global, WeakArmEnd end = WeakArmEnd::handl
         auto pit = pending.find(static_cast<const void*>(global));
         if (pit != pending.end()) {
             WeakCallbackData* waiting = pit->second;
-            waiting->finalize = nullptr;
-            waiting->user_data = nullptr;
+            waiting->silence();
             waiting->handle = nullptr;
             pending.erase(pit);
             // Queued still, on its agent's queue: freed by the queue's
@@ -1171,35 +1252,31 @@ static void releaseWeakArm(Global<T>* global, WeakArmEnd end = WeakArmEnd::handl
             detachedWeakData().insert(waiting);
         }
     }
-    // A live handle says whether `armedWeakData` holds it (kArmedFlag): one
-    // without the flag has no entry, so no lock and no lookup - nearly every
-    // release, which used to take weakDataLock and probe a map holding every
-    // live wrapper of the process to find nothing (lane perf3: 9-12% of every
-    // perf row; the find alone 16% of event-ctor). An empty handle - Reset by
-    // its weak callback - keeps the lookup.
-    if (!global->IsEmpty() && !(global->WrapperClassId() & kArmedFlag)) {
-        checkHandleFlag(static_cast<const void*>(global), kArmedFlag, weakDataLock(), armedWeakData(), "weak-arm");
+    // Reset by its weak callback, or taken over: nothing of an arm is left.
+    if (global->IsEmpty()) return;
+    // A live handle says whether it is armed: one without the flag is not, so
+    // no lock and no lookup - nearly every release, which used to take
+    // weakDataLock and probe a map holding every live wrapper of the process to
+    // find nothing (lane perf3: 9-12% of every perf row; the find alone 16% of
+    // event-ctor).
+    if (!(global->WrapperClassId() & kArmedFlag)) {
+        checkArm(global, nullptr);
         return;
     }
-    std::lock_guard<std::mutex> guard(weakDataLock());
-    auto& armed = armedWeakData();
-    auto it = armed.find(static_cast<const void*>(global));
-    if (it == armed.end()) {
-#if CRANE_CHECK_HANDLE_FLAGS
-        // A live handle got here by its flag: its entry must exist.
-        if (!global->IsEmpty()) {
-            fprintf(stderr, "v8_wrapper: weak-arm flag set for handle %p, whose entry is absent\n", static_cast<const void*>(global));
-            abort();
-        }
-#endif
+    const bool weak = global->IsWeak();
+    WeakCallbackData* data = global->template ClearWeak<WeakCallbackData>();
+    if (!data) {
+        // The second release of a handle that outlived the first in the middle
+        // of a collection: the record is silent, and has only to forget it.
+        if (end == WeakArmEnd::handle_survives) return;
+        clearHandleFlag(static_cast<const void*>(global), kArmedFlag);
+        if (WeakCallbackData* detached = detachedOf(global)) detached->handle = nullptr;
         return;
     }
+    checkArm(global, data);
+    forgetArm(global);
 
-    WeakCallbackData* data = it->second;
-
-    if (global->IsWeak()) {
-        armed.erase(it);
-        global->template ClearWeak<void>();
+    if (weak) {
         clearHandleFlag(static_cast<const void*>(global), kArmedFlag);
         freeWeakData(data);
         return;
@@ -1208,26 +1285,39 @@ static void releaseWeakArm(Global<T>* global, WeakArmEnd end = WeakArmEnd::handl
     // Detached: V8 still owns this record for the rest of the collection.
     // The Zig side is going away with the caller, so silence it - its
     // finalizer too, or the first pass would schedule it.
-    data->callback = nullptr;
-    data->finalize = nullptr;
-    data->user_data = nullptr;
-    detachedWeakData().insert(data);
+    data->silence();
+    {
+        std::lock_guard<std::mutex> guard(weakDataLock());
+        detachedWeakData().insert(data);
+    }
 
     if (end == WeakArmEnd::handle_dying) {
-        armed.erase(it);
         clearHandleFlag(static_cast<const void*>(global), kArmedFlag);
         data->handle = nullptr;
         return;
     }
 
-    // `handle_survives`: leave the record in `armedWeakData` under this handle.
-    // It is no longer an arm - `callback` is null and nothing will call Zig -
-    // but it is the ONLY way a later `v8_Global_Dispose` of the same handle can
-    // find this record and cut the back-pointer before the Global is deleted.
-    // Drop it here and a ClearWeak-then-Dispose in one tick would leave the
-    // queued callback doing `data->handle->Reset()` on freed memory, which is
-    // the same use-after-free the note above this function describes.
-    // `WeakCallbackWrapper` erases it by handle on its way through.
+    // `handle_survives`: the node names the record no more, and the record names
+    // the handle still, in the detached set. It is no longer an arm - `callback`
+    // is null and nothing will call Zig - but the ONLY way a later
+    // `v8_Global_Dispose` of the same handle can find this record and cut the
+    // back-pointer before the Global is deleted (`detachedOf`). Without that a
+    // ClearWeak-then-Dispose in one tick would leave the queued callback doing
+    // `data->handle->Reset()` on freed memory, which is the same use-after-free
+    // the note above this function describes.
+}
+
+template <typename T>
+static void WeakCallbackWrapper(const WeakCallbackInfo<WeakCallbackData>& info);
+
+/// Whose the arm on `handle` is; null for a handle with none, and in the middle
+/// of a collection. (V8 hands a record back, and shows none: it has it again.)
+static Isolate* isolateOfArm(const void* handle) {
+    Global<Value>* global = const_cast<Global<Value>*>(static_cast<const Global<Value>*>(handle));
+    if (global->IsEmpty() || !handleHasFlag(handle, kArmedFlag) || !global->IsWeak()) return nullptr;
+    WeakCallbackData* data = global->ClearWeak<WeakCallbackData>();
+    global->SetWeak(data, WeakCallbackWrapper<Value>, WeakCallbackType::kParameter);
+    return data->isolate;
 }
 
 /// `releaseWeakArm` for a caller that has lost the handle's type. Same cast
@@ -1244,10 +1334,12 @@ static void releaseWeakArmRaw(void* handle) {
 static void armWeakData(void* handle, WeakCallbackData* data) {
     releaseWeakArm(reinterpret_cast<Global<Value>*>(handle));
     countWeakData(data);
+    // The caller's SetWeak gives the node its record: nothing comes between.
+    setHandleFlag(handle, kArmedFlag);
+#if CRANE_CHECK_HANDLE_FLAGS
     std::lock_guard<std::mutex> guard(weakDataLock());
     armedWeakData()[handle] = data;
-    // With the entry, under the lock: an entry always has its flag.
-    setHandleFlag(handle, kArmedFlag);
+#endif
 }
 
 static void queueFinalizer(Isolate* isolate, WeakCallbackData* data);
@@ -1281,38 +1373,25 @@ static void WeakCallbackWrapper(const WeakCallbackInfo<WeakCallbackData>& info) 
     // V8's own obligation is already discharged - the dispose reset the node -
     // so there is nothing to Reset here either.
     if (!data->handle) {
-        {
-            std::lock_guard<std::mutex> guard(weakDataLock());
-            detachedWeakData().erase(data);
-        }
-        freeWeakData(data);
+        endWeakData(data);
         return;
     }
 
     // v8-weak-callback-info.h: "When first called, the embedder MUST Reset() the
     // Global which triggered the callback."
     //
-    // Erase BEFORE calling into Zig: the Zig finalizer routinely disposes this
-    // very handle, and it must not find a stale arm to release.
-    {
-        std::lock_guard<std::mutex> guard(weakDataLock());
-        armedWeakData().erase(static_cast<const void*>(data->handle));
-    }
+    // The arm ends BEFORE the call into Zig, with the node: the Zig finalizer
+    // routinely disposes this very handle, and it must not find a stale arm to
+    // release.
+    forgetArm(data->handle);
+    // (The record of a `handle_survives` detach - v8_Global_ClearWeak on an
+    // already-queued node - has its handle still, precisely so the Reset below
+    // can happen. It is silenced, so nothing further down runs.)
     // The node is reset here, not by the dispose that may follow: counted out
     // now (an inline read of the node's class id, no V8 call). Reset frees the
     // node, and V8 clears its class id, flags included.
     forgetCountedHandle(data->handle);
     data->handle->Reset();
-
-    // A `handle_survives` detach (v8_Global_ClearWeak on an already-queued
-    // node) leaves the record HERE with its handle intact, precisely so the
-    // Reset above can happen. It nulls `callback` and `finalize`, so nothing
-    // below runs and this erase is the only cleanup it needs. Erasing a key
-    // that was never inserted is a no-op, so the armed path pays nothing.
-    {
-        std::lock_guard<std::mutex> guard(weakDataLock());
-        detachedWeakData().erase(data);
-    }
 
     // A finalizer waits for its agent's safe point from here - registered
     // before the first-pass callback runs, so that one disposing the handle
@@ -1343,11 +1422,7 @@ static void WeakCallbackWrapper(const WeakCallbackInfo<WeakCallbackData>& info) 
 
     // No finalizer, or one the callback cancelled (its record went to the
     // detached set): nothing more runs for it.
-    {
-        std::lock_guard<std::mutex> guard(weakDataLock());
-        detachedWeakData().erase(data);
-    }
-    freeWeakData(data);
+    endWeakData(data);
 }
 
 // Why the first pass queues, and V8's second pass is not used.
@@ -3346,8 +3421,76 @@ class ClockRateThread {
 /// that allows so many threads and no more (GitHub #691). So where there are many processes (`limitWorkers`) it is made once there is one
 /// to be had, and V8 goes on without until then: its jobs, the collector's among them, are done by the thread that waits for them; what it
 /// posts besides, by the isolate's own as a task of its loop; and the system is asked again, once a second.
+/// What engine.startTrace hears of an isolate (agent_trace.zig).
+struct CraneTraceHooks {
+    const void* context;
+    void (*collection_begins)(const void* context);
+    void (*collection_over)(const void* context, bool is_young, size_t before, size_t after);
+    void (*samples)(const void* context, uint64_t profile, bool begins, const char* data, size_t length);
+    /// The host's monotonic clock, in microseconds.
+    int64_t (*now)();
+};
+
+/// An isolate's part in a trace that a client records, which its IsolateData has (GitHub #415).
+struct IsolateTrace {
+    /// `hooks` is copied, and read by the thread that samples the isolate too: under the lock. Without `context`: nobody records.
+    std::mutex mutex;
+    CraneTraceHooks hooks{};
+    /// V8's own profiler for traces, one for each isolate from its making to its end (a fact: 16.0.141.32 src/profiler/tracing-cpu-profiler.cc,
+    /// TracingCpuProfilerImpl), as it has made itself known. The isolate's thread alone, like the rest.
+    TracingController::TraceStateObserver* profiler = nullptr;
+    /// The profile whose samples are this trace's. 0: it has not begun. Under the lock.
+    uint64_t profile = 0;
+    /// How much the host's clock is before V8's own, which stands still on a Mac that sleeps.
+    int64_t clock_shift = 0;
+    bool samples = false;
+    bool collections = false;
+    /// A collection's callbacks may begin another one: the outer one is told.
+    int depth = 0;
+    size_t before = 0;
+};
+
+/// What V8 asks of its embedder for traces. V8 is built without Perfetto, so it has kept the older way of the two for the samples of
+/// scripts alone (a fact: src/tracing/trace-event-no-perfetto.h): its profiler for traces says each piece of them as an event of the group
+/// "disabled-by-default-v8.cpu_profiler". Every other group is off for good, as with the platform of V8's own that has no trace.
+///
+/// The group is the process's, and on while anybody records samples; what is said by an isolate that nobody records goes nowhere.
+class CraneTracingController final : public TracingController {
+ public:
+    /// Once for each place that says something, which keeps it: a byte that is not 0 for a group that is on.
+    const uint8_t* GetCategoryGroupEnabled(const char* group) override {
+        const bool has_samples = group && std::strcmp(group, "disabled-by-default-v8.cpu_profiler") == 0;
+        return reinterpret_cast<const uint8_t*>(has_samples ? &samples_ : &none_);
+    }
+    uint64_t AddTraceEvent(char phase, const uint8_t* enabled, const char* name, const char* scope, uint64_t id, uint64_t bind_id, int32_t num_args,
+                           const char** arg_names, const uint8_t* arg_types, const uint64_t* arg_values,
+                           std::unique_ptr<ConvertableToTraceFormat>* arg_convertables, unsigned int flags) override;
+    uint64_t AddTraceEventWithTimestamp(char phase, const uint8_t* enabled, const char* name, const char* scope, uint64_t id, uint64_t bind_id,
+                                        int32_t num_args, const char** arg_names, const uint8_t* arg_types, const uint64_t* arg_values,
+                                        std::unique_ptr<ConvertableToTraceFormat>* arg_convertables, unsigned int flags, int64_t) override {
+        return AddTraceEvent(phase, enabled, name, scope, id, bind_id, num_args, arg_names, arg_types, arg_values, arg_convertables, flags);
+    }
+    /// On the isolate's thread, which has entered it, as it is made and as it ends.
+    void AddTraceStateObserver(TraceStateObserver* observer) override;
+    void RemoveTraceStateObserver(TraceStateObserver* observer) override;
+    /// Another isolate's samples are wanted, or one's are no longer. Any thread.
+    void counts(bool more) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        wanted_ += more ? 1 : -1;
+        // TraceEvent's kEnabledForRecording (a fact: src/tracing/trace-event.h).
+        samples_.store(wanted_ != 0 ? 1 : 0, std::memory_order_relaxed);
+    }
+ private:
+    static_assert(sizeof(std::atomic<uint8_t>) == 1);
+    std::atomic<uint8_t> samples_ = 0;
+    std::atomic<uint8_t> none_ = 0;
+    std::mutex mutex_;
+    int wanted_ = 0;
+};
+
 class CranePlatform final : public Platform {
  public:
+    CraneTracingController* traces() { return &traces_; }
     /// `made_before_threads`: made by v8_Platform_InitializeBeforeThreadCreation,
     /// on the process's main thread before it made any other thread.
     explicit CranePlatform(bool made_before_threads)
@@ -3456,7 +3599,7 @@ class CranePlatform final : public Platform {
     int64_t CurrentClockTimeMilliseconds() override;
     double CurrentClockTimeMillisecondsHighResolution() override;
     StackTracePrinter GetStackTracePrinter() override { return backend_->GetStackTracePrinter(); }
-    TracingController* GetTracingController() override { return backend_->GetTracingController(); }
+    TracingController* GetTracingController() override { return &traces_; }
     void DumpWithoutCrashing() override { backend_->DumpWithoutCrashing(); }
     HighAllocationThroughputObserver* GetHighAllocationThroughputObserver() override { return backend_->GetHighAllocationThroughputObserver(); }
  protected:
@@ -3537,6 +3680,7 @@ class CranePlatform final : public Platform {
 
     /// All but the worker threads: it has none.
     std::unique_ptr<Platform> backend_;
+    CraneTracingController traces_;
     /// As many as V8's own platform takes by itself (libplatform's default-platform.cc
     /// GetActualThreadPoolSize), or `limitWorkers`.
     int most_workers_ = std::max(1, std::min(16, static_cast<int>(std::thread::hardware_concurrency()) - 1));
@@ -3652,6 +3796,7 @@ CraneSandboxAllocatorState* crane_SandboxAllocator_create(VirtualAddressSpace* s
 void* crane_SandboxAllocator_allocate(CraneSandboxAllocatorState* state, size_t size, bool* zeroed);
 void crane_SandboxAllocator_free(CraneSandboxAllocatorState* state, void* block);
 void crane_SandboxAllocator_releaseRetained(CraneSandboxAllocatorState* state);
+void crane_SandboxAllocator_rest(CraneSandboxAllocatorState* state);
 void crane_SandboxAllocator_stats(const CraneSandboxAllocatorState* state, CraneSandboxAllocatorStats* out);
 
 }  // extern "C"
@@ -3771,6 +3916,13 @@ class CraneInSandboxAllocator final : public v8::Allocator {
         std::lock_guard<std::mutex> guard(mutex_);
         if (state_ && !ended_) crane_SandboxAllocator_releaseRetained(state_);
         if (own_state_ && !ended_) crane_SandboxAllocator_releaseRetained(own_state_);
+    }
+
+    /// And what was in use before counts no longer (sandbox_allocator.zig).
+    void Rest() {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (state_ && !ended_) crane_SandboxAllocator_rest(state_);
+        if (own_state_ && !ended_) crane_SandboxAllocator_rest(own_state_);
     }
 
     /// The reservation: 8 GiB of the sandbox's address space, halved down to
@@ -3928,6 +4080,14 @@ bool v8_test_SandboxAllocator_OwnStats(void* out) {
 #else
     (void)out;
     return false;
+#endif
+}
+
+/// The process rests: the in-sandbox allocator keeps nothing for reuse any longer. Any thread.
+void v8_SandboxAllocator_Rest() {
+#ifdef V8_ENABLE_SANDBOX
+    if (!g_platform.started.load(std::memory_order_acquire) || !g_platform.sandbox_allocator) return;
+    g_platform.sandbox_allocator->Rest();
 #endif
 }
 
@@ -5711,12 +5871,6 @@ static constexpr int kObservableArrayFieldCount = kObservableArrayFirstItem + kO
 static_assert(kPlatformAnchorLinkOffset == kNodeAnchorSlotOffset && sizeof(PlatformAnchor::link_) == sizeof(NodeAnchor::slot_),
               "an anchor's first own word says which kind it is (NodeWrapperRootsHandler::namesCell)");
 
-/// THE V8 THAT WAS READ. Some of what the adapter leans on no header of V8's says: which
-/// wrappers a young collection drops, what a map's words are, what a frame looks like.
-/// Each such place names the files it was read of, and stops the build with a V8 that
-/// nobody has read them of again (GitHub #1354: with 16.0.141.32 on December 25, 2026).
-#define CRANE_READ_OF_V8(major, minor) (V8_MAJOR_VERSION == major && V8_MINOR_VERSION == minor)
-
 /// FunctionCallbackInfo's frame indexes are a private enum. The names in an
 /// explicit instantiation's arguments are not access-checked ([temp.spec.general]),
 /// so each is checked by one: `Name` only keeps the instantiations apart.
@@ -6695,6 +6849,8 @@ struct IsolateData {
     /// installGCPauseRecorder adds after Isolate::Initialize write it, with
     /// this record as their data until the record goes after Dispose.
     GCPauses gc_pauses;
+    /// engine.startTrace.
+    IsolateTrace trace;
     /// Where the full collections' atomic pauses go (GCPhaseStats): written
     /// by the anchors' weak processing and the isolate's metrics recorder
     /// (installGCPauseRecorder).
@@ -7730,12 +7886,7 @@ static void countHostMicrotaskSuppression(Isolate* isolate, int delta) {
 /// `releaseRetainedTag` found a weakened tagged handle outside its isolate's
 /// table: count it on the isolate its weak arm names.
 static void noteRetainedTagMiss(const void* handle) {
-    Isolate* owner = nullptr;
-    {
-        std::lock_guard<std::mutex> guard(weakDataLock());
-        auto armed = armedWeakData().find(handle);
-        if (armed != armedWeakData().end() && armed->second) owner = armed->second->isolate;
-    }
+    Isolate* owner = isolateOfArm(handle);
     if (IsolateData* owner_record = isolateData(owner)) owner_record->retained_tag_misses.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -8364,11 +8515,7 @@ static bool runFinalizerRecord(WeakCallbackData* data) {
         auto it = pending.find(static_cast<const void*>(data->handle));
         if (it != pending.end() && it->second == data) pending.erase(it);
     }
-    {
-        std::lock_guard<std::mutex> guard(weakDataLock());
-        detachedWeakData().erase(data);
-    }
-    freeWeakData(data);
+    endWeakData(data);
     if (!finalize) return false;
     finalize(user_data, 0);
     return true;
@@ -24873,8 +25020,8 @@ Global<Value>* v8_DataView_New(Isolate* isolate, Global<ArrayBuffer>* buffer, si
 /// Make a Global handle weak with a finalizer callback
 ///
 /// The record this allocates is owned by the arm: `v8_Global_ClearWeak` or the
-/// handle's disposal ends it, and until then `armedWeakData` can find it. See
-/// the ownership note above `armedWeakData`.
+/// handle's disposal ends it, and until then the handle's node has it. See the
+/// ownership note above `weakDataLock`.
 void v8_Global_SetWeak(void* handle, void* user_data, ZigWeakCallbackFn callback) {
     if (!handle || !callback) return;
     
@@ -32654,6 +32801,134 @@ void v8_Isolate_NudgeMemoryPressure(Isolate* isolate) {
 
 bool v8_Isolate_IsExecutionTerminating(Isolate* isolate) {
     return isolate && isolate->IsExecutionTerminating();
+}
+
+// ---- A TRACE THAT A CLIENT RECORDS (engine.startTrace; agent_trace.zig; GitHub #415)
+
+/// An isolate's collections are told by callbacks that it has while they are wanted, and its samples by V8's profiler for traces. That one
+/// begins and ends by interrupts of its own, and posts a task that runs them where no script does (TracingCpuProfilerImpl::OnTraceDisabled).
+extern "C++" {
+/// Adds `by` to the number that `key` ("...":) has in `data`, a JSON object. (Inside of a text its marks would be escaped.) What it was, or 0.
+static int64_t shiftNumber(std::string& data, const char* key, int64_t by) {
+    const size_t at = data.find(key);
+    if (at == std::string::npos) return 0;
+    const size_t from = at + std::strlen(key);
+    const size_t end = data.find_first_not_of("0123456789", from);
+    const int64_t was = std::strtoll(data.c_str() + from, nullptr, 10);
+    data.replace(from, (end == std::string::npos ? data.size() : end) - from, std::to_string(was + by));
+    return was;
+}
+
+uint64_t CraneTracingController::AddTraceEvent(char phase, const uint8_t*, const char* name, const char*, uint64_t id, uint64_t, int32_t num_args,
+                                               const char**, const uint8_t*, const uint64_t*, std::unique_ptr<ConvertableToTraceFormat>* arg_convertables,
+                                               unsigned int) {
+    // (TRACE_EVENT_PHASE_SAMPLE. The thread that samples an isolate has it for its current one: SamplingEventsProcessor::Run.)
+    if (phase != 'P' || num_args != 1 || !arg_convertables || !arg_convertables[0]) return 0;
+    IsolateData* record = isolateData(Isolate::TryGetCurrent());
+    if (!record) return 0;
+    IsolateTrace& trace = record->trace;
+    std::lock_guard<std::mutex> guard(trace.mutex);
+    if (!trace.hooks.context || !trace.samples) return 0;
+    std::string data;
+    arg_convertables[0]->AppendAsTraceFormat(&data);
+    const bool begins = std::strcmp(name, "Profile") == 0;
+    // A profile of a client's of its own (Profiler.start) says the same, and so may the one of the trace before this.
+    if (begins && trace.profile == 0 && data.find("\"Internal\"") != std::string::npos) trace.profile = id;
+    if (id != trace.profile) return 0;
+    if (begins) {
+        // (V8 has read its clock for this a moment ago, and the thread may have stood since: a tenth of a second is no other clock.)
+        const int64_t shift = trace.hooks.now() - shiftNumber(data, "\"startTime\":", 0);
+        trace.clock_shift = std::abs(shift) > 100'000 ? shift : 0;
+    }
+    if (trace.clock_shift != 0) shiftNumber(data, begins ? "\"startTime\":" : "\"endTime\":", trace.clock_shift);
+    trace.hooks.samples(trace.hooks.context, id, begins, data.data(), data.size());
+    return 0;
+}
+
+void CraneTracingController::AddTraceStateObserver(TraceStateObserver* observer) {
+    if (IsolateData* record = isolateData(Isolate::TryGetCurrent())) record->trace.profiler = observer;
+}
+
+void CraneTracingController::RemoveTraceStateObserver(TraceStateObserver* observer) {
+    IsolateData* record = isolateData(Isolate::TryGetCurrent());
+    if (record && record->trace.profiler == observer) record->trace.profiler = nullptr;
+}
+}
+
+static constexpr GCType kTracedCollections = static_cast<GCType>(kGCTypeScavenge | kGCTypeMinorMarkSweep | kGCTypeMarkSweepCompact);
+
+static size_t bytesInUse(Isolate* isolate) {
+    HeapStatistics statistics;
+    isolate->GetHeapStatistics(&statistics);
+    return statistics.used_heap_size();
+}
+
+static void tracedCollectionBegins(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
+    IsolateTrace* trace = static_cast<IsolateTrace*>(data);
+    if (trace->depth++ != 0) return;
+    trace->before = bytesInUse(isolate);
+    trace->hooks.collection_begins(trace->hooks.context);
+}
+
+static void tracedCollectionIsOver(Isolate* isolate, GCType type, GCCallbackFlags, void* data) {
+    IsolateTrace* trace = static_cast<IsolateTrace*>(data);
+    // (Of one that ran when the callbacks were added.)
+    if (trace->depth == 0 || --trace->depth != 0) return;
+    trace->hooks.collection_over(trace->hooks.context, type != kGCTypeMarkSweepCompact, trace->before, bytesInUse(isolate));
+}
+
+static CraneTracingController* tracingController() {
+    return static_cast<CranePlatform*>(g_platform.platform)->traces();
+}
+
+void v8_Isolate_StartTrace(Isolate* isolate, const CraneTraceHooks* hooks, bool collections, bool samples) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !hooks) return;
+    IsolateTrace& trace = record->trace;
+    {
+        std::lock_guard<std::mutex> guard(trace.mutex);
+        trace.hooks = *hooks;
+        trace.profile = 0;
+        trace.samples = samples && trace.profiler;
+    }
+    trace.collections = collections;
+    trace.depth = 0;
+    if (collections) {
+        isolate->AddGCPrologueCallback(tracedCollectionBegins, &trace, kTracedCollections);
+        isolate->AddGCEpilogueCallback(tracedCollectionIsOver, &trace, kTracedCollections);
+    }
+    if (!trace.samples) return;
+    tracingController()->counts(true);
+    trace.profiler->OnTraceEnabled();
+}
+
+void v8_Isolate_StopSamples(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    if (record && record->trace.samples) record->trace.profiler->OnTraceDisabled();
+}
+
+void v8_Isolate_StopTrace(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return;
+    IsolateTrace& trace = record->trace;
+    if (std::exchange(trace.collections, false)) {
+        isolate->RemoveGCPrologueCallback(tracedCollectionBegins, &trace);
+        isolate->RemoveGCEpilogueCallback(tracedCollectionIsOver, &trace);
+    }
+    bool had_samples;
+    {
+        std::lock_guard<std::mutex> guard(trace.mutex);
+        trace.hooks = {};
+        had_samples = std::exchange(trace.samples, false);
+    }
+    if (!had_samples) return;
+    // (It has nothing to end where `v8_Isolate_StopSamples` was said.)
+    trace.profiler->OnTraceDisabled();
+    tracingController()->counts(false);
+}
+
+void v8_Isolate_SetIdle(Isolate* isolate, bool is_idle) {
+    isolate->SetIdle(is_idle);
 }
 
 // engine.requestInterrupt: thread-safe in V8 ("can be invoked from another

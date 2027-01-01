@@ -83,6 +83,8 @@ pub const capabilities: engine.Capabilities = .{
     .script_abort = .native,
     // Isolate::RequestInterrupt (protocol_agents.zig).
     .script_interrupt = .native,
+    // V8's trace of its samples and its collection callbacks (agent_trace.zig).
+    .agent_tracing = .native,
     // memory_limit.zig's killed state, set by the host, then
     // Isolate::TerminateExecution (protocol_agents.killAgent).
     .agent_kill = .native,
@@ -395,6 +397,16 @@ pub fn requestGarbageCollection(agent: *Agent) void {
 
 pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
     protocol_agents.notifyMemoryPressure(agent, level);
+}
+
+fn keptBufferBytes() u64 {
+    var stats: @import("sandbox_allocator.zig").Stats = .{};
+    return if (@import("sandbox_allocator_exports.zig").v8_test_SandboxAllocator_Stats(&stats)) stats.retained_bytes else 0;
+}
+
+/// engine.releaseFreedBuffers (sandbox_allocator.zig `rest`).
+pub fn releaseFreedBuffers() void {
+    ffi.v8_SandboxAllocator_Rest();
 }
 
 pub fn setSystemTimeZone(agent: *Agent, tab: ?*engine.TabScope, identifier: ?[]const u8) engine.SystemTimeZoneError!void {
@@ -2058,6 +2070,8 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 /// - `node_anchors_made`, `node_anchors_reused`: the current isolate's
 ///   anchors made on the C++ heap so far, of nodes and of other platform
 ///   objects, and the wraps that took one that waited;
+/// - `kept_buffer_bytes`: the memory of freed array buffers that the process keeps for the
+///   next ones (releaseFreedBuffers).
 /// - `young_wrappers`: 1 in a build whose wrappers have no handle of V8's until a
 ///   collection finds them alive, 0 with -Dv8-young-objects=false
 ///   (engine_build.zig);
@@ -2191,6 +2205,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "node_anchors_made", .value = @intCast(anchors.made) },
         .{ .name = "node_anchors_reused", .value = @intCast(anchors.reused) },
         .{ .name = "young_wrappers", .value = @intFromBool(@import("young_objects.zig").enabled) },
+        .{ .name = "kept_buffer_bytes", .value = @intCast(keptBufferBytes()) },
         .{ .name = "plain_node_wraps", .value = @intCast(anchors.plain_node_wraps) },
         .{ .name = "plain_object_wraps", .value = @intCast(anchors.plain_object_wraps) },
         .{ .name = "plain_object_ends", .value = @intCast(anchors.plain_object_ends) },
@@ -2339,6 +2354,12 @@ pub fn killAgent(agent: *Agent) void {
     protocol_agents.killAgent(agent);
 }
 // ---- end lane: speed ----
+
+// 4.1 what V8 says of its own work in a trace (agent_trace.zig).
+pub const startTrace = @import("agent_trace.zig").start;
+pub const stopSamples = @import("agent_trace.zig").stopSamples;
+pub const stopTrace = @import("agent_trace.zig").stop;
+pub const setIdle = @import("agent_trace.zig").setIdle;
 
 // 4.1 an interrupt of the agent's running script (protocol_agents.zig).
 pub fn requestInterrupt(agent: *Agent, callback: engine.InterruptCallback, data: ?*anyopaque) void {

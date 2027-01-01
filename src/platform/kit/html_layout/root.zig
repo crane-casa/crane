@@ -288,6 +288,12 @@ pub const DocumentLayout = struct {
         return self.report_limit orelse @max(1024, self.tree.liveCount());
     }
 
+    /// The node of a box that is to be laid out still, once a pass is through. None is.
+    pub fn stillMarked(self: *const DocumentLayout) ?u64 {
+        for (self.tree.boxes.items) |*box| if (!box.flags.free and box.flags.needs_layout and box.flags.laid_out) return box.node.id;
+        return null;
+    }
+
     /// After an incremental layout, for a check: a node of which the source
     /// would tell nobody that its children or its text change
     /// (LayoutSource.heldBack), though boxes made from them are kept here. Null
@@ -1085,7 +1091,7 @@ pub const Layout = struct {
         self.verifications += 1;
         if (doc.tree.strayPlace()) |name| std.debug.panic("html_layout: the place of a box that is gone is kept in {s}", .{name});
         // (Such a box would be taken for one that somebody lays out: by the next pass, for the positioned boxes and for what is around it.)
-        for (doc.tree.boxes.items) |*box| if (!box.flags.free and box.flags.needs_layout and box.flags.laid_out) std.debug.panic("html_layout: node {d} is to be laid out still, after all has been", .{box.node.id});
+        if (doc.stillMarked()) |node| std.debug.panic("html_layout: node {d} is to be laid out still, after all has been", .{node});
         var message: [512]u8 = undefined;
         var at: verify.At = .{};
         if (verify.differsAt(&doc.tree, &whole.tree, &message, &at)) |difference| {

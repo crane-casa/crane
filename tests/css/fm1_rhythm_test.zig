@@ -7,7 +7,7 @@ test "animated block step size clamps its final nonnegative length" {
     const css = @import("css");
     const property = css.properties.lookup("block-step-size") orelse return error.MissingBoxProperty;
     inline for (.{ @as(f64, -3), @as(f64, 0), @as(f64, 7) }) |number| {
-        const result = css.interpolation.clampFinal(property.longhand, css.style_values.Value.px(number));
+        const result = try css.interpolation.clampFinal(testing.allocator, property.longhand, css.style_values.Value.px(number));
         try testing.expectEqual(@max(number, 0), result.length.value);
     }
 }

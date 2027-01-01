@@ -312,6 +312,8 @@ pub const MouseEventSteps = struct {
 pub const PointerEventSteps = struct {
     /// `newSyntheticPointerEvent`.
     new_synthetic: *const fn (realm: runtime.Context, event_type: []const u8, view: ?*runtime.Instance) error{OutOfMemory}!*runtime.Instance,
+    /// `markMovement`.
+    mark_movement: *const fn (event: *runtime.Instance) void,
 };
 
 /// Process-wide, written once at start-up (process_start.zig).
@@ -340,6 +342,12 @@ pub fn installMouseEvent(steps: MouseEventSteps) void {
 /// Called by PointerEvent's installHooks, once, at process start (process_start.zig).
 pub fn installPointerEvent(steps: PointerEventSteps) void {
     pointer_event_steps.install(steps);
+}
+
+/// `event`, a new PointerEvent, tells of a movement of the user's: its list of coalesced events has one (Pointer Events 4, 9.1).
+pub fn markMovement(event: *runtime.Instance) void {
+    const steps = pointer_event_steps.get() orelse return;
+    steps.mark_movement(event);
 }
 
 /// DOM "create an event" using Event in `realm`, with its type `event_type`, a string that is never freed, and `init`: what
@@ -378,22 +386,30 @@ pub fn setMouseModifierState(event: *runtime.Instance, set: @import("modifier_st
 /// CSSOM View 10, pageX: "the sum of offset and the value of the event's clientX attribute", offset "the value of the scrollX
 /// attribute of the event's associated Window object, if there is one": its view. offsetX is pageX until there is a target to be
 /// relative to, and so is layerX, as in Chrome (MouseEvent's `relative`).
-pub fn setMouseCoordinates(own: anytype, init: anytype) void {
-    const client_x: i32 = init.clientX orelse 0;
-    const client_y: i32 = init.clientY orelse 0;
-    own.screenX = init.screenX orelse 0;
-    own.screenY = init.screenY orelse 0;
+///
+/// Pointer Events 4, 3.3.12.2: a PointerEvent has its coordinates with their fractions, but for a click, an auxclick and a contextmenu, and a MouseEvent, which have whole ones "using
+/// Math.floor" (`in`).
+pub fn setMouseCoordinates(own: anytype, init: anytype, in: enum { fractions, whole }) void {
+    const client_x = coordinate(init.clientX, in == .whole);
+    const client_y = coordinate(init.clientY, in == .whole);
+    own.screenX = coordinate(init.screenX, in == .whole);
+    own.screenY = coordinate(init.screenY, in == .whole);
     own.movementX = init.movementX orelse 0.0;
     own.movementY = init.movementY orelse 0.0;
     placeMouseEvent(own, client_x, client_y, init.base.base.view orelse null);
 }
 
+fn coordinate(given: ?f64, is_whole: bool) f64 {
+    const value = given orelse return 0;
+    return if (is_whole) @floor(value) else value;
+}
+
 /// The coordinates that follow from clientX and clientY.
-pub fn placeMouseEvent(own: anytype, client_x: i32, client_y: i32, view: ?*runtime.Instance) void {
+pub fn placeMouseEvent(own: anytype, client_x: f64, client_y: f64, view: ?*runtime.Instance) void {
     own.clientX = client_x;
     own.clientY = client_y;
-    own.x = @floatFromInt(client_x);
-    own.y = @floatFromInt(client_y);
+    own.x = client_x;
+    own.y = client_y;
     const scrolled = scrollOf(view);
     own.pageX = own.x + scrolled[0];
     own.pageY = own.y + scrolled[1];

@@ -17,6 +17,7 @@ const host_bridge = @import("host_bridge.zig");
 const network_events = @import("network_events.zig");
 const json_rpc = @import("json_rpc.zig");
 const BrowserSide = @import("browser_side.zig").BrowserSide;
+const trace_pictures = @import("trace_pictures.zig");
 
 const Allocator = std.mem.Allocator;
 const BrowsingContext = html.window.browsing_context.BrowsingContext;
@@ -42,7 +43,10 @@ pub fn onMilestone(side: *BrowserSide, milestone: *const host_bridge.Milestone) 
     if (browser.scope.trace.load(.acquire) == null) return;
     switch (milestone.event) {
         .started => if (on(side, .frame_started_loading)) |recorder| recorder.mark(.{ .frame_started_loading = .{ .frame = milestone.navigable_id } }, nowNs()),
-        .committed => |c| if (c.kind != .initialization) committed(side, frameOf(side, milestone.navigable_id) orelse return, c.url),
+        .committed => |c| {
+            trace_pictures.look(side, milestone.navigable_id);
+            if (c.kind != .initialization) committed(side, frameOf(side, milestone.navigable_id) orelse return, c.url);
+        },
         .dom_content_loaded => {
             const bc = frameOf(side, milestone.navigable_id) orelse return;
             moments(side, bc, &.{ .dom_loading, .dom_interactive, .dom_content_loaded_event_start, .dom_content_loaded_event_end });
@@ -141,6 +145,52 @@ pub const FramesTask = struct {
     fn drop(context: ?*anyopaque) void {
         const task: *FramesTask = @ptrCast(@alignCast(context.?));
         const side = task.side;
+        side.allocator.destroy(task);
+        side.release();
+    }
+};
+
+/// What the engine says of its own work begins, or ends (BrowserHost.engine_trace), on the Browser's thread, and beside whatever script runs on
+/// there or stands in a dialog.
+pub const EngineTask = struct {
+    side: *BrowserSide,
+    /// Which recording it is for.
+    recording: u64,
+    begins: bool,
+    /// Of one that begins.
+    pictures: ?trace_pictures.Pictures,
+    has_run: bool = false,
+
+    pub fn post(side: *BrowserSide, recording: u64, begins: bool, pictures: ?trace_pictures.Pictures) void {
+        const task = side.allocator.create(EngineTask) catch return if (!begins) side.tracer.stopFor(recording);
+        task.* = .{ .side = side.retain(), .recording = recording, .begins = begins, .pictures = pictures };
+        _ = host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop, host_bridge.always);
+    }
+
+    fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {
+        const task: *EngineTask = @ptrCast(@alignCast(context.?));
+        defer drop(context);
+        const side = task.side;
+        if (side.uninstalled or side.browser == null) return;
+        task.has_run = true;
+        if (task.begins) {
+            if (task.pictures) |pictures| trace_pictures.begin(side, browser, pictures);
+            return side.host.engine_trace.begin(browser, &side.tracer);
+        }
+        trace_pictures.end(side);
+        side.host.engine_trace.end(browser, .{ .context = side, .recording = task.recording, .run = isOver });
+    }
+
+    fn isOver(context: *anyopaque, recording: u64) void {
+        const side: *BrowserSide = @ptrCast(@alignCast(context));
+        side.tracer.stopFor(recording);
+    }
+
+    fn drop(context: ?*anyopaque) void {
+        const task: *EngineTask = @ptrCast(@alignCast(context.?));
+        const side = task.side;
+        // There is no Browser to ask: nothing more comes.
+        if (!task.begins and !task.has_run) side.tracer.stopFor(task.recording);
         side.allocator.destroy(task);
         side.release();
     }

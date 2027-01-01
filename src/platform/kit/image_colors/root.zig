@@ -1,8 +1,8 @@
 //! kit/image_colors: which colours the numbers of a picture are, and the same colours in the numbers that the rest of Crane counts with (GitHub #2011).
 //!
 //! A file says it by an ICC profile (ICC.1:2022), or by three numbers of ITU-T H.273 ("cicp"). Of a profile this reads what most are: three primaries and a curve for
-//! each, or one curve for a grey picture ("matrix/TRC", ICC.1 F.3 and F.2). One that has a table instead (`A2B0` alone: printers, cameras' own) says nothing here, and the
-//! picture's numbers are taken for sRGB's; so are those of the two curves for light that is brighter than white (PQ and HLG), which want a tone mapping first.
+//! each, or one curve for a grey picture ("matrix/TRC", ICC.1 F.3 and F.2), and the table that printers' and scanners' have (table.zig), which goes before the other where a
+//! profile has both (8.10.2). The numbers of the two curves for light that is brighter than white (PQ and HLG) are taken for sRGB's: they want a tone mapping first.
 //!
 //! What comes out is sRGB, or Display P3 where a picture has colours that sRGB has no numbers for and the caller takes that (`platform.ImageLimits.colors`). A
 //! picture that is one of the two already, as nearly all are that have a profile, keeps its numbers.
@@ -11,6 +11,9 @@
 
 const std = @import("std");
 const platform = @import("platform");
+const tables = @import("table.zig");
+const profile_bytes = @import("profile.zig");
+const Table = tables.Table;
 
 pub const Space = platform.ImageSpace;
 
@@ -26,7 +29,7 @@ pub const Said = union(enum) {
     pub const Finder = *const fn (arena: std.mem.Allocator, file: []const u8) error{OutOfMemory}!Said;
 };
 
-const Matrix = [3][3]f64;
+const Matrix = tables.Matrix;
 const identity: Matrix = .{ .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 } };
 
 /// Linear light of Display P3 as linear light of sRGB, and back (CSS Color 4, 19: by D65 both).
@@ -68,7 +71,7 @@ const Colors = struct {
     fn of(said: Said) ?Colors {
         return switch (said) {
             .nothing => null,
-            .icc => |bytes| ofProfile(bytes) catch null,
+            .icc => |profile| ofProfile(profile) catch null,
             .cicp => |codes| .{
                 // (`2`, unspecified, says nothing.)
                 .matrix = switch (codes.primaries) {
@@ -80,9 +83,9 @@ const Colors = struct {
                 .light = @splat(lightOf(switch (codes.transfer) {
                     // BT.709's, .601's and .2020's curve is a camera's; what a screen makes of it is as near to sRGB's as makes no difference, and the browsers take it so.
                     1, 6, 14, 15, 13 => srgb_curve,
-                    4 => .{ .g = 2.2 },
-                    5 => .{ .g = 2.8 },
-                    8 => .{ .g = 1 },
+                    4 => .{ .function = .{ .g = 2.2 } },
+                    5 => .{ .function = .{ .g = 2.8 } },
+                    8 => .{ .function = .{ .g = 1 } },
                     else => return null,
                 })),
             },
@@ -90,22 +93,7 @@ const Colors = struct {
     }
 };
 
-/// ICC.1 10.18, function 4, of which the others are special cases: y = (a x + b)^g + e from d on, and c x + f before that.
-const Curve = struct {
-    g: f64,
-    a: f64 = 1,
-    b: f64 = 0,
-    c: f64 = 0,
-    d: f64 = 0,
-    e: f64 = 0,
-    f: f64 = 0,
-
-    fn at(self: Curve, x: f64) f64 {
-        const y = if (x >= self.d) std.math.pow(f64, @max(0, self.a * x + self.b), self.g) + self.e else self.c * x + self.f;
-        return if (std.math.isFinite(y)) std.math.clamp(y, 0, 1) else 0;
-    }
-};
-const srgb_curve: Curve = .{ .g = 2.4, .a = 1.0 / 1.055, .b = 0.055 / 1.055, .c = 1.0 / 12.92, .d = 0.04045 };
+const srgb_curve: Curve = .{ .function = .{ .g = 2.4, .a = 1.0 / 1.055, .b = 0.055 / 1.055, .c = 1.0 / 12.92, .d = 0.04045 } };
 
 fn lightOf(curve: Curve) [256]f64 {
     var light: [256]f64 = undefined;
@@ -113,43 +101,16 @@ fn lightOf(curve: Curve) [256]f64 {
     return light;
 }
 
-fn encoded(light: f64) f64 {
-    return if (light <= 0.0031308) 12.92 * light else 1.055 * std.math.pow(f64, light, 1.0 / 2.4) - 0.055;
-}
+const encoded = tables.encoded;
 
 // An ICC profile.
 
-const Error = error{Unread};
-
-fn some(bytes: []const u8, at: usize, len: usize) Error![]const u8 {
-    if (at > bytes.len or bytes.len - at < len) return error.Unread;
-    return bytes[at..][0..len];
-}
-
-fn int(comptime T: type, bytes: []const u8, at: usize) Error!T {
-    return std.mem.readInt(T, (try some(bytes, at, @sizeOf(T)))[0..@sizeOf(T)], .big);
-}
-
-/// 4.6, s15Fixed16Number.
-fn fixed(bytes: []const u8, at: usize) Error!f64 {
-    return @as(f64, @floatFromInt(try int(i32, bytes, at))) / 65536;
-}
-
-fn is(bytes: []const u8, at: usize, comptime name: *const [4]u8) Error!bool {
-    return std.mem.eql(u8, try some(bytes, at, 4), name);
-}
-
-/// 7.3: the element that has `name`.
-fn tag(profile: []const u8, comptime name: *const [4]u8) Error![]const u8 {
-    // (Of the many that a profile may name nobody looks at more than it has room for.)
-    const count = @min(try int(u32, profile, 128), (profile.len - 128) / 12);
-    for (0..count) |i| {
-        const entry = 132 + 12 * i;
-        if (!try is(profile, entry, name)) continue;
-        return some(profile, try int(u32, profile, entry + 4), try int(u32, profile, entry + 8));
-    }
-    return error.Unread;
-}
+const Curve = profile_bytes.Curve;
+const Error = profile_bytes.Error;
+const int = profile_bytes.int;
+const fixed = profile_bytes.fixed;
+const is = profile_bytes.is;
+const tag = profile_bytes.tag;
 
 fn ofProfile(profile: []const u8) Error!Colors {
     // 7.2: the signature, that its numbers are XYZ's, and for what kind of picture it is.
@@ -173,64 +134,38 @@ fn ofProfile(profile: []const u8) Error!Colors {
     return .{ .light = light, .matrix = multiply(xyz_to_srgb, primaries) };
 }
 
-/// 10.6 `curv` and 10.18 `para`: how much light each byte is.
-fn curveOf(of: []const u8) Error![256]f64 {
-    if (try is(of, 0, "para")) {
-        const function = try int(u16, of, 8);
-        var numbers: [7]f64 = @splat(0);
-        const count = switch (function) {
-            0 => @as(usize, 1),
-            1 => 3,
-            2 => 4,
-            3 => 5,
-            4 => 7,
-            else => return error.Unread,
-        };
-        for (numbers[0..count], 0..) |*number, i| number.* = try fixed(of, 12 + 4 * i);
-        const g, const a, const b, const c, const d, const e, const f = numbers;
-        if (function != 0 and a == 0) return error.Unread;
-        return lightOf(switch (function) {
-            0 => .{ .g = g },
-            1 => .{ .g = g, .a = a, .b = b, .d = -b / a },
-            // (Its `c` is added to both parts.)
-            2 => .{ .g = g, .a = a, .b = b, .d = -b / a, .e = c, .f = c },
-            3 => .{ .g = g, .a = a, .b = b, .c = c, .d = d },
-            else => .{ .g = g, .a = a, .b = b, .c = c, .d = d, .e = e, .f = f },
-        });
-    }
-    if (!try is(of, 0, "curv")) return error.Unread;
-    const count = try int(u32, of, 8);
-    // "If n is equal to 0, an identity response is assumed. If n is equal to 1, then the curve value shall be interpreted as a gamma value", in 256ths.
-    if (count == 0) return lightOf(.{ .g = 1 });
-    if (count == 1) return lightOf(.{ .g = @as(f64, @floatFromInt(try int(u16, of, 12))) / 256 });
-    const values = try some(of, 12, std.math.mul(usize, count, 2) catch return error.Unread);
-    var light: [256]f64 = undefined;
-    for (&light, 0..) |*y, byte| {
-        const place = @as(f64, @floatFromInt(byte)) / 255 * @as(f64, @floatFromInt(count - 1));
-        const at: usize = @intFromFloat(@floor(place));
-        const before: f64 = @floatFromInt(std.mem.readInt(u16, values[2 * at ..][0..2], .big));
-        const after: f64 = @floatFromInt(std.mem.readInt(u16, values[2 * @min(at + 1, count - 1) ..][0..2], .big));
-        y.* = (before + (after - before) * (place - @floor(place))) / 65535;
-    }
-    return light;
+/// How much light each byte is.
+fn curveOf(element: []const u8) Error![256]f64 {
+    return lightOf((try Curve.read(element)).curve);
 }
 
 // The change.
 
 /// Makes a picture's numbers those of sRGB, or of Display P3.
-pub const Change = struct {
-    light: [3][256]f32,
-    matrix: [3][3]f32,
-    /// How bright the light is that is so many 4,096ths of all: between two of them a line is as near to the curve as a byte can say.
-    number: [steps + 1]f32,
-    /// The last pixel: most have one like it before them.
-    last: u32 = 0,
-    was: u32 = 0,
-
-    const steps = 4096;
+pub const Change = union(enum) {
+    // (Their memory is the arena's that the plan was made in.)
+    primaries: *Primaries,
+    table: *Table,
 
     /// `pixels`, not multiplied by their alpha.
-    pub fn apply(self: *Change, pixels: [][4]u8) void {
+    pub fn apply(self: Change, pixels: [][4]u8) void {
+        switch (self) {
+            .primaries => |own| own.apply(pixels),
+            .table => |table| table.apply(pixels),
+        }
+    }
+};
+
+/// Three curves and a matrix.
+const Primaries = struct {
+    light: [3][256]f32,
+    matrix: [3][3]f32,
+    brightness: tables.Brightness,
+    /// The last pixel: most have one like it before them.
+    last: u32,
+    was: u32,
+
+    fn apply(self: *Primaries, pixels: [][4]u8) void {
         for (pixels) |*pixel| {
             const own: u32 = @bitCast(pixel.*);
             if (own != self.last) {
@@ -241,15 +176,10 @@ pub const Change = struct {
         }
     }
 
-    fn of(self: *const Change, pixel: [4]u8) u32 {
+    fn of(self: *const Primaries, pixel: [4]u8) u32 {
         var out: [4]u8 = .{ 0, 0, 0, pixel[3] };
         const light = [3]f32{ self.light[0][pixel[0]], self.light[1][pixel[1]], self.light[2][pixel[2]] };
-        for (out[0..3], self.matrix) |*channel, row| {
-            const place = std.math.clamp(row[0] * light[0] + row[1] * light[1] + row[2] * light[2], 0, 1) * steps;
-            const at: usize = @intFromFloat(place);
-            const before = self.number[at];
-            channel.* = @intFromFloat(before + (self.number[@min(at + 1, steps)] - before) * (place - @as(f32, @floatFromInt(at))) + 0.5);
-        }
+        for (out[0..3], self.matrix) |*channel, row| channel.* = tables.numberOf(&self.brightness, row[0] * light[0] + row[1] * light[1] + row[2] * light[2]);
         return @bitCast(out);
     }
 };
@@ -257,9 +187,11 @@ pub const Change = struct {
 /// Which space the numbers of a picture are in once `change` is done; no `change`: they are so already.
 pub const Plan = struct { space: Space = .srgb, change: ?Change = null };
 
-/// `takes_p3`: the picture may be in Display P3, where it has colours that sRGB has not.
-pub fn planOf(said: Said, takes_p3: bool) Plan {
-    const colors = Colors.of(said) orelse return .{};
+/// `takes_p3`: the picture may be in Display P3, where it has colours that sRGB has not. `arena` has what the plan's change needs.
+pub fn planOf(arena: std.mem.Allocator, said: Said, takes_p3: bool) error{OutOfMemory}!Plan {
+    // 8.10.2: the table first that the profile is for, then the first of all, then the curves. (Another one than those is better than none.)
+    if (try tablePlan(arena, said, 3, .wanted, takes_p3)) |plan| return plan;
+    const colors = Colors.of(said) orelse return try tablePlan(arena, said, 3, .any, takes_p3) orelse .{};
     // (Ten thousandths less than nothing are how the numbers of a profile are rounded.)
     const is_within = for (colors.matrix) |row| {
         if (@min(row[0], @min(row[1], row[2])) < -0.01) break false;
@@ -274,17 +206,31 @@ pub fn planOf(said: Said, takes_p3: bool) Plan {
         if (@abs(encoded(y) - @as(f64, @floatFromInt(byte)) / 255) > 0.75 / 255.0) is_so = false;
     };
     if (is_so) return .{ .space = space };
-    var change: Change = .{ .light = undefined, .matrix = undefined, .number = undefined };
+    const change = try arena.create(Primaries);
+    change.last = 0;
     for (&change.light, colors.light) |*to, from| for (to, from) |*y, own| {
         y.* = @floatCast(own);
     };
     for (&change.matrix, matrix) |*to, from| for (to, from) |*number, own| {
         number.* = @floatCast(own);
     };
-    for (&change.number, 0..) |*number, i| number.* = @floatCast(255 * encoded(@as(f64, @floatFromInt(i)) / Change.steps));
+    tables.brightnessOf(&change.brightness);
     // (The pixel that stands for "none before": transparent black, which stays so.)
     change.was = change.of(.{ 0, 0, 0, 0 });
-    return .{ .space = space, .change = change };
+    return .{ .space = space, .change = .{ .primaries = change } };
+}
+
+/// The plan for a picture in four inks, each from none, 0, to all, 255 (GitHub #2437). null: its profile has no table for it.
+pub fn planOfInks(arena: std.mem.Allocator, said: Said, takes_p3: bool) error{OutOfMemory}!?Plan {
+    return try tablePlan(arena, said, 4, .wanted, takes_p3) orelse try tablePlan(arena, said, 4, .any, takes_p3);
+}
+
+fn tablePlan(arena: std.mem.Allocator, said: Said, channels: u32, which: tables.Which, takes_p3: bool) error{OutOfMemory}!?Plan {
+    if (said != .icc) return null;
+    const table = try tables.of(arena, said.icc, channels, which, xyz_to_srgb) orelse return null;
+    const space: Space = if (takes_p3 and table.isWide()) .display_p3 else .srgb;
+    table.into(if (space == .srgb) identity else srgb_to_p3);
+    return .{ .space = space, .change = .{ .table = table } };
 }
 
 /// Display P3 as an ICC profile of version 4 (ICC.1:2022), for who writes a picture in it: Crane's own words, and the numbers of CSS Color 4 10.3 as ICC.1 has them.
@@ -449,26 +395,32 @@ const TestProfile = struct {
 };
 
 test "a picture in sRGB or in Display P3 keeps its numbers" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
     const own = TestProfile.of(TestProfile.srgb, TestProfile.srgb_curve_bytes);
     for ([_]bool{ false, true }) |takes_p3| {
-        const plan = planOf(own.said(), takes_p3);
+        const plan = try planOf(arena, own.said(), takes_p3);
         try testing.expectEqual(Space.srgb, plan.space);
         try testing.expectEqual(null, plan.change);
     }
     const wide = TestProfile.of(TestProfile.p3, TestProfile.srgb_curve_bytes);
-    const plan = planOf(wide.said(), true);
+    const plan = try planOf(arena, wide.said(), true);
     try testing.expectEqual(Space.display_p3, plan.space);
     try testing.expectEqual(null, plan.change);
-    try testing.expectEqual(null, planOf(.nothing, true).change);
-    try testing.expectEqual(null, planOf(.{ .cicp = .{ .primaries = 1, .transfer = 13 } }, true).change);
-    try testing.expectEqual(Space.display_p3, planOf(.{ .cicp = .{ .primaries = 12, .transfer = 13 } }, true).space);
+    try testing.expectEqual(null, (try planOf(arena, .nothing, true)).change);
+    try testing.expectEqual(null, (try planOf(arena, .{ .cicp = .{ .primaries = 1, .transfer = 13 } }, true)).change);
+    try testing.expectEqual(Space.display_p3, (try planOf(arena, .{ .cicp = .{ .primaries = 12, .transfer = 13 } }, true)).space);
     // PQ, and primaries that nobody named.
-    try testing.expectEqual(null, planOf(.{ .cicp = .{ .primaries = 9, .transfer = 16 } }, true).change);
-    try testing.expectEqual(null, planOf(.{ .cicp = .{ .primaries = 2, .transfer = 13 } }, true).change);
+    try testing.expectEqual(null, (try planOf(arena, .{ .cicp = .{ .primaries = 9, .transfer = 16 } }, true)).change);
+    try testing.expectEqual(null, (try planOf(arena, .{ .cicp = .{ .primaries = 2, .transfer = 13 } }, true)).change);
 }
 
 test "the profile that Crane writes is read as Display P3" {
-    const plan = planOf(.{ .icc = display_p3_profile }, true);
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const plan = try planOf(arena, .{ .icc = display_p3_profile }, true);
     try testing.expectEqual(Space.display_p3, plan.space);
     try testing.expectEqual(null, plan.change);
     try testing.expectEqual(display_p3_profile.len, try int(u32, display_p3_profile, 0));
@@ -477,8 +429,11 @@ test "the profile that Crane writes is read as Display P3" {
 }
 
 test "the colours of another space are the same in sRGB" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
     const wide = TestProfile.of(TestProfile.p3, TestProfile.srgb_curve_bytes);
-    var change = planOf(wide.said(), false).change.?;
+    var change = (try planOf(arena, wide.said(), false)).change.?;
     // White, black and greys stay; sRGB's own red is a paler one in Display P3; that of Display P3 is cut to sRGB's.
     var pixels = [_][4]u8{ .{ 255, 255, 255, 255 }, .{ 0, 0, 0, 255 }, .{ 128, 128, 128, 7 }, .{ 234, 51, 35, 255 }, .{ 255, 0, 0, 255 }, .{ 255, 0, 0, 255 }, .{ 0, 0, 0, 0 } };
     change.apply(&pixels);
@@ -486,7 +441,7 @@ test "the colours of another space are the same in sRGB" {
     for (wanted, pixels) |want, got| for (want, got) |a, b| try testing.expect(@max(a, b) - @min(a, b) <= 1);
     // Adobe RGB's green is one of neither, and nearer in Display P3; its greys are other numbers, by its curve.
     const adobe = TestProfile.of(TestProfile.adobe, TestProfile.gamma);
-    const plan = planOf(adobe.said(), true);
+    const plan = try planOf(arena, adobe.said(), true);
     try testing.expectEqual(Space.display_p3, plan.space);
     change = plan.change.?;
     var few = [_][4]u8{ .{ 0, 255, 0, 255 }, .{ 255, 255, 255, 255 }, .{ 50, 50, 50, 255 } };
@@ -497,19 +452,25 @@ test "the colours of another space are the same in sRGB" {
 }
 
 test "a grey picture has the curve that its profile says" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
     var profile = TestProfile.of(TestProfile.srgb, TestProfile.gamma);
     @memcpy(profile.bytes[16..20], "GRAY");
     @memcpy(profile.bytes[132 + 12 * 3 ..][0..4], "kTRC");
-    var change = planOf(profile.said(), true).change.?;
+    const change = (try planOf(arena, profile.said(), true)).change.?;
     var pixels = [_][4]u8{.{ 50, 50, 50, 255 }};
     change.apply(&pixels);
     try testing.expect(pixels[0][0] < 50 and pixels[0][0] == pixels[0][2]);
 }
 
 test "a profile that is cut short or wrong anywhere says nothing, or something, and never ends the process" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
     const wide = TestProfile.of(TestProfile.adobe, TestProfile.srgb_curve_bytes);
-    for (0..wide.len) |len| _ = planOf(.{ .icc = wide.bytes[0..len] }, true);
-    try testing.expectEqual(null, planOf(.{ .icc = wide.bytes[0..200] }, true).change);
+    for (0..wide.len) |len| _ = try planOf(arena, .{ .icc = wide.bytes[0..len] }, true);
+    try testing.expectEqual(null, (try planOf(arena, .{ .icc = wide.bytes[0..200] }, true)).change);
     var prng = std.Random.DefaultPrng.init(2011);
     const random = prng.random();
     for (0..20_000) |_| {
@@ -523,10 +484,207 @@ test "a profile that is cut short or wrong anywhere says nothing, or something, 
                 else => random.int(u8),
             };
         }
-        const plan = planOf(.{ .icc = damaged.bytes[0..damaged.len] }, random.boolean());
-        var change = plan.change orelse continue;
+        _ = arena_state.reset(.retain_capacity);
+        const plan = try planOf(arena, .{ .icc = damaged.bytes[0..damaged.len] }, random.boolean());
+        const change = plan.change orelse continue;
         var pixels = [_][4]u8{ .{ 0, 1, 254, 255 }, .{ random.int(u8), random.int(u8), random.int(u8), random.int(u8) } };
         change.apply(&pixels);
+    }
+}
+
+/// A profile with a table, as a file has it: 10.10 `mft2`, or 10.12 `mAB ` with all that it may have.
+const TestTable = struct {
+    /// Another table that stands beside the first one, or behind a matrix.
+    const Kind = enum { plain, curves };
+
+    fn element(arena: std.mem.Allocator, kind: Kind, channels: u8, colors: []const [3]f64) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        if (kind == .plain) {
+            try out.appendSlice(arena, "mft2\x00\x00\x00\x00");
+            try out.appendSlice(arena, &.{ channels, 3, 2, 0 });
+            try out.appendNTimes(arena, 0, 36);
+            for ([_]u16{ 2, 2 }) |count| try number(arena, &out, u16, count);
+            for (0..channels) |_| for ([_]u16{ 0, 65535 }) |own| try number(arena, &out, u16, own);
+            // Lab, in the numbers of 10.10.
+            for (colors) |color| for ([_]f64{ color[0] * 652.8, (color[1] + 128) * 256, (color[2] + 128) * 256 }) |own| try number(arena, &out, u16, @intFromFloat(@round(own)));
+            for (0..3) |_| for ([_]u16{ 0, 65535 }) |own| try number(arena, &out, u16, own);
+            return out.toOwnedSlice(arena);
+        }
+        try out.appendSlice(arena, "mAB \x00\x00\x00\x00");
+        try out.appendSlice(arena, &.{ channels, 3, 0, 0 });
+        const line = "curv\x00\x00\x00\x00\x00\x00\x00\x00";
+        const square = "curv\x00\x00\x00\x00\x00\x00\x00\x01\x02\x00\x00\x00";
+        const points_len = std.mem.alignForward(usize, 20 + 3 * colors.len, 4);
+        const middle = 32 + 3 * line.len;
+        const curves = middle + 48;
+        const points = curves + 3 * square.len;
+        for ([_]usize{ 32, middle, curves, points, points + points_len }) |at| try number(arena, &out, u32, @intCast(at));
+        for (0..3) |_| try out.appendSlice(arena, line);
+        // Half of the red to the red, and a tenth more of each.
+        for ([_]f64{ 0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.5, 0.1, 0.1, 0.1 }) |own| try number(arena, &out, i32, @intFromFloat(own * 65536));
+        for (0..3) |_| try out.appendSlice(arena, square);
+        for (0..16) |i| try out.append(arena, if (i < channels) 2 else 0);
+        try out.appendSlice(arena, &.{ 1, 0, 0, 0 });
+        for (colors) |color| for (color) |own| try out.append(arena, @intFromFloat(@round(255 * own)));
+        try out.appendNTimes(arena, 0, points + points_len - out.items.len);
+        for (0..channels) |_| try out.appendSlice(arena, line);
+        return out.toOwnedSlice(arena);
+    }
+
+    fn number(arena: std.mem.Allocator, out: *std.ArrayList(u8), comptime T: type, own: T) !void {
+        try out.appendSlice(arena, &std.mem.toBytes(std.mem.nativeToBig(T, own)));
+    }
+
+    const Tag = struct { name: *const [4]u8, of: []const u8 };
+
+    fn profile(arena: std.mem.Allocator, colors: *const [4]u8, space: *const [4]u8, intent: u32, tags: []const Tag) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendNTimes(arena, 0, 128);
+        @memcpy(out.items[16..20], colors);
+        @memcpy(out.items[20..24], space);
+        @memcpy(out.items[36..40], "acsp");
+        std.mem.writeInt(u32, out.items[64..68], intent, .big);
+        try number(arena, &out, u32, @intCast(tags.len));
+        var at = 132 + 12 * tags.len;
+        for (tags) |own| {
+            try out.appendSlice(arena, own.name);
+            for ([_]usize{ at, own.of.len }) |one| try number(arena, &out, u32, @intCast(one));
+            at += std.mem.alignForward(usize, own.of.len, 4);
+        }
+        for (tags) |own| {
+            try out.appendSlice(arena, own.of);
+            try out.appendNTimes(arena, 0, std.mem.alignForward(usize, own.of.len, 4) - own.of.len);
+        }
+        return out.toOwnedSlice(arena);
+    }
+
+    /// One grey for whatever a pixel is, by its L*.
+    fn gray(comptime channels: u8, lightness: f64) [1 << channels][3]f64 {
+        return @splat(.{ lightness, 0, 0 });
+    }
+};
+
+fn expectOne(plan: ?Plan, own: [4]u8, want: [4]u8) !void {
+    var pixels = [_][4]u8{ own, own };
+    const change = plan.?.change.?;
+    change.apply(&pixels);
+    for (pixels) |pixel| for (want, pixel) |a, b| if (@max(a, b) - @min(a, b) > 1) {
+        std.debug.print("{any}, not {any}\n", .{ pixel, want });
+        return error.TestUnexpectedResult;
+    };
+}
+
+test "of several tables the one is taken that the profile is for, and a table before the curves" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // L* of 0, 50 and 100: 0, 119 and 255 of sRGB.
+    const black = try TestTable.element(arena, .plain, 3, &TestTable.gray(3, 0));
+    const gray = try TestTable.element(arena, .plain, 3, &TestTable.gray(3, 50));
+    const white = try TestTable.element(arena, .plain, 3, &TestTable.gray(3, 100));
+    const all = [_]TestTable.Tag{ .{ .name = "A2B0", .of = black }, .{ .name = "A2B1", .of = gray }, .{ .name = "A2B2", .of = white } };
+    const own = [4]u8{ 9, 200, 30, 77 };
+    for ([_]u8{ 0, 119, 255, 119 }, 0..) |want, intent| {
+        const profile = try TestTable.profile(arena, "RGB ", "Lab ", @intCast(intent), &all);
+        try expectOne(try planOf(arena, .{ .icc = profile }, true), own, .{ want, want, want, 77 });
+    }
+    // The first one for want of the other, and the other for want of the first.
+    try expectOne(try planOf(arena, .{ .icc = try TestTable.profile(arena, "RGB ", "Lab ", 1, all[0..1]) }, true), own, .{ 0, 0, 0, 77 });
+    try expectOne(try planOf(arena, .{ .icc = try TestTable.profile(arena, "RGB ", "Lab ", 0, all[1..2]) }, true), own, .{ 119, 119, 119, 77 });
+    // Beside curves: the table where it is the one for it, and else the curves.
+    const primaries = TestProfile.of(TestProfile.adobe, TestProfile.gamma);
+    var tags: [7]TestTable.Tag = undefined;
+    for (tags[0..6], [_]*const [4]u8{ "rXYZ", "gXYZ", "bXYZ", "rTRC", "gTRC", "bTRC" }) |*to, name| to.* = .{ .name = name, .of = try tag(primaries.bytes[0..primaries.len], name) };
+    const table = try TestTable.element(arena, .curves, 3, &@as([8][3]f64, @splat(.{ 0, 0, 0 })));
+    tags[6] = .{ .name = "A2B0", .of = table };
+    const with_table = try planOf(arena, .{ .icc = try TestTable.profile(arena, "RGB ", "XYZ ", 0, &tags) }, true);
+    try testing.expect(with_table.change.? == .table);
+    tags[6].name = "A2B1";
+    const with_curves = try planOf(arena, .{ .icc = try TestTable.profile(arena, "RGB ", "XYZ ", 0, &tags) }, true);
+    try testing.expect(with_curves.change.? == .primaries);
+}
+
+test "a table's curves and matrix, and a colour that is wider than sRGB" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // Points of a half: squared, halved and a tenth more is 0.225 of 65535 / 32768 (as 128 of 255 is a little more), in X, Y and Z.
+    const half = try TestTable.element(arena, .curves, 3, &@as([8][3]f64, @splat(.{ 0.5, 0.5, 0.5 })));
+    const plan = try planOf(arena, .{ .icc = try TestTable.profile(arena, "RGB ", "XYZ ", 0, &.{.{ .name = "A2B0", .of = half }}) }, false);
+    const light = (0.5 * std.math.pow(f64, 128.0 / 255.0, 2) + 0.1) * 65535.0 / 32768.0;
+    var want: [4]u8 = .{ 0, 0, 0, 3 };
+    for (want[0..3], xyz_to_srgb) |*channel, row| channel.* = @intFromFloat(@round(255 * encoded(std.math.clamp(light * (row[0] + row[1] + row[2]), 0, 1))));
+    try expectOne(plan, .{ 1, 2, 3, 3 }, want);
+    // A green that sRGB has no numbers for: in Display P3 for who takes that, and else the nearest.
+    const green = try TestTable.element(arena, .plain, 3, &@as([8][3]f64, @splat(.{ 85, -110, 80 })));
+    const profile = try TestTable.profile(arena, "RGB ", "Lab ", 0, &.{.{ .name = "A2B0", .of = green }});
+    const wide = try planOf(arena, .{ .icc = profile }, true);
+    try testing.expectEqual(Space.display_p3, wide.space);
+    const near = try planOf(arena, .{ .icc = profile }, false);
+    try testing.expectEqual(Space.srgb, near.space);
+    var pixels = [_][4]u8{.{ 5, 5, 5, 255 }};
+    const change = near.change.?;
+    change.apply(&pixels);
+    try testing.expectEqual(0, pixels[0][0]);
+}
+
+test "four inks have a table of their own, and an opaque colour" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // White where there is no black, and black where there is, whatever the others are.
+    var colors = TestTable.gray(4, 0);
+    for (0..8) |i| colors[2 * i][0] = 100;
+    const profile = try TestTable.profile(arena, "CMYK", "Lab ", 0, &.{.{ .name = "A2B1", .of = try TestTable.element(arena, .plain, 4, &colors) }});
+    const plan = try planOfInks(arena, .{ .icc = profile }, true);
+    try expectOne(plan, .{ 0, 0, 0, 0 }, .{ 255, 255, 255, 255 });
+    try expectOne(plan, .{ 90, 255, 3, 0 }, .{ 255, 255, 255, 255 });
+    try expectOne(plan, .{ 90, 255, 3, 255 }, .{ 0, 0, 0, 255 });
+    try expectOne(plan, .{ 7, 7, 7, 51 }, .{ 198, 198, 198, 255 });
+    // It is none for a picture in RGB, and one of those is none for inks.
+    try testing.expectEqual(null, (try planOf(arena, .{ .icc = profile }, true)).change);
+    try testing.expectEqual(null, try planOfInks(arena, .{ .icc = display_p3_profile }, true));
+    try testing.expectEqual(null, try planOfInks(arena, .nothing, true));
+}
+
+test "a table that is cut short or wrong anywhere says nothing, or something, and never ends the process" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var whole: [4][]const u8 = undefined;
+    for (&whole, 0..) |*own, i| {
+        const channels: u8 = if (i < 2) 3 else 4;
+        const element = try TestTable.element(testing.allocator, if (i % 2 == 0) .plain else .curves, channels, TestTable.gray(4, 0.5)[0 .. @as(usize, 1) << @intCast(channels)]);
+        defer testing.allocator.free(element);
+        own.* = try TestTable.profile(testing.allocator, if (channels == 3) "RGB " else "CMYK", if (i == 0) "Lab " else "XYZ ", 0, &.{.{ .name = "A2B0", .of = element }});
+    }
+    defer for (whole) |own| testing.allocator.free(own);
+    var prng = std.Random.DefaultPrng.init(2437);
+    const random = prng.random();
+    for (whole, 0..) |own, i| {
+        const channels: usize = if (i < 2) 3 else 4;
+        for (0..own.len) |len| {
+            _ = arena_state.reset(.retain_capacity);
+            const plan = if (channels == 3) try planOf(arena, .{ .icc = own[0..len] }, true) else try planOfInks(arena, .{ .icc = own[0..len] }, true);
+            try testing.expect(plan == null or plan.?.change == null);
+        }
+        const damaged = try testing.allocator.dupe(u8, own);
+        defer testing.allocator.free(damaged);
+        for (0..2_000) |_| {
+            _ = arena_state.reset(.retain_capacity);
+            @memcpy(damaged, own);
+            for (0..random.uintLessThan(usize, 4) + 1) |_| damaged[random.uintLessThan(usize, damaged.len)] = switch (random.uintLessThan(u8, 4)) {
+                0 => 0,
+                1 => 0xFF,
+                2 => 0x80,
+                else => random.int(u8),
+            };
+            const said: Said = .{ .icc = damaged };
+            const plan = (if (channels == 3) try planOf(arena, said, random.boolean()) else try planOfInks(arena, said, random.boolean())) orelse continue;
+            const change = plan.change orelse continue;
+            var pixels = [_][4]u8{ .{ 0, 1, 254, 255 }, .{ 255, 255, 255, 255 }, .{ random.int(u8), random.int(u8), random.int(u8), random.int(u8) } };
+            change.apply(&pixels);
+        }
     }
 }
 

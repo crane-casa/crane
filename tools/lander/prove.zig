@@ -124,7 +124,10 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
     } else false;
     for (directories.items) |d| {
         // The tests of a whole browser have a step of their own.
-        const own = if (std.mem.eql(u8, d, "browser")) "zig build test-browser -j4 --summary line" else try std.fmt.allocPrint(arena, "zig build test-launch -Dspec={s} -j4 --summary line", .{d});
+        // With a seed of its own each time, as in front of main: with the one that is made of the program's bytes
+        // the build leaves out what it ran before, and a proof that ran nothing says nothing. On December 31, 2026
+        // one of a change that touched nothing of the directory was refused for it: 0 tests ran, and its files had 1973.
+        const own = if (std.mem.eql(u8, d, "browser")) "zig build test-browser -Dlaunch-seed=random -j4 --summary line" else try std.fmt.allocPrint(arena, "zig build test-launch -Dspec={s} -Dlaunch-seed=random -j4 --summary line", .{d});
         try out.append(arena, .{
             .name = try std.fmt.allocPrint(arena, "tests-{s}", .{d}),
             .kind = .directory,
@@ -145,7 +148,7 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
     else if (has_infra)
         "zig build crane-check lints -j4 --summary line"
     else
-        "zig build crane-check lints test-launch -Dspec=infra -j4 --summary line";
+        "zig build crane-check lints test-launch -Dspec=infra -Dlaunch-seed=random -j4 --summary line";
     // On December 31, 2026 a change (GitHub #2383) was handed in that did not compile for a program with every page in its one process.
     try out.append(arena, .{ .name = "check", .kind = .build, .command = if (change.in_both_forms) try std.mem.concat(arena, u8, &.{ whole, " && zig build crane-check -Dplatform-without=page_processes -j4 --summary line" }) else whole });
     if (change.tests.len > 0) try out.append(arena, .{ .name = "repeated", .kind = .repeated, .command = try std.fmt.allocPrint(arena, "zig build test-verify -Dverify-files={s}{s} -j4 --summary line", .{ try std.mem.join(arena, ",", change.tests), try touchedWord(arena, change.touched) }) });
@@ -700,13 +703,13 @@ test "a change's jobs come from its files" {
         .also = &.{"browser"},
     });
     try testing.expectEqualStrings("tests-browser tests-dom tests-html tests-v8 check repeated red", try listOf(arena, engine));
-    try testing.expectEqualStrings("zig build test-browser -j4 --summary line", engine[0].command);
-    try testing.expectEqualStrings("zig build test-launch -Dspec=dom -j4 --summary line", engine[1].command);
+    try testing.expectEqualStrings("zig build test-browser -Dlaunch-seed=random -j4 --summary line", engine[0].command);
+    try testing.expectEqualStrings("zig build test-launch -Dspec=dom -Dlaunch-seed=random -j4 --summary line", engine[1].command);
     try testing.expectEqualStrings("zig build test-verify -Dverify-files=tests/dom/node_test.zig,tests/v8/a_test.zig -j4 --summary line", engine[5].command);
     // The tests that read all sources are part of the check, as the lints are; where they have a job of their own, once is enough.
-    try testing.expectEqualStrings("zig build crane-check lints test-launch -Dspec=infra -j4 --summary line", engine[4].command);
+    try testing.expectEqualStrings("zig build crane-check lints test-launch -Dspec=infra -Dlaunch-seed=random -j4 --summary line", engine[4].command);
     // What the switch takes out has to compile in both forms before it is handed in.
-    try testing.expectEqualStrings("zig build crane-check lints test-launch -Dspec=infra -j4 --summary line && zig build crane-check -Dplatform-without=page_processes -j4 --summary line", (try plan(arena, .{ .paths = &.{"src/dom/node.zig"}, .in_both_forms = true }))[2].command);
+    try testing.expectEqualStrings("zig build crane-check lints test-launch -Dspec=infra -Dlaunch-seed=random -j4 --summary line && zig build crane-check -Dplatform-without=page_processes -j4 --summary line", (try plan(arena, .{ .paths = &.{"src/dom/node.zig"}, .in_both_forms = true }))[2].command);
     const infra = try plan(arena, .{ .paths = &.{"tests/infra/a_test.zig"} });
     try testing.expectEqualStrings("tests-infra check", try listOf(arena, infra));
     try testing.expectEqualStrings("zig build crane-check lints -j4 --summary line", infra[1].command);
@@ -716,12 +719,12 @@ test "a change's jobs come from its files" {
     // What the build reads is more than a document.
     try testing.expect(!reaches.isDocument("src/devtools/README.md"));
     // Whoever touches the processes, what stands on them or their tests hears whether the tests of a Crane without them compile.
-    const both = "zig build test-browser -j4 --summary line && zig build check-tests -Dspec=browser -Dplatform-without=page_processes -j4 --summary line";
+    const both = "zig build test-browser -Dlaunch-seed=random -j4 --summary line && zig build check-tests -Dspec=browser -Dplatform-without=page_processes -j4 --summary line";
     for ([_][]const u8{ "src/process/x.zig", "src/browser/x.zig", "src/devtools/x.zig", "src/platform/x.zig", "tests/browser/x_test.zig", "tests/devtools/x_test.zig" }) |path| {
         const without = try plan(arena, .{ .paths = &.{path}, .also = &.{"browser"} });
         try testing.expectEqualStrings(both, without[0].command);
     }
-    try testing.expectEqualStrings("zig build test-browser -j4 --summary line", (try plan(arena, .{ .paths = &.{"src/browser/AGENTS.md"}, .also = &.{"browser"} }))[0].command);
+    try testing.expectEqualStrings("zig build test-browser -Dlaunch-seed=random -j4 --summary line", (try plan(arena, .{ .paths = &.{"src/browser/AGENTS.md"}, .also = &.{"browser"} }))[0].command);
     try testing.expectEqualStrings("tests-storage check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/storage/x/y.zig"} })));
     try testing.expectEqualStrings("tests-html check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/platform/kit/html_layout/block.zig"} })));
 }

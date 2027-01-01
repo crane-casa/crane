@@ -13,8 +13,8 @@ const trace = @import("dom").trace;
 const Kind = trace.Kind;
 
 /// How the format tells a record: "X", with how long it took; "I", at a moment; "R", at a moment that was noted earlier; "b" and
-/// "e", the two ends of what lies across others.
-pub const Phase = enum { complete, instant, mark, pair };
+/// "e", the two ends of what lies across others; "P", some of the samples of a thread.
+pub const Phase = enum { complete, instant, mark, pair, sample };
 
 pub const Named = struct { name: []const u8, categories: []const u8, phase: Phase };
 
@@ -32,7 +32,26 @@ pub fn named(kind: Kind) Named {
         .function_call => .{ .name = "FunctionCall", .categories = timeline, .phase = .complete },
         .update_style => .{ .name = "UpdateLayoutTree", .categories = "blink," ++ timeline, .phase = .complete },
         .layout => .{ .name = "Layout", .categories = timeline, .phase = .complete },
+        .compile_script => .{ .name = "v8.compile", .categories = "v8," ++ timeline, .phase = .complete },
+        .compile_module => .{ .name = "v8.compileModule", .categories = "v8," ++ timeline, .phase = .complete },
+        .timer_install => .{ .name = "TimerInstall", .categories = timeline, .phase = .instant },
+        .timer_remove => .{ .name = "TimerRemove", .categories = timeline, .phase = .instant },
+        .timer_fire => .{ .name = "TimerFire", .categories = timeline, .phase = .complete },
+        .request_animation_frame => .{ .name = "RequestAnimationFrame", .categories = timeline, .phase = .instant },
+        .cancel_animation_frame => .{ .name = "CancelAnimationFrame", .categories = timeline, .phase = .instant },
+        .fire_animation_frame => .{ .name = "FireAnimationFrame", .categories = timeline, .phase = .complete },
+        .request_idle_callback => .{ .name = "RequestIdleCallback", .categories = timeline, .phase = .instant },
+        .cancel_idle_callback => .{ .name = "CancelIdleCallback", .categories = timeline, .phase = .instant },
+        .fire_idle_callback => .{ .name = "FireIdleCallback", .categories = timeline, .phase = .complete },
+        .event_dispatch => .{ .name = "EventDispatch", .categories = timeline, .phase = .complete },
+        .console_time => .{ .name = "", .categories = "blink.console", .phase = .pair },
+        .time_stamp => .{ .name = "TimeStamp", .categories = timeline, .phase = .instant },
+        .minor_gc => .{ .name = "MinorGC", .categories = timeline ++ ",v8", .phase = .complete },
+        .major_gc => .{ .name = "MajorGC", .categories = timeline ++ ",v8", .phase = .complete },
+        .profile => .{ .name = "Profile", .categories = by_default ++ "v8.cpu_profiler", .phase = .sample },
+        .profile_chunk => .{ .name = "ProfileChunk", .categories = by_default ++ "v8.cpu_profiler", .phase = .sample },
         .user_measure => .{ .name = "", .categories = "blink.user_timing", .phase = .pair },
+        .screenshot => .{ .name = "Screenshot", .categories = by_default ++ "devtools.screenshot", .phase = .instant },
         .user_mark => .{ .name = "", .categories = "blink.user_timing", .phase = .instant },
         .navigation_start => .{ .name = "navigationStart", .categories = "blink.user_timing", .phase = .mark },
         .load_moment => .{ .name = "", .categories = "blink.user_timing,rail", .phase = .mark },
