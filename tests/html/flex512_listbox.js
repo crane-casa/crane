@@ -85,7 +85,7 @@ globalThis.listBoxChanges = () => {
   look('at first'); a.label = 'x'; look('a label'); a.removeAttribute('label'); a.textContent = ''; look('no text'); a.textContent = 'one'; b.hidden = true; look('b hidden'); b.hidden = false;
   const g = group('group'); s.prepend(g); look('an empty group'); g.append(b); look('b in it'); g.prepend(c); look('c before that'); g.label = ''; look('no label'); s.append(b); look('b out of it');
   const d = document.createElement('div'); d.setAttribute('t', 'd'); d.append(document.createElement('legend'), c); g.append(d.firstChild, d); look('a legend'); g.firstChild.remove(); look('none'); g.replaceWith(c); look('no group');
-  s.append('text'); look('text'); c.style.height = '20px'; look('c is higher'); s.size = 2; look('two rows'); s.size = 1; s.multiple = false; look('a drop-down box'); s.multiple = true; look('four rows'); c.remove(); look('c is gone'); s.textContent = ''; look('nothing'); h.remove(); return out.join('\n');
+  s.append('text'); look('text'); c.style.height = '20px'; look('c is higher'); s.size = 2; look('two rows'); s.size = 1; s.multiple = false; look('a drop-down box'); s.multiple = true; look('a popup of many'); s.size = 2; look('two rows again'); c.remove(); look('c is gone'); s.textContent = ''; look('nothing'); h.remove(); return out.join('\n');
 };
 
 // Whether something is chosen in a list of many, which a script has filled and emptied one option at a time: what `required` asks, and `:invalid`.

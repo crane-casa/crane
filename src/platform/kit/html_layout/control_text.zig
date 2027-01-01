@@ -126,38 +126,13 @@ pub const Asked = struct {
         defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
         const scratch = doc.scratch.allocator();
         const box = self.boxOf();
-        const content_width = self.content().width;
-        const shared: box_tree.StyleStore.Shared = .of(&values);
-        const style = &shared.style;
-        // The line that a caret is on after the last line break, and in no text at all.
-        // Something without a width stands on it, so that it is one.
-        const own = text.own;
-        const ends_open = own.len == 0 or (style.white_space_collapse != .collapse and (own[own.len - 1] == '\n' or own[own.len - 1] == '\r'));
-        var tree: box_tree.Tree = .{ .given_text = if (ends_open) try text.with(scratch, no_width) else text.* };
-        const around = try tree.add(scratch, .{ .node = .none, .node_kind = .element, .kind = .block, .style = &shared.style });
-        tree.root = around;
-        tree.link(around, try tree.add(scratch, .{ .node = .none, .node_kind = .text, .kind = .text, .style = &shared.style }));
-        var ctx: block.Context = .{
-            .tree = &tree,
-            .reader = .{ .source = self.src, .scratch = scratch },
-            .allocator = scratch,
-            .scratch = &doc.contexts,
-            .viewport = doc.frame.viewport,
-            .quirks = doc.frame.quirks,
-            .lines_of_text = .{ .allocator = self.allocator, .list = &out.lines },
-        };
-        var margin: box_tree.Strut = .{};
-        var lines: inline_layout.Lines = .{};
-        try inline_layout.layout(&ctx, around, &.{ .width = content_width, .height = null }, true, &margin, &lines);
+        out.height = try layLines(.{ .reader = .{ .source = self.src, .scratch = scratch }, .scratch = scratch, .contexts = &doc.contexts, .viewport = doc.frame.viewport, .quirks = doc.frame.quirks }, text, &values, self.content().width, .{ .allocator = self.allocator, .list = &out.lines });
         out.left = 0;
         out.right = 0;
         for (out.lines.items) |*line| {
-            line.first = @min(line.first, @as(u32, @intCast(own.len)));
-            line.last = @min(line.last, @as(u32, @intCast(own.len)));
             out.left = @min(out.left, line.left);
             out.right = @max(out.right, line.right);
         }
-        out.height = lines.height;
         out.node = box.node.id;
         out.key = key;
     }
@@ -177,16 +152,9 @@ pub const Asked = struct {
 
     /// The same of `own`, the hint that it shows while it has no text, whose style is `values`.
     pub fn hint(self: Asked, frame: fragments.Frame, scratch: Allocator, own: []const u8, values: *const platform.LayoutStyle) Allocator.Error!Shown {
-        const box = self.boxOf();
         const style = try scratch.create(platform.LayoutStyle);
-        style.* = box_tree.anonymousStyle(values);
+        style.* = hintStyleOf(self.boxOf(), values);
         style.fonts = values.fonts;
-        if (box.replaced == .text_input) {
-            style.white_space_collapse = .preserve;
-            style.text_wrap_mode = .nowrap;
-            // (In a font as large as the field's own it is where the field's text would be.)
-            if (values.font_size == box.style.font_size) style.line_height = .{ .kind = .length, .value = fieldLineOf(box) };
-        }
         const text: Text = .same(own);
         const doc = self.doc;
         try self.lay(&text, 1, style.*);
@@ -290,10 +258,48 @@ fn keyOf(box: *const Box, width: f64, text: *const Text) u64 {
     return if (key == 0) 1 else key;
 }
 
+/// What a text of a control is laid out with, beside itself.
+pub const Laying = struct { reader: source_mod.Reader, scratch: Allocator, contexts: *block.Scratch, viewport: platform.Size, quirks: platform.QuirksMode };
+
+/// The lines of `text` in `values` and in a box `width` wide go to `into`; how high they are together.
+pub fn layLines(with: Laying, text: *const Text, values: *const platform.LayoutStyle, width: f64, into: inline_layout.LinesOfText) Allocator.Error!f64 {
+    const shared: box_tree.StyleStore.Shared = .of(values);
+    // The line that a caret is on after the last line break, and in no text at all.
+    // Something without a width stands on it, so that it is one.
+    const own = text.own;
+    const ends_open = own.len == 0 or (shared.style.white_space_collapse != .collapse and (own[own.len - 1] == '\n' or own[own.len - 1] == '\r'));
+    var tree: box_tree.Tree = .{ .given_text = if (ends_open) try text.with(with.scratch, no_width) else text.* };
+    const around = try tree.add(with.scratch, .{ .node = .none, .node_kind = .element, .kind = .block, .style = &shared.style });
+    tree.root = around;
+    tree.link(around, try tree.add(with.scratch, .{ .node = .none, .node_kind = .text, .kind = .text, .style = &shared.style }));
+    var ctx: block.Context = .{ .tree = &tree, .reader = with.reader, .allocator = with.scratch, .scratch = with.contexts, .viewport = with.viewport, .quirks = with.quirks, .lines_of_text = into };
+    var margin: box_tree.Strut = .{};
+    var lines: inline_layout.Lines = .{};
+    const before = into.list.items.len;
+    try inline_layout.layout(&ctx, around, &.{ .width = width, .height = null }, true, &margin, &lines);
+    for (into.list.items[before..]) |*line| {
+        line.first = @min(line.first, @as(u32, @intCast(own.len)));
+        line.last = @min(line.last, @as(u32, @intCast(own.len)));
+    }
+    return lines.height;
+}
+
+/// The style that the hint of control `box` is laid out in, whose own is `values`.
+pub fn hintStyleOf(box: *const Box, values: *const platform.LayoutStyle) platform.LayoutStyle {
+    var style = box_tree.anonymousStyle(values);
+    if (box.replaced == .text_input) {
+        style.white_space_collapse = .preserve;
+        style.text_wrap_mode = .nowrap;
+        // (In a font as large as the field's own it is where the field's text would be.)
+        if (values.font_size == box.style.font_size) style.line_height = .{ .kind = .length, .value = fieldLineOf(box) };
+    }
+    return style;
+}
+
 /// The style that the text of control `box` is laid out in: the inherited values of
 /// the control. A field shows one line, whatever the page says of its white space,
 /// as high as its baseline is made of (replaced.zig).
-fn styleOf(box: *const Box) platform.LayoutStyle {
+pub fn styleOf(box: *const Box) platform.LayoutStyle {
     var style = box_tree.anonymousStyle(box.style);
     // (`dir=auto` has each paragraph of a text area run as its own first letter says, HTML 15.3.6.)
     if (box.style.unicode_bidi == .plaintext) style.unicode_bidi = .plaintext;

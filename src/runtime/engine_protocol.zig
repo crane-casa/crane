@@ -774,6 +774,9 @@ pub const EngineOptions = struct {
 
 /// How hard the host wants memory back (notifyMemoryPressure).
 pub const MemoryPressure = enum {
+    /// Nobody wants any: nothing of the agent runs until its host says so, and that may be never (a worker of a page in
+    /// the back/forward cache). What it was promised and has no use for is there for others. Nothing is collected.
+    rests,
     /// Collect what is cheap to find, when convenient.
     moderate,
     /// Collect everything that can be collected, before returning: the

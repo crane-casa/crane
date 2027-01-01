@@ -46,6 +46,72 @@ const no_platform: Screen = .{
     .orientation_angle = 0,
 };
 
+/// A screen beside the platform's own (`platform.primaryScreen`, which is the first, at the origin): one that a client that drives the browser has added
+/// (CDP's Emulation.addScreen; GitHub #2377). The machine's second one can stand among them once a platform has windows of its own.
+pub const Placed = struct {
+    left: i32,
+    top: i32,
+    avail_left: i32,
+    avail_top: i32,
+    screen: Screen,
+};
+
+/// Those of a Browser, which every one of the process has alike.
+const Others = struct {
+    allocator: std.mem.Allocator,
+    list: []const Placed = &.{},
+
+    pub fn init(allocator: std.mem.Allocator) Others {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *Others) void {
+        self.allocator.free(self.list);
+    }
+};
+
+/// The Browser of `scope` has these screens beside its first from now on. A window that stands on one that has gone stays where it is, and its page has the first
+/// one's again. The window's loop.
+pub fn setOthers(scope: *runtime.BrowserScope, list: []const Placed) std.mem.Allocator.Error!void {
+    const others = try scope.of(Others);
+    const next = try others.allocator.dupe(Placed, list);
+    const navigables = dom.browser_state.existingNavigablesIn(scope);
+    const tabs = if (navigables) |its| its.contexts() else &.{};
+    const before = try others.allocator.alloc(?Screen, tabs.len);
+    defer others.allocator.free(before);
+    for (tabs, before) |tab, *was| was.* = if (tab.parent == null and !tab.is_closed) current(tab) else null;
+    others.allocator.free(others.list);
+    others.list = next;
+    for (tabs, before) |tab, was| if (was != null and !std.meta.eql(was, current(tab))) changed(tab, was);
+}
+
+/// Which of those the window of `top` stands on, by the most of it. Null: on the first, or on none.
+pub fn otherOf(realm: runtime.Context, top: *BrowsingContext) ?Placed {
+    const others = (realm.browserScope() orelse return null).existing(Others) orelse return null;
+    const window = top.window_rect orelse return null;
+    const first = platformScreen(realm);
+    var most = covered(&window, 0, 0, first.width, first.height);
+    var found: ?Placed = null;
+    for (others.list) |other| {
+        const its = covered(&window, other.left, other.top, other.screen.width, other.screen.height);
+        if (its <= most) continue;
+        most = its;
+        found = other;
+    }
+    return found;
+}
+
+/// `otherOf`, of `window`'s tab.
+pub fn otherOfWindow(window: *runtime.Instance) ?Placed {
+    return otherOf(window.ctx, (dom.browser_state.browsingContextOf(window) orelse return null).getTop());
+}
+
+fn covered(window: *const html_core.window.browsing_context.WindowRect, left: i32, top: i32, width: i32, height: i32) i64 {
+    const across = @min(@as(i64, window.x) + window.width, @as(i64, left) + width) - @max(window.x, left);
+    const down = @min(@as(i64, window.y) + window.height, @as(i64, top) + height) - @max(window.y, top);
+    return if (across > 0 and down > 0) across * down else 0;
+}
+
 /// The screen of `window`'s tab.
 pub fn ofWindow(window: *runtime.Instance) Screen {
     const bc = dom.browser_state.browsingContextOf(window) orelse return platformScreen(window.ctx);
@@ -54,7 +120,7 @@ pub fn ofWindow(window: *runtime.Instance) Screen {
 
 /// The screen of the top-level traversable `top`, asked in `realm`.
 pub fn ofTraversable(realm: runtime.Context, top: *BrowsingContext) Screen {
-    var screen = top.reported_screen orelse platformScreen(realm);
+    var screen = if (otherOf(realm, top)) |other| other.screen else top.reported_screen orelse platformScreen(realm);
     if (top.host_overrides.screen) |emulated| apply(&screen, emulated);
     return screen;
 }

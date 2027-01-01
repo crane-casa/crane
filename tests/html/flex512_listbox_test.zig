@@ -122,9 +122,10 @@ fn changes() !void {
         \\c is higher: s 0,0,120,86 | c 1,1,118,21 | a 1,22,118,13 | b 1,35,118,13
         \\two rows: s 0,0,120,44 | c 1,1,118,21 | a 1,22,118,13 | b 1,35,118,13
         \\a drop-down box: s 0,0,120,14 | c none | a none | b none
-        \\four rows: s 0,0,120,23 | c 1,1,118,21 | a 1,22,118,13 | b 1,35,118,13
-        \\c is gone: s 0,0,120,15 | a 1,1,118,13 | b 1,14,118,13
-        \\nothing: s 0,0,120,13
+        \\a popup of many: s 0,0,120,14 | c none | a none | b none
+        \\two rows again: s 0,0,120,44 | c 1,1,118,21 | a 1,22,118,13 | b 1,35,118,13
+        \\c is gone: s 0,0,120,28 | a 1,1,118,13 | b 1,14,118,13
+        \\nothing: s 0,0,120,24
     );
 }
 

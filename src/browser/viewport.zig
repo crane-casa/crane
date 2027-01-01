@@ -147,14 +147,15 @@ fn place(traversable: *BrowsingContext, change: WindowChange) error{NotNormal}!v
 
 /// The screen the tab's window is on - the tab's (html.screen_info: an
 /// emulated device's, else the platform's) - its whole area, or its
-/// available area, at the origin.
+/// available area, where the screen stands.
 fn screenRect(traversable: *BrowsingContext, whole: bool) WindowRect {
     const window: *runtime.Instance = @ptrCast(@alignCast(traversable.getActiveWindow() orelse return default_window));
     const screen = html.screen_info.ofTraversable(window.ctx, traversable);
+    const other = html.screen_info.otherOf(window.ctx, traversable);
     return if (whole)
-        .{ .width = screen.width, .height = screen.height }
+        .{ .x = if (other) |its| its.left else 0, .y = if (other) |its| its.top else 0, .width = screen.width, .height = screen.height }
     else
-        .{ .width = screen.avail_width, .height = screen.avail_height };
+        .{ .x = if (other) |its| its.avail_left else 0, .y = if (other) |its| its.avail_top else 0, .width = screen.avail_width, .height = screen.avail_height };
 }
 
 /// A platform coordinate (f64) as a whole CSS pixel, either sign.

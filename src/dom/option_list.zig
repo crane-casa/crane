@@ -106,6 +106,30 @@ pub fn writeLabel(node: *const NodeBase, what: Row, allocator: std.mem.Allocator
     }
 }
 
+/// How many options of `select` are taken, as its button says it, into `out`: `mark`, the words and a line feed.
+pub fn writeCount(select: *const NodeBase, mark: u8, allocator: std.mem.Allocator, out: *std.ArrayList(u8)) std.mem.Allocator.Error!void {
+    var options: Options = .of(select);
+    var count: usize = 0;
+    while (options.next()) |option| count += @intFromBool(interfaces.HTMLOptionElement.get_selected(@constCast(option.instance())) catch false);
+    try out.print(allocator, "{c}{d} selected\n", .{ mark, count });
+}
+
+/// What `select` says in its button, into `out`: the label of the option that is taken, and nothing where none is; of many choices how many are taken, unless it is one (Chrome 160's words; GitHub #2446).
+pub fn writeTaken(select: *const NodeBase, allocator: std.mem.Allocator, out: *std.ArrayList(u8)) std.mem.Allocator.Error!void {
+    const of_many = attribute(select, "multiple") != null;
+    var options: Options = .of(select);
+    var first: ?*const NodeBase = null;
+    var count: usize = 0;
+    while (options.next()) |option| {
+        if (!(interfaces.HTMLOptionElement.get_selected(@constCast(option.instance())) catch false)) continue;
+        if (first == null) first = option;
+        count += 1;
+        if (!of_many) break;
+    }
+    if (count == 1) return writeLabel(first.?, .option, allocator, out);
+    if (of_many) try out.print(allocator, "{d} selected", .{count});
+}
+
 /// What a label is of.
 pub const Of = enum { option, option_in_group, group };
 

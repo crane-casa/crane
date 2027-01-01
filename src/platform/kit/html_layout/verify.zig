@@ -77,7 +77,11 @@ const Check = struct {
             return self.say("box of node {d} where the whole layout has node {d}", .{ a.node.id, b.node.id });
         if (a.kind != b.kind or a.replaced != b.replaced or a.out_of_flow != b.out_of_flow or a.html_role != b.html_role)
             return self.say("node {d}: kind {s}/{s}/{s}/{s}, the whole layout {s}/{s}/{s}/{s}", .{ node, @tagName(a.kind), @tagName(a.replaced), @tagName(a.out_of_flow), @tagName(a.html_role), @tagName(b.kind), @tagName(b.replaced), @tagName(b.out_of_flow), @tagName(b.html_role) });
-        if (!style_mod.sameStyle(a.style, b.style)) return self.say("node {d}: a stale style ({s}) of a {t} in node {d}", .{ node, style_mod.firstDifference(a.style, b.style), a.kind, if (a.parent == box_tree.none) 0 else self.a.get(a.parent).node.id });
+        // (What the anchors of a box have made of its style is a number that was added up elsewhere, and shows in its size and its place.)
+        const is_anchored = self.b.anchors.anchored.contains(ib);
+        const style = if (is_anchored) self.a.nodeStyle(ia) else a.style;
+        const whole_style = if (is_anchored) self.b.nodeStyle(ib) else b.style;
+        if (!style_mod.sameStyle(style, whole_style)) return self.say("node {d}: a stale style ({s}) of a {t} in node {d}", .{ node, style_mod.firstDifference(style, whole_style), a.kind, if (a.parent == box_tree.none) 0 else self.a.get(a.parent).node.id });
         // (The box around what a details element shows says whose style it has, and is the element's: nobody asks for it.)
         if (a.node.id != 0 and a.node_kind != .details_content) {
             // (A Text with a ::first-letter in it has several, and is named with the first of them.)
