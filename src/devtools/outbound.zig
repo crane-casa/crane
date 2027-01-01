@@ -428,10 +428,10 @@ pub const SessionLink = struct {
     holds: std.atomic.Value(u32) = .init(0),
     hold_lock: std.Io.Mutex = .init,
     held: std.ArrayListUnmanaged([]u8) = .empty,
-    /// The navigations of the client's among them, as they came: Chrome's browser carries those
-    /// out, and a page that goes before it has answered one takes none with it
-    /// (Server.rendererCrashed). OWNED, under the same lock.
-    navigations: std.ArrayListUnmanaged(Navigation) = .empty,
+    /// The texts of those among them that may be asked of another page, as they came. The client's navigations: Chrome's browser carries those
+    /// out, and a page that goes before it has answered one takes none with it (Server.rendererCrashed). And of a page in a process of its own
+    /// each: its tab may go on in another one without it (Server.leaveUnseen). OWNED, under the same lock.
+    texts: std.ArrayListUnmanaged(Text) = .empty,
     /// In a page's process (GitHub #691): what is sent goes to the browser's, which has
     /// the connection. Null: `outbound` takes it.
     away: ?Away = null,
@@ -440,7 +440,8 @@ pub const SessionLink = struct {
     speaks_for: std.atomic.Value(?*runtime.BrowserScope) = .init(null),
     speaks_on: std.Thread.Id = undefined,
 
-    const Navigation = struct { id: i64, raw: []u8 };
+    /// `place`: of all commands that the server has given to pages, the how manieth. `navigates`: it takes its tab elsewhere.
+    pub const Text = struct { id: i64, raw: []u8, place: u64 = 0, navigates: bool = true };
 
     /// The other process, and what it knows this session by.
     pub const Away = struct {
@@ -487,8 +488,8 @@ pub const SessionLink = struct {
     pub fn release(self: *SessionLink) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         self.expected.deinit(self.allocator);
-        for (self.navigations.items) |navigation| self.allocator.free(navigation.raw);
-        self.navigations.deinit(self.allocator);
+        for (self.texts.items) |text| self.allocator.free(text.raw);
+        self.texts.deinit(self.allocator);
         for (self.held.items) |message| self.allocator.free(message);
         self.held.deinit(self.allocator);
         self.outbound.release();
@@ -596,24 +597,37 @@ pub const SessionLink = struct {
         return true;
     }
 
-    /// `expect`, for `raw`, which starts a navigation. (With no memory for it a crash leaves it as
+    /// `expect`, for `text`, whose `raw` is BORROWED. (With no memory for it a crash leaves it as
     /// it leaves the rest.)
-    pub fn expectNavigation(self: *SessionLink, id: i64, raw: []const u8) void {
-        if (!self.expect(id) or !self.tracks) return;
+    pub fn expectText(self: *SessionLink, text: Text) void {
+        if (!self.expect(text.id) or !self.tracks) return;
         std.Io.Threaded.mutexLockUncancelable(&self.expect_lock);
         defer std.Io.Threaded.mutexUnlock(&self.expect_lock);
-        const copy = self.allocator.dupe(u8, raw) catch return;
-        self.navigations.append(self.allocator, .{ .id = id, .raw = copy }) catch self.allocator.free(copy);
+        var own = text;
+        own.raw = self.allocator.dupe(u8, text.raw) catch return;
+        self.texts.append(self.allocator, own) catch self.allocator.free(own.raw);
     }
 
     /// The first navigation that has no answer yet, as it came: the caller's (`allocator`).
     pub fn takeNavigation(self: *SessionLink) ?[]u8 {
         std.Io.Threaded.mutexLockUncancelable(&self.expect_lock);
         defer std.Io.Threaded.mutexUnlock(&self.expect_lock);
-        if (self.navigations.items.len == 0) return null;
-        const navigation = self.navigations.orderedRemove(0);
-        if (std.mem.indexOfScalar(i64, self.expected.items, navigation.id)) |i| _ = self.expected.orderedRemove(i);
-        return navigation.raw;
+        for (self.texts.items, 0..) |text, i| if (text.navigates) return self.takeTextAt(i).raw;
+        return null;
+    }
+
+    /// The first text of all that have no answer yet: the caller's (`allocator`).
+    pub fn takeText(self: *SessionLink) ?Text {
+        std.Io.Threaded.mutexLockUncancelable(&self.expect_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.expect_lock);
+        return if (self.texts.items.len == 0) null else self.takeTextAt(0);
+    }
+
+    /// (Under `expect_lock`.)
+    fn takeTextAt(self: *SessionLink, at: usize) Text {
+        const text = self.texts.orderedRemove(at);
+        if (std.mem.indexOfScalar(i64, self.expected.items, text.id)) |i| _ = self.expected.orderedRemove(i);
+        return text;
     }
 
     /// `id` has its answer, through this link or elsewhere. False: it was not awaited, or had one. (True of any where
@@ -621,9 +635,9 @@ pub const SessionLink = struct {
     pub fn answered(self: *SessionLink, id: i64) bool {
         std.Io.Threaded.mutexLockUncancelable(&self.expect_lock);
         defer std.Io.Threaded.mutexUnlock(&self.expect_lock);
-        for (self.navigations.items, 0..) |navigation, i| if (navigation.id == id) {
-            self.allocator.free(navigation.raw);
-            _ = self.navigations.orderedRemove(i);
+        for (self.texts.items, 0..) |text, i| if (text.id == id) {
+            self.allocator.free(text.raw);
+            _ = self.texts.orderedRemove(i);
             break;
         };
         for (self.expected.items, 0..) |e, i| if (e == id) {
@@ -952,14 +966,21 @@ test "a tracking link forgets each id its response answers, keeps the rest in or
     const again = try SessionLink.create(std.testing.allocator, out, "T");
     defer again.release();
     again.tracks = true;
-    for ([_]i64{ 7, 8, 9 }) |id| again.expectNavigation(id, "{\"method\":\"Page.navigate\"}");
+    const said = try std.testing.allocator.dupe(u8, "{\"method\":\"Page.navigate\"}");
+    defer std.testing.allocator.free(said);
+    for ([_]i64{ 6, 7, 8, 9, 10 }) |id| again.expectText(.{ .id = id, .raw = said, .navigates = id == 7 or id == 9 });
     try std.testing.expect(again.answered(7) and !again.answered(7));
     const taken_back = again.takeNavigation().?;
     defer std.testing.allocator.free(taken_back);
-    try std.testing.expectEqualStrings("{\"method\":\"Page.navigate\"}", taken_back);
+    try std.testing.expectEqualStrings(said, taken_back);
+    try std.testing.expectEqual(null, again.takeNavigation());
+    // And so is any other of a page that may be left, in the order in which they came.
+    const first = again.takeText().?;
+    defer std.testing.allocator.free(first.raw);
+    try std.testing.expectEqual(6, first.id);
     left.clearRetainingCapacity();
     try again.takeExpected(std.testing.allocator, &left);
-    try std.testing.expectEqualSlices(i64, &.{9}, left.items);
+    try std.testing.expectEqualSlices(i64, &.{ 8, 10 }, left.items);
     var taken: std.ArrayList(Item) = .empty;
     defer {
         for (taken.items) |m| std.testing.allocator.free(m.bytes);

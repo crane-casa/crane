@@ -1,52 +1,34 @@
-//! Implementation for FileSystem interface
+//! Implementation for FileSystem interface (File and Directory Entries API 7.5; src/fs/entries.zig).
+//!
+//! Spec: https://wicg.github.io/entries-api/#filesystem
 
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
-const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
-const FileSystem = interfaces.FileSystem;
+const entries = @import("fs").entries;
 
-pub const State = FileSystem.State;
+pub const State = interfaces.FileSystem.State;
+pub const InternalState = entries.System;
 
-pub const ImplError = error{
-    NotImplemented,
-};
-
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
 pub fn init(
     allocator: std.mem.Allocator,
     comptime StateType: type,
     vtable: *const runtime.VTable,
     ctx: runtime.Context,
 ) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
+    return runtime.Instance.init(allocator, StateType, vtable, ctx);
 }
 
-/// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
+    entries.deinitSystem(instance);
 }
 
-/// Getter for name
+/// Getter for name. OWNED by the binding, as every USVString result.
 pub fn get_name(instance: *runtime.Instance) anyerror!runtime.USVString {
-    _ = instance;
-    return error.NotImplemented;
+    return instance.ctx.allocator.dupe(u8, try entries.systemName(instance));
 }
 
 /// Getter for root
 pub fn get_root(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    return error.NotImplemented;
+    return entries.rootOf(instance);
 }

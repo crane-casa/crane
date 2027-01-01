@@ -114,7 +114,7 @@ const Texts = struct {
         var rest = bytes;
         while (std.mem.find(u8, rest, "/Type/Page/")) |at| : (rest = rest[at + 1 ..]) {
             const end = std.mem.findPos(u8, rest, at, "\nendobj\n").?;
-            const stream = try streamOf(arena, bytes, try numberAfter(rest[at..end], "/Contents "));
+            const stream = try drawingOf(arena, bytes, rest[at..end]);
             try streams.append(arena, stream);
             var text: std.ArrayList(u8) = .empty;
             var font: []const u8 = "";
@@ -150,6 +150,33 @@ const Texts = struct {
 
     fn deinit(self: *Texts) void {
         self.arena.deinit();
+    }
+
+    /// One stream or several, one after the other, with each form that they name in its place.
+    fn drawingOf(arena: std.mem.Allocator, bytes: []const u8, page: []const u8) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        const from = std.mem.find(u8, page, "/Contents").? + "/Contents".len;
+        var numbers = std.mem.tokenizeScalar(u8, if (page[from] == '[') page[from + 1 .. std.mem.findScalarPos(u8, page, from, ']').?] else page[from..std.mem.findPos(u8, page, from, " 0 R").?], ' ');
+        while (numbers.next()) |word| {
+            const number = std.fmt.parseInt(usize, word, 10) catch continue;
+            if (number != 0) try withForms(arena, bytes, try streamOf(arena, bytes, number), &out);
+        }
+        return out.items;
+    }
+
+    fn withForms(arena: std.mem.Allocator, bytes: []const u8, stream: []const u8, out: *std.ArrayList(u8)) !void {
+        var lines = std.mem.splitScalar(u8, stream, '\n');
+        while (lines.next()) |line| {
+            if (std.mem.startsWith(u8, line, "/X") and std.mem.endsWith(u8, line, " Do")) {
+                const number = try numberAfter(line, "/X");
+                if (std.mem.find(u8, objectOf(bytes, number), "/Subtype/Form") != null) {
+                    try withForms(arena, bytes, try streamOf(arena, bytes, number), out);
+                    continue;
+                }
+            }
+            try out.appendSlice(arena, line);
+            try out.append(arena, '\n');
+        }
     }
 
     fn numberAfter(body: []const u8, what: []const u8) !usize {
@@ -435,16 +462,12 @@ test "a page that is more than a print may have is refused, whatever it is that 
     const other = try page.another();
     try other.go("/page");
     const letters = comptime times("abcdefghij", 20);
-    const many = comptime times(letters, 4);
     for ([_]struct { []const u8, []const u8, ?[]const u8 }{
         .{ "boxes", onEach("i{float:left;width:3px;height:3px;background:red}", comptime times("<i></i>", 20)), null },
         .{ "letters", onEach("", letters), null },
         .{ "points", onEach("", "<svg width=600 height=99><path fill=none stroke=red d='M0 0" ++ comptime times("L9 9L3 4L5 1", 50) ++ "'/></svg>"), null },
         .{ "boxes in the margins, a list for each sheet", "<style>@page{@top-left{content:'" ++ letters ++ "' counter(page)}}</style><div style=height:480000px></div>", null },
         .{ "a client's header, a list for each sheet", "<div style=height:480000px></div>", "<p>" ++ letters ++ "<b class=pageNumber></b>" },
-        // The whole page is laid out for each width, 60,000 bytes of it.
-        .{ "sheets of several widths", "<style>@page a{size:300px 900px}@page b{size:400px 900px}@page c{size:500px 900px}@page d{size:600px 900px}@page e{size:700px 900px}</style>" ++
-            "<p style=page:a>" ++ many ++ "<p style=page:b>" ++ many ++ "<p style=page:c>" ++ many ++ "<p style=page:d>" ++ many ++ "<p style=page:e>" ++ many, null },
     }) |row| {
         const what, const html, const header = row;
         errdefer std.debug.print("{s}\n", .{what});
@@ -459,6 +482,36 @@ test "a page that is more than a print may have is refused, whatever it is that 
             defer testing.allocator.free(pdf);
             try testing.expect(count(pdf, "/Type/Page/") >= 1);
         }
+    }
+}
+
+test "a page is printed some sheets at a time: what would be too much for all of them together is not, and a header is in the file once (GitHub #2487)" {
+    var fx: events.Fixture = .{};
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    // A quarter of a million bytes for a list, and two fifths of it for the file.
+    try fx.start(.{ .picture_memory_limit = 250_000 }, &pages);
+    defer fx.stop();
+    const page: Tab = .first(&fx);
+    try page.go("/page");
+    const many = comptime times("abcdefghij", 80);
+    for ([_]struct { []const u8, usize, usize, usize }{
+        // 130 sheets, with 60 boxes each: 700,000 bytes and more.
+        .{ "<style>*{margin:0}i{float:left;width:3px;height:3px;background:red;-webkit-print-color-adjust:exact}</style><div style=position:fixed;top:0>" ++ comptime times("<i></i>", 60) ++ "</div><div style=height:128000px></div>", 125, 1, 0 },
+        // And what a header names besides, gradients and a picture, is there once too.
+        .{ "<style>*{margin:0}i{float:left;width:9px;height:9px;background:linear-gradient(red,blue);-webkit-print-color-adjust:exact}</style><div style=position:fixed;top:0><img width=20 height=20 src='data:image/gif;base64,R0lGODlhAQABAIAAAP8AAP///yH5BAAAAAAALAAAAAABAAEAAAICRAEAOw=='>" ++ comptime times("<i></i>", 20) ++ "</div><div style=height:128000px></div>", 125, 1, 1 },
+        // Each width has the whole page, 60,000 bytes of it.
+        .{ "<style>@page a{size:300px 900px}@page b{size:400px 900px}@page c{size:500px 900px}@page d{size:600px 900px}@page e{size:700px 900px}</style>" ++
+            "<p style=page:a>" ++ many ++ "<p style=page:b>" ++ many ++ "<p style=page:c>" ++ many ++ "<p style=page:d>" ++ many ++ "<p style=page:e>" ++ many, 5, 0, 0 },
+    }) |row| {
+        const html, const sheets, const forms, const images = row;
+        try page.run(try page.format("document.documentElement.innerHTML={f}", .{std.json.fmt(html, .{})}));
+        const pdf = try file(page, .{ .preferCSSPageSize = true });
+        defer testing.allocator.free(pdf);
+        errdefer std.debug.print("{d} sheets, {d} forms, {d} images, {d} gradients, {d} bytes\n", .{ count(pdf, "/Type/Page/"), count(pdf, "/Subtype/Form"), count(pdf, "/Subtype/Image"), count(pdf, "/ShadingType"), pdf.len });
+        try testing.expect(count(pdf, "/Type/Page/") >= sheets);
+        try testing.expectEqual(forms, count(pdf, "/Subtype/Form"));
+        try testing.expectEqual(images, count(pdf, "/Subtype/Image"));
+        try testing.expect(count(pdf, "/ShadingType") <= 20);
     }
 }
 

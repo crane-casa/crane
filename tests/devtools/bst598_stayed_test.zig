@@ -8,8 +8,9 @@ const std = @import("std");
 const testing = std.testing;
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
-const PagesIn = @import("page_ways.zig").Way;
-const all_ways = @import("page_ways.zig").ways;
+const page_ways = @import("page_ways.zig");
+const PagesIn = page_ways.Way;
+const all_ways = page_ways.ways;
 const Tab = @import("cmds1_tabs.zig").Tab;
 
 const pages = [_]events.Page{
@@ -64,6 +65,8 @@ fn obeys(browser: Tab, page: Tab, does: Does) !void {
             return page.expect("page", "document.title");
         },
         .navigates => {
+            page_ways.setLimits(page.fx.server, .{ .busy_ms = 1000 });
+            defer page_ways.setLimits(page.fx.server, .{});
             try page.goOn("/other");
             return page.expect("other", "document.title");
         },

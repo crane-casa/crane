@@ -211,6 +211,7 @@ fn metricsWhere(comptime is_turned: bool, tree: *Tree, frame: Frame, index: Inde
             .inline_box = isInline(box),
             .goes_across = goes[0],
             .goes_down = goes[1],
+            .out_of_sight = anchors.isOutOfSight(tree, index),
         },
         .scroll_left_max = if (scroll_container) @max(0, scroll_width - room.width) else 0,
         .scroll_top_max = if (scroll_container) @max(0, scroll_height - room.height) else 0,

@@ -30,6 +30,7 @@ const counted_bar = @import("tools/counted_bar.zig");
 const thread_local_size_scope = @import("tools/thread_local_size_scope.zig");
 const crane_channel = @import("tools/crane_channel.zig");
 const runner_globals = @import("tools/runner_globals.zig");
+const src_test_reach = @import("tools/src_test_reach.zig");
 
 /// Crane's version: build.zig.zon's `.version`, the one place it is written
 /// (docs/releasing.md, "Versions"). Everything Crane states as its version
@@ -257,8 +258,16 @@ fn checkEveryTestDirectoryIsASuite(b: *std.Build, suite_dirs: []const []const u8
 /// `lints` runs: what the two must share is the program. The steps are found
 /// by name (tools/lint_steps.zig), so a lint added later is
 /// held to this without being listed anywhere.
-fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step) void {
+///
+/// And fails it when a test program has to be made for a lint: the lints are asked for by themselves, by each
+/// proof of a change, and the 99 programs of src/ were six of every seven instructions of that after a change of one
+/// line (GitHub #2035).
+fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step, test_programs: []const *std.Build.Step.Compile) void {
     const gpa = b.allocator;
+    const needed = stepsUnder(gpa, lints);
+    for (test_programs) |program| if (needed.contains(&program.step)) {
+        lints.dependOn(&b.addFail(b.fmt("build.zig: a lint needs the test program {s}: a lint asks the sources, and what only the programs can say is a check of `test`", .{program.name})).step);
+    };
     var beside: std.ArrayList(*std.Build.Step) = .empty;
     for (test_step.dependencies.items) |step| {
         if (step != lints) beside.append(gpa, step) catch @panic("OOM");
@@ -277,6 +286,43 @@ fn checkLints(b: *std.Build, lints: *std.Build.Step, test_step: *std.Build.Step)
             lints.dependOn(&b.addFail(b.fmt("build.zig: `test` runs {s}'s program ({s}) beside `lints`: make the check a dependency of lints_step, not of test_step", .{ name, program.name })).step);
         };
     }
+}
+
+/// Has the lints run beside one another. A run that has more than its output for a result holds the build's own output
+/// for as long as it takes, and each other such run waits: the lints were one after another, two minutes of each proof
+/// of a change (GitHub #2035). So each is run by tools/quietly.zig, which says what one said if it fails. The run of a
+/// lint by its own name, which may write (`-- --update`), is another step and stays as it is; one that takes the words of
+/// the command line and is under `lints` all the same fails it.
+fn lintsSideBySide(b: *std.Build, lints: *std.Build.Step, quietly: *std.Build.Step.Compile) void {
+    const under = stepsUnder(b.allocator, lints);
+    var steps = under.keyIterator();
+    while (steps.next()) |step| {
+        const run = step.*.cast(std.Build.Step.Run) orelse continue;
+        if (!run.has_side_effects or run.stdio != .infer_from_args or run.captured_stdout != null or run.captured_stderr != null) continue;
+        for (run.argv.items) |arg| if (arg == .passthru) lints.dependOn(&b.addFail(b.fmt("build.zig: `lints` has a step that takes the words of the command line, and could write: {s}. Give `lints` a run of its own", .{run.step.name})).step);
+        run.addArtifactArg(quietly);
+        run.argv.insert(b.allocator, 0, run.argv.pop().?) catch @panic("OOM");
+        run.expectExitCode(0);
+    }
+}
+
+/// The module of a lint whose run costs more than its making: it looks at each word of every source, and in a Debug build
+/// that is 145 to 241 billion instructions. Optimized, with its checks, it is made with 90, once, and runs with a tenth
+/// (GitHub #2035). Its tests are a Debug build's.
+fn optimizedLint(b: *std.Build, path: []const u8) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path(path), .target = b.graph.host, .optimize = .ReleaseSafe });
+}
+
+/// Every step that `step` needs, and itself.
+fn stepsUnder(gpa: std.mem.Allocator, step: *std.Build.Step) std.AutoHashMapUnmanaged(*std.Build.Step, void) {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    stack.append(gpa, step) catch @panic("OOM");
+    while (stack.pop()) |each| {
+        if ((seen.getOrPut(gpa, each) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(gpa, each.dependencies.items) catch @panic("OOM");
+    }
+    return seen;
 }
 
 /// Moves the test suites of tools/ and of tests/wpt_runner/, and `alone_check`, from `test_step`
@@ -360,6 +406,8 @@ const TestLaunch = struct {
     check_tests: *std.Build.Step,
     /// Whether every suite is asked for (`everySuite`).
     every_suite: bool,
+    /// -Danalyzed-tests: `check_tests` makes no code (`analyzeTests`).
+    analyzed: bool,
     launcher: *std.Build.Step.Compile,
     /// The launcher's own tests run by the build runner directly: they test
     /// the launcher, so they cannot run through it. The one exception
@@ -734,7 +782,7 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     if (groups.len == 0) if (test_exe.root_module.root_source_file) |root| switch (root) {
         .src_path => |p| if (p.owner == b) {
             if (std.mem.startsWith(u8, p.sub_path, "src/")) {
-                addSrcTestVerify(b, launch, test_exe, name, std.fs.path.dirname(p.sub_path).?);
+                addSrcTestVerify(b, launch, test_exe, name, p.sub_path);
             } else if (isVerifyHostPath(p.sub_path)) {
                 launch.verify.hosts.append(b.allocator, .{ .exe = test_exe, .name = name, .root = p.sub_path }) catch @panic("OOM");
             }
@@ -897,10 +945,12 @@ fn addSuiteRuntimeInputs(b: *std.Build, run: *std.Build.Step.Run, launch: *const
 /// not the imports': every executable `addSuiteRun` was given whose root is
 /// in src/ lists its tests (`test_launcher <exe> --list`, cached with the
 /// executable), and the tool fails on any src/ file whose blocks none lists,
-/// but for tools/src_test_reach_baseline.txt's. Part of `lints` where `test` makes
-/// every suite (`full`, no -Dtest-file); `check-src-tests` runs it alone, and
-/// `check-src-tests -- --update` lowers the baseline. `not_built`: src/
-/// directories this configuration compiles nothing of.
+/// but for tools/src_test_reach_baseline.txt's. Part of `test` where that makes
+/// every suite (`full`, no -Dtest-file) and has the executables; `check-src-tests`
+/// runs it alone, and `check-src-tests -- --update` lowers the baseline.
+/// `lints` asks the sources (`lint-src-tests`, GitHub #2035): a file that no
+/// executable's root imports by its path is in none, and no executable is made
+/// for that. `not_built`: src/ directories this configuration compiles nothing of.
 fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, lints_step: *std.Build.Step, full: bool, whole: bool, not_built: []const []const u8) void {
     const module = b.createModule(.{
         .root_source_file = b.path("tools/src_test_reach.zig"),
@@ -918,12 +968,19 @@ fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
         return;
     }
     const exe = b.addExecutable(.{ .name = "src_test_reach", .root_module = module });
+    // (A program of its own by its name, for `checkLints`: of what `lints` runs `test` runs nothing beside it.)
+    const by_imports_exe = b.addExecutable(.{ .name = "src_test_imports", .root_module = module });
+    const by_imports = b.addRunArtifact(by_imports_exe);
+    by_imports.setName("lint src/ test blocks are imported");
+    by_imports.addArg("--by-imports");
+    b.step("lint-src-tests", "Fail on a src/ test block whose file no test program's root imports (tools/src_test_reach.zig; lints' form of check-src-tests, which asks the programs)").dependOn(&by_imports.step);
+    lints_step.dependOn(&by_imports.step);
     // The check `test` runs (never with --update), and the named step's,
     // which takes `-- --update` or `-- --list`.
     const check = b.addRunArtifact(exe);
     check.setName("check src/ test blocks run");
     const by_hand = b.addRunArtifact(exe);
-    for ([_]*std.Build.Step.Run{ check, by_hand }) |run| {
+    for ([_]*std.Build.Step.Run{ by_imports, check, by_hand }) |run| {
         // It reads src/ and the baseline, which the build graph does not track.
         run.has_side_effects = true;
         run.setCwd(b.path("."));
@@ -942,6 +999,7 @@ fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
         // One listing per executable.
         if (std.mem.indexOfScalar(*std.Build.Step.Compile, listed.items, test_exe) != null) continue;
         listed.append(b.allocator, test_exe) catch @panic("OOM");
+        by_imports.addArg(b.fmt("--{s}={s}", .{ if (own != null) "own-root" else "root", sub_path }));
         const list = b.addRunArtifact(launch.launcher);
         list.setName(b.fmt("list the tests of {s} ({s})", .{ test_exe.name, sub_path }));
         list.addArtifactArg(test_exe);
@@ -954,7 +1012,7 @@ fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
     }
     by_hand.addPassthruArgs();
     check_step.dependOn(&by_hand.step);
-    lints_step.dependOn(&check.step);
+    test_step.dependOn(&check.step);
 }
 
 /// The file whose tests alone `test_exe` runs (test_launcher `--own`): a module of the WPT runner's, which is a program's root and is
@@ -2361,6 +2419,37 @@ fn checkLaunched(b: *std.Build, launch: *const TestLaunch, select: TestSelection
     if (too_many > 0) launch.check_tests.dependOn(&b.addFail(b.fmt("`check-tests` compiles {d} test programs beside those that `test-launch` runs with the same options: {s}{s}", .{ too_many, beside.items, if (too_many > 12) ", ..." else "" })).step);
 }
 
+/// -Danalyzed-tests: nothing asks for the code of a program that `check-tests` names, so the compiler
+/// analyzes it and stops (-fno-emit-bin). A proof asks for the form that its change does not run so
+/// (GitHub #2603): for the code and the link of programs that nobody ran it took as long as for those
+/// that run. `running` are the steps that would run such a program, and say why they do not.
+fn analyzeTests(b: *std.Build, launch: *const TestLaunch, running: []const *std.Build.Step) void {
+    for (launch.check_tests.dependencies.items) |step| {
+        const program = step.cast(std.Build.Step.Compile) orelse continue;
+        if (!program.kind.isTest()) continue;
+        program.generated_bin = .none;
+        program.generated_pdb = .none;
+    }
+    for (running) |step| {
+        // What they would run asks for a program that is not there, and the build ends without a word of why.
+        step.dependencies.clearRetainingCapacity();
+        step.dependOn(&b.addFail(b.fmt("`{s}` runs tests, and -Danalyzed-tests makes no program that could: it is for `check-tests`", .{step.name})).step);
+    }
+
+    // Whatever else `check-tests` comes to makes no test program either.
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    stack.append(b.allocator, launch.check_tests) catch @panic("OOM");
+    var made: std.ArrayList(u8) = .empty;
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        const program = step.cast(std.Build.Step.Compile) orelse continue;
+        if (program.kind.isTest() and program.generated_bin != .none) made.print(b.allocator, " {s}", .{program.name}) catch @panic("OOM");
+    }
+    if (made.items.len > 0) launch.check_tests.dependOn(&b.addFail(b.fmt("-Danalyzed-tests is for the analysis alone, and `check-tests` makes the code of:{s}", .{made.items})).step);
+}
+
 /// Whether every suite is asked for: neither -Dspec nor -Dtest-file names one.
 fn everySuite(select: TestSelection, spec: ?[]const u8) bool {
     return select.file == null and (spec == null or std.mem.eql(u8, spec.?, "all"));
@@ -2768,18 +2857,28 @@ fn addTestVerifyIn(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
 }
 
 /// `addTestVerify` for an executable rooted in src/ (lane core1): every
-/// verify file under its root's directory, `dir_path`, by its test names'
-/// prefix there ("parser.tokenizer.test."). A file there may be another
-/// module's - src/html holds html_core's root.zig and html's full.zig - so a
-/// prefix this executable has no test of is not a failure
-/// (`--verify-may-miss`): the module that owns the file verifies it, and
-/// tools/src_test_reach.zig holds that one runs every src/ test.
-fn addSrcTestVerify(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.Step.Compile, name: []const u8, dir_path: []const u8) void {
+/// verify file that its root, `root`, or one of the root's own files imports by its
+/// path, by its test names' prefix there ("parser.tokenizer.test."). Another
+/// module may have a file of the same directory - src/html holds html_core's
+/// root.zig and html's full.zig, and every file is below the directory of
+/// src/crane.zig and src/lib_exports.zig - and an executable that cannot have
+/// a test of the file is not made for it: those two have the whole browser in
+/// them, and 112 of a day's 158 repetitions made both. What is imported and never
+/// analyzed is no failure here (`--verify-may-miss`); tools/src_test_reach.zig
+/// holds that an executable runs every src/ test.
+fn addSrcTestVerify(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.Step.Compile, name: []const u8, root: []const u8) void {
+    const dir_path = std.fs.path.dirname(root).?;
     const v = launch.verify;
     var prefixes: std.ArrayList([]const u8) = .empty;
+    var its: ?std.StringArrayHashMapUnmanaged(void) = null;
     for (v.files, v.matched) |file, *matched| {
         if (!std.mem.endsWith(u8, file, ".zig")) continue;
         if (!std.mem.startsWith(u8, file, dir_path) or file.len <= dir_path.len + 1 or file[dir_path.len] != '/') continue;
+        if (its == null) {
+            its = src_test_reach.reachedFrom(b.allocator, b.graph.io, b.root.root_dir.handle, &.{root}) catch |err| std.debug.panic("build.zig: cannot read what {s} imports: {t}", .{ root, err });
+            for (its.?.keys()) |path| launch.inputs.file(b, path);
+        }
+        if (!its.?.contains(file)) continue;
         matched.* = true;
         const rel = file[dir_path.len + 1 .. file.len - ".zig".len];
         const dotted = b.allocator.dupe(u8, rel) catch @panic("OOM");
@@ -4640,7 +4739,7 @@ pub fn build(b: *std.Build) void {
     // minutes before a long gate is what the gate runs. Each adds itself
     // where it is defined; checkLints, at the end of build(), fails the step
     // when one did not.
-    const lints_step = b.step("lints", "Run every lint and generated-file check of the test step - each lint-*, codegen-check, check-src-tests, check-impls-boundary - and no test suite");
+    const lints_step = b.step("lints", "Run every lint and generated-file check of the test step - each lint-*, codegen-check, check-impls-boundary - and no test suite");
     test_step.dependOn(lints_step);
     // The storage engines' test executables, compiled and not run (lane
     // prof1, the integrator 2026-11-21 9:03 PM ET: a compile break in a test
@@ -4656,6 +4755,7 @@ pub fn build(b: *std.Build) void {
     // checks `test` adds; -Dspec and -Dtest-file select them for both.
     const launch: *const TestLaunch = launch: {
         const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers: build its file alone with them, -Dtest-file=<file> -Dstrip-tests=false (not with -Dsanitize-thread; default: true for a Debug build of every target but x86-64 with ELF files, where the compiler has a back end of its own; else false)") orelse (debug_through_llvm and !sanitize_thread_option) and !programs_are_patched;
+        const analyzed = b.option(bool, "analyzed-tests", "`check-tests` has the compiler analyze each test program and make no code of it: it finds every error in the Zig code, and none that only a link finds. Nothing that runs a test can be asked for with it") orelse false;
         const many_browsers = b.option(bool, "many-browsers", "The many-Browsers variant: every test runs beside a second, busy Browser on another thread of its process (suites that link the engine)") orelse false;
         const held_loop = b.option(u32, "held-loop", "The held-loop variant: each call that turns a Browser's event loop loses its own time before its first turn, this many milliseconds at most, as on a machine that has none to spare (500 finds every test that reads an answer after a fixed time; suites with a Browser)");
         const page_processes = b.option(bool, "page-processes", "The page-processes variant: the remote end's tests have a process for each page, those that look into no Browser of their own") orelse false;
@@ -4884,7 +4984,8 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(test_selection.alone_check.?);
         const every_suite = everySuite(test_selection, spec_filter);
         if (every_suite) {
-            check_tests_step.dependOn(test_selection.alone_check.?);
+            // These are about the link.
+            if (!analyzed) check_tests_step.dependOn(test_selection.alone_check.?);
             check_tests_step.dependOn(&own_tests.step);
         }
         const l = b.allocator.create(TestLaunch) catch @panic("OOM");
@@ -4892,6 +4993,7 @@ pub fn build(b: *std.Build) void {
             .step = launch_step,
             .check_tests = check_tests_step,
             .every_suite = every_suite,
+            .analyzed = analyzed,
             .launcher = launcher,
             .own_tests = own_tests,
             .batch = b.option(u32, "launch-batch", "Tests per child process for every suite, overriding build.zig's suite_configs (1 = a process per test; 0 = the whole suite in one process)"),
@@ -7055,6 +7157,12 @@ pub fn build(b: *std.Build) void {
     const crane_step = b.step("crane", "Build Crane headless browser CLI (zig-out/bin/crane)");
     crane_step.dependOn(&install_crane_exe.step);
 
+    // The same program once more, and nobody asks for its binary: the compiler analyses all of it, in the order in
+    // which it does for that step, and LLVM gets nothing. That order decides who asks first for what is evaluated once,
+    // and has to pay for it ("evaluation exceeded 1000 backwards branches", GitHub #2185). `crane-check` is another
+    // program, and a release goes through the compiler apart.
+    b.step("check-crane-whole", "Compile the program of `zig build crane` as one piece, without LLVM, and write nothing: with -Doptimize=ReleaseSafe the errors that somebody meets who builds Crane from source").dependOn(&crane_cli_program.exe(b, &engine, strip_debug).step);
+
     // The shipped programs without a binary: this one and crane-webdriver
     // (src/webdriver), their code analysed as one program over the target
     // platform's graph (tools/crane_check.zig), and the engine adapter's C++
@@ -8689,6 +8797,11 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
     }) }), "tools-lint_steps", null).step);
 
+    // tools/quietly.zig: runs each lint of `lints` (lintsSideBySide), std-only.
+    const quietly_module = b.createModule(.{ .root_source_file = b.path("tools/quietly.zig"), .target = b.graph.host, .optimize = .Debug });
+    const quietly = b.addExecutable(.{ .name = "quietly", .root_module = quietly_module });
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = quietly_module }), "tools-quietly", null).step);
+
     // tools/zig_toolchain.zig: the configure's refusal of every Zig but the
     // pinned 0.17 (the comptime block at the top of this file), std-only.
     const zig_toolchain_tests = b.addTest(.{ .root_module = b.createModule(.{
@@ -8799,10 +8912,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     });
-    const lint_impls_exe = b.addExecutable(.{
-        .name = "lint_impls_boundary",
-        .root_module = lint_impls_module,
-    });
+    const lint_impls_exe = b.addExecutable(.{ .name = "lint_impls_boundary", .root_module = optimizedLint(b, "tools/lint_impls_boundary.zig") });
 
     const lint_impls_step = b.step("lint-impls", "Fail on new references into impls (use -- --update after paying debt down)");
     const lint_impls = b.addRunArtifact(lint_impls_exe);
@@ -8850,10 +8960,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     });
-    const lint_engine_exe = b.addExecutable(.{
-        .name = "lint_engine_boundary",
-        .root_module = lint_engine_module,
-    });
+    const lint_engine_exe = b.addExecutable(.{ .name = "lint_engine_boundary", .root_module = optimizedLint(b, "tools/lint_engine_boundary.zig") });
 
     const lint_engine_step = b.step("lint-engine", "Fail on new references to the engine outside its adapter: the engine boundary (use -- --update after paying debt down)");
     const lint_engine = b.addRunArtifact(lint_engine_exe);
@@ -8888,10 +8995,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     });
-    const lint_platform_exe = b.addExecutable(.{
-        .name = "lint_platform_boundary",
-        .root_module = lint_platform_module,
-    });
+    const lint_platform_exe = b.addExecutable(.{ .name = "lint_platform_boundary", .root_module = optimizedLint(b, "tools/lint_platform_boundary.zig") });
 
     const lint_platform_step = b.step("lint-platform", "Fail on new OS or platform-library references outside src/platform/ (use -- --update after paying debt down)");
     const lint_platform = b.addRunArtifact(lint_platform_exe);
@@ -11052,6 +11156,7 @@ pub fn build(b: *std.Build) void {
     // What -Dtest-file or -Dspec asks `test-launch` for, and no more: known
     // here, once every step exists.
     checkLaunched(b, launch, test_selection, spec_filter);
+    if (launch.analyzed) analyzeTests(b, launch, &.{ test_step, launch.step, launch.verify.step, test_browser_step, eventsource_test_step });
 
     // The kit's system library: whatever is built, its WebSocket check
     // runs with it, as the configure-time warning it replaces did - but for
@@ -11094,9 +11199,11 @@ pub fn build(b: *std.Build) void {
         for ([_]*std.Build.Step{ test_step, launch.step, launch.check_tests, test_browser_step, launch.verify.step }) |step| checkThreadChecked(b, &module_graph, launch, step);
     }
 
+    lintsSideBySide(b, lints_step, quietly);
+
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
-    if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) checkLints(b, lints_step, test_step);
+    if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) checkLints(b, lints_step, test_step, launch.test_exes.items);
 
     partToolsTests(b, test_step, test_tools_step, test_selection.alone_check.?, with_tools_tests);
 
@@ -13342,6 +13449,8 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     fs_mod.addImport("interfaces", interfaces_mod);
     fs_mod.addImport("typedefs", typedefs_mod);
     fs_mod.addImport("enums", enums_mod);
+    fs_mod.addImport("callbacks", callbacks_mod);
+    fs_mod.addImport("webidl", webidl_mod);
     impls_mod.addImport("fs", fs_mod);
 
     // Permissions module (W3C Permissions API)

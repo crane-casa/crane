@@ -103,6 +103,11 @@ fn nativeUnchanged() !void {
         \\eq(cs(select).alignContent, 'center', 'native drop-down align-content');
         \\eq(cs(select.options[0]).display, 'block', 'native option display');
         \\eq(cs(select.options[1]).fontWeight, '400', 'native option in optgroup font-weight (Chrome 160, Firefox 162 and WebKit 27.2; GitHub #1403)');
+        \\for (const [size, weight, group] of [[0, 700, 900], [3, 400, ''], [3, 700, 900]]) {
+        \\  parent.innerHTML = `<select size=${size} style="font-weight: ${weight}"><option>one</option><optgroup style="font-weight: ${group}"><option>two</option></optgroup></select>`;
+        \\  const [select, option] = [parent.firstChild, parent.querySelector('optgroup option')];
+        \\  eq([cs(option).fontWeight, cs(option.parentNode).fontWeight].join(), '400,' + (group || 700), `an option in an optgroup, size ${size}, in ${weight} (GitHub #1660)`);
+        \\}
     );
 }
 

@@ -64,7 +64,7 @@ pub const Two = struct {
         self.origin = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}", .{self.site.listener.port()});
         self.profile = try browser.Profile.create(allocator, .{});
         errdefer self.profile.release();
-        self.server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = if (self.are_copies) page_ways.program(true, program) else page_ways.startedProgram(program), .default_profile = self.profile, .renderer_limit = self.processes, .context_config = .{ .js_memory_limit = memory_limit, .unix_epoch = self.unix_epoch } });
+        self.server = try devtools.Server.start(allocator, page_ways.patient(.{ .port = 0, .page_processes = if (self.are_copies) page_ways.program(true, program) else page_ways.startedProgram(program), .default_profile = self.profile, .renderer_limit = self.processes, .context_config = .{ .js_memory_limit = memory_limit, .unix_epoch = self.unix_epoch } }));
         errdefer self.server.stop();
         self.mine = try self.connect();
         errdefer self.mine.close();
@@ -73,6 +73,16 @@ pub const Two = struct {
         errdefer self.other.close();
         try self.other.open("/counting");
         try self.look();
+    }
+
+    /// A page that runs a script has no time for a navigation of its tab from here on, and none once the tab has left it (page_ways.zig `Limits`).
+    pub fn hurry(self: *Two) void {
+        page_ways.setLimits(self.server, .short);
+    }
+
+    /// It has a test's again.
+    pub fn rest(self: *Two) void {
+        page_ways.setLimits(self.server, .{});
     }
 
     pub fn stop(self: *Two) void {

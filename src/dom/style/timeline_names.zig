@@ -152,6 +152,7 @@ const Place = struct {
             .after_marker => 7,
             .picker_icon => 7,
             .backdrop => 8,
+            .view_transition, .transition_part => 9,
         };
     }
 };
