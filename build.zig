@@ -3978,8 +3978,7 @@ fn landerModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
 /// program's own crash_handler module: one file is one module per compile.
 /// tools/crane_channel.zig (std only): the release channel's names, for the
 /// CLI, the release tool and their tests.
-/// What each root file of a program of Crane's names before anything else, so that its errors have
-/// their values from a list (tools/error_order.zig).
+/// What gives a program's errors their values, by a list (src/base/error_order.zig): the type of its `main`'s argument.
 fn errorOrder(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.builtin.OptimizeMode) std.Build.Module.Import {
     return .{ .name = "error_order", .module = b.createModule(.{ .root_source_file = b.path("src/base/error_order.zig"), .target = target, .optimize = mode }) };
 }
@@ -7256,17 +7255,17 @@ pub fn build(b: *std.Build) void {
     crane_release_step.dependOn(&install_crane_release.step);
     // Which values its errors have: the list that gives them, made again on the day of a counted profile.
     const error_order_module = b.createModule(.{ .root_source_file = b.path("tools/error_order.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
-    const error_order_step = b.step("error-order", "Say which errors of the release crane have no place in src/base/error_order.zig, whose values come first; -- --update writes the list again, on the day when a counted profile is recorded");
+    const error_order_step = b.step("error-order", "Say which errors of the release crane have no place in src/base/error_names.zig, whose values come first; -- --update writes the list again, on the day when a counted profile is recorded");
     const error_order_exe = b.addExecutable(.{ .name = "error_order", .root_module = error_order_module });
     const lint_error_order = b.addRunArtifact(error_order_exe);
     for ([_][]const u8{ "tools/crane.zig", "src/webdriver/main.zig", "tests/wpt_runner/main.zig" }) |root| lint_error_order.addPrefixedFileArg("--root=", b.path(root));
     lint_error_order.expectExitCode(0);
     lints_step.dependOn(&lint_error_order.step);
-    b.step("lint-error-order", "Fail when the root file of a program does not name the list of Crane's errors first (src/base/error_order.zig, which gives them their values)").dependOn(&lint_error_order.step);
+    b.step("lint-error-order", "Fail when the root file of a program does not give Crane's errors their values first (src/base/error_order.zig)").dependOn(&lint_error_order.step);
     if (crane_release.errors) |names| {
         const list = b.addRunArtifact(error_order_exe);
         list.addPrefixedFileArg("--program=", names);
-        list.addPrefixedFileArg("--list=", b.path("src/base/error_order.zig"));
+        list.addPrefixedFileArg("--list=", b.path("src/base/error_names.zig"));
         list.addPassthruArgs();
         list.has_side_effects = true;
         error_order_step.dependOn(&list.step);
