@@ -212,6 +212,71 @@ fn leavesTheOthersAlone(blocking: ?*fetch.internal.BlockingWait) !void {
     for (servers.all()) |server| try testing.expectEqual(@as(u32, 1), server.accepted.load(.acquire));
 }
 
+/// How a request goes out.
+const Way = enum {
+    /// By the network's thread, as nearly every one.
+    thread,
+    /// While its own thread waits, by a multi handle that curl makes, and by one that somebody else may wake.
+    waiting,
+    waiting_for_an_end,
+
+    fn send(way: Way, browser: *Browser, request: *const network.NetworkRequest, route: *const network.Route) !?network.HttpVersion {
+        var outcome: Outcome = .{};
+        if (way == .thread) {
+            _ = try browser.page.start(testing.allocator, request, route, Outcome.record, &outcome);
+            try browser.until("the answer", &outcome, Outcome.arrived);
+        } else {
+            const backend = try network.LibcurlBackend.init(testing.allocator);
+            defer backend.deinit();
+            var blocking: fetch.internal.BlockingWait = .{};
+            if (way == .waiting_for_an_end) backend.blocking = &blocking;
+            Outcome.record(&outcome, backend.getBackend().send(testing.allocator, request, route));
+        }
+        try outcome.expectOk();
+        return outcome.version;
+    }
+};
+
+test "a request is the same by each of the ways that it may go out: its proxy, its headers, its certificates' roots, its version" {
+    const proxy = try KeepAliveServer.start(testing.allocator, 1);
+    defer proxy.stop();
+    const secure: ?*h2_server.Server = if (setup_file.runs) try .start(testing.allocator, .{ .times = 0 }) else null;
+    defer if (secure) |server| server.deinit();
+    var browser: Browser = undefined;
+    try browser.init(.{});
+    defer browser.deinit();
+    if (secure != null) try browser.context.configure(.{ .ca_bundle_path = h2_server.root_pem });
+    var head: [1024]u8 = undefined;
+    var head_len: usize = 0;
+    for (std.enums.values(Way)) |way| {
+        errdefer std.debug.print("{t}\n", .{way});
+        // The host is nobody's: only the proxy can answer.
+        var buffer: [160]u8 = undefined;
+        const request: network.NetworkRequest = .{
+            .url = "http://nobody.test:81/path?query",
+            .method = "PUT",
+            .headers = &.{ .{ .name = "User-Agent", .value = "Crane's" }, .{ .name = "Cookie", .value = "a=b" } },
+            .body = null,
+            .priority = .{},
+        };
+        _ = try way.send(&browser, &request, &.{ .network = &browser.context, .proxy = .{ .url = try proxy.url(&buffer, "") } });
+        const its = proxy.last[0..proxy.last_len.load(.acquire)];
+        if (head_len == 0) {
+            head_len = its.len;
+            @memcpy(head[0..head_len], its);
+            try testing.expect(std.mem.startsWith(u8, its, "PUT http://nobody.test:81/path?query HTTP/1.1\r\n"));
+        }
+        try testing.expectEqualStrings(head[0..head_len], its);
+
+        const server = secure orelse continue;
+        const over_tls: network.NetworkRequest = .{ .url = try server.url(&buffer, "/one"), .method = "GET", .headers = &.{}, .body = null, .http_version = .http_2, .priority = .{} };
+        try testing.expectEqual(.http_2, try way.send(&browser, &over_tls, &.{ .network = &browser.context, .cert_options = browser.context.certOptions() }));
+    }
+    // And on one connection to each.
+    try testing.expectEqual(1, proxy.accepted.load(.acquire));
+    if (secure) |server| try testing.expectEqual(1, server.accepted.load(.acquire));
+}
+
 test "a Browser keeps no more connections than its number, whichever pool they are in, and those that were used last" {
     if (!kit.trust.enabled) return error.SkipZigTest;
     var servers: Servers = .{};
