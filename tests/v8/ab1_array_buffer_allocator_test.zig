@@ -148,6 +148,13 @@ test "a zero-filled block reads zero where a freed block's bytes were" {
     try testing.expect(reused >= 32);
 }
 
+/// Whether each byte of `block` is `byte`. (A word at a time: a run asks a thousand million of them.)
+fn is(block: []const u8, byte: u8) bool {
+    const words: []const u64 = @as([*]const u64, @ptrCast(@alignCast(block.ptr)))[0 .. block.len / 8];
+    for (words) |word| if (word != @as(u64, byte) * 0x0101_0101_0101_0101) return false;
+    return std.mem.allEqual(u8, block[words.len * 8 ..], byte);
+}
+
 const Worker = struct {
     seed: u64,
     failed: bool = false,
@@ -166,7 +173,7 @@ const Worker = struct {
         while (round < rounds) : (round += 1) {
             const slot = random.uintLessThan(usize, held);
             if (blocks[slot]) |block| {
-                if (!std.mem.allEqual(u8, block, mark)) self.failed = true;
+                if (!is(block, mark)) self.failed = true;
                 hooks.v8_test_SandboxAllocator_Free(block.ptr);
                 blocks[slot] = null;
                 continue;
@@ -181,12 +188,12 @@ const Worker = struct {
                 self.failed = true;
                 return;
             };
-            if (zero and !std.mem.allEqual(u8, block[0..size], 0)) self.failed = true;
+            if (zero and !is(block[0..size], 0)) self.failed = true;
             @memset(block[0..size], mark);
             blocks[slot] = block[0..size];
         }
         for (blocks) |maybe| if (maybe) |block| {
-            if (!std.mem.allEqual(u8, block, mark)) self.failed = true;
+            if (!is(block, mark)) self.failed = true;
             hooks.v8_test_SandboxAllocator_Free(block.ptr);
         };
     }
