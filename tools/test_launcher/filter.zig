@@ -19,6 +19,15 @@
 
 const std = @import("std");
 
+/// Whether `pattern` can match a name that begins with `begin`: a program of which no
+/// file's names can match is not made (build.zig `unmadeSuites`).
+pub fn canBegin(pattern: []const u8, begin: []const u8) bool {
+    const head = pattern[0 .. std.mem.indexOfScalar(u8, pattern, '*') orelse pattern.len];
+    const both = @min(head.len, begin.len);
+    if (!std.mem.eql(u8, head[0..both], begin[0..both])) return false;
+    return head.len < pattern.len or pattern.len >= begin.len;
+}
+
 /// The patterns of one run; none selects every test.
 pub const Filter = struct {
     patterns: []const []const u8 = &.{},
@@ -148,6 +157,19 @@ test "glob: a pattern is the whole name; * is any run of characters" {
     try testing.expect(!glob("mutation?test*", "mutation_test.test.x"));
     try testing.expect(glob("sub.b_test.test.*", "sub.b_test.test.x"));
     try testing.expect(!glob("sub.b_test.test.*", "subXb_test.test.x"));
+}
+
+test "what a file's names begin with says whether a pattern can match one of them" {
+    // All that `glob` matches can, whatever follows the beginning.
+    for ([_][]const u8{ "mutation_test*", "mutation_test.test.removes*", "*removes*", "*", "mutation*test*a", "mutation_test.test.removes a child", "mut*" }) |pattern| {
+        try testing.expect(canBegin(pattern, "mutation_test."));
+    }
+    for ([_][]const u8{ "mutation_tests*", "node_test*", "sub.mutation_test*", "mutation", "mutation_test", "" }) |pattern| {
+        try testing.expect(!canBegin(pattern, "mutation_test."));
+        try testing.expect(!glob(pattern, "mutation_test.test.removes a child"));
+    }
+    try testing.expect(canBegin("sub.b_test*", "sub.b_test."));
+    try testing.expect(!canBegin("sub.c*", "sub.b_test."));
 }
 
 test "filter: no pattern selects every test; several select a test when any matches" {

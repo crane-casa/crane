@@ -4,9 +4,10 @@
 //!
 //! A step of the build whose program writes to the build's own output holds that for as long as it runs, and every
 //! other such step waits: the forty lints of `zig build lints`, each of which reads the tree by itself on one
-//! processor, ran one after another, two minutes of each proof of a change (GitHub #2035). build.zig puts this in
-//! front of each (`lintsSideBySide`). Its own output is an error's text and nothing else, which the build reads and
-//! shows by itself, so they run beside one another, and what a lint found stands together.
+//! processor, ran one after another, two minutes of each proof of a change (GitHub #2035), and so did the build's
+//! fourteen checks of itself under `test` (GitHub #2627). build.zig puts this in front of each (`checksSideBySide`).
+//! Its own output is an error's text and nothing else, which the build reads and shows by itself, so they run beside
+//! one another, and what a check found stands together.
 
 const std = @import("std");
 const process = std.process;

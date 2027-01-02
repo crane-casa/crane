@@ -1,27 +1,12 @@
-//! Crane WebDriver Browser
+//! crane-webdriver: Crane's WebDriver server, which wptrunner and every WebDriver client start.
 //!
-//! Command-line browser that implements WebDriver protocol for WPT testing.
-//!
-//! ## Usage
-//!
-//! ```bash
-//! # Start WebDriver server on default port (9515)
-//! crane
-//!
-//! # Start on custom port
-//! crane --port 4444
-//!
-//! # Verbose logging
-//! crane --verbose
-//! ```
-//!
-//! ## WPT Integration
-//!
-//! This binary is controlled by wptrunner via WebDriver:
+//! No browser is in it (GitHub #2610): it starts the `crane` beside it, or the one of `--crane=<path>`, for each session and drives it over its DevTools
+//! pipe (child.zig), as chromedriver, geckodriver and safaridriver drive theirs. Built for a system that lets no program start another one, and with
+//! every page in one process (`-Dplatform-without=page_processes`), it has the browser in it (in_process.zig).
 //!
 //! ```bash
-//! cd tests/wpt
-//! ./wpt run crane /url/url-constructor.html
+//! crane-webdriver               # listens on 127.0.0.1:9515
+//! crane-webdriver --port 4444
 //! ```
 
 const std = @import("std");
@@ -34,53 +19,36 @@ const builtin = @import("builtin");
 // (platform.attachSignalStack, src/platform/kit/posix/signal_stack.zig);
 // build.zig's thread-local block check (tools/thread_local_size.zig) holds it.
 // And a trace without debug information too (-Dstrip-programs): tools/crane.zig.
-pub const std_options: std.Options = .{ .signal_stack_size = null, .allow_stack_tracing = true, .logFn = @import("log_function").logFn };
-
-/// Zig std's own, which crane and the web tests' runner have by the same name.
-pub const panic = @import("crash_handler").PanicHandler(.{ .std = null });
-const engine = @import("engine");
+pub const std_options: std.Options = .{ .signal_stack_size = null, .allow_stack_tracing = true };
 const host = @import("host");
+const platform = @import("platform");
 // The server through the `webdriver` module, not by relative path: server.zig
 // is that module's file, and one file cannot belong to two modules of a compile.
 const webdriver = @import("webdriver");
-const devtools = @import("devtools");
 const Server = webdriver.Server;
 const Config = webdriver.Config;
+/// The browser is in this program: no other one may be started.
+const has_browser = platform.capabilities.page_processes == .unsupported;
+const in_process = if (has_browser) @import("webdriver_in_process") else struct {};
 
 /// Zig 0.16 removed std.heap.GeneralPurposeAllocator and std.process.argsAlloc:
 /// std.process.Init carries the gpa (std.start's allocator of a safe build,
 /// which reports leaks when main returns, as the GPA's deinit did), the argument
 /// vector and the process Io.
-pub fn main(init: @import("error_order").Before(std.process.Init)) !void {
-    // A session is a client of the DevTools server (session.zig).
-    if (comptime !devtools.enabled) {
-        std.debug.print("crane-webdriver: {s}\n", .{devtools.unavailable_message});
+pub fn main(init: std.process.Init) !void {
+    // A session is a client of a DevTools server.
+    if (comptime platform.capabilities.devtools_transport == .unsupported) {
+        std.debug.print("crane-webdriver: this Crane was built without CDP support (-Dcdp=false), by which a browser is driven\n", .{});
         std.process.exit(1);
     }
     // The main thread's alternate signal stack, for the life of the process
     // (platform 6.4): std_options sets std's own off.
-    _ = @import("platform").attachSignalStack();
+    _ = platform.attachSignalStack();
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const rest = args[@min(1, args.len)..];
-    // The platform's part of the process start before any thread: what a
-    // thread takes when it first runs - glibc's one shared malloc arena -
-    // before the engine's step below starts the engine's workers
-    // (docs/platform-protocol.md 6.1).
-    @import("platform").initializeBeforeThreadCreation();
-    // First, before any thread exists: the engine's per-process state that
-    // only threads created after it inherit (V8's thread isolation key on
-    // x86-64 Linux; docs/engine-protocol.md 4.1).
-    // (A browser whose pages are other processes has no engine.)
-    const page_processes = comptime @import("platform").capabilities.page_processes != .unsupported;
-    if (!page_processes or !has(rest, "--process-per-tab")) engine.initializeBeforeThreadCreation();
-    // This program again, as a window's process: it ends with its session, or with its page.
-    if (comptime page_processes) if (rest.len != 0 and std.mem.eql(u8, rest[0], devtools.renderer_process.argument) and (rest.len == 1 or rest.len == 2 and std.mem.eql(u8, rest[1], devtools.renderer_process.without_system_fonts))) {
-        // direct-allocator: a page's process has one page, whose memory is the system's when it ends; init's gpa in a Debug build has one lock for all of its threads
-        devtools.renderer_process.main(std.heap.c_allocator, .{ .system_fonts = rest.len == 1 }) catch |err| {
-            std.debug.print("crane-webdriver: {s} is for crane-webdriver itself to start: {t}\n", .{ devtools.renderer_process.argument, err });
-            std.process.exit(2);
-        };
-    };
+    // The platform's part of the process start before any thread (docs/platform-protocol.md 6.1).
+    platform.initializeBeforeThreadCreation();
+    if (comptime has_browser) in_process.initializeBeforeThreadCreation();
     // Adopt the Io std.start built rather than letting host.io() build a second
     // one (src/platform/host.zig: one Io.Threaded per process).
     host.adopt(init.io);
@@ -118,26 +86,19 @@ pub fn main(init: @import("error_order").Before(std.process.Init)) !void {
         \\ ╚██████╗██║  ██║██║  ██║██║ ╚████║███████╗
         \\  ╚═════╝╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═══╝╚══════╝
         \\
-        \\ Crane WebDriver Browser v{s}
+        \\ Crane WebDriver v{s}
         \\ WebDriver endpoint: http://{s}:{d}
         \\
         \\
     , .{ webdriver.crane_version, config.host, config.port });
 
-    // The process with what the command line says of it, before the first session's Browser starts one; where each window is a process, that is told it instead.
-    if (!config.process_per_tab) try @import("browser").Process.ensureStarted(.{ .system_fonts = config.system_fonts });
-
-    // Start server
-    var server = Server.init(allocator, config);
+    const crane = if (comptime has_browser) in_process.Options{ .enable_test_utils = config.enable_test_utils, .ca_bundle = config.ca_bundle } else webdriver.child.Options{ .program = config.crane, .arguments = try config.browserArguments(init.arena.allocator()) };
+    if (comptime has_browser) try in_process.startProcess(config.system_fonts);
+    var server: Server = .init(allocator, config, crane.starter());
     defer server.deinit();
 
     // A signal ends the program by the system's own doing.
     try server.run();
-}
-
-fn has(args: []const [:0]const u8, wanted: []const u8) bool {
-    for (args) |arg| if (std.mem.eql(u8, arg, wanted)) return true;
-    return false;
 }
 
 fn printUsage() !void {

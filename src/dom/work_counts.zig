@@ -70,10 +70,6 @@ pub const Counts = struct {
     animations_seen: u64 = 0,
     /// AnimationEvents and TransitionEvents that were made (animations/registry.zig).
     style_events_made: u64 = 0,
-    /// Transitions that were handed to a script, which gives them and their effects wrappers (animations/css_transitions.zig `show`), and those that
-    /// went without that ever having been (animations/registry.zig `free`).
-    transitions_shown: u64 = 0,
-    transitions_unseen: u64 = 0,
     /// Elements whose attributes were looked through for the language that an element has (selector_matching.zig).
     languages_read: u64 = 0,
     /// Elements that were asked for the next one beside them to count an element's place among its siblings (selector_matching.zig).

@@ -19,6 +19,8 @@ pub const unavailable_message = "this Crane was built without CDP support (-Dcdp
 pub const protocol = @import("protocol/root.zig");
 
 pub const ids = @import("ids.zig");
+/// A client of this protocol (client_side.zig has both for a program without a browser).
+pub const client = @import("client.zig");
 pub const json_rpc = @import("json_rpc.zig");
 pub const outbound = @import("outbound.zig");
 pub const dispatch = @import("dispatch.zig");
@@ -79,8 +81,9 @@ pub const ServerOptions = @import("server.zig").Options;
 test {
     std.testing.refAllDecls(@This());
     _ = @import("cookies.zig");
-    // A build that has every page in one process comes to it from nowhere (GitHub #2149).
+    // A build that has every page in one process comes to these from nowhere (GitHub #2149, #2641).
     _ = @import("said_by_a_page.zig");
+    _ = @import("webdriver_stores.zig");
     // Every handler compiles: the two dispatchers, instantiated.
     _ = &PageSession.handleMessage;
     _ = &struct {

@@ -5,6 +5,7 @@
 const std = @import("std");
 const testing = std.testing;
 const webdriver = @import("webdriver");
+const in_process = @import("webdriver_in_process");
 
 const Client = struct {
     sessions: *webdriver.SessionManager,
@@ -43,7 +44,8 @@ fn errorOf(body: []const u8) ![]u8 {
 }
 
 test "Find Element, Execute Script with an element argument, and Switch To Frame over the HTTP session" {
-    var sessions = webdriver.SessionManager.init(testing.allocator);
+    const here: in_process.Options = .{};
+    var sessions = webdriver.SessionManager.init(testing.allocator, here.starter());
     defer sessions.deinit();
     const session = try sessions.createSession();
     const client: Client = .{ .sessions = &sessions, .id = session.id };

@@ -28,9 +28,10 @@
 //! hands in documents and the lists of the web tests' runs without a job of their own: they
 //! land with the next round, and begin none.
 //!
-//! Where the change reaches web tests (tools/merge_gate_ab_dirs.txt), --web= says which of them ran beside
-//! main and what they said, or why none did: the whole comparison runs only when it has landed. Both sides of
-//! it are the programs that ship, never a quick build's (docs/building.md).
+//! Where the change reaches web tests (tools/merge_gate_ab_dirs.txt), the plan of them stands at the start, and --web= says
+//! which folders ran beside main and what they said. Fewer than the plan, or none, need --web-less=<why>, which whoever reads the
+//! round hears with it: the whole comparison runs only when it has landed. Both sides of it
+//! are the programs that ship, never a quick build's (docs/building.md).
 //!
 //! It is a ticket and no proof: the round before a landing checks everything again.
 //!
@@ -60,8 +61,10 @@ pub const Options = struct {
     base: ?[]const u8 = null,
     /// Only text: no job, and it lands with the next round.
     rides: bool = false,
-    /// Which web tests ran beside main and what they said, or why none did.
+    /// Which web tests ran beside main and what they said.
     web: []const u8 = "",
+    /// Why they are fewer than the plan's, or none.
+    web_less: []const u8 = "",
 };
 
 // What a change needs, from its files alone.
@@ -335,9 +338,41 @@ fn touchedAt(r: *const Run, base: []const u8, commit: []const u8, files: []const
     return try reaches.touched(r.arena, r.git, base, commit, files);
 }
 
-/// What the files of a change below src/ reach of the web tests, by the map that main has
-/// (tools/merge_gate_ab_dirs.txt), in the words of a proposal, or null when that is nothing.
-fn webReached(r: *const Run, base: []const u8, paths: []const []const u8) !?[]const u8 {
+/// What a change has to run of the web tests beside main, by the map that main has (tools/merge_gate_ab_dirs.txt).
+const WebPlan = struct {
+    /// Its folders, or nothing: then it is every fourth file of the list alone, or all of it.
+    dirs: []const []const u8,
+    is_whole: bool,
+    /// The first file that asks for it.
+    path: []const u8,
+    others: usize,
+
+    fn reach(self: *const WebPlan, arena: Allocator) ![]const u8 {
+        if (self.is_whole) return "the whole list";
+        if (self.dirs.len == 0) return "every fourth file of the list";
+        return std.fmt.allocPrint(arena, "{s} and every fourth file of the list", .{try std.mem.join(arena, ", ", self.dirs)});
+    }
+
+    /// What of it `said` does not name: empty where it has all. A folder is named by itself or by one that it is in, and not by one in it:
+    /// on January 1, 2027 a change of src/dom/style named a list of files of its own, and two others of css ended the checking build (GitHub #2634).
+    fn lacking(self: *const WebPlan, arena: Allocator, said: []const u8) ![]const u8 {
+        if (self.is_whole) return if (std.ascii.findIgnoreCase(said, "whole list") != null or std.ascii.findIgnoreCase(said, "whole worklist") != null) "" else "the whole list";
+        if (self.dirs.len == 0) return if (said.len == 0) "every fourth file of the list" else "";
+        if (std.ascii.findIgnoreCase(said, "whole list") != null or std.ascii.findIgnoreCase(said, "whole worklist") != null) return "";
+        var out: std.ArrayList([]const u8) = .empty;
+        for (self.dirs) |dir| {
+            var words = std.mem.tokenizeAny(u8, said, " \t\r\n,;:()`'\"");
+            while (words.next()) |word| {
+                const named = std.mem.trimEnd(u8, word, "/.");
+                if (named.len > 0 and std.mem.startsWith(u8, dir, named) and (dir.len == named.len or dir[named.len] == '/')) break;
+            } else try out.append(arena, dir);
+        }
+        return std.mem.join(arena, ", ", out.items);
+    }
+};
+
+/// The plan for a change's files below src/, or null where no web test reaches them.
+fn webPlan(r: *const Run, base: []const u8, paths: []const []const u8) !?WebPlan {
     const text = (try r.git.run(r.arena, &.{ "show", try std.fmt.allocPrint(r.arena, "{s}:tools/merge_gate_ab_dirs.txt", .{base}) })) orelse return null;
     var problem: ab_dirs.Problem = undefined;
     const map = try ab_dirs.parseMap(r.arena, text, &problem);
@@ -349,9 +384,7 @@ fn webReached(r: *const Run, base: []const u8, paths: []const []const u8) !?[]co
     const hit = for (plan_.hits) |h| {
         if (if (plan_.wide) h.reach == .wide else if (plan_.dirs.len > 0) h.reach == .dirs else h.reach == .sample) break h.path;
     } else unreachable;
-    const others = if (code.items.len > 1) " and what changed with it" else "";
-    const reach = if (plan_.wide) "reaches the whole list" else if (plan_.dirs.len > 0) try std.fmt.allocPrint(r.arena, "reaches {s}", .{try std.mem.join(r.arena, ", ", plan_.dirs)}) else "reaches no directory of its own, the sample alone";
-    return try std.mem.concat(r.arena, u8, &.{ hit, others, " ", reach });
+    return .{ .dirs = if (plan_.wide) &.{} else plan_.dirs, .is_whole = plan_.wide, .path = hit, .others = code.items.len - 1 };
 }
 
 /// Whether a job that failed says something of the tree: one that a signal or its machine's limit
@@ -531,17 +564,27 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     }
 
     // A quick build (docs/building.md) answers who made the change, between two edits. What is handed in was said by the programs that ship.
-    for ([_][]const u8{ "quick build", "quick-build", "quick-release", "quick runner" }) |word| if (std.ascii.findIgnoreCase(options.web, word) != null)
+    for ([_][]const u8{ "quick build", "quick-build", "quick-release", "quick runner" }) |word| if (std.ascii.findIgnoreCase(options.web, word) != null or std.ascii.findIgnoreCase(options.web_less, word) != null)
         return refuse(r, "--web= says what a comparison with a quick build said (\"{s}\"): a comparison that is handed in has the program that ships on both sides", .{word});
-    if (options.message != null and options.web.len == 0) if (try webReached(r, base, change.paths)) |reached| {
-        return refuse(r, "which web tests ran beside main, and what did they say? {s}: --web='<the directories, and what they said>', or why none ran", .{reached});
-    };
+    // Which web tests the change has to run beside main, before anything else of it begins; whoever hands it in says what they said.
+    var web = options.web;
+    if (try webPlan(r, base, change.paths)) |plan_| {
+        const others = if (plan_.others > 0) try std.fmt.allocPrint(arena, " and {d} more", .{plan_.others}) else "";
+        try r.say("the web tests that this change reaches: {s} ({s}{s})", .{ try plan_.reach(arena), plan_.path, others });
+        try r.say("  merge_gate --ab-plan --tip={s} has the options of wpt_ab for them", .{tip[0..9]});
+        const lacking = try plan_.lacking(arena, options.web);
+        if (options.message != null and lacking.len > 0) {
+            if (options.web_less.len == 0) return refuse(r, "--web names no run of {s}: --web='<the folders that ran beside main, and what they said>', and where fewer ran than the plan has, --web-less='<why>'", .{lacking});
+            web = if (options.web.len > 0) try std.fmt.allocPrint(arena, "{s}; fewer than the plan, without {s}: {s}", .{ options.web, lacking, options.web_less }) else try std.fmt.allocPrint(arena, "none ran, and the plan has {s}: {s}", .{ lacking, options.web_less });
+        }
+    }
 
     if (options.rides) {
         const file = options.message orelse return refuse(r, "--rides hands in: it needs --message=<file>", .{});
         for (change.paths) |p| if (!reaches.isText(p)) return refuse(r, "--rides: {s} is no text that nothing but its round has to look at", .{p});
         var o = options;
         o.no_red = options.no_red orelse "text alone";
+        o.web = web;
         try handIn(r, change_name, branch, tip, file, o, if (try git.isAncestor(arena, base, r.settings.main)) null else base, &.{}, &.{}, &.{}, at orelse Io.Clock.real.now(r.io).toSeconds());
         try r.say("lander: {s} {s} is handed in, and lands with the next round", .{ change_name, tip[0..9] });
         return 0;
@@ -665,7 +708,9 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         return 0;
     };
     const stands_on: ?[]const u8 = if (try git.isAncestor(arena, base, r.settings.main)) null else base;
-    try handIn(r, change_name, branch, tip, file, options, stands_on, asked, turned_names, known.items, at orelse Io.Clock.real.now(r.io).toSeconds());
+    var said = options;
+    said.web = web;
+    try handIn(r, change_name, branch, tip, file, said, stands_on, asked, turned_names, known.items, at orelse Io.Clock.real.now(r.io).toSeconds());
     if (r.settings.drop.len > 0) {
         var places: std.ArrayList([]const u8) = .empty;
         // An earlier call of the same change may have been the one that started them.
@@ -715,7 +760,7 @@ pub const Paper = struct {
 };
 
 /// Whether nothing failed in `a` but tests that stand in the landing program's `known.txt` with their issue, and that passed
-/// alone right behind; they go into `into`. In the week before January 1, 2027 four proofs of changes that had nothing to do with
+/// alone right behind, or whose own words stand there; they go into `into`. In the week before January 1, 2027 four proofs of changes that had nothing to do with
 /// such a test ended by one, and each lane proved the whole again. One that fails alone too may be the change's own doing.
 fn isKnown(r: *const Run, a: *const Asked, found: []const results.Failure, into: *std.ArrayList([]const u8)) !bool {
     // The tests that the change brings are to pass each time, and what stands behind the tests in a command has not run.
@@ -726,11 +771,13 @@ fn isKnown(r: *const Run, a: *const Asked, found: []const results.Failure, into:
     };
     var names: std.ArrayList([]const u8) = .empty;
     for (found) |several| for (try results.apart(r.arena, several)) |f| {
-        if (!results.passedAlone(f)) return false;
         var lines_ = std.mem.tokenizeAny(u8, text, "\r\n");
         const line = while (lines_.next()) |l| {
             const name, const issue = std.mem.cutScalar(u8, l, '\t') orelse continue;
-            if (std.mem.startsWith(u8, issue, "#") and std.mem.eql(u8, name, f.names[0])) break l;
+            if (!std.mem.startsWith(u8, issue, "#")) continue;
+            // What it says has the issue: that is main's, and may fail each time.
+            if (results.saysKnown(name, f)) break try std.fmt.allocPrint(r.arena, "{s}\t{s}", .{ f.names[0], issue });
+            if (results.passedAlone(f) and std.mem.eql(u8, name, f.names[0])) break l;
         } else return false;
         try names.append(r.arena, line);
     };
@@ -1052,29 +1099,33 @@ test "a test that has an issue and passed alone ends no proof, and the paper nam
     const arena = arena_state.allocator();
     const known = "b_test.test.an icon is fetched in a worker";
     const other = "b_test.test.nobody has asked for it";
-    for ([_]struct { name: []const u8, word: []const u8, alone: []const u8, handed_in: bool }{
+    for ([_]struct { name: []const u8, word: []const u8, alone: []const u8, handed_in: bool, panic: []const u8 = "no end" }{
         .{ .name = known, .word = "FLAKY", .alone = "pass pass", .handed_in = true },
         .{ .name = known, .word = "FAIL", .alone = "fail fail", .handed_in = false },
         .{ .name = known, .word = "FLAKY", .alone = "pass fail", .handed_in = false },
         .{ .name = other, .word = "FLAKY", .alone = "pass pass", .handed_in = false },
+        // What it says has an issue, whatever the test: it may fail each time.
+        .{ .name = other, .word = "FAIL", .alone = "crash crash", .handed_in = true, .panic = "panic: a style differs in its flags" },
+        .{ .name = other, .word = "FAIL", .alone = "crash crash", .handed_in = false, .panic = "panic: a style is gone" },
     }) |case| {
         var tmp = testing.tmpDir(.{});
         defer tmp.cleanup();
         var lane: Lane = try .init(arena, &tmp.sub_path);
         defer lane.deinit();
         try Io.Dir.cwd().createDirPath(testing.io, lane.settings.state);
-        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/known.txt", .{lane.settings.state}), .data = known ++ "\t#2486\n" ++ other ++ "\twithout an issue\n" });
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/known.txt", .{lane.settings.state}), .data = known ++ "\t#2486\n" ++ other ++ "\twithout an issue\n»a style differs«\t#2634\n" });
         const said = try std.fmt.allocPrint(arena,
             \\test-launch
             \\+- test tests-csp 2 pass, 1 fail (3 total)
             \\test_launcher: tests-csp: seed 0x1, batch 1: PASS 2 SKIP 0 FAIL 0 FLAKY 1; wall 1 s
             \\error: '{s}' failed:
             \\       {s} {s} (first run: timeout, batch 1 position 0, seed 0x1; alone: {s})
+            \\       {s}
             \\failed command: x
             \\
             \\{s}
             \\Build Summary: 3/5 steps succeeded (1 failed); 2/3 tests passed (1 failed)
-        , .{ case.name, case.word, case.name, case.alone, both_pass });
+        , .{ case.name, case.word, case.name, case.alone, case.panic, both_pass });
         var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{
             .{ .name = "tests-csp", .exit = 1, .log = try lane.log(lane.tip, 1, said) },
             .{ .name = "check", .log = try lane.log(lane.tip, 0, "") },
@@ -1084,9 +1135,10 @@ test "a test that has an issue and passed alone ends no proof, and the paper nam
         errdefer std.debug.print("{s} {s}, alone {s}:\n{s}\n", .{ case.word, case.name, case.alone, lane.text.written() });
         try testing.expectEqual(@as(u8, if (case.handed_in) 0 else 1), try lane.prove_(&fake, .{ .red = "HEAD~1", .message = try lane.message() }));
         if (case.handed_in) {
-            try lane.expectSaid("known: " ++ known ++ ": #2486");
+            const line = try std.fmt.allocPrint(arena, "{s}\t{s}", .{ case.name, if (std.mem.eql(u8, case.name, known)) "#2486" else "#2634" });
+            try lane.expectSaid(try std.fmt.allocPrint(arena, "known: {s}: {s}", .{ case.name, line[case.name.len + 1 ..] }));
             const paper = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/x.json", .{lane.settings.ready}), arena, .unlimited);
-            try testing.expect(std.mem.find(u8, paper, known ++ "\\t#2486") != null);
+            try testing.expect(std.mem.find(u8, paper, try std.mem.replaceOwned(u8, arena, line, "\t", "\\t")) != null);
         } else {
             // What passed is kept, which nobody knew who proved the whole again.
             try lane.expectSaid("1 of 3 jobs failed; the same command at this commit asks for what failed alone");
@@ -1339,7 +1391,7 @@ test "a failing test whose machine ended it has not been seen to fail, and is as
     }
 }
 
-test "whoever changes what the web tests reach says which of them ran beside main, and it goes with the change" {
+test "the plan of the web tests stands at the start, and whoever ran fewer says why" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1349,16 +1401,38 @@ test "whoever changes what the web tests reach says which of them ran beside mai
     defer lane.deinit();
     const r = &lane.repository;
     try r.do(&.{ "switch", "-q", "main" });
-    try lane.write("tools/merge_gate_ab_dirs.txt", "src/csp/**\tcontent-security-policy/,fetch/\twhy\nsrc/cli/**\tnone\twhy\nsrc/print/**\t-\twhy\nsrc/**\t*\twhy\n");
+    try lane.write("tools/merge_gate_ab_dirs.txt", "src/csp/**\tcontent-security-policy/,fetch/api/\twhy\nsrc/cli/**\tnone\twhy\nsrc/print/**\t-\twhy\nsrc/**\t*\twhy\n");
     _ = try r.commit("the map", 1_700_000_250);
-    const Case = struct { path: []const u8, asks: ?[]const u8 };
+    const Say = struct { web: []const u8 = "", less: []const u8 = "", lacks: ?[]const u8 = null, paper: []const u8 = "" };
+    const Case = struct { path: []const u8, plan: ?[]const u8, says: []const Say };
     for ([_]Case{
-        .{ .path = "src/csp/a.zig", .asks = "which web tests ran beside main, and what did they say? src/csp/a.zig reaches content-security-policy, fetch: --web='<the directories, and what they said>', or why none ran" },
-        .{ .path = "src/print/a.zig", .asks = "src/print/a.zig reaches no directory of its own, the sample alone: " },
-        .{ .path = "src/x/a.zig", .asks = "src/x/a.zig reaches the whole list: " },
-        .{ .path = "src/cli/a.zig", .asks = null },
-        .{ .path = "tools/x.zig", .asks = null },
-        .{ .path = "src/csp/AGENTS.md", .asks = null },
+        .{
+            .path = "src/csp/a.zig",
+            .plan = "the web tests that this change reaches: content-security-policy, fetch/api and every fourth file of the list (src/csp/a.zig)",
+            .says = &.{
+                .{ .lacks = "content-security-policy, fetch/api" },
+                .{ .web = "content-security-policy/: nothing lost", .lacks = "fetch/api" },
+                // A folder in it is not the folder.
+                .{ .web = "content-security-policy/, fetch/api/abort/: nothing lost", .lacks = "fetch/api" },
+                .{ .web = "fetch/api-other and content-security-policy-x: nothing lost", .lacks = "content-security-policy, fetch/api" },
+                .{ .web = "4 files that ask for it: nothing lost", .less = "no other file has the header", .paper = "4 files that ask for it: nothing lost; fewer than the plan, without content-security-policy, fetch/api: no other file has the header" },
+                .{ .less = "no page sees it", .paper = "none ran, and the plan has content-security-policy, fetch/api: no page sees it" },
+                .{ .web = "`content-security-policy/`, fetch (whole): nothing lost.", .paper = "`content-security-policy/`, fetch (whole): nothing lost." },
+                .{ .web = "the whole list: nothing lost", .paper = "the whole list: nothing lost" },
+            },
+        },
+        .{ .path = "src/print/a.zig", .plan = "the web tests that this change reaches: every fourth file of the list (src/print/a.zig)", .says = &.{
+            .{ .lacks = "every fourth file of the list" },
+            .{ .web = "11 files: nothing lost", .paper = "11 files: nothing lost" },
+        } },
+        .{ .path = "src/x/a.zig", .plan = "the web tests that this change reaches: the whole list (src/x/a.zig)", .says = &.{
+            .{ .web = "css, dom, html: nothing lost", .lacks = "the whole list" },
+            .{ .web = "css, dom, html: nothing lost", .less = "it is a style's", .paper = "css, dom, html: nothing lost; fewer than the plan, without the whole list: it is a style's" },
+            .{ .web = "The whole worklist: nothing lost", .paper = "The whole worklist: nothing lost" },
+        } },
+        .{ .path = "src/cli/a.zig", .plan = null, .says = &.{.{}} },
+        .{ .path = "tools/x.zig", .plan = null, .says = &.{.{}} },
+        .{ .path = "src/csp/AGENTS.md", .plan = null, .says = &.{.{}} },
     }, 0..) |case, i| {
         try r.do(&.{ "switch", "-q", "-c", try std.fmt.allocPrint(arena, "lane/w{d}", .{i}), "main" });
         try lane.write(case.path, "x\n");
@@ -1366,28 +1440,30 @@ test "whoever changes what the web tests reach says which of them ran beside mai
         const message = try lane.message();
         var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{} };
         defer fake.deinit();
-        // Without a message nothing is handed in, and nobody is asked.
+        // Without a message nothing is handed in: the plan is said, and nobody is asked.
         _ = try lane.prove_(&fake, .{ .no_red = "x" });
-        try testing.expect(std.mem.find(u8, lane.text.written(), "web tests") == null);
-        const before = fake.started.items.len;
-        const ended = try lane.prove_(&fake, .{ .no_red = "x", .message = message });
-        if (case.asks) |words| {
-            try testing.expectEqual(1, ended);
-            try testing.expectEqual(before, fake.started.items.len);
-            try lane.expectSaid(words);
+        if (case.plan) |plan_| try lane.expectSaid(plan_) else try testing.expect(std.mem.find(u8, lane.text.written(), "web tests") == null);
+        for (case.says) |say| {
+            errdefer std.debug.print("{s}, --web='{s}' --web-less='{s}':\n{s}\n", .{ case.path, say.web, say.less, lane.text.written() });
+            const before = fake.started.items.len;
+            const ended = try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = say.web, .web_less = say.less });
             // What a quick build said is no answer to that.
-            for ([_][]const u8{ "fetch/: nothing lost, quick build against main", "A QUICK BUILD'S A/B: nothing lost", "-Dquick-release on both sides, nothing" }) |quick| {
-                try testing.expectEqual(1, try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = quick }));
+            for ([_][]const u8{ "the whole list: nothing lost, quick build against main", "A QUICK BUILD'S A/B: nothing lost", "-Dquick-release on both sides, nothing" }) |quick| for ([_]Options{ .{ .web = quick }, .{ .web_less = quick } }) |said| {
+                try testing.expectEqual(1, try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = said.web, .web_less = said.web_less }));
                 try testing.expectEqual(before, fake.started.items.len);
                 try lane.expectSaid("a comparison that is handed in has the program that ships on both sides");
+            };
+            if (say.lacks) |lacks| {
+                try testing.expectEqual(1, ended);
+                try testing.expectEqual(before, fake.started.items.len);
+                try lane.expectSaid(try std.fmt.allocPrint(arena, "--web names no run of {s}", .{lacks}));
+                continue;
             }
-            try testing.expectEqual(0, try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = "content-security-policy/: nothing lost" }));
-        } else {
-            try lane.expectSaid(" is handed in");
             try testing.expectEqual(0, ended);
+            try lane.expectSaid(" is handed in");
+            const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/w{d}.json", .{ lane.settings.ready, i }), arena, .unlimited);
+            try testing.expectEqualStrings(say.paper, (try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).web);
         }
-        const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/w{d}.json", .{ lane.settings.ready, i }), arena, .unlimited);
-        try testing.expectEqualStrings(if (case.asks != null) "content-security-policy/: nothing lost" else "", (try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).web);
     }
 }
 

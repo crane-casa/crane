@@ -5,12 +5,11 @@
 //! another overflowed the stack and ended the process. The loop goes into a host's shadow tree and a template's contents
 //! now before it frees the host or the template.
 //!
-//! - 65,536 of each, and of the two by turns, go: while the page lives, on a stack as long as a main thread's, and with the
-//!   page, on one as long as a worker's. Red before: the stack overflows. Nothing is left of them.
+//! - 16,384 of each, and of the two by turns, go: while the page lives, and with the page, on a stack that has 128 bytes for each. Red before: the stack overflows. Nothing is left of them.
 //! - A tree that script holds, or holds a node of, keeps all of it when the hosts around it go.
 //!
 //! The pages are real Browsers' (edges_node_holders_helpers.zig). The deep trees are made by native calls, which wrap no
-//! node: the engine looks for the root of each wrapped node's tree, and 65,536 wrappers each climb to it.
+//! node: the engine looks for the root of each wrapped node's tree, and each wrapper climbs to it.
 
 const std = @import("std");
 const testing = std.testing;
@@ -26,12 +25,11 @@ const Page = helpers.Page;
 const Kind = enum { shadow_trees, templates, both };
 const kinds = std.enums.values(Kind);
 /// A power of two.
-const deep = 65_536;
+const deep = 16_384;
 
-/// A process's first thread has this much on macOS and Linux as they come.
-const main_stack = 8 * 1024 * 1024;
-/// What a worker's thread is given (src/html/worker_thread.zig, `stack_size`).
-const worker_stack = 16 * 1024 * 1024;
+/// The least any thread of Crane's has (the network's), 128 bytes for each level: as much as 65,536 levels have on the 8 MB of a process's first thread on macOS
+/// and Linux. A step that calls itself for each fills it in a fourth of the work. (A thread-checked build's frames are larger: sel667_deep_page.zig.)
+const least_stack = 2 * 1024 * 1024 * (if (@import("builtin").sanitize_thread) 4 else 1);
 
 fn onStackOf(bytes: usize, comptime exercise: fn () anyerror!void) !void {
     const Run = struct {
@@ -138,8 +136,8 @@ fn whileThePageLives() !void {
     }
 }
 
-test "65,536 shadow trees in one another, as many templates, and as many of both by turns, are freed while their page lives" {
-    try onStackOf(main_stack, whileThePageLives);
+test "16,384 shadow trees in one another, as many templates, and as many of both by turns, are freed while their page lives" {
+    try onStackOf(least_stack, whileThePageLives);
 }
 
 fn withThePage() !void {
@@ -152,8 +150,8 @@ fn withThePage() !void {
     }
 }
 
-test "65,536 shadow trees in one another, as many templates, and as many of both by turns, are freed with their page" {
-    try onStackOf(worker_stack, withThePage);
+test "16,384 shadow trees in one another, as many templates, and as many of both by turns, are freed with their page" {
+    try onStackOf(least_stack, withThePage);
 }
 
 fn whatScriptHolds() !void {

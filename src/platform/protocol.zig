@@ -5789,6 +5789,8 @@ pub const FontAdvances = struct {
     joins: FontJoins = .{},
     /// Of a face that has rules for the letters of a script of India, or of one whose letters are joined.
     syllables: ?FontSyllables = null,
+    /// A style asks for fractions, and the face has some: a run of digits and strokes is asked of `syllables` too, character by character (src/picture/glyphs/fractions.zig).
+    has_fractions: bool = false,
 
     /// In a page: the face does not have the character.
     pub const absent: u16 = 0xFFFF;
@@ -7650,6 +7652,33 @@ pub const PageProcessEnd = extern struct {
 pub inline fn startPageProcess(options: *const PageProcessOptions) Error!PageProcess {
     comptime gate(.page_processes, "startPageProcess");
     return impl.startPageProcess(options);
+}
+
+/// What `startDrivenBrowser` starts. BORROWED for the call.
+pub const DrivenBrowserOptions = extern struct {
+    /// The program's path. A name without a folder is the one that lies beside this very program.
+    program: Str,
+    /// Its arguments, behind its name.
+    arguments: StrList = .{},
+};
+
+/// A browser that is a program of its own, and that this one drives (`crane --remote-debugging-pipe`).
+pub const DrivenBrowser = extern struct {
+    /// As `PageProcess.id`: OWNED until `waitPageProcess` has answered.
+    id: i64,
+    /// What it says on its pipe is read, and what it is to do is written. OWNED, each end: `devtoolsClose`.
+    pipe: DevtoolsPipe,
+    /// What it writes on stderr. OWNED.
+    errors: DevtoolsStream,
+};
+
+/// Start a browser whose DevTools pipe is this program's: it reads descriptor 3 and writes descriptor 4, as
+/// Chrome's `--remote-debugging-pipe` has them, its stdin and stdout are empty, and nothing else of this process is
+/// open in it but what is marked for no program in particular (Linux). Its pipe ends when this process does, however that ends. `error.NotFound` or
+/// `error.AccessDenied` for a program that cannot be started. Any thread.
+pub inline fn startDrivenBrowser(options: *const DrivenBrowserOptions) Error!DrivenBrowser {
+    comptime gate(.page_processes, "startDrivenBrowser");
+    return impl.startDrivenBrowser(options);
 }
 
 /// Hold this program's own file, so that a page's process can be started from it for as long as this one

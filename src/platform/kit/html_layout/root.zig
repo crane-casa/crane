@@ -2190,6 +2190,7 @@ test {
     _ = @import("inline.zig");
     _ = @import("layout_test.zig");
     _ = @import("incremental_test.zig");
+    _ = @import("smallest_page.zig");
     _ = @import("depth_test.zig");
     _ = @import("scroll_test.zig");
     _ = @import("anchors_test.zig");
@@ -2238,6 +2239,7 @@ test {
     _ = @import("first_line_test.zig");
     _ = @import("machine_fonts.zig");
     _ = @import("syllabic.zig");
+    _ = @import("fractions.zig");
     _ = @import("conjuncts.zig");
     _ = @import("unspaced.zig");
 }

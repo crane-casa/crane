@@ -55,6 +55,7 @@ const pointer_lock = @import("pointer_lock.zig");
 const pointer_point = @import("pointer_point.zig");
 const user_scroll = @import("user_scroll.zig");
 const caret_view = @import("caret_view.zig");
+const caret_sides = @import("caret_sides.zig");
 const field_caret = @import("field_caret.zig");
 const field_press = @import("field_press.zig");
 const line_axes = @import("line_axes.zig");
@@ -3001,10 +3002,10 @@ fn runEditorCommand(keyboard: *Keyboard, target: *Instance, command: EditorComma
             }
             if (!execcommand.isEditableTarget(target)) return false;
             switch (command.does) {
-                .move_character => _ = moveSelectionByKey(target, command.forward, command.extend, .{ .by = "character" }),
-                .move_word => _ = moveSelectionByKey(target, command.forward, command.extend, .{ .by = "word" }),
+                .move_character => _ = moveSelectionByKey(target, command.forward, command.extend, if (command.by_side) .{ .to_side = "character" } else .{ .by = "character" }),
+                .move_word => _ = moveSelectionByKey(target, command.forward, command.extend, if (command.by_side) .{ .to_side = "word" } else .{ .by = "word" }),
                 .move_line => _ = moveSelectionByKey(target, command.forward, command.extend, .{ .by = "line" }),
-                .move_to_line_edge => _ = moveSelectionByKey(target, command.forward, command.extend, .{ .by = "lineboundary" }),
+                .move_to_line_edge => _ = moveSelectionByKey(target, command.forward, command.extend, if (command.by_side) .{ .to_side = "lineboundary" } else .{ .by = "lineboundary" }),
                 .move_to_text_edge => _ = moveSelectionByKey(target, command.forward, command.extend, .{ .by = "documentboundary" }),
                 .delete_character => execcommand.deleteByKey(target, if (command.forward) .forward_delete else .delete),
                 .delete_word => execcommand.deleteWordByKey(target, command.forward),
@@ -3018,10 +3019,10 @@ fn runEditorCommand(keyboard: *Keyboard, target: *Instance, command: EditorComma
 /// `command` in the field `target`.
 fn runInField(keyboard: *Keyboard, target: *Instance, kind: TextControl, command: EditorCommand) bool {
     switch (command.does) {
-        .move_character => moveTextControlByCharacter(target, command.forward, command.extend),
-        .move_word => moveTextControlByWord(target, command.forward, command.extend),
+        .move_character => moveTextControlByCharacter(target, .of(command), command.extend),
+        .move_word => moveTextControlByWord(target, .of(command), command.extend),
         .move_line => moveTextControlByLines(keyboard, target, if (command.forward) .line_down else .line_up, command.extend),
-        .move_to_line_edge => moveTextControlByLines(keyboard, target, if (command.forward) .line_end else .line_start, command.extend),
+        .move_to_line_edge => moveTextControlByLines(keyboard, target, if (if (command.by_side) isToEnd(target, command.forward) else command.forward) .line_end else .line_start, command.extend),
         .move_to_text_edge => moveTextControlByLines(keyboard, target, if (command.forward) .text_end else .text_start, command.extend),
         .select_all => selectWholeField(target),
         .delete_character => if (isMutable(target)) deleteContent(target, kind, if (command.forward) .forward else .backward, .user),
@@ -3246,7 +3247,10 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         const moves = alongLines(target, key);
         // Where a key takes the caret by lines, in a read-only field too (GitHub
         // #995).
-        if (caretMotion(target, moves, modifiers)) |motion| return moveTextControlByLines(keyboard, target, motion, modifiers.shift);
+        if (caretMotion(target, moves, modifiers)) |motion| {
+            const to_side = isKey(moves, "ArrowLeft") or isKey(moves, "ArrowRight");
+            return moveTextControlByLines(keyboard, target, if (to_side) (if (isToEnd(target, isKey(moves, "ArrowRight"))) .line_end else .line_start) else motion, modifiers.shift);
+        }
         // A page of a text area's lines on. Where its caret goes no further, and from a field of one
         // line, the page around it scrolls (GitHub #1036).
         const page_down = isKey(key, "PageDown");
@@ -3266,15 +3270,13 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
             var platform = interfaces.Navigator.get_platform(navigator) catch return;
             defer platform.deinit(target.ctx.allocator);
             if (isWordModifier(platform.asSlice(), modifiers)) {
-                // Like Selection.modify, direction is logical; visual bidi/RTL
-                // word movement still requires the layout direction machinery.
-                moveTextControlByWord(target, isKey(moves, "ArrowRight"), modifiers.shift);
+                moveTextControlByWord(target, if (isKey(moves, "ArrowRight")) .right else .left, modifiers.shift);
             }
             return;
         }
         if (!modifiers.ctrl and !modifiers.alt and !modifiers.meta and (isKey(moves, "ArrowLeft") or isKey(moves, "ArrowRight"))) {
             if (form_associated.isDisabled(target)) return;
-            moveTextControlByCharacter(target, isKey(moves, "ArrowRight"), modifiers.shift);
+            moveTextControlByCharacter(target, if (isKey(moves, "ArrowRight")) .right else .left, modifiers.shift);
             return;
         }
         if (!isMutable(target)) return;
@@ -3586,24 +3588,64 @@ fn selectionOf(element: *Instance) ?[2]u32 {
     return .{ selection.start, selection.end };
 }
 
+/// Where a step takes the caret of a field: on in its text or back, or to a side as the letters are seen.
+const Way = enum {
+    forward,
+    backward,
+    right,
+    left,
+
+    fn of(command: EditorCommand) Way {
+        return if (command.by_side) (if (command.forward) .right else .left) else if (command.forward) .forward else .backward;
+    }
+
+    fn side(self: Way) ?caret_sides.Side {
+        return switch (self) {
+            .right => .right,
+            .left => .left,
+            .forward, .backward => null,
+        };
+    }
+};
+
+/// Whether the right end of the lines of `field`, or the left one, is where they end.
+fn isToEnd(field: *Instance, right: bool) bool {
+    return caret_sides.isForwardInField(field, "", 0, .line, if (right) .right else .left);
+}
+
 /// ArrowLeft / ArrowRight in a text control, without Ctrl, Alt or Meta: a
-/// selection collapses to its start (left) or end (right); a caret moves one
+/// selection collapses to its left or its right end; a caret moves one
 /// grapheme cluster (Blink and WebKit move by character granularity, a
-/// grapheme cluster); with Shift the focus end moves instead, the anchor
-/// staying. Logical direction: the visual order of bidirectional text needs
-/// the layout backend. The control's own text control selection, through
+/// grapheme cluster), over the one that is seen on that side
+/// (field_caret.toSide); with Shift the focus end moves instead, the anchor
+/// staying. The control's own text control selection, through
 /// its hook (an input's, a textarea's): setSelectionRange would also fire
 /// select, which a caret movement does not.
-fn moveTextControlByCharacter(target: *Instance, forward: bool, extend: bool) void {
+fn moveTextControlByCharacter(target: *Instance, way: Way, extend: bool) void {
     const selection = dom.form_controls.editorSelection(target) orelse return;
     var value = getValue(target) orelse return;
     defer value.deinit(target.ctx.allocator);
     const caret = if (selection.backward) selection.start else selection.end;
-    const next = if (!extend and selection.start != selection.end)
-        (if (forward) selection.end else selection.start)
-    else
-        graphemeBoundary(value.asSlice(), caret, forward);
-    moveCaretTo(target, selection, .{ .offset = next }, extend);
+    if (!extend and selection.start != selection.end) {
+        const is_end = if (way.side()) |side| isToEnd(target, side == .right) else way == .forward;
+        return moveCaretTo(target, selection, .{ .offset = if (is_end) selection.end else selection.start }, extend);
+    }
+    var from = caret;
+    var forward = way == .right or way == .forward;
+    if (way.side()) |side| if (field_caret.toSide(target, caret, side)) |step| switch (step) {
+        .to => |to| {
+            // (Over the letter that is seen at the end of a run it may come to another place of the same offset.)
+            if (to.offset == caret) return to.taken(target);
+            return moveCaretTo(target, selection, to, extend);
+        },
+        .along => |along| {
+            from = along.from;
+            forward = along.is_forward;
+        },
+    };
+    const next = graphemeBoundary(value.asSlice(), from, forward);
+    // (`from` may be the other end of the line that the caret is at an end of, and the text ends there.)
+    moveCaretTo(target, selection, .{ .offset = if (next == from) caret else next }, extend);
 }
 
 /// The user takes the end of `selection`, `target`'s, that moves to `next`: with
@@ -4031,12 +4073,14 @@ test "word modifier follows navigator platform and rejects combined shortcuts" {
 
 /// Blink MoveCommands / SelectionModifier at 8d5ba1795f0c: word commands
 /// move the focus endpoint, and extending preserves the selection's anchor.
-fn moveTextControlByWord(target: *Instance, forward: bool, extend: bool) void {
+fn moveTextControlByWord(target: *Instance, way: Way, extend: bool) void {
     const selection = dom.form_controls.editorSelection(target) orelse return;
     var value = getValue(target) orelse return;
     defer value.deinit(target.ctx.allocator);
+    const text = value.asSlice();
     const caret = if (selection.backward) selection.start else selection.end;
-    moveCaretTo(target, selection, .{ .offset = wordFrom(target, value.asSlice(), caret, forward) }, extend);
+    const forward = if (way.side()) |side| caret_sides.isForwardInField(target, text, infra.wtf8.positionOfCodeUnit(text, caret).byte, if (isPassword(target)) .line else .word, side) else way == .forward;
+    moveCaretTo(target, selection, .{ .offset = wordFrom(target, text, caret, forward) }, extend);
 }
 
 /// Where the key of a word takes the caret of `field` from `offset`. The whole of a password is one word: nobody sees where the spaces are in it, and the caret would

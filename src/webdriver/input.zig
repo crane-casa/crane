@@ -821,7 +821,7 @@ fn targetAt(ctx: DispatchContext, action: *const Action, over: f64) Target {
 
 /// What is at the in-view centre of `element` plus the offset: "let x and y be the result of calculating the element's in-view center point", and no more (WebDriver
 /// 15.2.3), so what lies over the element is under the pointer, as in Chrome 159, Firefox 162 and Safari 27.3. The element itself where nothing says what is there, and for
-/// Element Click (`is_click`) of one without a size: a browser clicks none, and Crane lays out no MathML (TODO(GitHub #2435)), whose links would have one. A place before the start of the page
+/// Element Click (`is_click`) of an area, which its picture shows. A place before the start of the page
 /// is outside of every window; one beyond its end is taken, where a browser refuses what is not in view: how far down an element is, Crane
 /// guesses (docs/deviations.md).
 fn elementTarget(element: *Instance, action: *const Action, is_click: bool) Target {
@@ -830,7 +830,7 @@ fn elementTarget(element: *Instance, action: *const Action, is_click: bool) Targ
         const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return .{ .failure = noSuchWindow() };
         const point = html.pointer_point.fromPage(document, on_page);
         if (point.x < 0 or point.y < 0) return .{ .failure = out_of_bounds };
-        if (!is_click or html.pointer_point.hasSize(element)) if (html.pointer_point.elementAt(html.focus.topLevelDocumentOf(document), on_page)) |hit| return .{ .target = .{ .hit = hit, .at = at } };
+        if (!is_click or !html.form_associated.isElementNamed(element, "area")) if (html.pointer_point.elementAt(html.focus.topLevelDocumentOf(document), on_page)) |hit| return .{ .target = .{ .hit = hit, .at = at } };
     }
     return .{ .target = .{ .hit = user_input.hitTest(element, action.x, action.y), .at = at } };
 }

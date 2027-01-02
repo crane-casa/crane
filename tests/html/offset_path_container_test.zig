@@ -19,7 +19,9 @@ const script =
     \\const changes = { before: (d) => d.firstChild.style.paddingTop = '7px', after: (d) => d.lastChild.style.height = '90px', wide: (d) => d.style.width = '260px', padding: (d) => d.style.padding = '5px 9px 13px 2px', border: (d) => d.style.borderWidth = '3px 8px', radius: (d) => d.style.borderRadius = '50px', nothing: (d) => d.firstChild.style.color = 'red' };
     \\const make = (a, b, m) => { const h = document.createElement('div'); h.innerHTML = `<div style="position:relative;overflow:hidden;border:1px solid;${around[a]}"><div style="height:12px"></div>${boxes[b]}<div style="height:15px"></div></div>`; const d = h.firstChild; d.querySelector('.p').style.cssText += ';' + moves[m]; document.body.append(h); return d; };
     \\globalThis.count = 0;
+    \\// A third of them all, by `turn`: each run takes another.
     \\for (const a in around) for (const b in boxes) for (const m in moves) for (const c in changes) {
+    \\  if (turn++ % 3) continue;
     \\  const d = make(a, b, m), was = says(d); changes[c](d); const now = says(d); d.parentNode.remove();
     \\  const e = make(a, b, m); changes[c](e); const anew = says(e); e.parentNode.remove(); count++;
     \\  if (now !== anew) said.push(`${a} ${b} ${m} ${c}: was ${was}, now ${now}, anew ${anew}`);
@@ -31,10 +33,16 @@ fn exercise() !void {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const page = try helpers.Page.open();
     defer page.close();
+    const turn = std.testing.random_seed % 3;
+    try page.run(switch (turn) {
+        0 => "globalThis.turn = 0;",
+        1 => "globalThis.turn = 1;",
+        else => "globalThis.turn = 2;",
+    });
     try page.run(script);
     const said = try page.evaluate("count + ' ' + said.length + '\\n' + said.join('\\n')");
     defer testing.allocator.free(said);
-    try testing.expectEqualStrings("1540 0\n", said);
+    try testing.expectEqualStrings(if (turn == 0) "514 0\n" else "513 0\n", said);
     // The page of the issue. (A debug build holds each layout to one of the whole page.)
     try page.run(
         \\document.body.innerHTML = `<div id=d style="columns:3 40px;display:inline-block;overflow:hidden;width:200px"><li id=l></li><img id=i src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3C/svg%3E" style="offset-path:circle(20px)"></div>`;

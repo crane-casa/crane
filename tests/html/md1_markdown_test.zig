@@ -523,16 +523,33 @@ test "dump: html is the root element's markup; a selector names a subtree; the b
     }
 }
 
-test "dump: a deep tree is walked without recursion" {
+/// On two megabytes of stack: 128 bytes for each of 16,384 elements in one another, which no step has that calls itself. (A script makes them: the parser nests 512
+/// at the most. Each time the chain is twice as deep.)
+fn deepTree() !void {
     var page = try Page.init();
     defer page.deinit();
-    var markup: std.ArrayList(u8) = .empty;
-    defer markup.deinit(testing.allocator);
-    try markup.appendSlice(testing.allocator, "<!doctype html><body>");
-    for (0..5000) |_| try markup.appendSlice(testing.allocator, "<div><span>");
-    try markup.appendSlice(testing.allocator, "deep");
-    try page.load(markup.items);
+    try page.load("<!doctype html><body>");
+    try page.browser.current_context.?.runScript(
+        \\{ const top = document.createElement('div'); let bottom = top.appendChild(document.createElement('span'));
+        \\for (let deep = 2; deep < 16384; deep *= 2) { bottom.append(top.cloneNode(true)); bottom = top.querySelector(':empty'); }
+        \\bottom.append('deep'); document.body.append(top); }
+    );
     var result = try page.dump(.{ .format = .markdown });
     defer result.deinit(testing.allocator);
     try testing.expect(std.mem.indexOf(u8, result.text, "deep") != null);
+}
+
+test "dump: a deep tree is walked without recursion" {
+    const Run = struct {
+        failure: ?anyerror = null,
+        fn thread(self: *@This()) void {
+            deepTree() catch |err| {
+                self.failure = err;
+            };
+        }
+    };
+    var run: Run = .{};
+    const thread = try std.Thread.spawn(.{ .stack_size = 2 * 1024 * 1024 }, Run.thread, .{&run});
+    thread.join();
+    if (run.failure) |err| return err;
 }

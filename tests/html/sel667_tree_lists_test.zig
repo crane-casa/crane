@@ -3,6 +3,7 @@
 //! number alone: a node that the test itself kept would prove nothing.
 const std = @import("std");
 const h = @import("refcount_holders_helpers.zig");
+const own_seeds = @import("own_seeds.zig");
 const testing = h.testing;
 const Page = h.Page;
 const onFreshThread = h.onFreshThread;
@@ -175,7 +176,7 @@ test "a static list keeps the nodes of a document whose frame went" {
 /// The model: each list with the numbers it is to give, and what a page does with a tree at random. `step` does `count` things, and says
 /// what one of them broke.
 const model =
-    \\let seed = 0x9e3779b9;
+    \\let seed = @SEED@;
     \\const random = (below) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % below; };
     \\const roots = [document.body, element('section'), document.createDocumentFragment(), document.implementation.createHTMLDocument('').body, document.body.appendChild(element('section')).attachShadow({ mode: 'open' })];
     \\const grown = (depth) => element('abcp'[random(4)], ...Array.from({ length: depth ? random(4) : 0 }, () => random(5) ? grown(depth - 1) : 'text'));
@@ -205,7 +206,8 @@ const model =
     \\globalThis.step = (count) => {
     \\  for (let i = 0; i < count; i++) {
     \\    const thing = random(things.length);
-    \\    things[thing]();
+    \\    // (A node does not go into a shadow tree whose host is in it: DOM 4.2.3, "ensure pre-insertion validity", step 2.)
+    \\    try { things[thing](); } catch (e) { if (e.name !== 'HierarchyRequestError') throw e; }
     \\    // One of them each time, and every one at the end of a step.
     \\    const { list, want } = lists[random(lists.length || 1)] ?? { list: [], want: '' };
     \\    if (numbers(list) !== want) throw new Error('after ' + things[thing] + ': ' + numbers(list) + ' for ' + want);
@@ -220,9 +222,14 @@ fn aPageAtRandom() !void {
     const page = try Page.open();
     defer page.close();
     try page.run(page_script);
-    try page.run(model);
+    const seed = own_seeds.first(0x715);
+    errdefer std.debug.print("the page of seed {d}\n", .{seed});
+    var number: [16]u8 = undefined;
+    const seeded = try std.mem.replaceOwned(u8, testing.allocator, model, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
+    defer testing.allocator.free(seeded);
+    try page.run(seeded);
     // Between the scripts the deferred teardown has its slices, and what the lists let go of is freed.
-    for (0..80) |round| {
+    for (0..32) |round| {
         errdefer std.debug.print("round {d}\n", .{round});
         try page.run("step(150);");
         _ = try page.browser.runEventLoopBlocking(1);

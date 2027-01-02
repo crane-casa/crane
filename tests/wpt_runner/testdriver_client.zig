@@ -32,7 +32,7 @@
 
 const std = @import("std");
 const browser_mod = @import("browser");
-const webdriver = @import("webdriver");
+const webdriver = @import("webdriver_remote");
 const clock = @import("clock");
 
 const Browser = browser_mod.Browser;

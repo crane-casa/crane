@@ -11,6 +11,7 @@
 const std = @import("std");
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
+const random_pages = @import("random_pages_and_copies.zig");
 
 const a = std.testing.allocator;
 
@@ -75,8 +76,8 @@ test "a change that one :has() reads has no element styled again that another on
 /// Two frames: `own` has a page, and `holds()` has a copy of its whole document put into the other one and compares every style. The copy's elements are new
 /// ones, so none of its styles was there before a change.
 const two_frames =
-    \\const frame = () => { const f = document.createElement('iframe'); f.style.width = '600px'; document.body.append(f); return f.contentWindow; };
-    \\const own = frame(), other = frame(), doc = own.document;
+    \\const frame = (id) => { const f = document.createElement('iframe'); f.id = id; f.style.width = '600px'; document.body.append(f); return f.contentWindow; };
+    \\const own = frame('own'), other = frame('other'), doc = own.document;
     \\const all = (of) => { const found = []; const walk = (e) => { if (e.localName !== 'style') found.push(e); if (e.shadowRoot) for (const c of e.shadowRoot.children) walk(c); for (const c of e.children) walk(c); }; walk(of.documentElement); return found; };
     \\const read = (view) => all(view.document).map((e) => { const s = view.getComputedStyle(e); return [e.localName, s.color, s.marginLeft, s.getPropertyValue('--v'), view.getComputedStyle(e, '::before').content, view.getComputedStyle(e, '::after').content].join(); });
     \\globalThis.holds = () => { const kept = read(own), copy = doc.documentElement.cloneNode(true), to = other.document; to.replaceChild(copy, to.documentElement); const anew = read(other);
@@ -244,28 +245,12 @@ const random_page =
     \\  (e) => { if (e !== doc.body && !e.shadowRoot) e.remove(); }, (e) => { if (e !== doc.body && !e.shadowRoot) e.remove(); }, (e) => { const into = some(); if (e !== doc.body && !e.contains(into) && !e.shadowRoot) into.append(e); }, (e) => { if (e !== doc.body) e.textContent = one(['', '', 'y']); }, (e) => { const t = [...e.childNodes].find((n) => n.nodeType === 3); if (t) t.data = one(['', 'z']); else e.prepend('w'); },
     \\  () => { const list = all(doc).filter((e) => e.localName === 'input'); if (list.length) { const i = one(list); i.checked = !i.checked; i.toggleAttribute('checked', i.checked); } }, () => { if (!next(3)) { const s = one(sheets); if (s.isConnected) s.textContent = text(s.getRootNode() !== doc); } }, () => { if (!few && !next(4)) put(doc.head, false); } ];
     \\globalThis.last = []; globalThis.step = () => { last = []; for (let k = 1 + next(3); k > 0; k--) { const at = next(change.length); last.push(at); change[at](some()); switch (next(6)) { case 0: own.getComputedStyle(some()).color; break; case 1: doc.body.offsetHeight; break; case 2: own.getComputedStyle(some(), '::before').content; break; } } };
-    \\globalThis.sheetsNow = () => sheets.filter((x) => x.isConnected).map((x) => (x.getRootNode() === doc ? '' : 'in a tree ') + x.textContent).join(' | '); globalThis.size = () => { if (next(2)) doc.body.offsetHeight; }; read(own); }
+    \\globalThis.sheetsNow = () => sheets.filter((x) => x.isConnected).map((x) => (x.getRootNode() === doc ? '' : 'in a tree ') + x.textContent).join(' | '); globalThis.copies = () => { const copy = doc.documentElement.cloneNode(true), to = other.document; to.replaceChild(copy, to.documentElement); }; globalThis.told = () => `after ${last} with ${sheetsNow()} in ${doc.body.outerHTML.slice(0, 1500)}`; globalThis.size = () => { if (next(2)) doc.body.offsetHeight; }; read(own); }
 ;
 
 fn asInACopy() !void {
-    var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x1929);
-    for (0..8) |_| {
-        const seed = prng.random().int(u31) | 1;
-        errdefer std.debug.print("a random page of seed {d}\n", .{seed});
-        const page = try helpers.Page.open();
-        defer page.close();
-        var number: [16]u8 = undefined;
-        const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
-        defer a.free(script);
-        try page.run(script);
-        for (0..20) |round| {
-            errdefer std.debug.print("round {d}\n", .{round});
-            try page.run("step(); size();");
-            const said = try page.evaluate("(() => { const said = holds(); return said === 'ok' ? said : `${said} after ${last} with ${sheetsNow()}`; })()");
-            defer a.free(said);
-            try std.testing.expectEqualStrings("ok", said);
-        }
-    }
+    // (A paragraph's opacity has a transition on some of them, and runs.)
+    try random_pages.hold(.{ .script = random_page, .salt = 0x1929, .pages = 8, .steps = 20, .every = 1, .step = "step(); size();", .pseudos = &.{ null, "before", "after" }, .skip = &.{.opacity} });
 }
 
 test "on random pages with :has() of each shape every style after a change is the one that a copy of the page has" {

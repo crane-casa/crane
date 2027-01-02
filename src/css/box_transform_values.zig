@@ -145,6 +145,14 @@ pub const List = struct {
         }
         return list;
     }
+    /// Whether computing would leave this list as it is, one that was made of computed ones.
+    pub fn isSettled(self: *const List) bool {
+        for (self.items) |function| {
+            if (!function.computed) return false;
+            for (function.arguments) |number| if (!number.isSettled()) return false;
+        }
+        return true;
+    }
     pub fn serialize(self: *const List, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
         for (self.items, 0..) |function, i| {
             if (i != 0) try out.append(allocator, ' ');

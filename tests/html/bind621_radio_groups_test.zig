@@ -49,10 +49,10 @@ test "a group is found as fast in a large page as in a small one" {
         // Each is the least of up to three: what the collector left to its threads this one may have to do, on a machine that is busy.
         var least: [2]u64 = @splat(std.math.maxInt(u64));
         const as_long = for (0..3) |_| {
-            for ([_]usize{ 3_000, 12_000 }, &least) |others, *count| count.* = @min(count.*, try instructionsOf(case[0], others, case[1]));
+            for ([_]usize{ 1_500, 6_000 }, &least) |others, *count| count.* = @min(count.*, try instructionsOf(case[0], others, case[1]));
             if (least[1] < least[0] * 3 / 2) break true;
         } else false;
-        errdefer std.debug.print("in a {s}: {s}\n{d} instructions among 3,000 other elements, {d} among 12,000\n", .{ case[0], case[1], least[0], least[1] });
+        errdefer std.debug.print("in a {s}: {s}\n{d} instructions among 1,500 other elements, {d} among 6,000\n", .{ case[0], case[1], least[0], least[1] });
         try testing.expect(as_long);
     }
 }

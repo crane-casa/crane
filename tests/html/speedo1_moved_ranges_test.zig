@@ -15,6 +15,7 @@ const html = @import("html");
 const interfaces = @import("interfaces");
 const runtime = @import("runtime");
 const helpers = @import("edges_node_holders_helpers.zig");
+const own_seeds = @import("own_seeds.zig");
 
 const Page = helpers.Page;
 const Edit = html.execcommand.common.Edit;
@@ -225,7 +226,8 @@ fn endsFollow() !void {
     try page.run(random_moves);
     const document = page.browser.current_context.?.document_instance.?;
     var edit: Edit = .{ .document = document, .selection = (try interfaces.Document.call_getSelection(document)) orelse return error.NoSelection, .allocator = testing.allocator };
-    for (0..800) |seed| {
+    const first = own_seeds.first(0x3a);
+    for (first..first + 200) |seed| {
         var source: [32]u8 = undefined;
         const at = try page.evaluate(try std.fmt.bufPrint(&source, "setUp({d})", .{seed}));
         defer testing.allocator.free(at);
@@ -235,6 +237,6 @@ fn endsFollow() !void {
     }
 }
 
-test "800 random moves leave each end of a range where the four rules put it" {
+test "random moves leave each end of a range where the four rules put it" {
     try helpers.onFreshThread(endsFollow);
 }

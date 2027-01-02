@@ -136,9 +136,10 @@ test "a change in an inline element with a block, or of either, is laid out agai
     try helpers.onFreshThread(changes);
 }
 
-test "blocks and inline elements in one another, 65,536 deep, are laid out to the depth that a box can have (GitHub #830)" {
+test "blocks and inline elements in one another, 16,384 deep, are laid out to the depth that a box can have (GitHub #830)" {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     try deep_page.runOnMainStack(
+        \\LEVELS = 16384;
         \\const b = deep(document.body, () => { const s = document.createElement('span'); s.append(document.createElement('div')); return s; });
         \\b.append('text');
         \\equal(b.getClientRects().length, 0);

@@ -1544,8 +1544,8 @@ pub fn writeFooter(writer: *std.Io.Writer) std.Io.Writer.Error!void {
 }
 
 /// Whose panic a program has: Crane's, with what the program says of itself, or Zig std's, in so
-/// many seconds (`BoundedStdHandler`), or for as long as it takes.
-pub const Whose = union(enum) { crane: BuildInfo, std: ?u32 };
+/// many seconds (`BoundedStdHandler`).
+pub const Whose = union(enum) { crane: BuildInfo, std: u32 };
 
 /// Build a `root.panic` namespace carrying `whose` at comptime so even an
 /// early panic before `main` reports the exact Crane version and commit SHA.
@@ -1558,7 +1558,7 @@ pub fn PanicHandler(comptime whose: Whose) type {
             @branchHint(.cold);
             const info = switch (whose) {
                 .crane => |info| info,
-                .std => |seconds| if (seconds) |s| BoundedStdHandler(s).panic(msg, first_trace_addr) else std.debug.defaultPanic(msg, first_trace_addr),
+                .std => |seconds| BoundedStdHandler(seconds).panic(msg, first_trace_addr),
             };
             unblockFatalSignals();
 

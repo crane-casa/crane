@@ -144,6 +144,15 @@ test "the browser's process holds no more of a tab than its sites may have there
     try two.expect(1, key, "two", null);
 }
 
+/// What `area` says that it holds is what it does (GitHub #2577).
+fn expectItsSize(area: storage.StorageProxyMap) !void {
+    const said = area.usage();
+    var all: u64 = 0;
+    var each = area.backing_map.iterator();
+    while (each.next()) |one| all += one.key_ptr.len + one.value_ptr.len;
+    try testing.expectEqual(all, said);
+}
+
 test "the two processes that a tab has for a while have one session storage: each reads what the other has written, and both the same when they rest (GitHub #2559)" {
     if (comptime !ipc.built_in) return error.SkipZigTest;
     var old: Two = undefined;
@@ -173,6 +182,7 @@ test "the two processes that a tab has for a while have one session storage: eac
         for ([_]usize{ writes, 1 - writes }) |which| try ([_]*Two{ &old, &new })[which].heard();
         for ([_][]const u8{ "one", "two" }) |name| try testing.expectEqualDeep(areas[writes].get(name), areas[1 - writes].get(name));
         try testing.expectEqual(areas[0].count(), areas[1].count());
+        for (areas) |area| try expectItsSize(area);
     }
     try (try storage.obtainSessionStorageBottleMap(&sheds[1], framed, .sessionStorage)).?.set("one", "the new one's");
     for ([_]*Two{ &new, &old }) |two| try two.heard();
@@ -209,6 +219,7 @@ test "the two processes that a tab has for a while have one session storage: eac
         try testing.expectEqualDeep(areas[0].get(name), areas[1].get(name));
         if (areas[0].get(name)) |value| try new.expect(1, key, name, value) else try new.expect(1, key, name, null);
     }
+    for (areas) |area| try expectItsSize(area);
     // The old one goes, and the new one has all that it had.
     const count = areas[1].count();
     old.relay.forget(1);

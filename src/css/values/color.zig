@@ -64,10 +64,9 @@ pub const Color = struct {
     pub const green = Color.rgb(0, 128, 0);
     pub const blue = Color.rgb(0, 0, 255);
 
-    /// Check if two colors are equal.
+    /// Whether nothing tells the two apart: a text says thousandths of the alpha, and two that are less than one apart may be two texts (GitHub #2649).
     pub fn eql(self: Color, other: Color) bool {
-        return self.r == other.r and self.g == other.g and
-            self.b == other.b and @abs(self.a - other.a) < 0.001;
+        return self.r == other.r and self.g == other.g and self.b == other.b and self.a == other.a;
     }
 };
 

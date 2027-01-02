@@ -308,6 +308,23 @@ test "an operator has its spaces on both sides, by where it stands and by what i
     });
 }
 
+test "a part of a formula that is out of its flow stands in no row: an operator alone in it is one of its own, and not one that nobody says anything of (GitHub #2655)" {
+    const alone = (try placesIn(1, "<div><math><mrow t=m><mo>{</mo></mrow></math></div>", .{"m"}))[0];
+    for ([_][]const u8{ "position:absolute", "position:fixed" }) |style| {
+        var buffer: [256]u8 = undefined;
+        const own = (try placesIn(1, try std.fmt.bufPrint(&buffer, "<div><math><mi>x</mi><mrow t=m style=\"{s}\"><mo>{{</mo></mrow></math></div>", .{style}), .{"m"}))[0];
+        try testing.expectEqual(alone.width, own.width);
+        try testing.expectEqual(alone.height, own.height);
+    }
+}
+
+test "an operator alone in a formula within a formula has the form of where that stands, as in any row (3.2.4.1, 3.2.4.2)" {
+    // (Behind a letter a bar has no spaces, which a `<math>` would add once more; between two it has.)
+    const in_row = (try placesIn(1, "<math t=m><mi>x</mi><mrow><mo>|</mo></mrow></math>", .{"m"}))[0];
+    const in_formula = (try placesIn(1, "<math t=m><mi>x</mi><math><mo>|</mo></math></math>", .{"m"}))[0];
+    try testing.expectEqual(in_row, in_formula);
+}
+
 test "a formula that is an arrow with something over it and nothing else has the spaces that its attributes say, and an operator that is bare or has a script those of the dictionary" {
     const row = struct {
         fn widthOf(markup: []const u8) !f64 {
@@ -413,8 +430,8 @@ test "a root has its sign before what is in it, as high as that, and its index b
     try testing.expectEqual(0, rtl[1].x);
 }
 
-/// How often `what` is a word of the picture of `markup`.
-fn paintedIn(markup: []const u8, what: []const u8) !usize {
+/// The picture of `markup`. Nothing of its page is painted but what the layout has itself: each letter as a square, or as one with `in_letters`.
+fn pictureOf(markup: []const u8, in_letters: bool) !@import("platform").display_list.Owned {
     const TestTree = @import("test_tree.zig").TestTree;
     const platform = @import("platform");
     var page = try test_page.Page.init(markup, "");
@@ -426,15 +443,56 @@ fn paintedIn(markup: []const u8, what: []const u8) !usize {
         }
     }.nothing;
     page.layout.setSource(source);
+    if (in_letters) for (page.tree.nodes.items) |*node| {
+        node.style.font_family_len = 0;
+        node.style.font_generic = .serif;
+    };
     var builder: platform.display_list.Builder = .init(testing.allocator);
     defer builder.deinit();
     try testing.expect(try page.layout.displayList(TestTree.document, .{ .width = 800, .height = 600 }, &builder));
-    var list = try builder.finish(.{ .x = 800, .y = 600 });
+    return builder.finish(.{ .x = 800, .y = 600 });
+}
+
+/// How often `what` is a word of the picture of `markup`.
+fn paintedIn(markup: []const u8, what: []const u8) !usize {
+    var list = try pictureOf(markup, false);
     defer list.deinit();
     var said: std.Io.Writer.Allocating = .init(testing.allocator);
     defer said.deinit();
-    try platform.display_list.write(&list.list, &said.writer);
+    try @import("platform").display_list.write(&list.list, &said.writer);
     return std.mem.count(u8, said.written(), what);
+}
+
+/// What the letters of the picture of `markup` say, in the order of painting, a space between two that are drawn one by one; and how many pieces show all of a text together, in which every one says it.
+fn saidIn(markup: []const u8, out: *std.Io.Writer) !usize {
+    const dl = @import("platform").display_list;
+    var list = try pictureOf(markup, true);
+    defer list.deinit();
+    var together: usize = 0;
+    for (list.list.commandsOf(list.list.main)) |command| switch (list.list.item(command)) {
+        .glyphs => |run| {
+            try out.print("{s}{s}", .{ if (out.end == 0) "" else " ", list.list.textOf(run.text) });
+            const starts = dl.some(list.list.tables.glyph_text, run.glyphs);
+            if (starts.len > 1 and std.mem.allEqual(u32, starts, 0)) together += starts.len;
+        },
+        else => {},
+    };
+    return together;
+}
+
+test "who reads the letters as they were painted, as a PDF's readers do, has a root before what is in it, and a sign of several pieces as one character" {
+    var buffer: [256]u8 = undefined;
+    for ([_][2][]const u8{
+        .{ "<div>a</div><math t=m display=block><mi>x</mi><msqrt><mi>y</mi></msqrt><mi>z</mi></math><div>b</div>", "a x \u{221A} y z b" },
+        .{ "<div>a<math t=m><mi>x</mi><mroot><mi>y</mi><mn>3</mn></mroot><msqrt><msqrt><mi>z</mi></msqrt></msqrt></math>b</div>", "a x \u{221A} y 3 \u{221A} \u{221A} z b" },
+    }) |one| {
+        var out: std.Io.Writer = .fixed(&buffer);
+        _ = try saidIn(one[0], &out);
+        try testing.expectEqualStrings(one[1], out.buffered());
+    }
+    var out: std.Io.Writer = .fixed(&buffer);
+    try testing.expect(try saidIn("<math t=m><mo>(</mo><mspace width=20px height=200px></mspace></math>", &out) > 2);
+    try testing.expectEqualStrings("(", out.buffered());
 }
 
 test "a root is drawn with its sign and its bar, and from right to left the sign is the other way round (3.3.3.1)" {

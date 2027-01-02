@@ -109,7 +109,7 @@ pub const Desk = struct {
     jobs: jobs_.Jobs,
     settings: *const settings_.Settings,
     checks: []const Check,
-    /// Names of tests whose failure has an issue.
+    /// Names of tests whose failure has an issue, and words that have one, between » and « (`results.saysKnown`).
     known: []const []const u8 = &.{},
     /// Whether the checks behind main are there to take out what they find. Until then all stand in front.
     behind: bool = false,
@@ -288,6 +288,7 @@ const Judging = struct {
         }
         if (kind == .@"test" and !is_sure) {
             const alone = (try self.result(name, self.round.head(), check, command)) orelse return;
+            if (try self.couldNotAsk(alone, left.items[0], left.items.len, self.round.head())) return;
             var still: std.ArrayList(Failure) = .empty;
             for (left.items) |f| {
                 // What fails here lands by no other answer than a change that goes back.
@@ -365,6 +366,21 @@ const Judging = struct {
         };
     }
 
+    /// Whether a question had no answer because the build failed and not the test. That says nothing of any change: the
+    /// round stands, and whoever looks hears which build it is. On January 1, 2027 a change of the build made each run of a test by its name fail.
+    fn couldNotAsk(self: *Judging, done: Done, failure: Failure, asked: usize, commit: []const u8) !bool {
+        const arena = self.d.arena;
+        if (done.exit == 0 or try answerOf(arena, done, failure, asked) != .nothing) return false;
+        for (try results.failures(arena, done.log, done.exit)) |f| if (f.kind == .step or f.kind == .compile) {
+            const words = for (f.lines) |line| {
+                if (std.mem.find(u8, line, "error: ") != null) break line;
+            } else f.step;
+            self.stuck = try std.fmt.allocPrint(arena, "nobody could be asked about {s} at {s}, the build fails there: {s}: {s}", .{ failure.names[0], commit[0..9], words, done.path });
+            return true;
+        };
+        return false;
+    }
+
     /// Asks whose each failure of these checks is: of all, or of the tests in front alone that failed each time.
     fn considerEach(self: *Judging, members: []const blame_.Member, ended: []const Ended, which: enum { all, each_time }) !void {
         const arena = self.d.arena;
@@ -374,11 +390,16 @@ const Judging = struct {
             if (which == .each_time and c.stands != .front) continue;
             // What failed by chance has been asked again already.
             if (which == .all) for (try results.chances(arena, done.log)) |f| {
-                if (!(try seen.getOrPut(arena, f.names[0])).found_existing) try self.note(.chance, c, f, done.path);
+                if (!(try seen.getOrPut(arena, f.names[0])).found_existing) try self.note(if (self.saysKnown(f)) .known else .chance, c, f, done.path);
             };
             var groups: std.array_hash_map.String(std.ArrayList(Failure)) = .empty;
             for (try results.failures(arena, done.log, done.exit)) |f| for (try results.apart(arena, f)) |one| {
                 if (which == .each_time and (one.kind != .@"test" or !results.failedEachTime(one))) continue;
+                // What it says has an issue: nobody is asked whose it is.
+                if (self.saysKnown(one)) {
+                    if (which == .all) try self.note(.known, c, one, done.path);
+                    continue;
+                }
                 // One test may fail in two checks.
                 if (one.kind == .@"test" and (try seen.getOrPut(arena, one.names[0])).found_existing) continue;
                 const of = switch (one.kind) {
@@ -501,6 +522,7 @@ const Judging = struct {
                         .nothing => unclear = true,
                         .passes => {},
                     };
+                    if (unclear and !fails and try j.couldNotAsk(done, self.left[0], there, merge)) return false;
                     if (unclear and !fails) {
                         j.stuck = try std.fmt.allocPrint(arena, "{s} says nothing plain at {s}, and whose {s} is hangs on it: {s}/{s}/{s}.log", .{ self.name, merge[0..9], self.left[0].names[0], j.d.settings.runs, merge, self.name });
                         return false;
@@ -528,6 +550,12 @@ const Judging = struct {
         } else false;
     }
 
+    fn saysKnown(self: *const Judging, failure: Failure) bool {
+        return for (self.d.known) |k| {
+            if (results.saysKnown(k, failure)) break true;
+        } else false;
+    }
+
     /// The job that asks about some failures alone, and its name; an empty command where nothing can.
     fn question(self: *Judging, check: *const Check, group: []const Failure) !struct { []const u8, []const u8 } {
         const arena = self.d.arena;
@@ -535,10 +563,9 @@ const Judging = struct {
         for (group) |f| if (f.names.len > 0) try names.append(arena, f.names[0]);
         const all = try std.mem.join(arena, ",", names.items);
         const form = try formOf(arena, check.command);
-        // What an ordinary build said of the same test is no answer for one with the thread checker.
-        const id = @as(u32, @truncate(std.hash.Wyhash.hash(0, if (group[0].kind == .@"test") try std.mem.concat(arena, u8, &.{ all, form }) else all)));
+        const id = @as(u32, @truncate(std.hash.Wyhash.hash(0, all)));
         return switch (group[0].kind) {
-            .@"test" => .{ try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{id}), try aloneCommand(arena, try self.specs(), blame_.suiteOf(group[0].step), form, names.items, results.seedOf(group[0]) orelse "random", try self.limitOf(check, group)) },
+            .@"test" => .{ try questionName(arena, try std.mem.concat(arena, u8, &.{ all, form }), results.seedOf(group[0]) orelse "random"), try aloneCommand(arena, try self.specs(), blame_.suiteOf(group[0].step), form, names.items, results.seedOf(group[0]) orelse "random", try self.limitOf(check, group)) },
             else => |kind| .{
                 if (kind == .web or kind == .row) try std.fmt.allocPrint(arena, "again-{s}-{x:0>8}", .{ check.name, id }) else try std.fmt.allocPrint(arena, "again-{s}", .{check.name}),
                 (try checks_.retryOf(arena, check, self.d.settings.programs, .{ .paths = &.{}, .tests = &.{}, .commit = "{commit}", .base = self.round.main, .item = all })) orelse "",
@@ -617,6 +644,15 @@ fn together(arena: Allocator, group: []const Failure) !Failure {
         try lines.appendSlice(arena, f.lines);
     }
     return .{ .kind = group[0].kind, .step = group[0].step, .names = names.items, .lines = lines.items };
+}
+
+/// The name of the job that asks for tests by their names, with this seed, in a build of this form. Its answer stays
+/// beside the commit for whoever asks the same, and nobody else may take it for his: what an ordinary build said is none
+/// for the thread checker, and what passed with other seeds none for a random page that fails with its own. On January 1,
+/// 2027 a landing that had nothing to do with it would have come out again for such an answer, two hours old.
+pub fn questionName(arena: Allocator, tests_and_form: []const u8, seed: []const u8) ![]const u8 {
+    const what = try std.mem.concat(arena, u8, &.{ tests_and_form, " ", seed });
+    return std.fmt.allocPrint(arena, "alone-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, what)))});
 }
 
 /// Three runs of some tests of one suite, each in a process of its own, with the seed that
@@ -906,7 +942,18 @@ fn failing(comptime suite: []const u8, comptime name: []const u8, comptime how: 
 }
 
 fn aloneName(arena: Allocator, name: []const u8) ![]const u8 {
-    return std.fmt.allocPrint(arena, "alone-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, name)))});
+    return questionName(arena, name, "0x1");
+}
+
+test "a test that failed with another seed is another question, and so is one in another build" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const one = try questionName(arena, "old_test.test.x", "0x1");
+    try testing.expectEqualStrings(one, try questionName(arena, "old_test.test.x", "0x1"));
+    for ([_][]const u8{ try questionName(arena, "old_test.test.x", "0x2"), try questionName(arena, "old_test.test.x", "random"), try questionName(arena, "old_test.test.x -Dsanitize-thread", "0x1") }) |other| {
+        try testing.expect(std.mem.startsWith(u8, other, "alone-") and !std.mem.eql(u8, one, other));
+    }
 }
 
 test "a round is green when every check in front passed; what stands behind runs in front as long as nothing takes changes out" {
@@ -934,7 +981,7 @@ test "whose file does not compile goes back at once; whose test fails when it fa
     const snap = try aloneName(arena, "snap_test.test.snap");
     const red = (try t.verdict(arena, &.{
         try t.end(arena, "tests", "words", 1, failing("tests-html", "snap_test.test.snap", "fail")),
-        try t.end(arena, "repeated", "words", 1, "VERIFY FAIL snap_test.test.snap: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n+- test-verify tests-html failure\nfailed command: x"),
+        try t.end(arena, "repeated", "words", 1, "VERIFY FAIL snap_test.test.snap: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n  its seed: 0x1\ntest-verify\n+- test-verify tests-html failure\nfailed command: x"),
         try t.end(arena, snap, "words", 1, failing("tests-html", "snap_test.test.snap", "fail")),
         try t.end(arena, snap, "layout", 1, failing("tests-html", "snap_test.test.snap", "fail")),
     })).red;
@@ -987,7 +1034,7 @@ test "whose test failed each time goes back while other checks run, once the tre
     defer tmp.cleanup();
     var t: Trial = try .init(arena, &tmp.sub_path);
     const name = "snap_test.test.snap";
-    const verified = "VERIFY FAIL snap_test.test.snap: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n+- test-verify tests-html failure\nfailed command: x";
+    const verified = "VERIFY FAIL snap_test.test.snap: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n  its seed: 0x1\ntest-verify\n+- test-verify tests-html failure\nfailed command: x";
     const his = try t.end(arena, try aloneName(arena, name), "layout", 1, failing("tests-html", name, "fail"));
     const judged = struct {
         /// What is said after some looks, while the whole tests still run.
@@ -1011,7 +1058,7 @@ test "whose test failed each time goes back while other checks run, once the tre
     try testing.expectEqual(1, t.asked.out.len);
     try testing.expectEqualStrings("tests@words repeated@words alone@layout", try t.started(arena));
     // Another suite's test is still asked for: the first one's change is told, and the round is joined again when both are known.
-    const second = "VERIFY FAIL old_test.test.x: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n+- test-verify tests-fetch failure\nfailed command: x";
+    const second = "VERIFY FAIL old_test.test.x: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n  its seed: 0x1\ntest-verify\n+- test-verify tests-fetch failure\nfailed command: x";
     const two = try t.end(arena, "repeated", "words", 1, "test\n" ++ verified ++ "\n" ++ second);
     slow = &.{ "tests", try aloneName(arena, "old_test.test.x") };
     try testing.expectEqual(.wait, std.meta.activeTag(try judged(&t, arena, slow, &.{ two, his })));
@@ -1026,6 +1073,28 @@ test "whose test failed each time goes back while other checks run, once the tre
     }) |ends| {
         try testing.expectEqual(.wait, std.meta.activeTag(try judged(&t, arena, slow, ends)));
         try testing.expectEqual(0, t.asked.out.len);
+    }
+}
+
+test "a build that fails where a test is asked for is no answer about the test: the round stands, and says which build it is" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = try .init(arena, &tmp.sub_path);
+    const name = "old_test.test.x";
+    const alone = try aloneName(arena, name);
+    const fails = try t.end(arena, "tests", "words", 1, failing("tests-fetch", name, "fail"));
+    const broken = "test-launch\n+- fail failure\nerror: build.zig: the step `x` under `test-launch` holds the build's output\nBuild Summary: 436/440 steps succeeded (1 failed)";
+    for ([_][]const jobs_.Fake.End{
+        &.{ fails, try t.end(arena, alone, "words", 1, broken), try t.end(arena, alone, "network", 1, broken) },
+        // At the round's commit the test fails, and a tree between is the one that cannot be built.
+        &.{ fails, try t.end(arena, alone, "words", 1, failing("tests-fetch", name, "fail")), try t.end(arena, alone, "network", 1, broken) },
+    }) |ends| {
+        const why = (try t.verdict(arena, ends)).stuck;
+        try testing.expect(std.mem.startsWith(u8, why, "nobody could be asked about old_test.test.x at "));
+        try testing.expect(std.mem.find(u8, why, "the build fails there: error: build.zig: the step `x` under `test-launch` holds the build's output") != null);
     }
 }
 
@@ -1096,6 +1165,34 @@ test "a test that nobody changed runs alone, then on what was there before: chan
     try testing.expectEqual(.known, (try t.verdict(arena, &.{try t.end(arena, "tests", "words", 1, failing("tests-storage", "x_test.test.y", "leak"))})).green[0].kind);
 }
 
+test "a failure whose own words have an issue is known, whatever the test and its seed, and one without them is not" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = try .init(arena, &tmp.sub_path);
+    const words = "a style that is made again differs from the cascade";
+    const at = comptime "test\n+- test tests-html 3 pass, 1 fail (4 total)\nerror: 'random_test.test.pages' failed:\n       FAIL random_test.test.pages (first run: crash, batch 614 position 0, seed 0x1; alone: crash crash)\n       thread 7 panic: ";
+    const known = try t.end(arena, "tests", "words", 1, at ++ words ++ " in its flags\nfailed command: x");
+    const other = try t.end(arena, "tests", "words", 1, at ++ "index out of bounds\nfailed command: x");
+    const both = try t.end(arena, "tests", "words", 1, at ++ words ++ " in rotate\nerror: 'random_test.test.lines' failed:\n       FAIL random_test.test.lines (first run: crash, batch 1 position 0, seed 0x1; alone: crash crash)\n       thread 8 panic: index out of bounds\nfailed command: x");
+    t.known = &.{"»" ++ words ++ "«"};
+    const green = (try t.verdict(arena, &.{known})).green;
+    try testing.expectEqual(1, green.len);
+    try testing.expectEqual(.known, green[0].kind);
+    // It fails each time with its seed, and nobody is asked about it.
+    try testing.expectEqualStrings("tests@words repeated@words", try t.started(arena));
+    for ([_]jobs_.Fake.End{ other, both }) |fails| {
+        _ = try t.verdict(arena, &.{fails});
+        try testing.expect(std.mem.find(u8, try t.started(arena), "alone@") != null);
+    }
+    // The words of a failure and no others: a test that has them for its name is not meant.
+    t.known = &.{words};
+    _ = try t.verdict(arena, &.{known});
+    try testing.expect(std.mem.find(u8, try t.started(arena), "alone@") != null);
+}
+
 test "a test that came to no end is asked again with a limit from what it takes on main, and once is enough" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -1145,7 +1242,7 @@ test "a test that failed alone too, each time that its own run asked it again, i
     try testing.expectEqual(1, red.out[0].member);
     try testing.expectEqualStrings("tests@words repeated@words alone@main alone@layout alone@network", try t.started(arena));
     // So does one that was repeated.
-    const verified = "VERIFY FAIL old_test.test.x: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n+- test-verify tests-fetch failure\nfailed command: x";
+    const verified = "VERIFY FAIL old_test.test.x: batched 0/10 in one process, alone 0/5\n  first failure: batched run 1: fail\n  its seed: 0x1\ntest-verify\n+- test-verify tests-fetch failure\nfailed command: x";
     try testing.expectEqual(1, (try t.verdict(arena, &.{ try t.end(arena, "repeated", "words", 1, verified), network_fails })).red.out[0].member);
     try testing.expectEqualStrings("tests@words repeated@words alone@main alone@layout alone@network", try t.started(arena));
 }

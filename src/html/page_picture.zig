@@ -283,6 +283,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
     errdefer keep.deinit();
     var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host, .browser = browser, .documentIn = &focus.contentDocumentOf, .document = document };
     var marks: dom.print_marks.Marks = .{ .keep = keep.allocator(), .has_backgrounds = false };
+    picturing.seen = .{ .keep = keep.allocator(), .source = source };
     if (asked == .element) picturing.held = asked.element.held;
     if (asked == .paper) {
         marks.has_backgrounds = asked.paper.has_backgrounds;
@@ -325,6 +326,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
         if (!has_read and !asks) break;
         if (asks and is_shown) _ = isShown(document);
         sizes_known = sizes_known or asks;
+        if (picturing.seen) |*links| links.forget();
         to.deinit();
         to = builderFor(document, asked, allocator);
         if (asked == .element) asked.element.held.clear();
