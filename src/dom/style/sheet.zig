@@ -3253,6 +3253,21 @@ test "a long sheet is indexed to its end" {
     for ([_][]const u8{ "z", "z.y", "z.y.x" }, [_]u32{ 0, 2, 3 }) |name, after| try testing.expectEqualStrings(name, contents.layers.items[before + after]);
 }
 
+test "the index of a sheet has no more room than a few times its text" {
+    var counting: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    try text.appendSlice(testing.allocator, "@layer a");
+    for (0..4_000) |_| try text.appendSlice(testing.allocator, ".a");
+    try text.appendSlice(testing.allocator, " { b { top: 0 } } @layer a.a.a { b { top: 0 } }");
+    const contents = try Contents.parse(counting.allocator(), text.items, .{});
+    defer contents.destroy();
+    try testing.expectEqual(@as(usize, 4_001), contents.layers.items.len);
+    try testing.expectEqual(@as(?u32, 4_000), contents.rules.items[0].layer.index());
+    try testing.expectEqual(@as(?u32, 2), contents.rules.items[1].layer.index());
+    try testing.expect(counting.allocated_bytes < 200 * text.items.len);
+}
+
 test "an @import whose URL holds a parenthesis keeps its media" {
     const contents = try Contents.parse(testing.allocator, "@import url('a.css?pipe=trickle(d1)'); @import url(b.css) print; p { color: red }", .{});
     defer contents.destroy();
