@@ -126,6 +126,6 @@ test "a walk of the objects costs little for each place that is free" {
     const each = try instruction_count.perCall(1, 20, walkAll, .{ engine, &found }) / count;
     try testing.expectEqual(count / 500, found);
     errdefer std.debug.print("{d} instructions for each place\n", .{each});
-    // (Of a Debug program; 81 before.)
-    try testing.expect(each <= instruction_count.budget(16));
+    // (Of a Debug program: 15.8 on macOS, arm64, and 81 when each place was asked by itself. The limit is between the two, with room for another compiler.)
+    try testing.expect(each <= instruction_count.budget(24));
 }
