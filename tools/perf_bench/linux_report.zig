@@ -381,6 +381,12 @@ fn dayText(arena: Allocator, day: i64, year: bool) ![]const u8 {
     return std.fmt.allocPrint(arena, "{s} {d}, {d}", .{ html.months[c.m - 1], c.d, c.y });
 }
 
+/// At the bar of an earlier Crane: "Crane Dec 28", which has one line there.
+fn craneOfDay(arena: Allocator, time: []const u8) ![]const u8 {
+    const c = Civil.of(easternDay(time) orelse 0);
+    return std.fmt.allocPrint(arena, "Crane {s} {d}", .{ html.months[c.m - 1][0..3], c.d });
+}
+
 fn isoText(arena: Allocator, day: i64) ![]const u8 {
     const c = Civil.of(day);
     return std.fmt.allocPrint(arena, "{d}-{d:0>2}-{d:0>2}", .{ c.y, c.m, c.d });
@@ -912,7 +918,7 @@ fn writeSpeed(w: W, arena: Allocator, s: *const speedometer.Shown, on_mac: bool)
 
     var bars: std.ArrayList(Bar) = .empty;
     try bars.append(arena, try scoreBar(arena, s.now, s.now.engine.name.label(), true));
-    if (s.before) |b| try bars.append(arena, try scoreBar(arena, b, if (on_mac) try std.fmt.allocPrint(arena, "Crane {s}", .{try dayText(arena, easternDay(b.time) orelse 0, false)}) else try std.fmt.allocPrint(arena, "Crane {s}", .{try label(arena, b.round)}), false));
+    if (s.before) |b| try bars.append(arena, try scoreBar(arena, b, if (on_mac) try craneOfDay(arena, b.time) else try std.fmt.allocPrint(arena, "Crane {s}", .{try label(arena, b.round)}), false));
     for (s.others) |l| try bars.append(arena, try scoreBar(arena, l, l.engine.name.label(), false));
     try openFigure(w, "area", if (on_mac) 4 else 3, "Score", "a longer bar is better", .none);
     try writeBars(w, bars.items);
@@ -1023,7 +1029,7 @@ fn writeSuiteOf(w: W, arena: Allocator, comptime kind: suites.Suite, s: *const s
         const one: ?[]const u8 = if (kind == .jetstream) null else t.name;
         var bars: std.ArrayList(Bar) = .empty;
         try suiteBar(arena, &bars, s.now, one, s.now.engine.name.label(), true);
-        if (s.before) |b| try suiteBar(arena, &bars, b, one, if (on_mac) try std.fmt.allocPrint(arena, "Crane {s}", .{try dayText(arena, easternDay(b.time) orelse 0, false)}) else try std.fmt.allocPrint(arena, "Crane {s}", .{try label(arena, b.round)}), false);
+        if (s.before) |b| try suiteBar(arena, &bars, b, one, if (on_mac) try craneOfDay(arena, b.time) else try std.fmt.allocPrint(arena, "Crane {s}", .{try label(arena, b.round)}), false);
         for (s.others) |l| try suiteBar(arena, &bars, l, one, l.engine.name.label(), false);
         try openFigure(w, "area", if (on_mac) 4 else 3, t.name, "a longer bar is better", .none);
         try writeBars(w, bars.items);
