@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../css/"><code>css/</code></a></li><li aria-current="page"><code>css-<wbr>display/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">18.17</span><code>css/<wbr>css-<wbr>display/</code></h1>
 <div class="figures" role="group" aria-label="css/css-display/">
-<p class="figures-main"><span class="fg-pass">532</span><span class="fg-of"> / 548</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>16</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>38</dd></div><div class="blk"><dt>Blocking files</dt><dd>2</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">548</span><span class="fg-of"> / 548</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div><dt>Failed</dt><dd>0</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>38</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>225</b> / 281 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">33 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-display/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">38 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="36 clean, 0 with failures, 2 blocking, 0 with no subtests, 0 not run, of 38 files"><span class="m-clean" style="width:94.737%"></span><span class="m-blocking" style="width:5.263%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>36</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>2</dd></div><p class="kinds"><b>2</b> NONE-PASSED</p></dl>
+<div class="meter" role="img" aria-label="38 clean, 0 with failures, 0 blocking, 0 with no subtests, 0 not run, of 38 files"><span class="m-clean" style="width:100.000%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>38</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -254,45 +254,27 @@
 </div>
 </div>
 </details>
-<details class="tf" id="display-math-on-non-mathml-elements.html" data-gate="none-passed" data-pass="0" data-of="10" data-failed="10"><summary><span class="tf-name"><code>display-<wbr>math-<wbr>on-<wbr>non-<wbr>mathml-<wbr>elements.<wbr>html</code></span><span class="tf-n"><b>0</b> / 10<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">10</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="display-math-on-non-mathml-elements.html" data-gate="clean" data-pass="10" data-of="10" data-failed="0"><summary><span class="tf-name"><code>display-<wbr>math-<wbr>on-<wbr>non-<wbr>mathml-<wbr>elements.<wbr>html</code></span><span class="tf-n"><b>10</b> / 10<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-display/display-math-on-non-mathml-elements.html"><code>css/<wbr>css-<wbr>display/<wbr>display-<wbr>math-<wbr>on-<wbr>non-<wbr>mathml-<wbr>elements.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-1fab67e3cff2"><details><summary><span class="mark">FAIL</span><span class="sub-name">computed display on &lt;div style=&quot;display: math;&quot;&gt;</span></summary><pre class="msg">assert_equals: expected &quot;inline&quot; but got &quot;math&quot;</pre></details><a class="self" href="#s-1fab67e3cff2" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4fbec6fad751"><details><summary><span class="mark">FAIL</span><span class="sub-name">computed display on &lt;div style=&quot;display: inline math;&quot;&gt;</span></summary><pre class="msg">assert_equals: expected &quot;inline&quot; but got &quot;math&quot;</pre></details><a class="self" href="#s-4fbec6fad751" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8dfe6aec8f53"><details><summary><span class="mark">FAIL</span><span class="sub-name">computed display on &lt;div style=&quot;display: math inline;&quot;&gt;</span></summary><pre class="msg">assert_equals: expected &quot;inline&quot; but got &quot;math&quot;</pre></details><a class="self" href="#s-8dfe6aec8f53" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e19d9b7ef0b4"><details><summary><span class="mark">FAIL</span><span class="sub-name">computed display on &lt;div style=&quot;display: block math;&quot;&gt;</span></summary><pre class="msg">assert_equals: expected &quot;block&quot; but got &quot;block math&quot;</pre></details><a class="self" href="#s-e19d9b7ef0b4" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-2c19fd4d0360"><details><summary><span class="mark">FAIL</span><span class="sub-name">computed display on &lt;div style=&quot;display: math block;&quot;&gt;</span></summary><pre class="msg">assert_equals: expected &quot;block&quot; but got &quot;block math&quot;</pre></details><a class="self" href="#s-2c19fd4d0360" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ca35525d57f0"><details><summary><span class="mark">FAIL</span><span class="sub-name">computed display on &lt;svg style=&quot;display: math;&quot;&gt;</span></summary><pre class="msg">assert_equals: expected &quot;inline&quot; but got &quot;math&quot;</pre></details><a class="self" href="#s-ca35525d57f0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-bc519394d56e"><details><summary><span class="mark">FAIL</span><span class="sub-name">computed display on &lt;svg style=&quot;display: inline math;&quot;&gt;</span></summary><pre class="msg">assert_equals: expected &quot;inline&quot; but got &quot;math&quot;</pre></details><a class="self" href="#s-bc519394d56e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-acc40a81efd3"><details><summary><span class="mark">FAIL</span><span class="sub-name">computed display on &lt;svg style=&quot;display: math inline;&quot;&gt;</span></summary><pre class="msg">assert_equals: expected &quot;inline&quot; but got &quot;math&quot;</pre></details><a class="self" href="#s-acc40a81efd3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-f5ec9ae2dbc8"><details><summary><span class="mark">FAIL</span><span class="sub-name">computed display on &lt;svg style=&quot;display: block math;&quot;&gt;</span></summary><pre class="msg">assert_equals: expected &quot;block&quot; but got &quot;block math&quot;</pre></details><a class="self" href="#s-f5ec9ae2dbc8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-75da6be40fa1"><details><summary><span class="mark">FAIL</span><span class="sub-name">computed display on &lt;svg style=&quot;display: math block;&quot;&gt;</span></summary><pre class="msg">assert_equals: expected &quot;block&quot; but got &quot;block math&quot;</pre></details><a class="self" href="#s-75da6be40fa1" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>10 passing subtests</summary><ol class="pass-list"><li>computed display on &lt;div style=&quot;display: math;&quot;&gt;</li><li>computed display on &lt;div style=&quot;display: inline math;&quot;&gt;</li><li>computed display on &lt;div style=&quot;display: math inline;&quot;&gt;</li><li>computed display on &lt;div style=&quot;display: block math;&quot;&gt;</li><li>computed display on &lt;div style=&quot;display: math block;&quot;&gt;</li><li>computed display on &lt;svg style=&quot;display: math;&quot;&gt;</li><li>computed display on &lt;svg style=&quot;display: inline math;&quot;&gt;</li><li>computed display on &lt;svg style=&quot;display: math inline;&quot;&gt;</li><li>computed display on &lt;svg style=&quot;display: block math;&quot;&gt;</li><li>computed display on &lt;svg style=&quot;display: math block;&quot;&gt;</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="display-math-on-pseudo-elements-001.html" data-gate="none-passed" data-pass="0" data-of="6" data-failed="6"><summary><span class="tf-name"><code>display-<wbr>math-<wbr>on-<wbr>pseudo-<wbr>elements-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>0</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">6</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="display-math-on-pseudo-elements-001.html" data-gate="clean" data-pass="6" data-of="6" data-failed="0"><summary><span class="tf-name"><code>display-<wbr>math-<wbr>on-<wbr>pseudo-<wbr>elements-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>6</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-display/display-math-on-pseudo-elements-001.html"><code>css/<wbr>css-<wbr>display/<wbr>display-<wbr>math-<wbr>on-<wbr>pseudo-<wbr>elements-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-dd25c2554333"><details><summary><span class="mark">FAIL</span><span class="sub-name">computed display on ::before and ::after for &lt;div class=&quot;block&quot;&gt;</span></summary><pre class="msg">assert_equals: expected &quot;block&quot; but got &quot;block math&quot;</pre></details><a class="self" href="#s-dd25c2554333" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c2f764c8c65e"><details><summary><span class="mark">FAIL</span><span class="sub-name">computed display on ::before and ::after for &lt;math class=&quot;block&quot;&gt;</span></summary><pre class="msg">assert_equals: expected &quot;block&quot; but got &quot;block math&quot;</pre></details><a class="self" href="#s-c2f764c8c65e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d0789bd642a4"><details><summary><span class="mark">FAIL</span><span class="sub-name">computed display on ::before and ::after for &lt;mrow class=&quot;block&quot;&gt;</span></summary><pre class="msg">assert_equals: expected &quot;block&quot; but got &quot;block math&quot;</pre></details><a class="self" href="#s-d0789bd642a4" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-acc60c036430"><details><summary><span class="mark">FAIL</span><span class="sub-name">computed display on ::before and ::after for &lt;div class=&quot;inline&quot;&gt;</span></summary><pre class="msg">assert_equals: expected &quot;inline&quot; but got &quot;math&quot;</pre></details><a class="self" href="#s-acc60c036430" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3a7083b19bcc"><details><summary><span class="mark">FAIL</span><span class="sub-name">computed display on ::before and ::after for &lt;math class=&quot;inline&quot;&gt;</span></summary><pre class="msg">assert_equals: expected &quot;inline&quot; but got &quot;math&quot;</pre></details><a class="self" href="#s-3a7083b19bcc" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a0d62f29fe8e"><details><summary><span class="mark">FAIL</span><span class="sub-name">computed display on ::before and ::after for &lt;mrow class=&quot;inline&quot;&gt;</span></summary><pre class="msg">assert_equals: expected &quot;inline&quot; but got &quot;math&quot;</pre></details><a class="self" href="#s-a0d62f29fe8e" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>computed display on ::before and ::after for &lt;div class=&quot;block&quot;&gt;</li><li>computed display on ::before and ::after for &lt;math class=&quot;block&quot;&gt;</li><li>computed display on ::before and ::after for &lt;mrow class=&quot;block&quot;&gt;</li><li>computed display on ::before and ::after for &lt;div class=&quot;inline&quot;&gt;</li><li>computed display on ::before and ::after for &lt;math class=&quot;inline&quot;&gt;</li><li>computed display on ::before and ::after for &lt;mrow class=&quot;inline&quot;&gt;</li></ol></details>
 </div>
 </div>
 </details>
