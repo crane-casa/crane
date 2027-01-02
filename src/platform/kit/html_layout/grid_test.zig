@@ -3456,3 +3456,62 @@ test "a grid whose lines are vertical is as wide as its rows, where it does not 
         },
     });
 }
+
+test "an item that is no wider than `fit-content` is as wide in a grid as in any other container (CSS Sizing 3 2.1 and 5.2, GitHub #1674)" {
+    // A page that was made for the three browsers looks different here: in Chrome 160, Firefox 162 and Safari 27.3 the item of the first page is 190 px wide, and sticks out of the grid by 70, where it is 120 here. In the block
+    // and the flex container of the second one it is 120 in all three. That of the third one is 120 in Chrome, and 190 in Firefox and Safari. They ask it before its column has a width, and then `fit-content` is as wide as `max-content` there. By the specification the column is as wide as the item needs "if that
+    // hypothetical float's containing block is zero-sized", where `fit-content` is as narrow as the longest word. So the column has the width of the grid, and the item stays in it.
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "as wide as its text",
+            .page =
+            \\<div t=g style="display:grid;width:120px"><div t=a style="width:max-content;max-width:fit-content">AAAA BBBB CCCC DDDD</div></div>
+            ,
+            .browser = "g=0,0,120,20 | a=0,0,120,20",
+        },
+        .{
+            .what = "in a block and in a flex container",
+            .page =
+            \\<div t=g style="width:120px"><div t=a style="width:max-content;max-width:fit-content">AAAA BBBB CCCC DDDD</div></div><div t=h style="display:flex;width:120px"><div t=b style="width:max-content;max-width:fit-content">AAAA BBBB CCCC DDDD</div></div>
+            ,
+            .browser = "g=0,0,120,20 | a=0,0,120,20 | h=0,20,120,20 | b=0,20,120,20",
+        },
+        .{
+            .what = "with a width of its own",
+            .page =
+            \\<div t=g style="display:grid;width:120px"><div t=a style="width:300px;max-width:fit-content">AAAA BBBB CCCC DDDD</div></div>
+            ,
+            .browser = "g=0,0,120,20 | a=0,0,120,20",
+        },
+    });
+}
+
+test "an item with an aspect ratio and a height in percent makes its row as high as its contents (CSS Sizing 3 5.2.1, CSS Sizing 4 4.3, GitHub #1674)" {
+    // While the row has no height the percentage is `auto`, the ratio makes 50 px of the width, and a box with a ratio is no lower than its contents. The heights of the grid and of `a` in the browsers:
+    //   55 px in it                      Chrome 160 and Safari 27.3: 50 and 37.5 (a height in percent has no such minimum there); Firefox 162: 55 and 41.25
+    //   50 px and a margin of 5 in it    50 and 37.5 in all three, for two reasons: in Firefox a margin at the end of a box with a ratio is not counted
+    //   the same without the percentage  Chrome and Safari: 55 and 55; Firefox: 50 and 50
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "a box of 55 px",
+            .page =
+            \\<div t=g style="display:grid;width:100px"><div t=a style="width:100px;height:75%;aspect-ratio:2/1"><div style="height:55px"></div></div></div>
+            ,
+            .browser = "g=0,0,100,55 | a=0,0,100,41.25",
+        },
+        .{
+            .what = "a box of 50 px and a margin of 5",
+            .page =
+            \\<div t=g style="display:grid;width:100px"><div t=a style="width:100px;height:75%;aspect-ratio:2/1"><div style="height:50px;margin-bottom:5px"></div></div></div>
+            ,
+            .browser = "g=0,0,100,55 | a=0,0,100,41.25",
+        },
+        .{
+            .what = "... and no height",
+            .page =
+            \\<div t=g style="display:grid;width:100px"><div t=a style="width:100px;aspect-ratio:2/1"><div style="height:50px;margin-bottom:5px"></div></div></div>
+            ,
+            .browser = "g=0,0,100,55 | a=0,0,100,55",
+        },
+    });
+}

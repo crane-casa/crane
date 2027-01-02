@@ -3687,7 +3687,7 @@ test "how much of its counted profile each round's Crane could use: of an aged o
         if (r.round >= 28) r.engine.optimize = "root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc, counted profile";
         // Round 28L's journal is from before the rows said it.
         r.engine.counted = switch (r.round) {
-            29 => 89.7,
+            29 => 96.7,
             30 => 99.6,
             else => null,
         };
@@ -3695,8 +3695,8 @@ test "how much of its counted profile each round's Crane could use: of an aged o
     const m = try report.build(a, recs.items);
     const page = (try render(a, .{ .linux = &m }, .{})).index_html;
     const progress = try textOf(a, try sectionOf(page, "progress"));
-    // Never more than there is: 89.7 is 89.
-    try expectSays(progress, "Round 29L: 89 of each 100 counts that its Crane was built with fitted its code. The compiler could not use the others.");
+    // Never more than there is: 96.7 is 96.
+    try expectSays(progress, "Round 29L: 96 of each 100 counts that its Crane was built with fitted its code. The compiler could not use the others.");
     for ([_][]const u8{ "Round 28L: ", "Round 30L: ", "%" }) |not| try testing.expect(!has(progress, not));
     try expectSays(try textOf(a, try sectionOf(page, "method")), "Crane is built with a count of how often each part of its code runs: 99 of each 100 counts fitted this round’s.");
     // A series that says nothing of it.

@@ -43,8 +43,42 @@ pub fn summaryLine(a: Allocator, cross: bool, floor: []const u8, smoke: Smoke) !
 /// know it; the program is right all the same.
 pub fn countedText(a: Allocator, report: []const u8) ![]const u8 {
     if (std.mem.indexOf(u8, report, "\nTOO OLD: ") == null) return "";
+    const link = "[counted profile](https://github.com/" ++ repo_slug ++ "/blob/main/docs/releasing.md#the-counted-profile)";
+    if (std.mem.find(u8, report, " percent of what a training page does is as it was counted") != null)
+        return a.dupe(u8, "; slower than it could be on some pages: its optimizer had another " ++ link ++ " than they ask for");
     const end = std.mem.indexOf(u8, report, " percent ") orelse return "";
-    return std.fmt.allocPrint(a, "; slower than it could be: its optimizer still had {s} percent of its [counted profile](https://github.com/" ++ repo_slug ++ "/blob/main/docs/releasing.md#the-counted-profile)", .{report[0..end]});
+    return std.fmt.allocPrint(a, "; slower than it could be: its optimizer still had {s} percent of its " ++ link, .{report[0..end]});
+}
+
+/// What stands before the page that has lost the most (tools/counted_bar.zig `lost_line`).
+const lost_line = "\nthe training page that has lost the most: ";
+
+/// The commit that the profile was recorded at, by the report; null where there was none.
+pub fn countedAt(report: []const u8) ?[]const u8 {
+    const line = std.mem.sliceTo(report, '\n');
+    const before = ", counted on ";
+    const counted = (std.mem.find(u8, line, before) orelse return null) + before.len;
+    const at = (std.mem.findPos(u8, line, counted, " at ") orelse return null) + " at ".len;
+    return line[at..];
+}
+
+/// What the release's log says of a program's counted profile. `seconds`: how long before the program's commit it was recorded.
+pub fn countedLine(a: Allocator, report: []const u8, seconds: ?i64) ![]const u8 {
+    const commit = countedAt(report) orelse return a.dupe(u8, std.mem.sliceTo(report, '\n'));
+    var line: std.Io.Writer.Allocating = .init(a);
+    defer line.deinit();
+    const w = &line.writer;
+    try w.print("its counted profile was recorded at {s}", .{commit[0..@min(commit.len, 9)]});
+    if (seconds) |s| {
+        const hours = @divFloor(s + 1800, 3600);
+        try w.print(", {d} hour{s} before this commit", .{ hours, if (hours == 1) "" else "s" });
+    }
+    try w.print(": {s} percent of its counts fit", .{report[0 .. std.mem.find(u8, report, " percent ") orelse 0]});
+    if (std.mem.find(u8, report, lost_line)) |found| {
+        const at = found + lost_line.len;
+        try w.print(", and the training page that has lost the most has {s} percent less", .{report[at .. std.mem.findPos(u8, report, at, " ") orelse report.len]});
+    }
+    return line.toOwnedSlice();
 }
 
 pub const Info = struct {

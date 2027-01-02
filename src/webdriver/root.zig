@@ -71,7 +71,12 @@ pub const Why = @import("browser.zig").Why;
 /// A browser for each session that is a program of its own. Not where no second process may be started.
 pub const child = if (@import("platform").capabilities.page_processes == .unsupported or @import("platform").capabilities.devtools_transport == .unsupported) struct {} else @import("child.zig");
 pub const Wanted = @import("capabilities.zig").Wanted;
-pub const protocol = @import("webdriver_wire").protocol;
+/// What the two ends say to each other, and how a client of the DevTools protocol reads an answer's id and a window's: for who drives a browser without a
+/// session of WebDriver's (the runner of the web tests, GitHub #2040).
+pub const wire = @import("webdriver_wire");
+pub const responseId = @import("devtools_client").client.responseId;
+pub const parseFrameId = @import("devtools_client").ids.parseFrameId;
+pub const protocol = wire.protocol;
 /// Crane's version, build.zig.zon's: New Session's browserVersion.
 pub const crane_version = @import("build_options").crane_version;
 pub const commands = @import("commands.zig");
