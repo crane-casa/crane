@@ -47,6 +47,7 @@ const compositions = glyphs.compositions;
 const PageFonts = @import("page_fonts.zig").PageFonts;
 const conjuncts = @import("conjuncts.zig");
 const syllabic = @import("syllabic.zig");
+const fractions = @import("fractions.zig");
 
 pub const units_per_em: f64 = 2048;
 
@@ -612,6 +613,10 @@ pub const Font = struct {
                 i = end;
                 continue;
             };
+            if (fractions.isIn(self.face, cp)) if (read.addFraction(self.face, text, from)) |end| {
+                i = end;
+                continue;
+            };
             if (!spaces_pair and cp == ' ') read.before = 0;
             read.add(self.face, cp);
             if (!spaces_pair and cp == ' ') read.before = 0;
@@ -700,6 +705,7 @@ pub const Reading = struct {
             if (compositions.mayEnd(cp)) if (self.composes(face, cp)) return;
             if (syllabic.isOne(cp)) self.has_syllables = true;
         }
+        if (fractions.isIn(face, cp)) self.has_syllables = true;
         const own = unitsOf(face, cp);
         // (What has no width of its own is no letter.)
         if (own == 0) return if (cp == joining.joiner or joining.isJoining(self.before)) self.parts(face, cp);
@@ -721,6 +727,18 @@ pub const Reading = struct {
         if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, run.characters[0]));
         self.letters += syllabic.lettersOf(text, &run);
         self.before = lastLetter(text[from..run.end]);
+        self.is_joined = false;
+        self.emoji.count = 0;
+        return run.end;
+    }
+
+    /// The same of a number that is a fraction (fractions.zig).
+    noinline fn addFraction(self: *Reading, face: *const Face, text: []const u8, from: usize) ?usize {
+        const run = fractions.runAround(face, text, from) orelse return null;
+        self.units += run.unitsIn(from, run.end) + face.kerning.between(self.before, run.characters[0]);
+        if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, run.characters[0]));
+        self.letters += @intCast(run.count);
+        self.before = run.characters[run.count - 1];
         self.is_joined = false;
         self.emoji.count = 0;
         return run.end;
