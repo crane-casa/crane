@@ -356,6 +356,8 @@ fn askAll(advances: *const platform.FontAdvances, random: std.Random) !void {
 
 /// Arabic with marks, a lam and an alef, and joiners; Persian, Urdu, Syriac, N'Ko and Mandaic; Hindi and Khmer.
 const asked_words = [_][]const u8{
+    "1/2",
+    "123/4567890",
     "\u{627}\u{644}\u{633}\u{644}\u{627}\u{645}",
     "\u{627}\u{644}\u{644}\u{651}\u{64E}\u{647}\u{650}",
     "\u{200D}\u{628}\u{64E}\u{651}\u{628}\u{200C}\u{628}\u{200D}",
@@ -386,6 +388,14 @@ const fuzzed = [_][]const u8{
     fixtures ++ "arabic-kufi.ttf",
     fixtures ++ "arabic-amiri.ttf",
     "fonts/noto/NotoSansDevanagari-Regular.ttf",
+    // What a feature does to a letter by itself.
+    "fonts/noto/cjk/NotoSansCJKjp-Regular-subset-halt.otf",
+};
+
+/// What a style may ask of a font: letters that are moved by themselves, and fractions.
+const asked_features = [_]platform.FontFeature{
+    .{ .tag = std.mem.readInt(u32, "palt", .big), .value = 1 }, .{ .tag = std.mem.readInt(u32, "halt", .big), .value = 1 },
+    .{ .tag = std.mem.readInt(u32, "cpsp", .big), .value = 1 }, .{ .tag = std.mem.readInt(u32, "frac", .big), .value = 1 },
 };
 
 const fixtures = "tests/platform/fixtures/fonts/";
@@ -425,7 +435,10 @@ test "fuzz: a font that was cut or changed has letters within their bounds, or n
                     else => std.mem.writeInt(u32, changed[table.record + 12 ..][0..4], random.uintLessThan(u32, @intCast(table.len)), .big),
                 }
             }
-            var face = platform.decodeFont(testing.allocator, .from(changed), .{}, limits) catch |err| switch (err) {
+            var own = limits;
+            own.features = &asked_features;
+            own.feature_count = if (random.boolean()) asked_features.len else 0;
+            var face = platform.decodeFont(testing.allocator, .from(changed), .{}, own) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 else => continue,
             };
@@ -455,5 +468,56 @@ test "a font's letters with no memory for a part of them leave nothing behind" {
                 _ = try face.letters.?.at(.{ .weight = 650 });
             }
         }.run, .{file});
+    }
+    // And of those that a style asks for.
+    for ([_][]const u8{ "fonts/noto/cjk/NotoSansCJKjp-Regular-subset-halt.otf", support ++ "Exo2-SemiBoldCondensed.otf", support ++ "Inter-VF.subset.ttf" }) |path| {
+        const file = try readFont(path);
+        defer testing.allocator.free(file);
+        try testing.checkAllAllocationFailures(testing.allocator, struct {
+            fn run(allocator: std.mem.Allocator, bytes: []const u8) !void {
+                var own = limits;
+                own.features = &asked_features;
+                own.feature_count = asked_features.len;
+                var face = try platform.decodeFont(allocator, .from(bytes), .{}, own);
+                defer face.deinit(allocator);
+                _ = try face.letters.?.at(.{});
+            }
+        }.run, .{file});
+    }
+}
+
+test "a letter that a feature moves by itself is as wide as the feature makes it" {
+    const tag = struct {
+        fn tag(comptime name: *const [4]u8) u32 {
+            return comptime std.mem.readInt(u32, name, .big);
+        }
+    }.tag;
+    const noto = "fonts/noto/cjk/NotoSansCJKjp-Regular-subset-halt.otf";
+    const One = struct { []const u8, []const platform.FontFeature, []const struct { u21, u16 } };
+    // In 1/2048 em: what `hmtx` has and the `XAdvance` of the feature's lookups.
+    for ([_]One{
+        .{ noto, &.{}, &.{ .{ '「', 2048 }, .{ '＃', 2048 } } },
+        .{ noto, &.{.{ .tag = tag("palt"), .value = 1 }}, &.{ .{ '「', 1024 }, .{ '」', 1024 }, .{ '＃', 1679 }, .{ '々', 1931 } } },
+        .{ noto, &.{.{ .tag = tag("halt"), .value = 1 }}, &.{ .{ '「', 1024 }, .{ '＃', 2048 } } },
+        // The last one of a name counts, and two features move a letter twice.
+        .{ noto, &.{ .{ .tag = tag("palt"), .value = 1 }, .{ .tag = tag("palt"), .value = 0 } }, &.{.{ '「', 2048 }} },
+        .{ noto, &.{ .{ .tag = tag("palt"), .value = 1 }, .{ .tag = tag("halt"), .value = 1 } }, &.{ .{ '「', 0 }, .{ '＃', 1679 } } },
+        // What moves a letter down a line leaves it as wide as it is.
+        .{ noto, &.{.{ .tag = tag("vpal"), .value = 1 }}, &.{.{ '「', 2048 }} },
+        .{ support ++ "LinLibertine_Re-4.7.5.woff", &.{}, &.{.{ 'H', 1495 }} },
+        .{ support ++ "LinLibertine_Re-4.7.5.woff", &.{.{ .tag = tag("cpsp"), .value = 1 }}, &.{.{ 'H', 1505 }} },
+    }) |row| {
+        const file = try readFont(row[0]);
+        defer testing.allocator.free(file);
+        var own = limits;
+        own.features = row[1].ptr;
+        own.feature_count = @intCast(row[1].len);
+        var face = try platform.decodeFont(testing.allocator, .from(file), .{}, own);
+        defer face.deinit(testing.allocator);
+        const advances = try face.letters.?.at(.{});
+        for (row[2]) |one| {
+            errdefer std.debug.print("{s}, {d} features, {u}\n", .{ row[0], row[1].len, one[0] });
+            try testing.expectEqual(one[1], advances.of(one[0]));
+        }
     }
 }
