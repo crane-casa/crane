@@ -1,7 +1,8 @@
 //! A transition that begins on an element gives what is below it another value at each frame. What has a transition of its own there goes to the value that it will have (CSS Transitions 1
 //! 3: the after-change style excludes transitions, and inherits "from the after-change style of the parent"), whoever asks for which style first (GitHub #2652).
 //!
-//! What is expected is what Firefox 162 says, and Chrome 160 but for where a font size goes to, which its keyframes give as 0px.
+//! What is expected is what Firefox 162 says, and Chrome 160 but for where a font size goes to, which its keyframes give as 0px. (Safari 27.3 goes after
+//! the value above that moves: 20.4px to 22px.)
 const std = @import("std");
 const testing = std.testing;
 const helpers = @import("edges_node_holders_helpers.zig");
