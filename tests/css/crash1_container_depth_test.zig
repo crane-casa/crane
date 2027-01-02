@@ -11,6 +11,24 @@ const std = @import("std");
 const css = @import("css");
 const testing = std.testing;
 
+/// Runs `body` on a thread whose stack is a sixteenth of a default one's, where a sixteenth of the depth asks the same of a call for each level: a
+/// condition 4,000 deep has 128 bytes for each (GitHub #2043; 60,000 took the 16 MiB, and 15 times the work).
+fn onSmallStack(comptime body: fn () anyerror!void) !void {
+    const Run = struct {
+        failure: ?anyerror = null,
+
+        fn run(self: *@This()) void {
+            body() catch |err| {
+                self.failure = err;
+            };
+        }
+    };
+    var run: Run = .{};
+    const thread = try std.Thread.spawn(.{ .stack_size = 512 * 1024 }, Run.run, .{&run});
+    thread.join();
+    if (run.failure) |err| return err;
+}
+
 fn nested(a: std.mem.Allocator, extra: usize) ![]u8 {
     var text: std.ArrayList(u8) = .empty;
     errdefer text.deinit(a);
@@ -21,13 +39,16 @@ fn nested(a: std.mem.Allocator, extra: usize) ![]u8 {
 }
 
 test "crash1: container conditions nest to media queries' 128 levels; deeper is invalid, not a crash" {
+    try onSmallStack(toTheBound);
+}
+
+fn toTheBound() !void {
     const a = testing.allocator;
     for ([_]struct { extra: usize, valid: bool }{
         .{ .extra = 0, .valid = true },
         .{ .extra = 127, .valid = true },
         .{ .extra = 128, .valid = false },
-        .{ .extra = 10_000, .valid = false },
-        .{ .extra = 60_000, .valid = false },
+        .{ .extra = 4_000, .valid = false },
     }) |case| {
         const text = try nested(a, case.extra);
         defer a.free(text);
@@ -38,13 +59,17 @@ test "crash1: container conditions nest to media queries' 128 levels; deeper is 
 }
 
 test "crash1: a deep style() query is bounded the same way" {
+    try onSmallStack(deepStyleQuery);
+}
+
+fn deepStyleQuery() !void {
     const a = testing.allocator;
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(a);
     try text.appendSlice(a, "style(");
-    try text.appendNTimes(a, '(', 60_000);
+    try text.appendNTimes(a, '(', 4_000);
     try text.appendSlice(a, "--x: 1");
-    try text.appendNTimes(a, ')', 60_001);
+    try text.appendNTimes(a, ')', 4_001);
     var list = try css.container_queries.parse(a, text.items);
     defer if (list) |*l| l.deinit();
     try testing.expect(list == null);
