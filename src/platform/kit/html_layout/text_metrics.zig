@@ -48,6 +48,7 @@ const PageFonts = @import("page_fonts.zig").PageFonts;
 const conjuncts = @import("conjuncts.zig");
 const syllabic = @import("syllabic.zig");
 const fractions = @import("fractions.zig");
+const trims = @import("trims.zig");
 
 pub const units_per_em: f64 = 2048;
 
@@ -238,7 +239,7 @@ pub const Face = struct {
     /// The advance of `character` of `base` where it is shown so.
     fn unitsShown(base: *const Face, how: How, character: u21) u16 {
         const own = unitsOf(base, character);
-        if (how == .upright) return if (own == 0) 0 else 2048;
+        if (how == .upright) return if (own == 0) 0 else @intCast(@max(0, 2048 + @as(i32, if (base.page) |page| page.standsIn(character) else 0)));
         if (how.emojis() != .normal) {
             if (!emoji.hasTwoLooks(character)) return own;
             var room: [3]u21 = undefined;
@@ -343,6 +344,9 @@ pub const Font = struct {
     letter_spacing: f64 = 0,
     word_spacing: f64 = 0,
     autospace: Autospace = .{},
+    /// `text-spacing-trim` (trims.zig).
+    trim: trims.How = .space_all,
+    han: platform.LayoutHan = .unsaid,
     /// Its lines go by their middle (`LayoutStyle.letters`): that is as far from the one side of the letters as from the other, and `ascent` and `descent`
     /// are from there.
     central: bool = false,
@@ -367,6 +371,9 @@ pub const Font = struct {
             .word_spacing = style.word_spacing,
             // (None beside letters that stand on a line which goes down: CSS Text 4 8.4 has it for those that are "not upright".)
             .autospace = if (how == .upright) .{} else .{ .alpha = style.autospace.alpha, .numeric = style.autospace.numeric },
+            // (Nothing is known of the empty halves of letters that are squares.)
+            .trim = if (face.square) .space_all else style.spacing_trim,
+            .han = style.han,
             .central = style.letters != .along_lines,
         };
     }
@@ -547,8 +554,43 @@ pub const Font = struct {
         return .{ .each = if (style.tab_in_px) each else each * self.width(" "), .least = self.advance('0') / 2 };
     }
 
-    /// What stands between `first` and `second` beside their advances, where they are next to one another.
+    /// What stands between `first` and `second` beside their advances, where they are next to one another, and less the empty half that one of them loses.
     pub fn between(self: Font, first: u21, second: u21) f64 {
+        const own = self.besides(first, second);
+        // (No mark is before U+2018 but behind one that is.)
+        return if (self.trim != .space_all and (first >= 0x3000 or second >= 0x2018)) own + self.lostBetween(first, second)[0] + self.lostBetween(first, second)[1] else own;
+    }
+
+    /// How much wider each of the two is beside the other, which is less than nothing for the one that loses its empty half, and nothing for who loses it everywhere.
+    pub noinline fn lostBetween(self: Font, first: u21, second: u21) [2]f64 {
+        if (self.trim == .space_all or self.trim == .trim_all) return .{ 0, 0 };
+        const one: trims.Mark = .of(self.face, first, self.line());
+        const other: trims.Mark = .of(self.face, second, self.line());
+        return switch (trims.between(one.class, other.class, false)) {
+            .none => .{ 0, 0 },
+            .first => .{ self.inPx(one.narrows()), 0 },
+            .second => .{ 0, self.inPx(other.narrows()) },
+        };
+    }
+
+    /// What of `character` is an empty half in its font, how far that moves it and how much wider it is without it, in px; null where it has none.
+    pub fn halfIn(self: Font, character: u21) ?[2]f64 {
+        if (self.trim == .space_all) return null;
+        const mark: trims.Mark = .of(self.face, character, self.line());
+        const half = mark.half orelse return null;
+        return .{ self.inPx(half.moves), self.inPx(half.narrows) };
+    }
+
+    pub fn line(self: *const Font) trims.On {
+        return .{ .down = self.central, .han = self.han };
+    }
+
+    pub fn inPx(self: Font, units: i16) f64 {
+        return @as(f64, @floatFromInt(units)) * self.size / units_per_em;
+    }
+
+    /// `between` without the last of it.
+    pub fn besides(self: Font, first: u21, second: u21) f64 {
         const own = @as(f64, @floatFromInt(self.face.kerning.between(first, second))) * self.size / units_per_em;
         return if (self.autospace.any() and self.autospace.isBetween(first, second)) own + self.size / 8 else own;
     }
@@ -588,7 +630,7 @@ pub const Font = struct {
     /// `width` of a word whose first letter is joined to one that stands before the text where `begins_joined`.
     pub fn widthBehind(self: Font, text: []const u8, begins_joined: bool) f64 {
         if (!begins_joined) return self.width(text);
-        var read: Reading = .{ .autospace = self.autospace, .begins_joined = true };
+        var read: Reading = .{ .autospace = self.autospace, .trim = self.trim, .on = self.line(), .begins_joined = true };
         return self.widthAfter(&read, text, true);
     }
 
@@ -611,7 +653,7 @@ pub const Font = struct {
     }
 
     fn widthByLetters(self: Font, text: []const u8, comptime spaces_pair: bool) f64 {
-        var read: Reading = .{ .autospace = self.autospace };
+        var read: Reading = .{ .autospace = self.autospace, .trim = self.trim, .on = self.line() };
         return self.widthAfter(&read, text, spaces_pair);
     }
 
@@ -643,12 +685,19 @@ pub const Font = struct {
 /// What the letters of a text come to as they are read, one after the other: `Font.width` of them, for who goes over them anyway (inline.zig
 /// `Collector.text`).
 /// CSS Text 4 8.4, `text-autospace`: which neighbours of an ideograph have an eighth of an em between it and them.
-pub const Autospace = packed struct(u2) {
+pub const Autospace = packed struct(u3) {
     alpha: bool = false,
     numeric: bool = false,
+    /// (Nothing of the property:) the letter before is a mark that closes and has its empty half yet (trims.zig), which what comes may take away. It is here because each letter asks for one of these.
+    closes: bool = false,
 
     pub fn any(self: Autospace) callconv(hot) bool {
-        return @as(u2, @bitCast(self)) != 0;
+        return @as(u3, @bitCast(self)) != 0;
+    }
+
+    /// Whether the property says anything.
+    pub fn isSpaced(self: Autospace) bool {
+        return self.alpha or self.numeric;
     }
 
     pub fn isBetween(self: Autospace, first: u21, second: u21) bool {
@@ -690,6 +739,9 @@ pub const Reading = struct {
     /// Which letters have an eighth of an em between them, and how many have here.
     autospace: Autospace = .{},
     gaps: u32 = 0,
+    /// Where the marks of Chinese and Japanese lose their empty halves (trims.zig), and on which line and in which language.
+    trim: trims.How = .space_all,
+    on: trims.On = .{},
     /// The characters of an emoji that the text is in, behind the first of them, and what they came to so far.
     emoji: emoji.Sequence = .{},
     emoji_units: i32 = 0,
@@ -697,8 +749,8 @@ pub const Reading = struct {
     /// They began so, which `begins_joined` says no more once the first letter is read; and how much of the first letter is in the box of another element (inline.zig `Collector.widerAt`).
     began_joined: bool = false,
     given: i32 = 0,
-    /// Some are of the scripts of India, or are joined by the rules of a font of the page's own, which are counted by the word: who reads one letter by letter asks for it anew (`Font.width`).
-    has_syllables: bool = false,
+    /// `marks`: some are marks of Chinese or Japanese with an empty half (trims.zig), which `units` has as they are beside one another. `others`: some are of the scripts of India, or are joined by the rules of a font of the page's own, which are counted by the word: who reads one letter by letter asks for it anew (`Font.width`).
+    rules: enum(u8) { none, marks, others } = .none,
 
     /// Another word begins beside the last letter: that, and how it is joined, are as they were, and nothing else.
     // inline: once for each word of a page, and it is six stores.
@@ -711,21 +763,30 @@ pub const Reading = struct {
         self.began_joined = false;
         self.given = 0;
         self.emoji.count = 0;
-        self.has_syllables = false;
+        self.rules = .none;
     }
 
-    pub inline fn add(self: *Reading, face: *const Face, cp: u21) void {
+    pub fn add(self: *Reading, face: *const Face, cp: u21) callconv(hot) void {
+        self.addKnown(true, face, cp, trims.mayMatter(cp));
+    }
+
+    /// ... where it is known whether that is one that its neighbours may matter to (trims.zig `mayMatter`): who reads a text asks it once for each letter. `has_marks`: there may be some at all (`mayBeIn`).
+    pub inline fn addKnown(self: *Reading, comptime has_marks: bool, face: *const Face, cp: u21, matters: bool) void {
         if (cp >= 0x200D and (self.emoji.count != 0 or emoji.mayGoOn(cp))) if (self.goesOn(face, cp)) return;
         if (cp >= 0x300) {
             if (compositions.mayEnd(cp)) if (self.composes(face, cp)) return;
-            if (syllabic.isOne(cp)) self.has_syllables = true;
+            if (syllabic.isOne(cp)) self.rules = .others;
+            if (has_marks and cp >= 0x2018 and matters and self.trim != .space_all) self.mark(face, cp);
         }
-        if (fractions.isIn(face, cp)) self.has_syllables = true;
+        if (fractions.isIn(face, cp)) self.rules = .others;
         const own = unitsOf(face, cp);
         // (What has no width of its own is no letter.)
         if (own == 0) return if (cp == joining.joiner or joining.isJoining(self.before)) self.parts(face, cp);
         self.units += @as(i64, own) + face.kerning.between(self.before, cp);
-        if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, cp));
+        if (self.autospace.any()) {
+            if (has_marks and self.autospace.closes and (cp < 0x2018 or !matters)) self.mark(face, cp);
+            self.gaps += @intFromBool(self.autospace.isBetween(self.before, cp));
+        }
         // (None that may be joined: CSS Text 3 7.2.1, who "cannot expand text from a cursive script without breaking its cursive connections" applies no spacing "between any pair" of its letters. Chrome 160 and Firefox 162 the same; Safari 27 parts them.)
         // (Nor does one that is a part of the letter before it: a vowel of Khmer or Thai has the spacing behind it that is that letter's, 8.2.)
         if (joining.isJoining(cp)) self.join(face, cp) else self.letters += @intFromBool(!isSpacingMark(cp));
@@ -787,6 +848,28 @@ pub const Reading = struct {
         return true;
     }
 
+    /// `cp` comes, a mark that may have an empty half or what is behind one that closes: of the two beside one another one may lose it.
+    noinline fn mark(self: *Reading, face: *const Face, cp: u21) void {
+        const own: trims.Mark = .of(face, cp, self.on);
+        defer self.autospace.closes = own.class == .close and own.half != null and self.trim != .trim_all;
+        // (One of which its font says nothing in this language is told too: who looks for its letters asks again.)
+        if (self.rules == .none and (own.half != null or self.on.han != .unsaid and trims.isOne(cp))) self.rules = .marks;
+        if (self.trim == .trim_all) {
+            self.units += own.narrows();
+            return;
+        }
+        // (What is before one that does not open matters where that closes alone.)
+        if (own.class == .none or self.before == 0 or own.class != .open and !self.autospace.closes) return;
+        const last: trims.Mark = .of(face, self.before, self.on);
+        switch (trims.between(last.class, own.class, false)) {
+            .none => {},
+            .first => if (self.autospace.closes) {
+                self.units += last.narrows();
+            },
+            .second => self.units += own.narrows(),
+        }
+    }
+
     /// Whether `cp`, a mark or a part of a Korean syllable, is one letter with the one before it.
     noinline fn composes(self: *Reading, face: *const Face, cp: u21) bool {
         const one = oneFor(face, self.before, cp) orelse return false;
@@ -799,7 +882,7 @@ pub const Reading = struct {
     noinline fn join(self: *Reading, face: *const Face, cp: u21) void {
         self.units += face.joined(self.is_joined, self.before, cp);
         if (face.page) |page| if (page.joinsByRules()) {
-            self.has_syllables = true;
+            self.rules = .others;
             self.began_joined = self.began_joined or self.begins_joined;
         };
         self.is_joined = self.begins_joined or joining.joins(self.before, cp);
@@ -820,7 +903,10 @@ pub const Reading = struct {
     pub inline fn addWord(self: *Reading, face: *const Face, text: []const u8, from: usize) usize {
         const kerning = face.kerning;
         var last = text[from];
-        if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, last));
+        if (self.autospace.any()) {
+            self.gaps += @intFromBool(self.autospace.isBetween(self.before, last));
+            if (self.autospace.closes) self.autospace.closes = false;
+        }
         var units: i64 = @as(i64, face.letters[last]) + kerning.between(self.before, last);
         var i = from + 1;
         while (i < text.len) : (i += 1) {
@@ -1129,6 +1215,14 @@ test "a place in what is shown leads back to its letter, and a letter to what is
     try std.testing.expectEqualStrings(".", longer.shownFor(6, 1));
     try std.testing.expectEqual(@as(usize, 8), longer.ownOffset(9));
     try std.testing.expectEqual(@as(usize, 7), longer.ownOffset(8));
+}
+
+/// What the font that shows `character`, a mark that may have an empty half, takes away of it for that, in 1/2048 em (trims.zig); null for nothing.
+pub fn halfOf(face: *const Face, character: u21, on: trims.On) ?platform.FontHalf {
+    if (face.base) |base| return halfOf(base, character, on);
+    if (face.page) |page| return page.halfOf(character, on);
+    // (The built-in fonts have quotation marks that are as wide as they are.)
+    return if (face.square or character < 0x3000) null else machine_fonts.halfOf(face, character, on);
 }
 
 pub fn unitsOf(face: *const Face, cp: u21) callconv(hot) u16 {

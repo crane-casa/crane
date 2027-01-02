@@ -192,8 +192,11 @@ const Resolver = struct {
         } else true;
         if (piece.kind != .word or std.mem.allEqual(bidi.Level, levels, part.level)) return self.fresh.append(allocator, part);
         const data = self.letters.shown(self.collector.ctx, &piece);
-        const font: text_metrics.Font = .of(self.collector.ctx.tree.get(piece.box).style);
+        var font: text_metrics.Font = .of(self.collector.ctx.tree.get(piece.box).style);
+        if (piece.rare.marks) font.han = self.collector.edges.hanOf(piece.box);
         var width = piece.width;
+        // (A mark that it begins with may have lost its empty half for what is before it.)
+        const less: f64 = if (piece.rare.marks) (if (self.collector.edges.open(piece.box, piece.from)) |edge| (if (edge.now) edge.half else 0) else 0) else 0;
         // The last one has what is left of the width, and what is at the word's end.
         part.break_after = false;
         part.hyphen = 0;
@@ -205,7 +208,7 @@ const Resolver = struct {
             if (level != part.level) {
                 part.from = piece.from + @as(u32, @intCast(begin));
                 part.len = @intCast(at - begin);
-                part.width = font.width(data[begin..at]);
+                part.width = font.width(data[begin..at]) + if (begin == 0) less else 0;
                 width -= part.width;
                 try self.fresh.append(allocator, part);
                 begin = at;
@@ -237,6 +240,8 @@ pub const Placing = struct {
     /// The styles of what is on the first line, where those are others.
     first: ?*first_line.Kept = null,
     spans: std.ArrayList(Span) = .empty,
+    /// `Collector.edges`, where there are any.
+    edges: ?*const @import("trims.zig").Edges = null,
     /// The inline boxes that go on from the line before.
     open: std.ArrayList(Index) = .empty,
     // The line's.
@@ -483,15 +488,19 @@ pub const Placing = struct {
             switch (piece.kind) {
                 .word, .space => {
                     const turned = leaf.level & 1 == 1;
-                    const run: box_tree.TextRun = .{ .first = piece.from, .last = piece.from + piece.len, .level = leaf.level, .spread = @floatCast(self.lines[at].spread), .spreads_last = piece.rare.may_stretch };
+                    const marks = if (piece.rare.marks) self.edges else null;
+                    const lost: [2]bool = if (marks) |edges| edges.lost(piece) else .{ false, false };
+                    const run: box_tree.TextRun = .{ .ends = .{ .spreads = piece.rare.may_stretch, .halves_first = lost[0], .halves_last = lost[1] }, .han = if (marks) |edges| edges.hanOf(piece.box) else .unsaid, .first = piece.from, .last = piece.from + piece.len, .level = leaf.level, .spread = @floatCast(self.lines[at].spread) };
                     // The hyphen that the line ends with is behind the letters, on the side that they run to; it is no letter of the text.
                     const hyphen: f64 = if (own.hyphenated == leaf.piece) piece.hyphen else 0;
                     const letters = x + if (turned) hyphen else 0;
                     const last = if (text) |i| &self.found.items[i].span else null;
                     if (last != null and !piece.rare.tab and last.?.box == piece.box and last.?.run.level == leaf.level) {
                         last.?.x1 = x + piece.width - if (turned) 0 else hyphen;
+                        if (marks != null) last.?.run.han = run.han;
+                        if (run.first < last.?.run.first) last.?.run.ends.halves_first = run.ends.halves_first;
                         last.?.run.first = @min(last.?.run.first, run.first);
-                        if (run.last > last.?.run.last) last.?.run.spreads_last = run.spreads_last;
+                        if (run.last > last.?.run.last) last.?.run.ends.spreads, last.?.run.ends.halves_last = .{ run.ends.spreads, run.ends.halves_last };
                         last.?.run.last = @max(last.?.run.last, run.last);
                         self.found.items[text.?].logical = @min(self.found.items[text.?].logical, 2 * logical);
                     } else {
