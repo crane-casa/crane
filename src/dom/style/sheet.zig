@@ -895,7 +895,7 @@ pub const LayerOf = enum(u32) {
         return @fromBackingInt(at orelse return .none);
     }
 
-    pub inline fn index(self: LayerOf) ?u32 {
+    pub fn index(self: LayerOf) callconv(hot) ?u32 {
         return if (self == .none) null else @backingInt(self);
     }
 };
