@@ -425,7 +425,7 @@ pub const Writer = struct {
         const entry = try self.standing.getOrPut(self.kept, font);
         if (!entry.found_existing) {
             entry.value_ptr.* = .{};
-            entry.value_ptr.* = try font.file.standing(self.kept);
+            entry.value_ptr.* = try font.file.standing(self.kept, font.asked);
         }
         const other = entry.value_ptr.instead(glyph);
         return if (other < font.file.glyph_count) other else glyph;
@@ -575,11 +575,16 @@ pub const Writer = struct {
             var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = size * owner.scale(), .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line, .along = x, .level = first.y, .spaces = first.spaces +| blanks };
             if (owner == .page and its.font.file.has_colours) placed.setPalette(look, owner.page);
             blanks = 0;
-            if (middle) |own| if (is_upright) own.stand(&placed, its.font.file.advanceOf(glyph) * placed.size, font.advance(first.character)) else own.turn(&placed);
+            if (middle) |own| if (is_upright) {
+                // (A feature that makes less room for it below it moves it up: "vhal", "vpal". It stands in the middle of what it has without that.)
+                const move = if (owner == .page) self.moveOf(its.font, glyph) else glyphs.Adjustments.Move{};
+                const em = placed.size / its.font.file.units_per_em;
+                own.stand(&placed, its.font.file.advanceOf(glyph) * placed.size, font.advance(first.character) - @as(f64, @floatFromInt(move.down)) * em);
+                placed.y -= @as(f64, @floatFromInt(move.y)) * em;
+            } else own.turn(&placed);
             if (owner == .page and !is_upright and its.font.file.adjustments.lookups.len != 0) {
                 // (Its room on the line is as wide as the feature makes it: kit/sfnt/letters.zig.)
-                const moved = its.font.file.movedMarks();
-                const move = its.font.file.adjustments.moveOf(glyph, if (moved) |*by| by else null);
+                const move = self.moveOf(its.font, glyph);
                 const em = placed.size / its.font.file.units_per_em;
                 placed.x += @as(f64, @floatFromInt(move.x)) * em;
                 placed.y -= @as(f64, @floatFromInt(move.y)) * em;
@@ -602,6 +607,13 @@ pub const Writer = struct {
             }
             try all.append(self.scratch, placed);
         }
+    }
+
+    /// How far the features that a page's text asks for move `glyph`.
+    fn moveOf(_: *const Writer, font: *const Font, glyph: u16) glyphs.Adjustments.Move {
+        if (font.file.adjustments.lookups.len == 0) return .{};
+        const moved = font.file.movedMarks();
+        return font.file.adjustments.moveOf(glyph, if (moved) |*by| by else null);
     }
 
     /// What the rules of its font make of words.

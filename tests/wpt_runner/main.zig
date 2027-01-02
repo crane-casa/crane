@@ -1679,7 +1679,7 @@ const WaitingForFile = struct {
     }
 };
 
-/// The host's directory for file_lock's holder notes, made if missing; null
+/// The host's directory for file_lock's holder notes, and for who uses a test server (`WptServer.startForUse`), made if missing; null
 /// when it cannot be (the lock works without notes).
 fn openLockNotes(io: std.Io) ?std.Io.Dir {
     const path = "/tmp/crane-wpt-file-locks";
@@ -2165,10 +2165,9 @@ fn run(init: std.process.Init) !u8 {
     // which is what keeps a restart from fighting over the ports.
     const server = try wpt_server.WptServer.init(allocator, options.wpt_root);
     defer server.deinit();
-    try server.start();
-    // The page fetches the runner's testharnessreport.js from it
-    // (wpt_server.zig `report_js`): refuse one that serves the stock file.
-    try server.requireRunnerReport();
+    const server_locks = openLockNotes(host.io());
+    defer if (server_locks) |dir| dir.close(host.io());
+    try server.startForUse(server_locks);
     const base_url = try server.getBaseUrl(allocator);
     defer allocator.free(base_url);
     print("\nwpt serve {s} at {s} (TLS on :{d})\n", .{
@@ -2702,10 +2701,9 @@ fn supervise(
     // mid-run would orphan the server it was holding.
     const server = try wpt_server.WptServer.init(allocator, options.wpt_root);
     defer server.deinit();
-    try server.start();
-    // The page fetches the runner's testharnessreport.js from it
-    // (wpt_server.zig `report_js`): refuse one that serves the stock file.
-    try server.requireRunnerReport();
+    const server_locks = openLockNotes(host.io());
+    defer if (server_locks) |dir| dir.close(host.io());
+    try server.startForUse(server_locks);
     const base_url = try server.getBaseUrl(allocator);
     defer allocator.free(base_url);
     print("\nwpt serve {s} at {s} (TLS on :{d})\n", .{
@@ -2949,10 +2947,9 @@ fn superviseRepeat(
 
     const server = try wpt_server.WptServer.init(allocator, options.wpt_root);
     defer server.deinit();
-    try server.start();
-    // The page fetches the runner's testharnessreport.js from it
-    // (wpt_server.zig `report_js`): refuse one that serves the stock file.
-    try server.requireRunnerReport();
+    const server_locks = openLockNotes(host.io());
+    defer if (server_locks) |dir| dir.close(host.io());
+    try server.startForUse(server_locks);
 
     const alternating = options.repeat_with != null;
     const runs = repeat.totalRuns(options.repeat, alternating);
