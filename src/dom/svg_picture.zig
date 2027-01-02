@@ -130,7 +130,7 @@ pub const Painter = struct {
                 continue;
             };
             const kind = drawing.kindOf(child);
-            const held = (try drawing.styleOf(child)) orelse continue;
+            const held = (try self.styleOf(child)) orelse continue;
             defer held.release();
             if (only != null and held.style.display().box == .none) continue;
             const own = try drawing.ownWith(child, kind, held.style);
@@ -636,8 +636,15 @@ pub const Painter = struct {
         return out;
     }
 
+    /// The style that `node` is painted with.
+    fn styleOf(self: *Painter, node: *NodeBase) Error!?@import("style/engine.zig").HeldStyle {
+        const held = (try self.drawing.styleOf(node)) orelse return null;
+        if (self.picturing) |picturing| if (picturing.seen) |*seen| return try seen.of(node.instance(), null, held);
+        return held;
+    }
+
     fn lettersOf(self: *Painter, writer: *const platform.LetterWriter, text: *const svg_text.Text, run: *const svg_text.Text.Run, first: usize, end: usize) Error!void {
-        const held = (try self.drawing.styleOf(run.element)) orelse return;
+        const held = (try self.styleOf(run.element)) orelse return;
         defer held.release();
         const style = held.style;
         if (style.keyword(.visibility) != .visible) return;
