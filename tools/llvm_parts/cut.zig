@@ -612,7 +612,7 @@ pub const Cutter = struct {
     /// A hidden thing of another part is the program's own, which is all that the code for it asks, and not hidden: LLVM
     /// writes the name of each hidden one that the module declares into the object, used or not
     /// (llvm/lib/CodeGen/AsmPrinter/AsmPrinter.cpp, "visibility info for declarations"), and a part declares
-    /// all that the program has. A hundred thousand names in each object were fifteen megabytes of it, and GNU ld
+    /// all that the program has. A hundred thousand names in each object were eight megabytes of it, and GNU ld
     /// refuses a thread's own variable that another object names without a use and so without its kind. Where the
     /// thing is, it says that it is hidden, and the link keeps the stricter word of the two.
     fn elsewhere(values: []u64, link: usize, visibility: usize, preemption: usize) void {

@@ -58,8 +58,9 @@ pub const Target = struct {
     /// linux-x86_64 7,391, linux-arm64 7,454, macos-arm64 6,005 and
     /// macos-x86_64 5,932 (docs/building.md "A release in five steps").
     program_memory_gb: u64,
-    /// The same for the library's build, whose machine code LLVM makes in the
-    /// process that optimizes the whole of it. In that order: 13,132, 21,756, 14,955 and 8,809.
+    /// The same for the library's build, which LLVM gets in parts since that day
+    /// (GitHub #2671), as `library-check` made it then. In that order: 6,876, 6,475,
+    /// 4,292 and 4,349.
     library_memory_gb: u64,
     /// Where qemu-user finds the target's C library: the directory holding
     /// `<arch>-linux-gnu/` (the build runner's --libc-runtimes; qemu-aarch64
@@ -84,10 +85,10 @@ pub const Target = struct {
 };
 
 pub const all = [_]Target{
-    .{ .name = "linux-x86_64", .builder = .linux, .zig_target = "x86_64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .native, .program_memory_gb = 8, .library_memory_gb = 14 },
-    .{ .name = "linux-arm64", .builder = .linux, .zig_target = "aarch64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .qemu, .program_memory_gb = 8, .library_memory_gb = 23, .libc_runtimes = "/usr" },
-    .{ .name = "macos-arm64", .builder = .macos, .zig_target = "aarch64-macos." ++ macos_floor, .cpu = "apple_m1", .run = .native, .program_memory_gb = 7, .library_memory_gb = 16 },
-    .{ .name = "macos-x86_64", .builder = .macos, .zig_target = "x86_64-macos." ++ macos_floor, .cpu = "baseline", .run = .rosetta, .program_memory_gb = 7, .library_memory_gb = 10 },
+    .{ .name = "linux-x86_64", .builder = .linux, .zig_target = "x86_64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .native, .program_memory_gb = 8, .library_memory_gb = 8 },
+    .{ .name = "linux-arm64", .builder = .linux, .zig_target = "aarch64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .qemu, .program_memory_gb = 8, .library_memory_gb = 7, .libc_runtimes = "/usr" },
+    .{ .name = "macos-arm64", .builder = .macos, .zig_target = "aarch64-macos." ++ macos_floor, .cpu = "apple_m1", .run = .native, .program_memory_gb = 7, .library_memory_gb = 5 },
+    .{ .name = "macos-x86_64", .builder = .macos, .zig_target = "x86_64-macos." ++ macos_floor, .cpu = "baseline", .run = .rosetta, .program_memory_gb = 7, .library_memory_gb = 5 },
 };
 
 /// The same for the package check: its two consumers' Debug compiles, 7,056

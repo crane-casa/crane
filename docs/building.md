@@ -73,6 +73,7 @@ Zig compiles a program as one unit, so the whole of Crane is in memory at once. 
 | `zig build crane -Dstrip-programs=false` | the same: it is the default there | 9.6 GB | 6.5 GB |
 | `zig build crane-release -Dstrip-programs` | 5.8 GB | 5.7 GB | 3.9 GB |
 | `zig build crane-release` | 7.1 GB | 7.1 GB | 4.7 GB |
+| `zig build crane-lib-release` (January 2, 2027) | 7.2 GB | 6.8 GB | 4.5 GB |
 
 The nightly makes its program for arm64 Linux on an x86_64 host. Until December 2026 LLVM optimized all of a release at the link ([GitHub #2039](https://github.com/crane-casa/crane/issues/2039)): the last such one held 9.8 GB on Linux x86_64, 10.1 on Linux arm64 and 6.2 on macOS. `-Drelease-parts=1` makes one in that way still. It held 10.7 GB on Linux arm64, and 92.6 percent of the counts of the profile fitted it where 97.1 fitted the release in parts, because the profile was recorded of one in parts.
 

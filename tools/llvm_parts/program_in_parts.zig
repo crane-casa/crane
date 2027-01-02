@@ -296,7 +296,7 @@ pub const Programs = struct {
 
     /// The objects of `file`, what runs of `program`, a release that LLVM optimizes once. One process optimizes it, and
     /// leaves LLVM's code; then it is divided, and the machine code of each part is made by a process of its own.
-    /// One process for both held two and a half times the memory (GitHub #2671).
+    /// One process for both held two to three times the memory (GitHub #2671).
     fn whatRuns(self: *Programs, program: *Compile, linked: Libraries, file: LazyPath, sum: LazyPath, copied: LazyPath) []const LazyPath {
         const b = self.b;
         const said = nameOf(program);
