@@ -76,6 +76,12 @@ pub const Reader = struct {
         return ask(self.source.context, node);
     }
 
+    /// The language of the ideographs in the text of `node`.
+    pub fn hanOf(self: Reader, node: LayoutNode) platform.LayoutHan {
+        const ask = self.source.hanOf orelse return .unsaid;
+        return ask(self.source.context, node);
+    }
+
     /// An element's local name (borrowed: compare it at once) and namespace.
     pub fn name(self: Reader, node: LayoutNode) struct { []const u8, platform.LayoutNamespace } {
         var namespace: platform.LayoutNamespace = .other;

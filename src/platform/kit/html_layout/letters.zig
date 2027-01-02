@@ -11,6 +11,7 @@ const segment_breaks = @import("segment_breaks.zig");
 const syllabic = @import("syllabic.zig");
 const fractions = @import("fractions.zig");
 const text_metrics = @import("text_metrics.zig");
+const trims = @import("trims.zig");
 
 const LayoutStyle = platform.LayoutStyle;
 const Text = text_metrics.Text;
@@ -55,13 +56,19 @@ pub const Letters = struct {
     beside: [3]u21 = .{ 0, 0, 0 },
     /// Where the letters of a line begin, if they are those: what is before that and behind `end` is on others.
     line: ?usize = null,
+    /// What is known of the marks that its run on the line begins and ends with (trims.zig); the others go by their neighbours.
+    halves: Halves = .{},
+
+    /// The run is from `first` to `last` in the text, whose language is `han` where that matters to its marks: whether the mark that opens there has lost its empty half, and the one that closes at its end.
+    pub const Halves = struct { first: u32 = 0, last: u32 = 0, opens: bool = false, closes: bool = false, han: platform.LayoutHan = .unsaid };
 
     pub fn of(style: *const LayoutStyle, text: Text, from: usize, to: usize, x: f64) Letters {
         return .{ .font = .of(style), .collapses = collapsesSpaces(style), .joins_lines = style.white_space_collapse == .collapse, .text = text, .at = from, .end = to, .x = x, .justifies = style.text_justify };
     }
 
     /// `is_none`: white space that is none and has none before it, the end of a source line.
-    pub const Letter = struct { from: usize, left: f64, right: f64, is_none: bool = false };
+    /// `is_halved`: it is a mark without its empty half, and its glyph is so much wider and begins before it, where that half was the first one (text_metrics.zig `Font.halfIn`).
+    pub const Letter = struct { from: usize, left: f64, right: f64, is_none: bool = false, is_halved: bool = false };
 
     pub fn next(self: *Letters) ?Letter {
         if (self.at >= self.end) return null;
@@ -75,7 +82,7 @@ pub const Letters = struct {
         // (What shows nothing stands nowhere: the space before it is before the next one. But one with something behind it that has no width and is of the same letter - a zero
         // width space, a word joiner - is behind a space no more: `text_metrics.letterLength`.)
         if (isSpace(self.text.own[from])) self.after_space = len == 1 or self.text.shownFor(from + 1, len - 1).len == 0 else if (self.text.shownFor(from, len).len != 0) self.after_space = false;
-        return .{ .from = from, .left = before, .right = self.x, .is_none = self.in_none };
+        return .{ .from = from, .left = before, .right = self.x, .is_none = self.in_none, .is_halved = self.font.trim != .space_all and self.lostAt(from, len) != 0 };
     }
 
     /// Whether the white space that begins at `at`, behind a letter of this text, has the end of a source line in it that is none, as the layout has it (inline.zig `isNoSpace`). (What begins or ends
@@ -123,14 +130,14 @@ pub const Letters = struct {
                 .stops => |stops| stops.tabs.widthAt(self.x - stops.from),
             };
             if (self.collapses) while (after < own.len and isSpace(own[after])) : (after += 1) {};
-            return self.font.width(" ") + self.font.between(' ', self.letterAt(after)) + if (self.justifies == .none) 0 else self.spread;
+            return self.font.width(" ") + self.font.besides(' ', self.letterAt(after)) + if (self.justifies == .none) 0 else self.spread;
         }
         // (Marks on it take no room.)
         const shown = self.text.shownFor(from, len);
         const last = text_metrics.lastLetter(shown);
         const next_letter = self.letterAt(after);
         const joined_width = if (own[from] >= 0xD8 and joining.isJoining(last)) self.widthOfJoined(from, len, next_letter) else null;
-        var width = joined_width orelse (if (fractions.isIn(self.font.face, last)) self.widthInFraction(from, len, last, next_letter) else if (own[from] >= 0xE0) self.widthInWord(from, len, next_letter) else null) orelse self.font.width(shown) + self.font.between(last, next_letter);
+        var width = joined_width orelse (if (fractions.isIn(self.font.face, last)) self.widthInFraction(from, len, last, next_letter) else if (own[from] >= 0xE0) self.widthInWord(from, len, next_letter) else null) orelse self.font.width(shown) + self.font.besides(last, next_letter);
         if (joined_width == null and joining.isJoining(last)) {
             const face = self.font.face;
             const own_before = self.letterBefore(from);
@@ -155,8 +162,24 @@ pub const Letters = struct {
             }
             width += @as(f64, @floatFromInt(units)) * self.font.size / text_metrics.units_per_em;
         }
+        if (self.font.trim != .space_all and own[from] >= 0xE2) width += self.lostAt(from, len);
         if (self.spread == 0 or shown.len == 0) return width;
         return if (if (after >= self.end) self.spreads_last else justified.isPlace(self.justifies, last, next_letter)) width + self.spread else width;
+    }
+
+    /// How much wider the letter at `from` is without its empty half, which is less than nothing, where it has lost that on its line; 0 for any other. (With `trim-all` it has never had it.)
+    noinline fn lostAt(self: *const Letters, from: usize, len: usize) f64 {
+        if (self.font.trim == .trim_all) return 0;
+        const letter = self.letterAt(from);
+        const half = self.font.halfIn(letter) orelse return 0;
+        const mark: trims.Mark = .of(self.font.face, letter, self.font.line());
+        const known = &self.halves;
+        const is_lost = switch (mark.class) {
+            .open => if (known.last != 0 and from == known.first) known.opens else if (self.letterBefore(from)) |before| self.font.lostBetween(before, letter)[1] != 0 else false,
+            .close => if (known.last != 0 and from + len == known.last) known.closes else self.font.lostBetween(letter, self.letterAt(from + len))[0] != 0,
+            else => false,
+        };
+        return if (is_lost) half[1] else 0;
     }
 
     /// The width of the letter at `from` where it is of a script of India: its syllable's in its word (syllabic.zig). Null for any other.
@@ -167,14 +190,14 @@ pub const Letters = struct {
         if (!syllabic.isOne(first)) return null;
         const units = syllabic.unitsIn(self.font.face, own, from, from + len) orelse return null;
         const width = @as(f64, @floatFromInt(units)) * self.font.size / text_metrics.units_per_em + self.font.letter_spacing;
-        return if (syllabic.isOne(next_letter)) width else width + self.font.between(text_metrics.lastLetter(own[from..][0..len]), next_letter);
+        return if (syllabic.isOne(next_letter)) width else width + self.font.besides(text_metrics.lastLetter(own[from..][0..len]), next_letter);
     }
 
     /// The width of the letter at `from`, which is `letter`, in the number that it is a part of (fractions.zig). Null where that is none.
     noinline fn widthInFraction(self: *const Letters, from: usize, len: usize, letter: u21, next_letter: u21) ?f64 {
         const run = fractions.runAround(self.font.face, self.text.own, from) orelse return null;
         const width = @as(f64, @floatFromInt(run.unitsIn(from, from + len))) * self.font.size / text_metrics.units_per_em + self.font.letter_spacing;
-        return if (fractions.isOne(next_letter)) width else width + self.font.between(letter, next_letter);
+        return if (fractions.isOne(next_letter)) width else width + self.font.besides(letter, next_letter);
     }
 
     /// The width of the letter at `from`, which is joined by the rules of its font (syllabic.zig `Joined`): its part of the word that it is in, as far as that is on its line. Null for any other.
@@ -201,7 +224,7 @@ pub const Letters = struct {
                 continue;
             }
             const width = @as(f64, @floatFromInt(run.unitsIn(from, from + len))) * self.font.size / text_metrics.units_per_em;
-            return if (joining.isJoining(next_letter)) width else width + self.font.between(text_metrics.lastLetter(own[from..][0..len]), next_letter);
+            return if (joining.isJoining(next_letter)) width else width + self.font.besides(text_metrics.lastLetter(own[from..][0..len]), next_letter);
         }
     }
 
@@ -288,7 +311,7 @@ pub fn measure(style: *const LayoutStyle, text: []const u8, advances: []f64) pla
 pub fn ink(style: *const LayoutStyle, text: []const u8) platform.TextInk {
     const font: text_metrics.Font = .of(style);
     const scale = font.size / text_metrics.units_per_em;
-    var read: text_metrics.Reading = .{ .autospace = font.autospace };
+    var read: text_metrics.Reading = .{ .autospace = font.autospace, .trim = font.trim, .on = font.line() };
     var left = std.math.inf(f64);
     var right = -std.math.inf(f64);
     var highest = -std.math.inf(f64);
@@ -308,7 +331,7 @@ pub fn ink(style: *const LayoutStyle, text: []const u8) platform.TextInk {
         highest = @max(highest, covered[3] * scale);
     }
     return .{
-        .width = if (read.has_syllables) font.width(text) else read.width(font),
+        .width = if (read.rules == .others) font.width(text) else read.width(font),
         // (HTML 4.12.5.1.12 has no rounding of `fontBoundingBoxAscent`; Chrome 160, Firefox 162 and Safari 27.3 all have whole px, Firefox larger ones.)
         .ascent = font.wholeAscent(),
         .descent = font.wholeDescent(),
