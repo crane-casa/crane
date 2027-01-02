@@ -103,17 +103,18 @@ pub fn hasTime(server: *devtools.Server) void {
 }
 
 /// As `timeIsOver`, for a page that does not stop when it is asked to, and so is ended by the system: it is asked once more, and not for as long as an abort may
-/// take (BrowserHost.abort_takes_ms). Who waits for its end says so again and again, for each step of that has a time of its own. The page of `other` has as long
-/// as a test waits: where the server looks after all of them (`Server.stopHungScripts`) one that is given no processor would be taken for one that hangs.
-pub fn nothingStopsIt(server: *devtools.Server, other: []const u8) void {
+/// take (BrowserHost.abort_takes_ms). Who waits for its end says so again and again, for each step of that has a time of its own. Every other page than `target`'s
+/// has as long as a test waits: where the server looks after all of them (`Server.stopHungScripts`) one that is given no processor would be taken for one that
+/// hangs.
+pub fn nothingStopsIt(server: *devtools.Server, target: []const u8) void {
     const Task = struct {
-        other: []const u8,
+        target: []const u8,
         is_over: *std.Io.Event,
 
         pub fn run(self: *const @This(), its: *devtools.Server) void {
             const now = platform.monotonicMillis();
             for (its.page_watches.items) |*watch| {
-                if (isOf(its, watch, self.other)) {
+                if (!(isOf(its, watch, self.target) orelse true)) {
                     watch.deadline_ms = now + patience_ms;
                     continue;
                 }
@@ -124,7 +125,7 @@ pub fn nothingStopsIt(server: *devtools.Server, other: []const u8) void {
         }
     };
     var is_over: std.Io.Event = .unset;
-    if (server.postTask(Task, .{ .other = other, .is_over = &is_over })) is_over.waitUncancelable(std.testing.io);
+    if (server.postTask(Task, .{ .target = target, .is_over = &is_over })) is_over.waitUncancelable(std.testing.io);
 }
 
 /// Of the pages that `Server.stopHungScripts` looks after the script of `target` has had its time, and it is asked to stop. From then on that page has as long as
@@ -152,7 +153,7 @@ fn wasAsked(server: *devtools.Server, target: []const u8) bool {
         pub fn run(self: *const @This(), its: *devtools.Server) void {
             const now = platform.monotonicMillis();
             for (its.page_watches.items) |*watch| {
-                if (isOf(its, watch, self.target) and !watch.asked) {
+                if ((isOf(its, watch, self.target) orelse false) and !watch.asked) {
                     watch.deadline_ms = @min(watch.deadline_ms, now);
                     self.was_asked.* = false;
                 } else watch.deadline_ms = now + patience_ms;
@@ -168,8 +169,9 @@ fn wasAsked(server: *devtools.Server, target: []const u8) bool {
 
 const patience_ms: i64 = @import("give_up").default_ms;
 
-fn isOf(server: *devtools.Server, watch: anytype, target: []const u8) bool {
-    const its = server.pageTargetOf(watch.context, watch.tab) orelse return false;
+/// Whether `watch` is of `target`'s page. Null: its tab has closed.
+fn isOf(server: *devtools.Server, watch: anytype, target: []const u8) ?bool {
+    const its = server.pageTargetOf(watch.context, watch.tab) orelse return null;
     return std.mem.eql(u8, its.id.slice(), target);
 }
 

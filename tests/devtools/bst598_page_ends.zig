@@ -116,6 +116,11 @@ pub const Two = struct {
     /// - each once, and nothing on a session of its own - and the browser takes a client and a page more.
     pub fn othersGoOn(self: *Two, ended: []const []const u8) !void {
         const was = self.counted;
+        errdefer {
+            std.debug.print("the page that ends is {s}, the other one {s}, and of those that crashed the browser said\n", .{ self.mine.target, self.other.target });
+            var at = self.heard;
+            while (self.other.rec.eventIndex("Target.targetCrashed", "", at, &.{})) |i| : (at = i + 1) std.debug.print("  {f}\n", .{std.json.fmt(self.other.rec.at(i), .{})});
+        }
         _ = try self.other.evaluate(try self.format("new Promise((done) => {{ const look = () => turns > {d} ? done('on') : setTimeout(look, 1); look(); }})", .{was + 2}));
         for (ended) |target| {
             _ = try self.other.rec.awaitEvent("Target.targetCrashed", "", self.heard, &.{.{ .path = "params.targetId", .equals = target }});
@@ -196,12 +201,12 @@ pub const Two = struct {
         }
     }
 
-    /// As `untilGone`, of a process whose page does not stop when it is asked to: what the system ends. The time that the page has for it is over at once.
-    pub fn untilEndedBySystem(self: *Two, id: i64) !void {
+    /// As `untilGone`, of a process whose page, `target`'s, does not stop when it is asked to: what the system ends. The time that it has for it is over at once.
+    pub fn untilEndedBySystem(self: *Two, id: i64, target: []const u8) !void {
         const waiting: give_up.Deadline = .default();
         while (lives(id)) {
             try waiting.check("the page's process to be ended");
-            page_ways.nothingStopsIt(self.server, self.other.target);
+            page_ways.nothingStopsIt(self.server, target);
             std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
         }
     }

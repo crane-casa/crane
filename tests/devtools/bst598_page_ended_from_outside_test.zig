@@ -49,8 +49,8 @@ fn hanging(two: *ends.Two, hang: Hang) !i64 {
 }
 
 /// Until the page's process has gone: one that stops when it is asked to goes by itself.
-fn goes(two: *ends.Two, hang: Hang, process: i64) !void {
-    return if (hang == .loop) two.untilGone(process) else two.untilEndedBySystem(process);
+fn goes(two: *ends.Two, hang: Hang, process: i64, target: []const u8) !void {
+    return if (hang == .loop) two.untilGone(process) else two.untilEndedBySystem(process, target);
 }
 
 /// Nobody was told that the page has crashed.
@@ -83,7 +83,7 @@ test "a page that does not answer goes where its client sends the tab" {
         two.rest();
         try expectHistory(&two, 2, &.{ "/plain", "/next", "/plain?again" });
         try expectNoCrash(&two, from);
-        try goes(&two, hang, process);
+        try goes(&two, hang, process, two.mine.target);
     }
 }
 
@@ -102,7 +102,7 @@ test "a page that does not answer is loaded again" {
         two.rest();
         try expectHistory(&two, 1, &.{ "/plain", "/next" });
         try expectNoCrash(&two, from);
-        try goes(&two, hang, process);
+        try goes(&two, hang, process, two.mine.target);
     }
 }
 
@@ -124,7 +124,7 @@ test "a page that does not answer goes back in its tab's history" {
         two.rest();
         try expectHistory(&two, 0, &.{ "/plain", "/next" });
         try expectNoCrash(&two, from);
-        try goes(&two, hang, process);
+        try goes(&two, hang, process, two.mine.target);
     }
 }
 
@@ -138,7 +138,7 @@ test "the tab of a page that does not answer closes, and its process goes" {
         const from = two.mine.rec.log.items.len;
         const closed = if (method[0] == 'P') try two.mine.send(method, "{}") else try two.mine.rec.send(method, try two.format("{{\"targetId\":\"{s}\"}}", .{two.mine.target}), "");
         _ = try two.mine.rec.result(closed);
-        try goes(&two, hang, process);
+        try goes(&two, hang, process, two.mine.target);
         _ = try two.mine.rec.awaitEvent("Target.targetDestroyed", "", from, &.{.{ .path = "params.targetId", .equals = two.mine.target }});
         try expectNoCrash(&two, from);
     };
@@ -163,7 +163,7 @@ test "a browser context goes with a page in it that does not answer" {
         if (hang == .stands_still) try std.posix.kill(@intCast(process), .STOP);
         const from = page.rec.log.items.len;
         const disposed = try page.rec.send("Target.disposeBrowserContext", try two.format("{{\"browserContextId\":\"{s}\"}}", .{context}), "");
-        try goes(&two, hang, process);
+        try goes(&two, hang, process, page.target);
         _ = try page.rec.result(disposed);
         _ = try page.rec.awaitEvent("Target.targetDestroyed", "", from, &.{.{ .path = "params.targetId", .equals = page.target }});
         try expectNoCrash(&two, from);
@@ -196,7 +196,7 @@ test "a page that does not answer, and whose client has left, is ended by itself
             try page_ways.scriptIsOver(two.server, two.mine.target);
             try testing.expectEqualStrings("/next", try two.mine.evaluate("location.pathname"));
         } else {
-            try two.untilEndedBySystem(process);
+            try two.untilEndedBySystem(process, two.mine.target);
             _ = try two.mine.untilEnded(from);
         }
         two.server.stopHungScripts();
