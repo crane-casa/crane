@@ -254,8 +254,47 @@ test "a browser that the system's loader was told to start starts its pages in t
     }
 }
 
+/// So many bytes of `stream`, or those until its end.
+fn hear(stream: platform.DevtoolsStream, buffer: []u8) ![]u8 {
+    var have: usize = 0;
+    while (have < buffer.len) {
+        const got = try platform.devtoolsRead(stream, buffer[have..]);
+        if (got == 0) break;
+        have += got;
+    }
+    return buffer[0..have];
+}
+
+test "a browser that this program drives has its pipe and its stderr here, and nothing else, and ends with its pipe" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    // (What another library left open for any program, as the launcher of the tests may, is open in this one too where the system starts it so.)
+    var open: [64]u8 = undefined;
+    for (&open, 0..) |*byte, fd| {
+        const flags = std.c.fcntl(@intCast(fd), std.c.F.GETFD, @as(c_int, 0));
+        byte.* = if (fd < 5 or builtin.os.tag == .linux and flags >= 0 and flags & std.c.FD_CLOEXEC == 0) '1' else '0';
+    }
+    // Two at a time: neither holds the other's pipe open.
+    var both: [2]platform.DrivenBrowser = undefined;
+    for (&both, [_][]const u8{ "one", "two" }) |*browser, word| browser.* = try platform.startDrivenBrowser(&.{ .program = .from(fixture), .arguments = .from(&.{ .from("driven"), .from(word) }) });
+    for (both, [_][]const u8{ "one", "two" }) |browser, word| {
+        defer for ([_]platform.DevtoolsStream{ browser.pipe.read, browser.errors }) |stream| platform.devtoolsClose(stream);
+        var buffer: [64]u8 = undefined;
+        const its = try hear(browser.pipe.read, &buffer);
+        // (As above: libmalloc's own, which comes behind them.)
+        if (builtin.os.tag.isDarwin() and its.len == open.len and its[5] == '1') its[5] = '0';
+        try testing.expectEqualStrings(&open, its);
+        try testing.expectEqualStrings(word, try hear(browser.errors, buffer[0..word.len]));
+        try platform.devtoolsWrite(browser.pipe.write, .from("said"));
+        try testing.expectEqualStrings("said", try hear(browser.pipe.read, buffer[0..4]));
+        platform.devtoolsClose(browser.pipe.write);
+        try testing.expectEqualStrings("", try hear(browser.pipe.read, &buffer));
+        try testing.expectEqual(platform.PageProcessEnd{ .how = .exited, .code = 7 }, platform.waitPageProcess(browser.id));
+    }
+}
+
 test "a program that is not there is an error, and starts nothing" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    try testing.expectError(error.NotFound, platform.startDrivenBrowser(&.{ .program = .from("no_such_program_lies_here") }));
     try testing.expectError(error.NotFound, platform.startPageProcess(&.{ .program = .from("/nowhere/at/all") }));
 }
 

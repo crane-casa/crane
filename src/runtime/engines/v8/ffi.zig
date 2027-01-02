@@ -1097,6 +1097,8 @@ pub extern fn v8_test_Platform_ClockRateAsked() bool;
 pub extern fn v8_test_Platform_OccupyWorkers() *OccupiedWorkers;
 pub extern fn v8_test_Platform_FreeWorkers(all: *OccupiedWorkers) void;
 pub const OccupiedWorkers = opaque {};
+/// tests/v8 only: how many jobs and tasks V8's worker threads have been given since the process began.
+pub extern fn v8_test_Platform_GivenToWorkers() usize;
 /// tests/v8 only: how much waits for the first of V8's worker threads.
 pub extern fn v8_test_Platform_WaitingForWorkers() usize;
 /// `isolate`, the current one, has its random number generator from here on, and

@@ -254,6 +254,10 @@ zig build test -j2 -Dtest-filter='a_test*' -Dtest-filter='b_test*'   # repeatabl
 zig build test -j2 -Dtest-filter='navigation.nav2_sync_*'            # tests/html/navigation/: "<subdir>.<stem>"
 ```
 
+A program is not made when no file of its root's directory has a test that a
+pattern can match, as far as the text of the files says: with `-Dspec=html` and
+a file of `tests/html/` that is eight programs of nine.
+
 A suite with no matching test runs nothing and passes, and its launcher line
 says so (`test_launcher: tests-css: filter mutation_test*: no test of 1674
 matches, nothing run`). When no suite of the step has one, the step fails, and
@@ -429,7 +433,7 @@ and not the sweep crash - main 1/6, the fixed tip 4/6).
 
 **WebDriver's own tests** (`tests/wpt/webdriver/tests/classic`, Python) **are run by the suite's runner, not by ours**: after a change in
 `src/webdriver`, `bash tmp/remote/crane-wdspec.sh [classic/<folder>...]` from your worktree, as one background command. It builds
-`crane-webdriver` of your tree, runs them (251 files, three minutes), runs what did not pass once more and lists each failure with its first
+`crane` and `crane-webdriver` of your tree, runs them (251 files, three minutes), runs what did not pass once more and lists each failure with its first
 line. By hand: [docs/wpt.md](../docs/wpt.md), "WebDriver's Own Tests, and the Reference Tests".
 
 **The trace of a runner or a crane built with `-Dstrip-programs` has no names** (the pool's builds leave the debug

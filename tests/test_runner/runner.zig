@@ -227,6 +227,8 @@ pub fn main(init: std.process.Init.Minimal) void {
         bePageProcess(init.environ);
     }
 
+    for (args[1..]) |arg| if (std.mem.eql(u8, arg, "--remote-debugging-pipe")) beBrowser(init.environ, args[1..]);
+
     var listen = false;
     for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "--listen=-")) {
@@ -300,6 +302,35 @@ fn bePageProcess(environ: std.process.Environ) noreturn {
         }
     };
     panic("this suite has no page's process", .{});
+}
+
+/// A test started this very program as the browser of a WebDriver session (GitHub #2610, src/webdriver/child.zig), with `crane`'s words: it runs no test,
+/// and is, of `crane`, a Browser and a DevTools server on the pipe and on a port.
+fn beBrowser(environ: std.process.Environ, words: []const [:0]const u8) noreturn {
+    const built_in = comptime suite.links_engine and if (suite.platform) |platform| platform.capabilities.page_processes != .unsupported else false;
+    if (built_in) inline for (suite.roots) |root| if (comptime std.mem.eql(u8, root[0], "src/devtools/")) {
+        // hasdecl: as in `bePageProcess`.
+        if (comptime @hasDecl(root[1], "renderer_process")) {
+            startEngineOnce(environ);
+            const is = struct {
+                fn said(all: []const [:0]const u8, word: []const u8) bool {
+                    for (all) |one| if (std.mem.eql(u8, one, word)) return true;
+                    return false;
+                }
+            }.said;
+            const bridge = root[1].host_bridge;
+            const config: bridge.BrowserConfig = .{ .snapshot_path = "", .enable_automation = is(words, "--enable-automation"), .accept_insecure_certs = is(words, "--accept-insecure-certs"), .enable_test_utils = is(words, "--enable-test-utils") };
+            const host = bridge.BrowserHost.start(std.heap.c_allocator, config) catch |err| panic("a test's browser could not start: {t}", .{err});
+            const server = root[1].Server.start(std.heap.c_allocator, .{ .port = 0, .pipe = .{}, .default_host = host, .context_config = config }) catch |err| panic("the DevTools server of a test's browser could not start: {t}", .{err});
+            var buffer: [160]u8 = undefined;
+            std.debug.print("DevTools listening on {s}\n", .{server.browserUrl(&buffer)});
+            server.waitUntilClosed();
+            server.stop();
+            host.stop();
+            std.process.exit(0);
+        }
+    };
+    panic("this suite has no browser to be", .{});
 }
 
 /// In a page's process that a test ends by a fault or a signal, to see what the browser says of it:

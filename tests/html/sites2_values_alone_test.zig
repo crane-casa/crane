@@ -10,6 +10,7 @@
 const std = @import("std");
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
+const random_pages = @import("random_pages_and_copies.zig");
 
 const a = std.testing.allocator;
 
@@ -73,7 +74,7 @@ test "a value reaches the element's own pseudo-element, and a grandchild through
 }
 
 /// In the first of two frames `step()` gives an element, the root too, another value, or takes one, and reads a style or a size now and then. `holds()` has a copy of its
-/// whole document put into the second frame, and compares every style.
+/// whole document put into the second frame, and compares every style. `look()` reads them alone.
 const random_page =
     \\{ let seed = @SEED@; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; }, one = (list) => list[next(list.length)];
     \\const frame = () => { const f = document.createElement('iframe'); f.style.width = '600px'; document.body.append(f); return f.contentWindow; };
@@ -94,6 +95,7 @@ const random_page =
     \\globalThis.last = []; globalThis.step = () => { last = []; for (let k = 1 + next(3); k > 0; k--) { const list = all(doc), e = next(4) ? one(list) : one([doc.documentElement, doc.body, ...doc.body.children]); const what = say();
     \\  switch (next(5)) { case 0: case 1: { const at = what.indexOf(':'); e.style.setProperty(what.slice(0, at), what.slice(at + 1).trim()); last.push(`${e.localName}: ${what}`); break; } case 2: e.style.cssText = ''; last.push(`${e.localName}: nothing`); break; case 3: e.className = next(3) ? one(classes) : ''; last.push(`${e.localName}.${e.className}`); break; default: if (e.localName === 'details') e.open = !e.open; else if (e !== doc.documentElement && e !== doc.head && e.localName !== 'select' && e.localName !== 'slot') { doc.body.offsetHeight; e.append(tree(1)); doc.body.offsetHeight; } last.push(`${e.localName}+`); }
     \\  switch (next(5)) { case 0: own.getComputedStyle(one(list)).color; break; case 1: doc.body.offsetHeight; break; case 2: own.getComputedStyle(one(list), '::before').color; break; } } if (next(2)) doc.body.offsetHeight; };
+    \\globalThis.look = () => void read(own);
     \\globalThis.holds = () => { const kept = read(own), copy = doc.documentElement.cloneNode(true), to = other.document; to.replaceChild(copy, to.documentElement); const anew = read(other);
     \\  if (kept.length !== anew.length) return `${kept.length} elements, and ${anew.length} in the copy`; const at = kept.findIndex((k, i) => k !== anew[i]); return at < 0 ? 'ok' : `${at}: ${kept[at]} FOR ${anew[at]} after ${last.join(' and ')} with ${css} IN ${doc.documentElement.outerHTML.slice(0, 1500)}`; };
     \\// (A transition that runs is nothing that a copy has. And the layout is asked before and after a child comes: GitHub #1931 is about a ::before that comes with one.)
@@ -101,25 +103,8 @@ const random_page =
 ;
 
 fn asInACopy() !void {
-    var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x19291);
     // Three pages a run, each another one: with six a busy machine did not get through in 300 s (GitHub #2202).
-    for (0..3) |_| {
-        const seed = prng.random().int(u31) | 1;
-        errdefer std.debug.print("a random page of seed {d}\n", .{seed});
-        const page = try helpers.Page.open();
-        defer page.close();
-        var number: [16]u8 = undefined;
-        const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
-        defer a.free(script);
-        try page.run(script);
-        for (0..20) |round| {
-            errdefer std.debug.print("round {d}\n", .{round});
-            try page.run("step();");
-            const said = try page.evaluate("holds()");
-            defer a.free(said);
-            try std.testing.expectEqualStrings("ok", said);
-        }
-    }
+    try random_pages.hold(.{ .script = random_page, .salt = 0x19291, .pages = 2, .steps = 20 });
 }
 
 test "on random pages with values from the elements around every style after a change is the one that a copy of the page has" {
