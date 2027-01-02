@@ -1,7 +1,7 @@
 //! The numbers of a text whose style asks for fractions (`font-variant-numeric: diagonal-fractions`; glyphs/fractions.zig): which characters are shaped together, and how wide each of them is then. What a line counts
 //! with (text_metrics.zig, letters.zig) and what is drawn (text_writer.zig) are asked of the same runs, so that the two agree.
 
-const std = @import("std");
+const hot = @import("invariant").hot;
 const glyphs = @import("glyphs");
 const text_metrics = @import("text_metrics.zig");
 
@@ -11,7 +11,7 @@ pub const isOne = glyphs.fractions.isOne;
 const most = glyphs.fractions.most;
 
 /// Whether `character` is of such a number in `face`.
-pub inline fn isIn(face: *const Face, character: u21) bool {
+pub fn isIn(face: *const Face, character: u21) callconv(hot) bool {
     return if (face.page) |page| page.has_fractions and isOne(character) else false;
 }
 
