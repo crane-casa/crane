@@ -658,6 +658,10 @@ test "scheme fetch blob: the whole blob, or a range of it" {
         .{ .range = "bytes = 7 - ", .body = "789", .content_range = "bytes 7-9/10" },
         .{ .range = "bytes=-3", .body = "789", .content_range = "bytes 7-9/10" },
         .{ .range = "bytes=5-100", .body = "56789", .content_range = "bytes 5-9/10" },
+        // More than there is, and the most that a length can say.
+        .{ .range = "bytes=-100", .body = "0123456789", .content_range = "bytes 0-9/10" },
+        .{ .range = "bytes=-18446744073709551615", .body = "0123456789", .content_range = "bytes 0-9/10" },
+        .{ .range = "bytes=5-18446744073709551615", .body = "56789", .content_range = "bytes 5-9/10" },
     };
     for (cases) |case| {
         try request.header_list.set("Range", case.range);
