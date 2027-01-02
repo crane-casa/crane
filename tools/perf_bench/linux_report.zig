@@ -903,7 +903,7 @@ fn writeSpeedometer(w: W, p: *const Page, in: *const Speedometer) !void {
     const linux = try speedometer.Shown.of(arena, in.linux, &majors);
     const mac = try speedometer.Shown.of(arena, in.macos, &(majors ++ [_]EngineName{.safari}));
     if (linux == null and mac == null) return;
-    try w.writeAll("<section id=\"speedometer\"><h2>Speedometer 3.1</h2>\n<p class=\"cap\">The benchmark that the makers of Chrome, Firefox and Safari agree on. Crane paints a page when somebody asks for its picture, and here nobody does; the others paint each frame. So the script&rsquo;s part is the fair comparison.</p>\n");
+    try w.writeAll("<section id=\"speedometer\"><h2>Speedometer 3.1</h2>\n<p class=\"cap\">The benchmark that the makers of Chrome, Firefox and Safari agree on. Crane paints only when asked for a picture, and nobody asks here; the others paint each frame. So compare the script&rsquo;s part.</p>\n");
     if (linux) |*s| try writeSpeed(w, arena, s, false);
     if (mac) |*s| try writeSpeed(w, arena, s, true);
     try w.writeAll("</section>\n");
@@ -1002,8 +1002,8 @@ fn writeSuite(w: W, p: *const Page, comptime kind: suites.Suite, in: *const Suit
     const mac = try suites.Shown.of(arena, in.macos, &(majors ++ [_]EngineName{.safari}));
     if (linux == null and mac == null) return;
     try w.writeAll(switch (kind) {
-        .jetstream => "<section id=\"jetstream\"><h2>JetStream 3</h2>\n<p class=\"cap\">JavaScript and WebAssembly alone: 77 programs that compute and draw nothing. The benchmark is by the makers of Safari, Chrome and Firefox. ",
-        .motionmark => "<section id=\"motionmark\"><h2>MotionMark 1.3.2</h2>\n<p class=\"cap\">How much a page can draw in time for each frame. Of its eight tests only Images is run, in every browser: it works on the pixels of a canvas. Crane paints anything else when somebody asks for the picture, and here nobody does, so its figure in the other seven would be of work left out. Crane draws with the processor.</p>\n",
+        .jetstream => "<section id=\"jetstream\"><h2>JetStream 3</h2>\n<p class=\"cap\">JavaScript and WebAssembly alone: 77 programs that compute and draw nothing. The benchmark is by the makers of Safari, Chrome and Firefox.</p>\n<p class=\"cap\">",
+        .motionmark => "<section id=\"motionmark\"><h2>MotionMark 1.3.2</h2>\n<p class=\"cap\">How much a page can draw in time for each frame. Of its eight tests only Images is run, in every browser: it works on the pixels of a canvas.</p>\n<p class=\"cap\">Crane paints anything else only when asked for the picture, and nobody asks here: its figure in the other seven would be of work left out. Crane draws with the processor.</p>\n",
     });
     if (kind == .jetstream) {
         try w.writeAll("Crane and Chrome run the same JavaScript engine, V8");
@@ -3727,7 +3727,7 @@ test "Speedometer 3.1: each browser's score beside the round before's Crane, the
     try expectSays(text, "Speedometer 3.1");
     // Longer is better here alone, and Crane paints for who asks: both are said.
     try expectSays(text, "Score a longer bar is better Crane 17.7 Crane 27L 16.0 Chrome 24.6 Firefox 19.1");
-    try expectSays(text, "Crane paints a page when somebody asks for its picture, and here nobody does; the others paint each frame. So the script’s part is the fair comparison.");
+    try expectSays(text, "Crane paints only when asked for a picture, and nobody asks here; the others paint each frame. So compare the script’s part.");
     // The middle of four iterations is half way between the middle two: 46 and 210 ms, 24 and 98, 41 and 119.
     try expectSays(text, "Script 2 tests once Crane 256 ms Chrome 122 ms Firefox 160 ms");
     try expectSays(text, "Until the page is drawn 2 tests once Crane 25.6 ms Chrome 12.2 ms Firefox 16.0 ms");
@@ -3813,7 +3813,7 @@ test "JetStream 3 and MotionMark: a score for each browser, longer is better, wi
     try expectSays(jet, "Apple M4 Pro, December 28, 2026: Crane 8f3e0dc9d82 , Firefox 162.0 and Safari 27.3. A number is the average of its runs. The benchmark is 06785cf861ac");
     try expectSays(jet, "Safari’s figures are those of its engine in a web view of the system.");
     const images = try textOf(a, try sectionOf(page, "motionmark"));
-    try expectSays(images, "Of its eight tests only Images is run, in every browser: it works on the pixels of a canvas. Crane paints anything else when somebody asks for the picture, and here nobody does, so its figure in the other seven would be of work left out. Crane draws with the processor.");
+    try expectSays(images, "Of its eight tests only Images is run, in every browser: it works on the pixels of a canvas. Crane paints anything else only when asked for the picture, and nobody asks here: its figure in the other seven would be of work left out. Crane draws with the processor.");
     try expectSays(images, "Images a longer bar is better Crane 1,293 Crane 27L 1,204 Chrome 1,262 Paths a longer bar is better Crane 431.0 Crane 27L 401.2 Chrome 420.6");
     try expectSays(images, "Paths a longer bar is better Crane 500.7 Safari 521.1");
     try testing.expect(!has(images, "richards") and !has(images, "Program"));
