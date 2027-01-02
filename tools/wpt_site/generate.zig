@@ -17,6 +17,7 @@ const pages_mod = @import("pages.zig");
 const card = @import("card.zig");
 const png = @import("png.zig");
 const reference = @import("reference.zig");
+const drawn_tests = @import("drawn.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Dir = std.Io.Dir;
@@ -29,6 +30,7 @@ test {
     _ = pages_mod;
     _ = card;
     _ = reference;
+    _ = drawn_tests;
 }
 
 pub const Revision = pages_mod.Revision;
@@ -74,6 +76,10 @@ pub const Inputs = struct {
     /// Set when the reference is invalid (generate then fails with
     /// error.InvalidReference): why.
     reference_diag: ?*reference.Diag = null,
+    /// The reference tests' last whole run, and tests/wpt_reference_guard.txt
+    /// (drawn.zig): a line of their own, in no other number. Null: no line.
+    drawn_text: ?[]const u8 = null,
+    drawn_guard_text: []const u8 = "",
     /// How much HTML one page may carry (pages.Budget).
     budget: pages_mod.Budget = .{},
     /// Optional MCP differential results JSON (`tools/mcp_diff/main.zig`
@@ -1032,6 +1038,7 @@ pub fn generate(gpa: Allocator, io: Io, in: Inputs, out: Dir) !Summary {
         .exemptions = exemptions,
         .hosts_listed = hosts.len > 0,
         .reference = ref_ptr,
+        .drawn = if (in.drawn_text) |t| try drawn_tests.parse(arena, t, in.drawn_guard_text) else null,
         .both_crane = cmp.crane,
         .both_ref = cmp.ref,
         .both = cmp.both,
@@ -1407,6 +1414,12 @@ pub fn main(init: std.process.Init) !void {
         } else std.debug.print("wpt-site: no reference run under {s}/{s}/; no comparison\n", .{ results_path, reference.dir_name });
     }
 
+    // The check behind a landing leaves its last whole run of the reference tests here (drawn.zig).
+    const drawn_text: ?[]const u8 = results.readFileAlloc(io, drawn_tests.file_name, arena, .limited(1 << 26)) catch |e| switch (e) {
+        error.FileNotFound => null,
+        else => |err| return err,
+    };
+
     var mcp_json: ?[]const u8 = null;
     if (use_mcp) {
         if (mcp_path) |mp| {
@@ -1426,6 +1439,8 @@ pub fn main(init: std.process.Init) !void {
         .hosts_diag = &hdiag,
         .reference_json = reference_json,
         .reference_diag = &rdiag,
+        .drawn_text = drawn_text,
+        .drawn_guard_text = if (drawn_text != null) try cwd.readFileAlloc(io, "tests/wpt_reference_guard.txt", arena, .limited(1 << 26)) else "",
         .mcp_json = mcp_json,
         .exemptions_text = exemptions,
         .exemption_diag = &diag,
@@ -1730,6 +1745,34 @@ test "site: Crane's own tests count in the 0.1 gate and on a line of their own, 
     try expectHas(index, "Crane passes 5 of the 8 WPT subtests its runs reported");
     // Its suite section says cases.
     try expectHas(index, "<span class=\"fg-pass\">4</span><span class=\"fg-of\"> / 6</span> <span class=\"fg-label\">Crane test cases passing</span>");
+}
+
+test "site: the reference tests have a line of their own, and are in no other number (GitHub #2442)" {
+    const gpa = testing.allocator;
+    var f = try Fixture.init(fixture_stream);
+    defer f.deinit();
+    const st = try f.state(gpa);
+    defer gpa.free(st);
+    var out = try f.tmp.dir.createDirPathOpen(testing.io, "out", .{ .open_options = .{ .iterate = true } });
+    defer out.close(testing.io);
+    const in: Inputs = .{ .state_json = st, .history_json = fixture_history, .worklist_text = fixture_worklist, .results = f.results, .assets = null, .wpt = fixture_wpt };
+    _ = try generate(gpa, testing.io, in, out);
+    const without = try readOut(gpa, &f, "out/index.html");
+    defer gpa.free(without);
+    try testing.expect(std.mem.indexOf(u8, without, "Reference tests") == null);
+    var drawn = in;
+    drawn.drawn_text = "# Crane 70936174f, web-platform-tests 2358bd4, 2027-01-02\n/a.html\tPASS\n/b.html\tPASS\n/c.html\tFAIL\n";
+    drawn.drawn_guard_text = "/a.html\n/b.html\tempty\n";
+    _ = try generate(gpa, testing.io, drawn, out);
+    const index = try readOut(gpa, &f, "out/index.html");
+    defer gpa.free(index);
+    try expectHas(index, "<p class=\"crane-line\" id=\"reference-tests\">Reference tests, two pages drawn and their pictures compared: 1 / 2 passing, drawn on 2 January 2027 by Crane ");
+    try expectHas(index, "They are in none of the other numbers. 1 pair whose pages both look empty is not counted.");
+    // The headline is what it was.
+    try expectHas(index, "<span class=\"hl-pass\">5</span><span class=\"hl-of\"> / 8</span>");
+    try expectBefore(index, "hl-pass", "reference-tests");
+    // The worklist has some files of canvas and of rendering, so the page says of none that it is left out.
+    try expectHas(index, "Reference tests have a count of their own, <a href=\"#reference-tests\">at the head of this page</a>, and every total describes this scope and nothing wider.");
 }
 
 test "site: one page per directory, mirroring the WPT tree; each test file a section of its directory's page" {

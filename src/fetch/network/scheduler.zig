@@ -378,7 +378,7 @@ pub const NetworkScheduler = struct {
             // network thread alone. Made first: it takes curl's global state,
             // which the thread's multi handle needs too.
             const transfer = try Transfer.create(thread_allocator, request, route, .{});
-            if (client == .stream) transfer.handsOnBody();
+            if (client == .stream) transfer.handsOnBody(max_buffered);
             const thread = self.threadFor(route) catch |err| {
                 transfer.destroy();
                 return err;

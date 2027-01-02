@@ -2030,10 +2030,13 @@ pub const Midway = struct {
         const most = by_ratio orelse if (largest < std.math.inf(f64)) largest else level.specified_height;
         const scratch = try ctx.scratch.enter();
         defer scratch.leave();
+        // (The columns of a fieldset that says 0 are as high as if it said nothing: they are in the box of its contents, and would be 1 px high, with what cannot be parted over that. Chrome 160, and Firefox 162 and Safari 27.3
+        // in most of it: columns_test.zig.)
+        const says_none = tree.get(index).html_role == .fieldset and level.specified_height == 0;
         const out = try columns.layOut(ctx, scratch.allocator(), index, .{
             .height = contents,
-            .limit = most,
-            .definite = level.specified_height != null or by_ratio != null,
+            .limit = if (says_none) null else most,
+            .definite = !says_none and (level.specified_height != null or by_ratio != null),
             .asked = level.child_available.baseline,
         });
         const box = tree.get(index);
@@ -3610,7 +3613,8 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
         const given = if (isStretched(ctx.tree, index))
             definiteHeight(ctx, index)
         else if (further_up) |basis|
-            style_mod.clamp(style, style_mod.contentSize(style, style.height, basis, extra_v).?, style.min_height, style.max_height, basis, extra_v)
+            // (None where what has the percentage is no height by itself: what it is in its own layout, `level.specified_height`.)
+            if (style_mod.contentSize(style, style.height, basis, extra_v)) |height| style_mod.clamp(style, height, style.min_height, style.max_height, basis, extra_v) else null
         else
             null;
         out.* = .{

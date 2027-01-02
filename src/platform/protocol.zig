@@ -4763,6 +4763,15 @@ pub inline fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode,
     return impl.setScrollPosition(browser, document, node, point, behavior);
 }
 
+/// From where to where `setScrollPosition` can have the scrolling box of `node`, or the viewport when `node` is `document`. Nothing moves for the question (GitHub #2736).
+pub inline fn scrollRange(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ScrollRange {
+    comptime gate(.layout, "scrollRange");
+    return impl.scrollRange(browser, document, node);
+}
+
+/// The least scroll position of a box on each axis, and the largest: below 0 where a box begins at its right side or at its bottom.
+pub const ScrollRange = struct { least: Point = .{}, most: Point = .{} };
+
 /// elementsFromPoint (CSSOM View 5): the elements whose boxes are at `point`
 /// (viewport coordinates, CSS px), topmost first in painting order, OWNED; a
 /// hit on a text run or a pseudo-element's box answers its element, which is
@@ -5862,6 +5871,8 @@ pub const FontAdvances = struct {
     /// The marks of Chinese and Japanese that the face can take the empty half of, by their characters, along a line and down one (src/picture/glyphs/halves.zig).
     halves: []const FontHalf = &.{},
     halves_down: []const FontHalf = &.{},
+    /// Whether the face's ‘ and “ for the text's language are an em wide, as an ideograph is, before a feature takes the empty half of them away.
+    wide_quotes: [2]bool = @splat(false),
     /// Of a text on lines that go down whose style asks for a feature that moves letters there ("vhal", "vpal"): by their characters how much less than an em each takes where it stands upright.
     stands: []const FontHalf = &.{},
 

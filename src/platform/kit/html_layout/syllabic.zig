@@ -90,18 +90,19 @@ pub fn runAt(text: []const u8, at: usize) Run {
     return run;
 }
 
-/// Those that the character at `at` in `text` is shaped with, which is one of them.
-pub fn runAround(text: []const u8, at: usize) Run {
+/// Those that the character at `at` in `text` is shaped with, which is one of them. `known`: where one such run begins, or ends, at `at` or before it; or 0. Nobody goes back farther than that for where the
+/// first one begins, so who reads a text from run to run reads it once (GitHub #2714).
+pub fn runAround(text: []const u8, at: usize, known: usize) Run {
     var from = at;
     var before = at;
-    while (before != 0) {
+    while (before > known) {
         before -= 1;
         while (before != 0 and text[before] & 0xC0 == 0x80) before -= 1;
         var end = before;
         const character = text_metrics.decoded(text, &end);
         // (A joiner before the first one is not read.)
         if (isOne(character)) from = before else if (!isJoiner(character)) break;
-    }
+    } else if (known != 0) from = known;
     while (true) {
         const run = runAt(text, from);
         if (run.end > at or run.end == from) return run;
@@ -246,29 +247,57 @@ pub const Joined = struct {
     }
 };
 
-/// The width of what stands from `from` to `end` in `text`, a letter or more, whose first one is of these: that of the syllables which begin there. Null where they are not shaped.
-pub noinline fn unitsIn(face: *const Face, text: []const u8, from: usize, end: usize) ?i64 {
-    var at = from;
-    var all: i64 = 0;
-    while (at < end) {
-        var next = at;
-        // (The joiners behind it, and what else is of the letter.)
-        if (!isOne(text_metrics.decoded(text, &next))) {
-            at = next;
-            continue;
-        }
-        const run = runAround(text, at);
+/// The run that was asked for last by somebody who goes over a text letter by letter, and how wide each of its syllables is: the next letter is in it, or in the one behind it. Of one text and one face.
+pub const Known = struct {
+    /// Where it is in the text; nothing is known yet where `end` is 0.
+    from: usize = 0,
+    end: usize = 0,
+    /// How many syllables it has; null: they are not shaped.
+    count: ?usize = null,
+    /// Where each of them ends, in bytes from `from` on, and how wide it is, in 1/2048 em.
+    ends: [most]u8 = undefined,
+    each: [most]i32 = undefined,
+
+    /// The one that the character at `at` is in.
+    fn find(self: *Known, face: *const Face, text: []const u8, at: usize) void {
+        const run = runAround(text, at, if (self.end <= at) self.end else 0);
+        self.from = run.from;
+        self.end = run.end;
+        self.count = null;
         var widths: Widths = .{ .each = undefined };
-        if (!widthsOf(face, &run, &widths)) return null;
+        if (!widthsOf(face, &run, &widths)) return;
         var each = run.each();
-        while (each.next()) |own| if (own.from >= from and own.from < end and own.number < widths.count) {
-            all += widths.each[own.number];
+        while (each.next()) |own| if (own.number < widths.count) {
+            self.ends[own.number] = @intCast(own.end - run.from);
+            self.each[own.number] = widths.each[own.number];
+            self.count = own.number + 1;
         };
-        if (run.end <= at) return null;
-        at = run.end;
     }
-    return all;
-}
+
+    /// The width of what stands from `from` to `end` in `text`, a letter or more, whose first one is of these: that of the syllables which begin there. Null where they are not shaped.
+    pub noinline fn unitsIn(self: *Known, face: *const Face, text: []const u8, from: usize, end: usize) ?i64 {
+        var at = from;
+        var all: i64 = 0;
+        while (at < end) {
+            var next = at;
+            // (The joiners behind it, and what else is of the letter.)
+            if (!isOne(text_metrics.decoded(text, &next))) {
+                at = next;
+                continue;
+            }
+            if (at < self.from or at >= self.end) self.find(face, text, at);
+            const count = self.count orelse return null;
+            var begins = self.from;
+            for (self.ends[0..count], self.each[0..count]) |ends, own| {
+                if (begins >= from and begins < end) all += own;
+                begins = self.from + ends;
+            }
+            if (self.end <= at) return null;
+            at = self.end;
+        }
+        return all;
+    }
+};
 
 /// How many letters `run` has for who puts room behind each (CSS Text 3 8.2).
 pub fn lettersOf(text: []const u8, run: *const Run) u32 {
@@ -278,12 +307,36 @@ pub fn lettersOf(text: []const u8, run: *const Run) u32 {
     return count;
 }
 
+test "who goes over a text letter by letter is told of each what somebody is who asks for that one alone" {
+    const testing = std.testing;
+    const face = text_metrics.Font.of(&.{ .font_size = 100, .font_generic = .sans_serif }).face;
+    var text: [2000]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&text);
+    // Three scripts, a joiner at a place where a run is cut, and letters of none.
+    for ([_]struct { []const u8, usize }{
+        .{ "\u{E01}\u{E32}", 60 },                       .{ " a ", 1 },               .{ "\u{915}\u{93F}", 24 },
+        .{ "\u{200D}\u{915}\u{94D}\u{200C}\u{937}", 1 }, .{ "\u{1780}\u{17B6}", 30 }, .{ "x\u{200D}\u{E01}", 1 },
+        .{ "\u{995}\u{9BF}", 50 },
+    }) |part| for (0..part[1]) |_| try writer.writeAll(part[0]);
+    const often = writer.buffered();
+    var known: Known = .{};
+    var at: usize = 0;
+    while (at < often.len) {
+        const len = text_metrics.letterLength(often[at..]);
+        var alone: Known = .{};
+        try testing.expectEqual(alone.unitsIn(face, often, at, at + len), known.unitsIn(face, often, at, at + len));
+        // And so who goes back.
+        try testing.expectEqual(alone.unitsIn(face, often, at / 2, at / 2 + 3), known.unitsIn(face, often, at / 2, at / 2 + 3));
+        at += len;
+    }
+}
+
 test "a run is of one script, and is cut where a syllable ends" {
     const testing = std.testing;
     const text = "a \u{915}\u{94D}\u{937}\u{93F}\u{924} \u{995}\u{915}\u{964}";
     const first = runAt(text, 2);
     try testing.expectEqual([2]usize{ 5, 2 + 15 }, .{ first.count, first.end });
-    try testing.expectEqual([2]usize{ 2, 2 + 15 }, .{ runAround(text, 8).from, runAround(text, 8).end });
+    try testing.expectEqual([2]usize{ 2, 2 + 15 }, .{ runAround(text, 8, 0).from, runAround(text, 8, 0).end });
     var each = first.each();
     try testing.expectEqual([2]usize{ 2, 14 }, .{ each.next().?.from, each.end });
     try testing.expectEqual([2]usize{ 14, 17 }, .{ each.next().?.from, each.end });
@@ -295,10 +348,14 @@ test "a run is of one script, and is cut where a syllable ends" {
     const often: [40][12]u8 = @splat("\u{915}\u{94D}\u{937}\u{93F}".*);
     const long: []const u8 = std.mem.sliceAsBytes(&often);
     var at: usize = 0;
+    var before: usize = 0;
     while (at < long.len) {
         const run = runAt(long, at);
         try testing.expect(run.count > 0 and run.count % 4 == 0 and run.count <= most);
-        try testing.expectEqual(at, runAround(long, at + 3).from);
+        try testing.expectEqual(at, runAround(long, at + 3, 0).from);
+        // The same where its begin is known, or that of the one before it.
+        for ([_]Run{ runAround(long, at + 3, at), runAround(long, at, at), runAround(long, run.end - 3, before) }) |known| try testing.expectEqual([3]usize{ at, run.end, run.count }, .{ known.from, known.end, known.count });
+        before = at;
         at = run.end;
     }
     try testing.expectEqual(40, lettersOf(long, &.{ .characters = undefined, .count = 0, .from = 0, .end = long.len }));

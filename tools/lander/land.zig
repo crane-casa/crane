@@ -1023,7 +1023,7 @@ pub const Desk = struct {
     }
 
     /// What was said, with its words.
-    fn toldInFull(self: *Desk, arena: Allocator) ![]const u8 {
+    pub fn toldInFull(self: *Desk, arena: Allocator) ![]const u8 {
         var out: std.ArrayList(u8) = .empty;
         for (try self.lander.journal(arena)) |e| try out.print(arena, "{t}: {s}\n", .{ e.what, e.text });
         return out.items;

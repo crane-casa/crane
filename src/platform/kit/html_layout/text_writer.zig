@@ -56,6 +56,8 @@ pub const Writer = struct {
     beside: [3]u21 = .{ 0, 0, 0 },
     guess: []const u8 = "zh-Hans",
     has_guessed: bool = false,
+    /// Where the last run of letters of a script of India begins that was put of it (`placeSyllables`).
+    shaped_from: ?[*]const u8 = null,
     /// The pictures of the list that are letters, by font and letter; null for one that nobody could read.
     pictures: std.AutoHashMapUnmanaged(struct { u32, u16 }, ?u32) = .empty,
     /// Of one line that goes on under some letters, and of one letter.
@@ -367,6 +369,7 @@ pub const Writer = struct {
         var line: usize = 0;
         self.shown = text.text.shown;
         self.has_guessed = false;
+        self.shaped_from = null;
         if (text.lines.len != 0) if (text.lines[0].under) |under| {
             self.shown = under.text.shown;
         };
@@ -634,7 +637,9 @@ pub const Writer = struct {
         if (middle) |own| if (own.isUprightThere(row[0].character)) return null;
         const whole = self.textAround(row[0].shown);
         const start = @intFromPtr(row[0].shown.ptr) - @intFromPtr(whole.ptr);
-        const run = syllabic.runAround(whole, start);
+        const known = if (self.shaped_from) |from| (if (@intFromPtr(from) >= @intFromPtr(whole.ptr) and @intFromPtr(from) <= @intFromPtr(row[0].shown.ptr)) @intFromPtr(from) - @intFromPtr(whole.ptr) else 0) else 0;
+        const run = syllabic.runAround(whole, start, known);
+        self.shaped_from = whole.ptr + run.from;
         const owner: Owner = .of(font.face, run.characters[0]);
         // (Of the machine's fonts the one that is measured by: machine_fonts.zig `syllables`.)
         const script = glyphs.syllables.scriptOf(run.characters[0]) orelse return null;
@@ -1698,6 +1703,7 @@ pub const Writer = struct {
         for (all) |*letter| {
             const shown = letter.text.slice();
             self.shown = shown;
+            self.shaped_from = null;
             self.has_guessed = false;
             self.beside = .{ @intCast(@min(letter.before, 0x10FFFF)), @intCast(@min(letter.behind, 0x10FFFF)), 0 };
             defer self.beside = .{ 0, 0, 0 };

@@ -260,6 +260,11 @@ pub fn lastScrollPosition(browser: *BrowserPlatform, document: LayoutNode) platf
     return .{};
 }
 
+pub fn scrollRange(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.ScrollRange {
+    _ = .{ browser, document, node };
+    return .{};
+}
+
 pub fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, point: platform.Point, behavior: platform.ScrollBehavior) void {
     _ = .{ browser, document, node, point, behavior };
 }

@@ -381,6 +381,12 @@ fn dayText(arena: Allocator, day: i64, year: bool) ![]const u8 {
     return std.fmt.allocPrint(arena, "{s} {d}, {d}", .{ html.months[c.m - 1], c.d, c.y });
 }
 
+/// At the bar of an earlier Crane: "Crane Dec 28", which has one line there.
+fn craneOfDay(arena: Allocator, time: []const u8) ![]const u8 {
+    const c = Civil.of(easternDay(time) orelse 0);
+    return std.fmt.allocPrint(arena, "Crane {s} {d}", .{ html.months[c.m - 1][0..3], c.d });
+}
+
 fn isoText(arena: Allocator, day: i64) ![]const u8 {
     const c = Civil.of(day);
     return std.fmt.allocPrint(arena, "{d}-{d:0>2}-{d:0>2}", .{ c.y, c.m, c.d });
@@ -890,14 +896,14 @@ fn writeLeads(w: W, p: *const Page) !void {
 
 /// 1b. Speedometer 3.1 (GitHub #1173): the score that the benchmark works out,
 /// and the milliseconds behind it, the script's part and the part that ends
-/// once the page is drawn apart: Crane draws no page. On the Linux machine of
+/// once the page is drawn apart: nobody asks Crane for a picture there. On the Linux machine of
 /// the rounds, and on the Mac where Safari runs.
 fn writeSpeedometer(w: W, p: *const Page, in: *const Speedometer) !void {
     const arena = p.arena;
     const linux = try speedometer.Shown.of(arena, in.linux, &majors);
     const mac = try speedometer.Shown.of(arena, in.macos, &(majors ++ [_]EngineName{.safari}));
     if (linux == null and mac == null) return;
-    try w.writeAll("<section id=\"speedometer\"><h2>Speedometer 3.1</h2>\n<p class=\"cap\">The benchmark that the makers of Chrome, Firefox and Safari agree on. Crane lays a page out and does not paint it, so the script&rsquo;s part is the fair comparison.</p>\n");
+    try w.writeAll("<section id=\"speedometer\"><h2>Speedometer 3.1</h2>\n<p class=\"cap\">The benchmark that the makers of Chrome, Firefox and Safari agree on. Crane paints only when asked for a picture, and nobody asks here; the others paint each frame. So compare the script&rsquo;s part.</p>\n");
     if (linux) |*s| try writeSpeed(w, arena, s, false);
     if (mac) |*s| try writeSpeed(w, arena, s, true);
     try w.writeAll("</section>\n");
@@ -912,7 +918,7 @@ fn writeSpeed(w: W, arena: Allocator, s: *const speedometer.Shown, on_mac: bool)
 
     var bars: std.ArrayList(Bar) = .empty;
     try bars.append(arena, try scoreBar(arena, s.now, s.now.engine.name.label(), true));
-    if (s.before) |b| try bars.append(arena, try scoreBar(arena, b, if (on_mac) try std.fmt.allocPrint(arena, "Crane {s}", .{try dayText(arena, easternDay(b.time) orelse 0, false)}) else try std.fmt.allocPrint(arena, "Crane {s}", .{try label(arena, b.round)}), false));
+    if (s.before) |b| try bars.append(arena, try scoreBar(arena, b, if (on_mac) try craneOfDay(arena, b.time) else try std.fmt.allocPrint(arena, "Crane {s}", .{try label(arena, b.round)}), false));
     for (s.others) |l| try bars.append(arena, try scoreBar(arena, l, l.engine.name.label(), false));
     try openFigure(w, "area", if (on_mac) 4 else 3, "Score", "a longer bar is better", .none);
     try writeBars(w, bars.items);
@@ -996,9 +1002,18 @@ fn writeSuite(w: W, p: *const Page, comptime kind: suites.Suite, in: *const Suit
     const mac = try suites.Shown.of(arena, in.macos, &(majors ++ [_]EngineName{.safari}));
     if (linux == null and mac == null) return;
     try w.writeAll(switch (kind) {
-        .jetstream => "<section id=\"jetstream\"><h2>JetStream 3</h2>\n<p class=\"cap\">JavaScript and WebAssembly alone: 77 programs that compute and draw nothing. The benchmark is by the makers of Safari, Chrome and Firefox.</p>\n",
-        .motionmark => "<section id=\"motionmark\"><h2>MotionMark 1.3.2</h2>\n<p class=\"cap\">How much a page can draw on a canvas in time for each frame, test by test. Of its eight tests Crane has no figure where it does not draw yet what the test shows.</p>\n",
+        .jetstream => "<section id=\"jetstream\"><h2>JetStream 3</h2>\n<p class=\"cap\">JavaScript and WebAssembly alone: 77 programs that compute and draw nothing. The benchmark is by the makers of Safari, Chrome and Firefox.</p>\n<p class=\"cap\">",
+        .motionmark => "<section id=\"motionmark\"><h2>MotionMark 1.3.2</h2>\n<p class=\"cap\">How much a page can draw in time for each frame. Of its eight tests only Images is run, in every browser: it works on the pixels of a canvas.</p>\n<p class=\"cap\">Crane paints anything else only when asked for the picture, and nobody asks here: its figure in the other seven would be of work left out. Crane draws with the processor.</p>\n",
     });
+    if (kind == .jetstream) {
+        try w.writeAll("Crane and Chrome run the same JavaScript engine, V8");
+        if ((if (linux) |s| s else mac.?).now.engine.v8) |v8| {
+            try w.writeAll(" (Crane&rsquo;s is ");
+            try html.text(w, std.mem.sliceTo(v8, ' '));
+            try w.writeAll(")");
+        }
+        try w.writeAll(", so between these two it shows how the engine is built and set up.</p>\n");
+    }
     if (linux) |*s| try writeSuiteOf(w, arena, kind, s, false);
     if (mac) |*s| try writeSuiteOf(w, arena, kind, s, true);
     try w.writeAll("</section>\n");
@@ -1014,7 +1029,7 @@ fn writeSuiteOf(w: W, arena: Allocator, comptime kind: suites.Suite, s: *const s
         const one: ?[]const u8 = if (kind == .jetstream) null else t.name;
         var bars: std.ArrayList(Bar) = .empty;
         try suiteBar(arena, &bars, s.now, one, s.now.engine.name.label(), true);
-        if (s.before) |b| try suiteBar(arena, &bars, b, one, if (on_mac) try std.fmt.allocPrint(arena, "Crane {s}", .{try dayText(arena, easternDay(b.time) orelse 0, false)}) else try std.fmt.allocPrint(arena, "Crane {s}", .{try label(arena, b.round)}), false);
+        if (s.before) |b| try suiteBar(arena, &bars, b, one, if (on_mac) try craneOfDay(arena, b.time) else try std.fmt.allocPrint(arena, "Crane {s}", .{try label(arena, b.round)}), false);
         for (s.others) |l| try suiteBar(arena, &bars, l, one, l.engine.name.label(), false);
         try openFigure(w, "area", if (on_mac) 4 else 3, t.name, "a longer bar is better", .none);
         try writeBars(w, bars.items);
@@ -3710,9 +3725,9 @@ test "Speedometer 3.1: each browser's score beside the round before's Crane, the
     const sec = try sectionOf(page, "speedometer");
     const text = try textOf(a, sec);
     try expectSays(text, "Speedometer 3.1");
-    // Longer is better here alone, and Crane does not paint: both are said.
+    // Longer is better here alone, and Crane paints for who asks: both are said.
     try expectSays(text, "Score a longer bar is better Crane 17.7 Crane 27L 16.0 Chrome 24.6 Firefox 19.1");
-    try expectSays(text, "Crane lays a page out and does not paint it, so the script’s part is the fair comparison.");
+    try expectSays(text, "Crane paints only when asked for a picture, and nobody asks here; the others paint each frame. So compare the script’s part.");
     // The middle of four iterations is half way between the middle two: 46 and 210 ms, 24 and 98, 41 and 119.
     try expectSays(text, "Script 2 tests once Crane 256 ms Chrome 122 ms Firefox 160 ms");
     try expectSays(text, "Until the page is drawn 2 tests once Crane 25.6 ms Chrome 12.2 ms Firefox 16.0 ms");
@@ -3739,6 +3754,10 @@ test "Speedometer 3.1 on a Mac: the same browsers and Safari, on the day that th
     try expectSays(text, "Score a longer bar is better Crane 22.4 Chrome 41.3 Firefox 33.7 Safari 45.9");
     try expectSays(text, "Script 2 tests once Crane 180 ms Chrome 62.0 ms Firefox 80.0 ms Safari 56.0 ms");
     try expectSays(text, "TodoMVC-Vue 30.0 12.0 20.0 11.0 3.00 1.20 2.00 1.10");
+    // The Crane of the time before has its day at its bar, short enough for one line there.
+    const twice = try std.mem.concat(a, speedometer.Line, &.{ &.{try speedLine(a, 20261227, .crane, "7e2d9cb8c71", mac_host, 20.1, .{ 33, 160 })}, speed.macos });
+    for (twice[0..1]) |*l| l.time = "2026-12-27T20:00:00Z";
+    try expectSays(try textOf(a, try sectionOf((try render(a, .{ .linux = &m, .speedometer = .{ .macos = twice } }, .{})).index_html, "speedometer")), "Crane 22.4 Crane Dec 27 20.1 Chrome 41.3");
     // Safari's own window cannot be timed on a Mac whose screen is locked: its engine ran in a view, and the page says so. Of a file that does not, it says nothing.
     const view = "Safari’s figures are those of its engine in a web view of the system.";
     try expectSays(text, view);
@@ -3786,13 +3805,15 @@ test "JetStream 3 and MotionMark: a score for each browser, longer is better, wi
     const m = try report.build(a, (try fiveBrowsers(a, 28, "2026-12-28T10:00:00Z")).items);
     const page = (try render(a, .{ .linux = &m, .jetstream = try suiteOf(a, .jetstream), .motionmark = try suiteOf(a, .motionmark) }, .{})).index_html;
     const jet = try textOf(a, try sectionOf(page, "jetstream"));
+    // Two browsers with one engine are no comparison of engines, and the page says which engine it is.
+    try expectSays(jet, "Crane and Chrome run the same JavaScript engine, V8 (Crane’s is 15.7.112.43), so between these two it shows how the engine is built and set up.");
     try expectSays(jet, "Score a longer bar is better Crane 431.0 Crane 27L 401.2 Chrome 420.6");
     try expectSays(jet, "Score a longer bar is better Crane 500.7 Firefox 317.1 Safari 521.1");
     try expectSays(jet, "Program, score Crane Firefox Safari richards 2,003 1,268 2,084 sync-fs 501 not finished 521");
     try expectSays(jet, "Apple M4 Pro, December 28, 2026: Crane 8f3e0dc9d82 , Firefox 162.0 and Safari 27.3. A number is the average of its runs. The benchmark is 06785cf861ac");
     try expectSays(jet, "Safari’s figures are those of its engine in a web view of the system.");
     const images = try textOf(a, try sectionOf(page, "motionmark"));
-    try expectSays(images, "Of its eight tests Crane has no figure where it does not draw yet what the test shows.");
+    try expectSays(images, "Of its eight tests only Images is run, in every browser: it works on the pixels of a canvas. Crane paints anything else only when asked for the picture, and nobody asks here: its figure in the other seven would be of work left out. Crane draws with the processor.");
     try expectSays(images, "Images a longer bar is better Crane 1,293 Crane 27L 1,204 Chrome 1,262 Paths a longer bar is better Crane 431.0 Crane 27L 401.2 Chrome 420.6");
     try expectSays(images, "Paths a longer bar is better Crane 500.7 Safari 521.1");
     try testing.expect(!has(images, "richards") and !has(images, "Program"));
@@ -4170,8 +4191,9 @@ test "the page's own sentences are few and short: one line over each chart, no t
     }
     // One in each panel of three sections, one under the rounds, one under the method and one on Safari over the charts.
     // Where Crane is behind, a chart says how often, and there is a line where there is a list: here it is nowhere behind.
-    // Speedometer has four: what it is, what ran, what ran on the Mac, and in what Safari's engine ran there. So have JetStream and MotionMark.
-    try testing.expectEqual(@as(usize, 3 * 4 + 3 + 3 * 4), captions);
+    // Speedometer has four: what it is, what ran, what ran on the Mac, and in what Safari's engine ran there. So have JetStream and MotionMark,
+    // and one more each: that two of the browsers have one engine, and what Crane would leave out in MotionMark's other tests.
+    try testing.expectEqual(@as(usize, 3 * 4 + 3 + 3 * 4 + 2), captions);
     try testing.expect(!has(page, "<details open"));
 }
 

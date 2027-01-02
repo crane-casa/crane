@@ -50,7 +50,13 @@ for (const [name, how, member, kinds] of OPS) {
   const places = kinds.map((k, i) => [k, i]).filter(([k]) => takes(k) || k[0] === '*').map(([, i]) => i);
   const forms = [null, ...(places.length > 1 ? places : [])].map((at) => [at === null ? '' : ' at ' + at, (v) => kinds.map((k, i) => at === null || at === i ? given(k, v, 0) : given(k, 2, 0))]);
   kinds.forEach((k, i) => { if (k[0] === 'd') for (const [m, x] of DICTS[k[1]] ?? []) if (takes(x)) forms.push([' {' + m + '}', (v) => kinds.map((y, j) => j === i ? dictionary(k[1], v, 1, m) : given(y, 2, 0))]); });
-  for (const [n, makes] of on) for (const [form, of] of forms) for (const v of NUMBERS) tasks.push([`${how === 'n' ? 'new ' + name : name + '.' + member + ' of ' + n}${form} with ${text(v)}`, () => {
+  // With `--pairs=1` two of the places have one each, and nothing else is asked.
+  const two = PAIRS.length === 0 ? [] : places.flatMap((a, i) => places.slice(i + 1).map((b) => [` at ${a} and ${b}`, ([v, w]) => kinds.map((k, at) => given(k, at === a ? v : at === b ? w : 2, 0))]));
+  if (PAIRS.length !== 0) kinds.forEach((k, i) => { if (k[0] === 'd') {
+    const members = (DICTS[k[1]] ?? []).filter(([, x]) => takes(x)).map(([m]) => m);
+    members.forEach((a, n) => { for (const b of members.slice(n + 1)) two.push([` {${a}, ${b}}`, ([v, w]) => kinds.map((y, j) => j === i ? { ...dictionary(k[1], w, 1, b), ...dictionary(k[1], v, 1, a), [b]: dictionary(k[1], w, 1, b)[b] } : given(y, 2, 0))]); });
+  } });
+  for (const [n, makes] of on) for (const [form, of] of PAIRS.length === 0 ? forms : two) for (const v of PAIRS.length === 0 ? NUMBERS : PAIRS) tasks.push([`${how === 'n' ? 'new ' + name : name + '.' + member + ' of ' + n}${form} with ${[v].flat().map(text).join(' and ')}`, () => {
     const ask = (o) => {
       const all = of(v);
       if (how === 'n') return new o(...all);

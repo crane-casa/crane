@@ -58,6 +58,8 @@ pub const Letters = struct {
     line: ?usize = null,
     /// What is known of the marks that its run on the line begins and ends with (trims.zig); the others go by their neighbours.
     halves: Halves = .{},
+    /// The letters of a script of India that the last one was shaped with.
+    syllables: syllabic.Known = .{},
 
     /// The run is from `first` to `last` in the text, whose language is `han` where that matters to its marks: whether the mark that opens there has lost its empty half, and the one that closes at its end.
     pub const Halves = struct { first: u32 = 0, last: u32 = 0, opens: bool = false, closes: bool = false, han: platform.LayoutHan = .unsaid };
@@ -119,7 +121,7 @@ pub const Letters = struct {
     }
 
     /// The width of the letter at `from`, with what its face has between it and the next one of the text (inline.zig `Collector.joins`).
-    fn widthOf(self: *const Letters, from: usize, len: usize) f64 {
+    fn widthOf(self: *Letters, from: usize, len: usize) f64 {
         const own = self.text.own;
         var after = from + len;
         if (isSpace(own[from])) {
@@ -183,12 +185,12 @@ pub const Letters = struct {
     }
 
     /// The width of the letter at `from` where it is of a script of India: its syllable's in its word (syllabic.zig). Null for any other.
-    noinline fn widthInWord(self: *const Letters, from: usize, len: usize, next_letter: u21) ?f64 {
+    noinline fn widthInWord(self: *Letters, from: usize, len: usize, next_letter: u21) ?f64 {
         const own = self.text.own;
         var at = from;
         const first = text_metrics.decoded(own, &at);
         if (!syllabic.isOne(first)) return null;
-        const units = syllabic.unitsIn(self.font.face, own, from, from + len) orelse return null;
+        const units = self.syllables.unitsIn(self.font.face, own, from, from + len) orelse return null;
         const width = @as(f64, @floatFromInt(units)) * self.font.size / text_metrics.units_per_em + self.font.letter_spacing;
         return if (syllabic.isOne(next_letter)) width else width + self.font.besides(text_metrics.lastLetter(own[from..][0..len]), next_letter);
     }

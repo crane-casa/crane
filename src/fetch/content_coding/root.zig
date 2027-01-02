@@ -399,6 +399,13 @@ pub const Error = error{
 pub const Sink = struct {
     context: *anyopaque,
     write: *const fn (context: *anyopaque, bytes: []const u8) Error!void,
+    /// Whether it wants no more for now: a decoder stops behind the piece that it has written, keeps what it has not read, and goes on when it is asked (`Decoder.more`). A few bytes can be any number when they are decoded, so
+    /// who keeps what comes has to be able to say so between two pieces. Null for a sink that takes all.
+    isFull: ?*const fn (context: *anyopaque) bool = null,
+
+    pub fn hasEnough(self: Sink) bool {
+        return if (self.isFull) |isFull| isFull(self.context) else false;
+    }
 };
 
 /// One coding's decoder: bytes in as they arrive, decoded bytes out to a
@@ -430,6 +437,14 @@ const Stage = union(Coding) {
             .br => |*decoder| if (comptime brotli_supported) decoder.deinit() else unreachable,
             .zstd => |decoder| decoder.destroy(),
         }
+    }
+
+    fn isHeld(self: *const Stage) bool {
+        return switch (self.*) {
+            .gzip, .deflate => |decoder| decoder.is_held,
+            .br => |*decoder| decoder.is_held,
+            .zstd => |decoder| decoder.is_held,
+        };
     }
 
     fn push(self: *Stage, bytes: []const u8, sink: Sink) Error!void {
@@ -485,6 +500,24 @@ pub const Decoder = struct {
         self.allocator.destroy(self);
     }
 
+    /// Whether a stage has stopped for a sink that has enough: `more` goes on, and has to before the next `push`.
+    pub fn holds(self: *const Decoder) bool {
+        for (self.stages[0..self.len]) |*stage| if (stage.isHeld()) return true;
+        return false;
+    }
+
+    /// Goes on with what `holds`, until the sink has enough again or nothing is left.
+    pub fn more(self: *Decoder, sink: Sink) Error!void {
+        if (self.failed) return error.InvalidData;
+        errdefer self.failed = true;
+        // The last one first: what is behind it waits for it.
+        var index = self.len;
+        while (index > 0 and !sink.hasEnough()) {
+            index -= 1;
+            if (self.stages[index].isHeld()) try self.pushAt(index, &.{}, sink);
+        }
+    }
+
     /// Decode `bytes`, the body's next bytes, writing what they decode to
     /// to `sink`. `error.InvalidData` is "handle content codings" failure.
     pub fn push(self: *Decoder, bytes: []const u8, sink: Sink) Error!void {
@@ -496,7 +529,7 @@ pub const Decoder = struct {
     fn pushAt(self: *Decoder, index: usize, bytes: []const u8, sink: Sink) Error!void {
         if (index == self.len) return sink.write(sink.context, bytes);
         var forward: Forward = .{ .decoder = self, .index = index + 1, .sink = sink };
-        return self.stages[index].push(bytes, .{ .context = &forward, .write = Forward.write });
+        return self.stages[index].push(bytes, .{ .context = &forward, .write = Forward.write, .isFull = Forward.isFull });
     }
 
     /// The sink of stage `index - 1`: stage `index`, or the chain's sink.
@@ -509,6 +542,11 @@ pub const Decoder = struct {
             const self: *Forward = @ptrCast(@alignCast(context));
             if (bytes.len == 0) return;
             return self.decoder.pushAt(self.index, bytes, self.sink);
+        }
+
+        fn isFull(context: *anyopaque) bool {
+            const self: *Forward = @ptrCast(@alignCast(context));
+            return self.sink.hasEnough();
         }
     };
 };

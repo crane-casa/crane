@@ -439,6 +439,7 @@ const usage =
     \\       crane_release install-units [--dry-run]
     \\       crane_release package-check --source=<crane source tarball> --engine=<engine archive dir> [--repo=<dir>]
     \\       crane_release library-check --targets=<target>,... [--repo=<dir>]
+    \\       crane_release builds-check --targets=<target>,... [--repo=<dir>]
     \\       crane_release install-runner [--dry-run]
     \\       crane_release slot-exec --name=<holder> -- <command...>
     \\       crane_release ci-hook started|completed
@@ -636,13 +637,9 @@ pub fn main(init: std.process.Init) !u8 {
         };
         return 0;
     }
-    if (std.mem.eql(u8, command, "library-check")) {
+    if (std.mem.eql(u8, command, "library-check") or std.mem.eql(u8, command, "builds-check")) {
         const list = try targetsNamed(&c, target_list orelse "") orelse return 2;
-        libraryCheck(&c, list, repo orelse ".") catch |err| {
-            log.line("library-check: FAILED: {t}", .{err});
-            return 1;
-        };
-        return 0;
+        return buildsCheck(&c, list, repo orelse ".", if (std.mem.eql(u8, command, "library-check")) &.{.library} else &.{ .program, .library });
     }
     if (std.mem.eql(u8, command, "install-runner")) {
         installRunner(&c, repo orelse c.paths.repo) catch |err| {
@@ -2531,23 +2528,46 @@ fn linkAndRunConsumer(c: *Context, t: targets.Target, repo: []const u8, root: []
 
 /// `library-check`: the library of each target as the nightly makes it, and the C program that is linked with it
 /// alone, checked and run (`linkAndRunConsumer`). Nothing is packed or published. On December 30, 2026 the check of what
-/// that program loads was wrong for an Intel Mac, and only the nightly found it (GitHub #2313).
-fn libraryCheck(c: *Context, list: []const targets.Target, repo: []const u8) !void {
+/// that program loads was wrong for an Intel Mac, and only the nightly found it (GitHub #2313). `builds-check`: the
+/// program of each beside it, and its smoke. So the evening makes all that the night makes (GitHub #2185). One that
+/// fails keeps no other from being made: each is said, with what failed, and the last line names them all.
+fn buildsCheck(c: *Context, list: []const targets.Target, repo: []const u8, parts: []const phases.Part) !u8 {
+    var failed: std.ArrayList(u8) = .empty;
+    for (list) |t| for (parts) |part| buildCheck(c, t, repo, part) catch |err| {
+        c.log.line("{s}: the {t}: FAILED: {t}", .{ t.name, part, err });
+        try failed.print(c.arena, "{s}{s} ({t})", .{ if (failed.items.len == 0) "" else ", ", t.name, part });
+    };
+    if (failed.items.len == 0) return 0;
+    c.log.line("FAILED, and the nightly would fail with it: {s}", .{failed.items});
+    return 1;
+}
+
+fn buildCheck(c: *Context, t: targets.Target, repo: []const u8, part: phases.Part) !void {
     const a = c.arena;
-    for (list) |t| {
-        var buffer: [std.fs.max_path_bytes]u8 = undefined;
-        const engine_dir = try a.dupe(u8, try targets.engineDir(&buffer, c.paths.engine_root, t));
-        Io.Dir.cwd().access(c.io, engine_dir, .{}) catch {
-            c.log.line("{s}: this host has no engine for it: {s}", .{ t.name, engine_dir });
-            return error.NoEngine;
-        };
-        const root = try std.fs.path.resolve(a, &.{ repo, "zig-out", try std.fmt.allocPrint(a, "library-{s}", .{t.name}) });
-        // A pool's tree has no git: what the program says of its commit is nobody's to read here.
-        const args = try targets.zigArgs(a, t, engine_dir, .nightly, "library-check", &@as([40]u8, @splat('0')));
-        const build = try c.zigIn(repo, &.{}, try std.mem.concat(a, []const u8, &.{ &.{ "build", "crane-lib-release", "-j2", "--prefix", root }, args }));
-        try c.exec(build.cwd, build.argv);
-        try linkAndRunConsumer(c, t, repo, root);
-    }
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const engine_dir = try a.dupe(u8, try targets.engineDir(&buffer, c.paths.engine_root, t));
+    Io.Dir.cwd().access(c.io, engine_dir, .{}) catch {
+        c.log.line("{s}: this host has no engine for it: {s}", .{ t.name, engine_dir });
+        return error.NoEngine;
+    };
+    const root = try std.fs.path.resolve(a, &.{ repo, "zig-out", try std.fmt.allocPrint(a, "{t}-{s}", .{ part, t.name }) });
+    // A pool's tree has no git: what the program says of its commit is nobody's to read here.
+    const args = try targets.zigArgs(a, t, engine_dir, .nightly, "builds-check", &@as([40]u8, @splat('0')));
+    // As `makePart` has it: the target's C library for the programs that the build runs under qemu.
+    const env: []const []const u8 = if (t.run == .qemu) &.{try std.fmt.allocPrint(a, "QEMU_LD_PREFIX={s}", .{try t.qemuLdPrefix(a)})} else &.{};
+    const step = switch (part) {
+        .program => "crane-release",
+        .library => "crane-lib-release",
+        .package_check => unreachable,
+    };
+    const build = try c.zigIn(repo, env, try std.mem.concat(a, []const u8, &.{ &.{ "build", step, "-j2", "--prefix", root }, args }));
+    try c.exec(build.cwd, build.argv);
+    if (part == .library) return linkAndRunConsumer(c, t, repo, root);
+    const prefix: []const []const u8 = if (t.run == .qemu) &.{ "qemu-aarch64", "-L", try t.qemuLdPrefix(a) } else &.{};
+    const result = try smoke.run(c.gpa, c.io, prefix, try std.fs.path.join(a, &.{ root, "bin", Channel.nightly.binaryName() }), try std.fs.path.join(a, &.{ root, "smoke.log" }));
+    defer result.deinit(c.gpa);
+    c.log.line("{s}: smoke: {s}; banner: {s}", .{ t.name, try smoke.words(a, result), result.banner });
+    if (!result.passed()) return error.Smoke;
 }
 
 /// The crash that each program is asked for before it is packed (GitHub

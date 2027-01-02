@@ -176,7 +176,8 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
         // (One that is as wide as its contents has said where its line is with how wide it is. One that says its width was asked for that as if it said none, and what is in it may be a part of it.)
         const last = &tree.itemOf(own).?.across;
         question.asked = one.baseline;
-        if (of_table == null and (last.available_width != 0 or !(@abs(last.width - one.width) < 0.01) or style_mod.resolve(style, style.width, null) != null)) question.available_width = one.width;
+        // (One with a ratio says with a width of 0 that it was asked for that: no answer of it is by its contents alone, GitHub #2703.)
+        if (of_table == null and (last.definite or last.available_width != 0 or !(@abs(last.width - one.width) < 0.01) or style_mod.resolve(style, style.width, null) != null)) question.available_width = one.width;
     }
     if (!tree.itemOf(own).?.across.isOf(&question)) {
         // (As `layout` offers it to one of that width.)

@@ -9009,6 +9009,34 @@ test "the root element begins its lines where the body says, also where the same
     }
 }
 
+test "how large a picture is, and what is around it (GitHub #2726)" {
+    for ([_]bool{ false, true }) |is_quirky| for ([_]f64{ 0, 50, 100 }) |percent| for ([_]LayoutStyle.WritingMode{ .vertical_rl, .sideways_lr }) |lines| {
+        errdefer std.debug.print("quirks {}, {d}, {t}\n", .{ is_quirky, percent, lines });
+        var f = try Fixture.init();
+        defer f.deinit();
+        if (is_quirky) f.tree.quirks = .quirks;
+        _, const body = try test_tree.page(&f.tree);
+        var around = test_tree.block();
+        around.float = .left;
+        const outer = try f.tree.element(body, "div", around);
+        var style = test_tree.inlineBlock();
+        style.writing_mode = lines;
+        style.height = .{ .kind = .fit_content, .says_room = true, .has_percent = true, .percent = percent };
+        const image = try f.tree.element(outer, "img", style);
+        f.tree.setNatural(image, .{ .has_width = true, .has_height = true, .width = 40, .height = 30, .ratio = 40.0 / 30.0 });
+        try f.start();
+        try testing.expectEqual([2]f64{ 40, 30 }, [2]f64{ (try f.rect(image)).width, (try f.rect(image)).height });
+        f.tree.setNatural(image, .{ .has_width = true, .has_height = true, .width = 80, .height = 60, .ratio = 40.0 / 30.0 });
+        f.mutated(image, .attribute);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 80), (try f.rect(outer)).width);
+    };
+}
+
+test "a fuzz round (version 56, GitHub #2726)" {
+    try fuzzRoundWith(0x7fd12a9421e979d5, 56, .{ .marks = true, .changes = 40 });
+}
+
 test "a space that is combined across its line is a letter behind something on the line and none where the line begins, also when that comes, goes or leaves the flow (GitHub #2693)" {
     for ([_]bool{ false, true }) |is_in_contents| for ([_]enum { box, words, contents }{ .box, .words, .contents }) |kind| {
         errdefer std.debug.print("in a box that is none: {}, behind {t}\n", .{ is_in_contents, kind });
@@ -9124,4 +9152,63 @@ test "nobody is at a point in a box whose height, or whose width, is too little 
 test "a fuzz round that once differed (version 52): a box 5e-324 px high was at a point where the map of the boxes had none (GitHub #2431)" {
     var made: usize = 0;
     try fuzzRoundWith(0xadbbdbe6e8c4a82c, 52, .{ .extremes = &made, .paints = true });
+}
+
+test "where the line of an item with a ratio is, whose lines cross those of its grid, is asked for the same width each time, a width of 0 among them (GitHub #2703)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var grid = test_tree.block();
+    grid.display.inner = .grid;
+    var style = itemStyle();
+    style.writing_mode = .sideways_rl;
+    style.aspect_ratio = 2;
+    const item = try f.tree.element(try f.tree.element(body, "div", grid), "div", style);
+    _ = try f.tree.text(item, "XX");
+    try f.start();
+    _ = try f.rect(item);
+    const doc = f.doc();
+    var ctx: @import("block.zig").Context = .{ .tree = &doc.tree, .reader = .{ .source = &f.layout.source.?, .scratch = doc.scratch.allocator() }, .allocator = testing.allocator, .scratch = &doc.contexts, .viewport = doc.frame.viewport, .quirks = doc.frame.quirks };
+    const turned = @import("turned.zig");
+    const index = doc.tree.of(.{ .id = item }).?;
+    for ([_]f64{ 0, 30 }) |width| {
+        errdefer std.debug.print("{d} px wide\n", .{width});
+        _ = try turned.widths(&ctx, index, null);
+        var answers: [3]f64 = undefined;
+        for (&answers) |*answer| {
+            _ = try turned.widths(&ctx, index, .{ .baseline = .last, .width = width });
+            const across = doc.tree.itemOf(doc.tree.turnedIn(index)).?.across;
+            try testing.expectEqual(width, across.available_width);
+            answer.* = across.baseline;
+        }
+        try testing.expectEqual([3]f64{ answers[0], answers[0], answers[0] }, answers);
+    }
+}
+
+test "a fuzz round that once differed (version 44): an item whose lines cross those of its grid, with a ratio, said where its line is for another width than was asked (GitHub #2703)" {
+    try fuzzRoundWith(0x715804aabde925bf, 44, .{ .marks = true, .changes = 40 });
+}
+
+test "a name that an element has for anchors, one that it scopes and one of those around it are three styles, and not one by their hash" {
+    const names = [_]platform.LayoutAnchors.Name{.{ .name = 1, .tree = 1 }};
+    const all = [_]platform.LayoutAnchors{
+        .{ .names = &names, .name_count = 1 },
+        .{ .scopes = &names, .scope_count = 1 },
+        .{ .around = &names, .around_count = 1 },
+    };
+    const hashStyle = @import("style.zig").hashStyle;
+    for (&all, 0..) |*one, i| for (all[0..i]) |*other| {
+        try testing.expect(hashStyle(&.{ .anchors = one }) != hashStyle(&.{ .anchors = other }));
+    };
+}
+
+test "fuzz rounds that once differed (version 8): a box had the style of another one, whose name for anchors was a scope of its own" {
+    for ([_]struct { u64, bool, usize }{ .{ 0x5d39625b2049674c, true, 40 }, .{ 0xe426d5b1b444efbe, false, 1 }, .{ 0x461fb81e4cea9671, false, 40 }, .{ 0x464970a716080600, true, 40 } }) |one| {
+        var asked: usize = 0;
+        try fuzzRoundWith(one[0], 8, .{ .marks = one[1], .changes = one[2], .anchors = &asked });
+    }
+}
+
+test "a fuzz round that once differed (version 52): what was before a combined space went, and the line of that space stayed (GitHub #2721)" {
+    try fuzzRoundWith(0x100c9abfa83da289, 52, .{ .marks = true, .changes = 40 });
 }

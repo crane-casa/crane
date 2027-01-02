@@ -249,6 +249,12 @@ pub const LibcurlBackend = struct {
         /// Of a body that is handed on as it comes (`Transfer.handsOnBody`): the buffers before `response_body`, each of them full, and empty ones for what
         /// follows.
         handed_on: bool = false,
+        /// Of such a body: how many of its bytes nobody has taken yet (`takeBody`), and how many make the network wait. A coding can make any number of a few bytes, so it is asked behind each piece that
+        /// a decoder writes, not behind each that the network brings.
+        untaken: usize = 0,
+        most_untaken: usize = std.math.maxInt(usize),
+        /// How many of the next bytes that curl brings the decoder has had already: a write that is told to wait is made again from its beginning.
+        had: usize = 0,
         filled: std.ArrayList(std.ArrayList(u8)) = .empty,
         rooms: std.ArrayList(std.ArrayList(u8)) = .empty,
         response_headers: std.ArrayList(NetworkResponse.Header),
@@ -525,36 +531,58 @@ pub const LibcurlBackend = struct {
             self.decoder = null;
         }
 
+        /// What becomes of a write of curl's.
+        const Received = enum {
+            taken,
+            /// Nobody takes what is there: curl keeps the bytes, and brings them again when it goes on (CURL_WRITEFUNC_PAUSE). Until then the transfer does not end either.
+            waits,
+            /// The transfer must stop.
+            stops,
+        };
+
         /// Undo the codings of `bytes`, the body's next bytes as they
-        /// arrived, into `response_body`. False: the transfer must stop.
-        fn receiveBody(self: *CallbackContext, bytes: []const u8) bool {
-            self.encoded_bytes += bytes.len;
+        /// arrived, into `response_body`.
+        fn receiveBody(self: *CallbackContext, bytes: []const u8) Received {
             if (!self.planned) {
                 self.codings = codingsOfBlock(self.finalHeaderBlock());
                 self.planned = true;
             }
-            switch (self.codings) {
+            const codings = switch (self.codings) {
                 .identity => {
-                    self.keep(bytes) catch return false;
-                    return true;
+                    self.encoded_bytes += bytes.len;
+                    self.keep(bytes) catch return .stops;
+                    return .taken;
                 },
                 .too_many => {
+                    self.encoded_bytes += bytes.len;
                     self.decode_failed = true;
-                    return false;
+                    return .stops;
                 },
-                .decode => |codings| {
-                    const decoder = self.decoder orelse made: {
-                        const made = content_coding.Decoder.create(self.allocator, codings.slice()) catch return false;
-                        self.decoder = made;
-                        break :made made;
-                    };
-                    decoder.push(bytes, .{ .context = self, .write = appendDecoded }) catch |err| {
-                        if (err == error.InvalidData) self.decode_failed = true;
-                        return false;
-                    };
-                    return true;
-                },
+                .decode => |codings| codings,
+            };
+            const decoder = self.decoder orelse made: {
+                const made = content_coding.Decoder.create(self.allocator, codings.slice()) catch return .stops;
+                self.decoder = made;
+                break :made made;
+            };
+            const sink: content_coding.Sink = .{ .context = self, .write = appendDecoded, .isFull = hasEnough };
+            if (decoder.holds()) {
+                decoder.more(sink) catch |err| return self.undecodable(err);
+                if (decoder.holds()) return .waits;
             }
+            const new = bytes[@min(self.had, bytes.len)..];
+            self.had -= bytes.len - new.len;
+            if (new.len == 0) return .taken;
+            self.encoded_bytes += new.len;
+            decoder.push(new, sink) catch |err| return self.undecodable(err);
+            if (!decoder.holds()) return .taken;
+            self.had = bytes.len;
+            return .waits;
+        }
+
+        fn undecodable(self: *CallbackContext, err: content_coding.Error) Received {
+            if (err == error.InvalidData) self.decode_failed = true;
+            return .stops;
         }
 
         fn appendDecoded(context: *anyopaque, bytes: []const u8) content_coding.Error!void {
@@ -562,10 +590,16 @@ pub const LibcurlBackend = struct {
             try self.keep(bytes);
         }
 
+        fn hasEnough(context: *anyopaque) bool {
+            const self: *const CallbackContext = @ptrCast(@alignCast(context));
+            return self.untaken >= self.most_untaken;
+        }
+
         /// The body's next bytes, as the page has them. No buffer of a body that is handed on as it comes grows, for that copies all that is in it: what is
         /// full stands by, and the rest goes into another (GitHub #2023).
         fn keep(self: *CallbackContext, bytes: []const u8) error{OutOfMemory}!void {
             const into = &self.response_body;
+            self.untaken += bytes.len;
             var rest = bytes;
             const free = into.capacity - into.items.len;
             // (A small one grows: a body of a few bytes takes no room for thousands.)
@@ -1336,9 +1370,10 @@ pub const Transfer = struct {
         };
     }
 
-    /// The body is taken as it comes (`takeBody`). Before the transfer starts.
-    pub fn handsOnBody(self: *Transfer) void {
+    /// The body is taken as it comes (`takeBody`), and the network waits while `most` bytes of it or more are there. Who takes them has curl go on then (kit_curl.multi.setReceiving). Before the transfer starts.
+    pub fn handsOnBody(self: *Transfer, most: usize) void {
         self.ctx.handed_on = true;
+        self.ctx.most_untaken = most;
     }
 
     /// Whether body bytes have been received and not yet taken.
@@ -1362,6 +1397,7 @@ pub const Transfer = struct {
         self.ctx.response_body.clearRetainingCapacity();
         for (self.ctx.filled.items) |*buffer| buffer.deinit(self.ctx.allocator);
         self.ctx.filled.clearRetainingCapacity();
+        self.ctx.untaken = 0;
     }
 
     /// The body bytes received and not yet taken, handed over whole - the
@@ -1373,8 +1409,8 @@ pub const Transfer = struct {
     /// (fetch.network.scheduler, Exchange.spare).
     pub fn takeBody(self: *Transfer, into: *std.ArrayList(std.ArrayList(u8)), rooms: *std.ArrayList(std.ArrayList(u8))) usize {
         const ctx = &self.ctx;
-        var bytes: usize = ctx.response_body.items.len;
-        for (ctx.filled.items) |buffer| bytes += buffer.items.len;
+        const bytes = ctx.untaken;
+        ctx.untaken = 0;
         into.appendSliceAssumeCapacity(ctx.filled.items);
         ctx.filled.clearRetainingCapacity();
         into.appendAssumeCapacity(ctx.response_body);
@@ -1623,8 +1659,11 @@ fn writeCallback(data: [*]u8, size: usize, nmemb: usize, userdata: *anyopaque) c
     const total_size = size * nmemb;
     ctx.stir();
     // Decoded as it arrives (0 stops the transfer: an error).
-    if (!ctx.receiveBody(data[0..total_size])) return 0;
-    return total_size;
+    return switch (ctx.receiveBody(data[0..total_size])) {
+        .taken => total_size,
+        .waits => kit_curl.multi.write_waits,
+        .stops => 0,
+    };
 }
 
 /// The content codings of a final header block's response (its

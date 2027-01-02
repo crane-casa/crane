@@ -4211,6 +4211,11 @@ fn releaseSteps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     return b.createModule(.{ .root_source_file = b.path("tools/release/steps.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "docs_paths", .module = docs_paths }} });
 }
 
+/// tools/release/targets.zig: what a release is built for, for a program of the integrator's.
+fn releaseTargetsModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path("tools/release/targets.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = craneChannelModule(b, target, optimize) }} });
+}
+
 /// tools/merge_gate.zig, which runs on the host, as codegen does: for its tests on this one, and for the program on any of
 /// the same system, since it is copied from the machine that built it (one built for an M4 traps on an M1).
 fn mergeGateModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
@@ -4218,7 +4223,7 @@ fn mergeGateModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
         .root_source_file = b.path("tools/merge_gate.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "release_targets", .module = b.createModule(.{ .root_source_file = b.path("tools/release/targets.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = craneChannelModule(b, target, optimize) }} }) }},
+        .imports = &.{.{ .name = "release_targets", .module = releaseTargetsModule(b, target, optimize) }},
     });
 }
 
@@ -4231,6 +4236,7 @@ fn landerModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
         .{ "lists", "tools/lint_lists.zig" },
         .{ "written", "tools/test_launcher/written.zig" },
     }) |import| module.addImport(import[0], b.createModule(.{ .root_source_file = b.path(import[1]), .target = target, .optimize = optimize }));
+    module.addImport("release_targets", releaseTargetsModule(b, target, optimize));
     return module;
 }
 
@@ -10166,6 +10172,34 @@ pub fn build(b: *std.Build) void {
     lint_code_points_check.setCwd(b.path("."));
     lints_step.dependOn(&lint_code_points_check.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_code_points_module }), "tools-lint_code_points", null).step);
+
+    // ========================================================================
+    // LINT: a number of fewer than 32 bits that is counted up says what holds it
+    // ========================================================================
+    // A release build ends at an overflow, and a page can count up most things:
+    // tools/lint_narrow_counts.zig counts, in each file of src/, what is added to
+    // such a number and what length or index is cast to one, against
+    // tools/narrow_counts_baseline.txt; a use with a `// fits: <what holds it>`
+    // line above it is not counted.
+    const lint_narrow_counts_module = optimizedLint(b, "tools/lint_narrow_counts.zig");
+    const lint_narrow_counts_exe = b.addExecutable(.{
+        .name = "lint_narrow_counts",
+        .root_module = lint_narrow_counts_module,
+    });
+    const lint_narrow_counts_step = b.step("lint-narrow-counts", "Fail on one more number of fewer than 32 bits in a file of src/ that is counted up with no word of what holds it (use -- --update after taking some away, -- --list to see them)");
+    const lint_narrow_counts = b.addRunArtifact(lint_narrow_counts_exe);
+    // It reads src/, which the build graph does not track, and writes the
+    // baseline.
+    lint_narrow_counts.has_side_effects = true;
+    lint_narrow_counts.setCwd(b.path("."));
+    lint_narrow_counts.addPassthruArgs();
+    lint_narrow_counts_step.dependOn(&lint_narrow_counts.step);
+    // The check takes no arguments: `zig build test -- <args>` are the tests'.
+    const lint_narrow_counts_check = b.addRunArtifact(lint_narrow_counts_exe);
+    lint_narrow_counts_check.has_side_effects = true;
+    lint_narrow_counts_check.setCwd(b.path("."));
+    lints_step.dependOn(&lint_narrow_counts_check.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_narrow_counts_module }), "tools-lint_narrow_counts", null).step);
 
     // ========================================================================
     // LINT: a number of a client's ends no browser

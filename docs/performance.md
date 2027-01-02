@@ -436,6 +436,7 @@ touched: both its sides run the harness of one tree.
 | `style.sheet-text-1000` | the same with 1,000 rules as three widely used sheets have them, two of five in an `@media`: the parse of 62 KB | |
 | `style.component-styles` | a component that comes into the page with a `<style>` of thirty rules in its shadow tree, the same text in each: 200 of them, then one style read, then their end (GitHub #1129) | |
 | `style.component-styles-own` | the same with one rule more in each that is its own: no two texts are the same | |
+| `style.frame-long-sheets` | a frame in which one element gets another width, on a page with eight sheets of five hundred rules, the last of which has a `scroll-padding`, and a hundred elements that an IntersectionObserver watches in twenty rows that snap (GitHub #2731) | |
 | `style.adopted-set` | `document.adoptedStyleSheets =` one of two 4-sheet arrays, in turn: the observable array attribute's setter (the sequence conversion, then set the length to 0 and the set steps per sheet; lanes hleakcss1 and oarray2, 2026-11-29) | |
 | `style.adopted-push-pop` | `push` then `pop` of a sheet on a 4-sheet adoptedStyleSheets: the array's set, deleteProperty and get traps | |
 | `style.adopted-read` | `adoptedStyleSheets[i & 7]` and `.length` of an 8-sheet array: its get trap | |
@@ -3007,8 +3008,8 @@ stands in a frame of ours for all four, because nothing else gets the figures ou
 Each measurement is a file of its own, `<round>.jsonl` in linux-1's store beside the rounds' (`speedometer/linux`,
 `speedometer/macos`), one line for each browser with every iteration's number (`tools/perf_bench/speedometer.zig`).
 `perf_bench report --speedometer=<that store>` puts the section under the four first charts: the score, the script's
-part and the part that ends once the page is drawn, and every test. Crane lays a page out and does not paint it, so the
-script's part is the fair comparison, and the section says so. A file that does not read is named in the report's log
+part and the part that ends once the page is drawn, and every test. Crane paints a page when somebody
+asks for its picture, and here nobody does, so the script's part is the fair comparison, and the section says so. A file that does not read is named in the report's log
 and left out.
 
 **JetStream 3 and MotionMark's Images** (the user, December 27, 2026, 4:47 PM ET; GitHub #1174, #2015). Behind Speedometer,
@@ -3017,10 +3018,13 @@ in the same way: the unchanged copies of WebKit's JetStream (commit 06785cf861ac
 the others when a figure of theirs no longer stands. JetStream's figure is its own score, the average of the three. Of
 MotionMark's eight tests only Images runs, in every browser alike. Canvas Arcs, Canvas Lines and Paths draw on a canvas that nobody
 reads, and Crane keeps such a canvas as a list of its calls and paints it when somebody does: their score would be of writing lists.
-The four others show what a page without pictures of its frames cannot (GitHub #717). So there is a score of each test that runs and
+The four others move HTML, CSS and SVG, which Crane paints for a picture and not for each frame (GitHub #2735). So there is a score of each test that runs and
 none of the whole. The stores are `jetstream/` and `motionmark/` with `linux` and `macos` in them,
 one line for each browser (`tools/perf_bench/suites.zig`), and `perf_bench report --jetstream=<store> --motionmark=<store>` puts
-a section for each behind Speedometer's, JetStream's with a row for each of its 77 programs.
+a section for each behind Speedometer's, JetStream's with a row for each of its 77 programs, and with the version of V8 that Crane
+links (`engine.v8` of its line, from its pin), because Chrome runs the same engine. Whoever draws the page anew between two rounds
+names all three stores: on January 1 and 2, 2027 the hourly publisher named Speedometer's alone, and the two sections were on no
+public page (GitHub #1174).
 
 **When other work ran beside a round** (GitHub #1503). The page is made anew every hour from the rounds' journals, so
 nothing that is written into it by hand stays. What it is to say of one day stands in the round's directory on linux-1,

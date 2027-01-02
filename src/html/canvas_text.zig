@@ -13,6 +13,10 @@
 //!
 //! (A font's own table of baselines, BASE, goes before all of this: Chrome reads it, and so it is here.)
 //!
+//! What the letters cover (the four `actualBoundingBox` figures) is told at once where the renderer knows it with the width. Where each letter has to be drawn for it - in a font of the page's own, in another script, set
+//! from the right - that is done when a page first reads one of the four (GitHub #2728): a chart or a table measures every label for its width alone, and its letters take 28 times what that does. Until then the text is kept,
+//! with the style that it was measured in, whose fonts are those that there were then.
+//!
 //! Here they are what CSS Inline 3 says, which HTML takes these terms from: "the ascent and descent are both proportionally augmented or reduced to add up to
 //! exactly 1em" (A.1), "hanging baseline: .6em" and the descent for the ideographic one (A.2). Firefox has the same, and rounds the descent up.
 
@@ -45,21 +49,85 @@ pub const Metrics = struct {
     hangingBaseline: f64 = 0,
     alphabeticBaseline: f64 = 0,
     ideographicBaseline: f64 = 0,
+    /// The four `actualBoundingBox` figures are to be found yet. OWNED.
+    unread: ?*Unread = null,
 
-    /// runtime.VTable.ends_plainly: its numbers alone.
+    fn setInk(self: *Metrics, ink: *const platform.Rect, x: f64, y: f64) void {
+        self.actualBoundingBoxLeft = x - ink.x;
+        self.actualBoundingBoxRight = ink.x + ink.width - x;
+        self.actualBoundingBoxAscent = 0 - ink.y - y;
+        self.actualBoundingBoxDescent = ink.y + ink.height + y;
+    }
+
+    pub fn deinit(self: *Metrics) void {
+        if (self.unread) |unread| unread.end();
+        self.unread = null;
+    }
+
+    /// runtime.VTable.ends_plainly: its numbers, and a text that nobody asked more of (`letGo`).
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
-            runtime.endKnowsFields(Metrics, &.{ "width", "actualBoundingBoxLeft", "actualBoundingBoxRight", "fontBoundingBoxAscent", "fontBoundingBoxDescent", "actualBoundingBoxAscent", "actualBoundingBoxDescent", "emHeightAscent", "emHeightDescent", "hangingBaseline", "alphabeticBaseline", "ideographicBaseline" });
+            runtime.endKnowsFields(Metrics, &.{ "width", "actualBoundingBoxLeft", "actualBoundingBoxRight", "fontBoundingBoxAscent", "fontBoundingBoxDescent", "actualBoundingBoxAscent", "actualBoundingBoxDescent", "emHeightAscent", "emHeightDescent", "hangingBaseline", "alphabeticBaseline", "ideographicBaseline", "unread" });
         }
         return true;
     }
+
+    pub fn letGo(state: anytype) void {
+        state._embedded.deinit();
+    }
 };
+
+/// A text whose letters nobody has asked about yet: what `measure` would have looked at.
+const Unread = struct {
+    allocator: Allocator,
+    /// Held.
+    style: *dom.canvas_2d.TextStyle,
+    /// The anchor point, from where the text begins and over the alphabetic baseline.
+    x: f64,
+    y: f64,
+    /// As it is shown; it stands behind this.
+    len: usize,
+
+    /// A longer one is looked at when it is measured: a page can measure many before a collection tells that they are gone, and the engine counts none of this.
+    const most = 1024;
+
+    fn create(allocator: Allocator, style: *dom.canvas_2d.TextStyle, shown: []const u8, x: f64, y: f64) Allocator.Error!*Unread {
+        const block = try allocator.alignedAlloc(u8, .of(Unread), @sizeOf(Unread) + shown.len);
+        const self: *Unread = @ptrCast(block.ptr);
+        self.* = .{ .allocator = allocator, .style = style.retain(), .x = x, .y = y, .len = shown.len };
+        @memcpy(block[@sizeOf(Unread)..], shown);
+        return self;
+    }
+
+    fn blockOf(self: *Unread) []align(@alignOf(Unread)) u8 {
+        return @as([*]align(@alignOf(Unread)) u8, @ptrCast(self))[0 .. @sizeOf(Unread) + self.len];
+    }
+
+    fn end(self: *Unread) void {
+        self.style.release();
+        self.allocator.free(self.blockOf());
+    }
+};
+
 pub const Own = runtime.OwnState(interfaces.TextMetrics.State, Metrics);
+
+/// The figures of `metrics`, a TextMetrics, with what its letters cover.
+pub fn withInk(metrics: *Instance) !*const Metrics {
+    const own = Own.get(metrics) orelse return error.InvalidStateError;
+    if (platform.capabilities.layout == .unsupported) return own;
+    const unread = own.unread orelse return own;
+    // (A page that is gone has the figures that came with the width.)
+    if (platform_state.of(metrics.ctx)) |browser|
+        if (try dom.canvas_drawing.inkOf(unread.allocator, browser, &unread.style.style, unread.blockOf()[@sizeOf(Unread)..])) |ink| own.setInk(&ink, unread.x, unread.y);
+    own.deinit();
+    return own;
+}
 
 /// The measureText(text) method steps of `context`, whose state is `state`: a new TextMetrics.
 pub fn measureText(context: *Instance, state: *Context2D, text: []const u8) !*Instance {
-    const figures = try measure(context, state, text);
+    var figures = try measure(context, state, text);
+    errdefer figures.deinit();
     const metrics = try interfaces.TextMetrics.init(context.ctx.allocator, context.ctx);
     if (Own.get(metrics)) |own| own.* = figures;
     return metrics;
@@ -85,21 +153,22 @@ fn measure(context: *Instance, state: *Context2D, text: []const u8) !Metrics {
         const y = anchor.y;
         const em_descent = style.font_size - measured.em_ascent;
         // 4.12.5.1.12: each figure is from the anchor point, and none of them is a zero of the other sign.
-        const ink = if (style.fonts != null or is_turned or hasOther(shown)) try dom.canvas_drawing.inkOf(allocator, browser, style, shown) orelse measured.ink else measured.ink;
-        return .{
+        var figures: Metrics = .{
             .width = measured.width,
-            .actualBoundingBoxLeft = x - ink.x,
-            .actualBoundingBoxRight = ink.x + ink.width - x,
             .fontBoundingBoxAscent = measured.ascent - y,
             .fontBoundingBoxDescent = measured.descent + y,
-            .actualBoundingBoxAscent = 0 - ink.y - y,
-            .actualBoundingBoxDescent = ink.y + ink.height + y,
             .emHeightAscent = measured.em_ascent - y,
             .emHeightDescent = em_descent + y,
             .hangingBaseline = measured.hanging - y,
             .alphabeticBaseline = 0 - y,
             .ideographicBaseline = measured.ideographic - y,
         };
+        var ink = measured.ink;
+        if (style.fonts != null or is_turned or hasOther(shown)) {
+            if (shown.len <= Unread.most) figures.unread = try Unread.create(allocator, state.text_style.?, shown, x, y) else ink = try dom.canvas_drawing.inkOf(allocator, browser, style, shown) orelse ink;
+        }
+        figures.setInk(&ink, x, y);
+        return figures;
     }
 }
 

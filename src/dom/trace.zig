@@ -212,7 +212,7 @@ pub const Recorder = struct {
     fn write(self: *Recorder, event: Event, start_ns: i64, end_ns: i64) Allocator.Error!void {
         try self.number(u8, @backingInt(std.meta.activeTag(event)));
         try self.number(i64, start_ns);
-        try self.number(i64, end_ns - start_ns);
+        try self.number(i64, end_ns -| start_ns);
         switch (event) {
             inline else => |of| if (comptime @TypeOf(of) != void) inline for (@typeInfo(@TypeOf(of)).@"struct".field_names) |name| {
                 try self.put(@field(of, name));
@@ -351,7 +351,8 @@ pub fn momentOf(realm: runtime.Context, ms: f64) ?i64 {
     const now = timeline.momentNow(realm) orelse return null;
     const own = realm.relative_clock.?;
     const origin: i64 = if (own.on_process_clock) |origin| @truncate(origin.*) else @as(i64, @intCast(@import("update_the_rendering.zig").loopClock(realm).monotonicNow().ns)) - now.since_origin;
-    return origin + std.math.lossyCast(i64, @round(ms * std.time.ns_per_ms));
+    // (A page marks at any number that it likes: as far as 64 bits go.)
+    return origin +| std.math.lossyCast(i64, @round(ms * std.time.ns_per_ms));
 }
 
 /// The id of the navigable whose document `document` is; 0 for none.

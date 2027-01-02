@@ -955,6 +955,7 @@ pub const StyleEngine = struct {
         /// attribute and reads, over and over. Null in a document where no
         /// such element was. Owned.
         kept_match: ?*KeptMatch = null,
+        silent: [InheritedLookup.Silent.kept]InheritedLookup.Silent = @splat(.{}),
         /// How large the document's size containers are, from the first style on
         /// that asked. Owned.
         containers: ?*container_sizes.Containers = null,
@@ -3379,8 +3380,9 @@ pub const StyleEngine = struct {
             .import => |index| {
                 const import_rule = &contents.imports.items[index];
                 if (!import_rule.media.matches(media)) continue;
-                const child = import_rule.child orelse continue;
                 const child_layer: ?u32 = if (import_rule.layer) |l| try layers.declareIn(parent_layer, contents.layers.items, layer_nodes, l) else parent_layer;
+                // No sheet, yet or ever: its layer stands all the same.
+                const child = import_rule.child orelse continue;
                 try self.addSheet(document, child, child_layer, media, layers, pending, depth + 1);
             },
         };
@@ -8846,6 +8848,7 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     };
     if (timeline_names.mayName(base) or (if (res.engine.rare) |rare| rare.timeline_names != null else false)) res.engine.noteTimelineNames(element, pseudo, base);
     var transitions_changed = false;
+    var inherits: InheritedLookup = .{ .res = res, .element = element, .pseudo = pseudo };
     const rendered: element_style.Rendered = blk: {
         if (change.parent_rendered == .no) break :blk .no;
         // Nothing runs in a ::before, an ::after or a ::marker that has no box (`generatedPseudosOf`).
@@ -8890,13 +8893,14 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
             .after = base,
             .rendered = rendered != .no,
             .generation = change.generation,
+            .cascade = inherits.cascade(),
         }) or transitions_changed;
     }
     // What an animation above moved is known to what runs here.
     if (change.event == null and rendered != .no and state.animations != null) if (if (pseudo) |p| (if (state.pseudoCached(p)) |kept| &kept.cached else null) else if (state.cached) |*c| c else null) |had|
         animations.css_transitions.noteMoved(element, pseudo, had.base orelse had.style, base);
     // (Most pages have no animation, and ask nothing.)
-    if (rendered != .no and (state.animations != null or res.registry == null or res.registry.?.animations.items.len != 0)) animations.css_transitions.noteAbove(element, pseudo, base, change.event != null);
+    if (rendered != .no and (state.animations != null or res.registry == null or res.registry.?.animations.items.len != 0)) animations.css_transitions.noteAbove(element, pseudo, base, change.event != null, inherits.cascade());
     // Which custom properties an effect's keyframes read, its cascade does not say
     // (GitHub #1043).
     const effects = animationComponent(res, element, pseudo) != 0;
@@ -8944,7 +8948,8 @@ fn shownByEffects(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
             .keyframes = keyframes,
             .generation = res.engine.rulesEpoch(),
         });
-        changed.* = animations.css_transitions.displayChangeEvent(element, pseudo, .{ .before = before, .after = base, .rendered = true, .generation = change.generation }) or changed.*;
+        var inherits: InheritedLookup = .{ .res = res, .element = element, .pseudo = pseudo };
+        changed.* = animations.css_transitions.displayChangeEvent(element, pseudo, .{ .before = before, .after = base, .rendered = true, .generation = change.generation, .cascade = inherits.cascade() }) or changed.*;
     };
     if (animationComponent(res, element, pseudo) == 0 or !animations.effect_stack.movesDisplay(element, pseudo, base)) return false;
     if (builtin.mode == .debug) if (res.engine.rare) |rare| {
@@ -9221,6 +9226,144 @@ fn missCheck(ctx: css.cascade.Context, matched: []const Matched, style: *const C
 
 /// The @keyframes lookup a resolution gives its CSS animations
 /// (css_animations.Keyframes).
+/// What the rules of an element make of a value that it inherits (`animations.css_transitions.Cascade`): of the one that is resolved now, whose rules `res` has, and of those above it. It is
+/// asked where an effect above an element with a transition of its own makes such a value another one, and costs one match of each element between the two and, of each that says something of
+/// the property, one cascade (GitHub #2733). What is between is the same for all that are in one element: that none of it says anything is known for the next (`Silent`).
+const InheritedLookup = struct {
+    res: *Resolution,
+    element: *runtime.Instance,
+    pseudo: ?[]const u8,
+
+    const transitions = animations.css_transitions;
+
+    fn cascade(self: *InheritedLookup) transitions.Cascade {
+        return .{ .context = self, .with = with };
+    }
+
+    /// For one property, no rule of `element` or of what is between it and `above` says anything of it: known of the last ones that were asked for. By address and number, and holds nothing.
+    const Silent = struct {
+        element: ?*const runtime.Instance = null,
+        serial: u32 = 0,
+        above: ?*const runtime.Instance = null,
+        property: u64 = 0,
+        /// Of the page then: an element that takes a rule which gives it what it had keeps its number.
+        dom_version: u64 = 0,
+        key: Key = undefined,
+
+        /// (A page moves few properties at a time.)
+        const kept = 4;
+
+        fn is(self: *const Silent, lookup: *const InheritedLookup, element: *const runtime.Instance, serial: u32, above: *const runtime.Instance, property: u64) bool {
+            return self.element == element and self.dom_version == lookup.res.dom_version and self.serial == serial and self.above == above and self.property == property and self.key.eql(lookup.res.key);
+        }
+
+        fn numberOf(property: transitions.PropertyRef) u64 {
+            return switch (property) {
+                .longhand => |l| @backingInt(l),
+                .custom => |name| std.hash.Wyhash.hash(1, name) | 1 << 63,
+            };
+        }
+    };
+
+    fn with(context: *anyopaque, element: *runtime.Instance, pseudo: ?[]const u8, above: *runtime.Instance, property: transitions.PropertyRef, value: transitions.TransitionValue) Allocator.Error!transitions.TransitionValue {
+        const self: *InheritedLookup = @ptrCast(@alignCast(context));
+        const number = Silent.numberOf(property);
+        const rare = self.res.engine.ensureRare() catch return error.OutOfMemory;
+        const known = &rare.silent[@intCast(number % Silent.kept)];
+        var between: std.ArrayList(*runtime.Instance) = .empty;
+        defer between.deinit(self.res.allocator);
+        const first = if (pseudo != null) element else flatTreeParentElement(element);
+        var at = first;
+        while (at) |one| : (at = flatTreeParentElement(one)) {
+            if (one == above or known.is(self, one, serialOf(one), above, number)) break;
+            try between.append(self.res.allocator, one);
+        }
+        var has = value.retained();
+        defer has.release();
+        var are_silent = true;
+        while (between.pop()) |one| {
+            const next = try self.through(one, null, property, has) orelse continue;
+            are_silent = false;
+            has.release();
+            has = next;
+        }
+        if (are_silent and first != null and first != above and self.res.dom_version != 0) known.* = .{ .element = first, .serial = serialOf(first.?), .above = above, .property = number, .dom_version = self.res.dom_version, .key = self.res.key };
+        return try self.through(element, pseudo, property, has) orelse has.retained();
+    }
+
+    fn serialOf(element: *runtime.Instance) u32 {
+        return if (element_style.existingOf(element)) |state| (if (state.cached) |*cached| cached.serial else 0) else 0;
+    }
+
+    /// `property` in the style of (element, pseudo) if the one that it inherits from had `above` for it. One reference; null where its rules say nothing of it, and it has that too.
+    fn through(self: *InheritedLookup, element: *runtime.Instance, pseudo: ?[]const u8, property: transitions.PropertyRef, above: transitions.TransitionValue) Allocator.Error!?transitions.TransitionValue {
+        const node = instance_bridge.getNodeBase(element) orelse return null;
+        const state = element_style.existingOf(element) orelse return null;
+        // Nothing that is asked here is what the element's style hangs on: a resolution of its own.
+        var res: Resolution = .{
+            .allocator = self.res.allocator,
+            .document = self.res.document,
+            .engine = self.res.engine,
+            .active = self.res.active,
+            .key = self.res.key,
+            .dom_version = self.res.dom_version,
+            .focused_element = self.res.focused_element,
+            .root_font_size = self.res.root_font_size,
+            .root_line_height = self.res.root_line_height,
+            .root_vertical = self.res.root_vertical,
+            .root_upright = self.res.root_upright,
+            .page_color_scheme = self.res.page_color_scheme,
+            .preferred_color_scheme = self.res.preferred_color_scheme,
+            .registered = self.res.registered,
+            .top_layer = self.res.top_layer,
+            .top_layer_read = self.res.top_layer_read,
+            .registry = self.res.registry,
+            .in_layout = self.res.in_layout,
+        };
+        defer res.deinit();
+        const is_this = element == self.element and if (pseudo) |name| (if (self.pseudo) |its| std.mem.eql(u8, name, its) else false) else self.pseudo == null;
+        const matched = if (is_this) self.res.matched.items else matched: {
+            var reads: selector_matching.StateReads = .{};
+            var scratch: KeyScratch = undefined;
+            // (Without memory for it, or the size of a container, it has its own.)
+            collectMatchedWith(false, &scratch, &res, element, node, state, pseudo, &reads) catch return error.OutOfMemory;
+            break :matched res.matched.items;
+        };
+        if (!says(matched, property)) return null;
+        const parent = (if (pseudo != null) element else flatTreeParentElement(element)) orelse return null;
+        const cached = if (element_style.existingOf(parent)) |its| (if (its.cached) |*c| c else return null) else return null;
+        const other = try cached.style.clone(res.allocator);
+        defer other.destroy();
+        switch (above) {
+            .value => |value| {
+                value.retain();
+                try other.set(property.longhand, value);
+            },
+            .custom => |text| {
+                const name: *css.custom_properties.Text = try .create(res.allocator, property.custom);
+                defer name.release();
+                const record = try css.custom_properties.CustomProperties.create(res.allocator, other.custom, &.{.{ .name = name, .value = text }});
+                if (other.custom) |was| was.release();
+                other.custom = record;
+            },
+        }
+        var providers: Providers = .of(&res, element, node, pseudo);
+        const made = css.cascade.cascade(contextOf(&res, &providers, element, pseudo, other, false), matched) catch return error.OutOfMemory;
+        defer made.destroy();
+        return transitions.valueIn(made, property).retained();
+    }
+
+    /// Whether one of the rules says something of `property`.
+    fn says(matched: []const Matched, property: transitions.PropertyRef) bool {
+        for (matched) |*m| for (m.block.entries.items) |*entry| switch (entry.*) {
+            .typed => |*d| if (property == .longhand and (d.longhand == property.longhand or d.longhand.logical() != null)) return true,
+            .custom => |*c| if (property == .custom and std.mem.eql(u8, c.name.bytes, property.custom)) return true,
+            .unparsed => {},
+        };
+        return false;
+    }
+};
+
 const KeyframesLookup = struct {
     res: *Resolution,
     node: *NodeBase,
