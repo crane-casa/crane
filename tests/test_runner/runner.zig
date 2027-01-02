@@ -268,6 +268,11 @@ fn letTheLauncherLook() void {
 /// The page-processes variant (the file comment says what it is).
 pub var pages_have_processes = false;
 
+/// Whether the tests' pages have a process each in this run.
+pub fn pagesHaveProcesses() bool {
+    return pages_have_processes;
+}
+
 /// In a page's process: the name of the socket where the test waits that may look into it (page_look.zig).
 var looked_into_by: ?[]const u8 = null;
 

@@ -139,6 +139,8 @@ pub const Executor = struct {
     /// busy Browser runs beside it (main.zig, `--alone`).
     alone: []const bool = &.{},
     alone_environ_map: ?*const std.process.Environ.Map = null,
+    /// By a test's index, whether it may have asked for the setting of its suite's second run. TODO(#2662): nobody writes it.
+    asked: []std.atomic.Value(bool) = &.{},
 
     pub fn init(gpa: Allocator, io: Io, argv: []const []const u8, test_timeout_ns: u64, jobs: u32) !Executor {
         const procs = try gpa.alloc(?*Proc, @max(jobs, 1));
@@ -1256,6 +1258,50 @@ test "real processes: a test child knows for how long the run holds each call of
         errdefer std.debug.print("held {?d}: {t}\n{s}\n", .{ case.held, run.records[0].first, run.records[0].output });
         try testing.expectEqual(case.want, run.records[0].first);
     }
+}
+
+test "real processes: the runner says which tests may have asked for the setting of the second run, and gives it to nobody else" {
+    const fixture = @import("launcher_fixture");
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const argv = [_][]const u8{ fixture.asked_path, "--listen=-", "--seed=0x1" };
+    const md = try queryMetadata(gpa, io, &argv);
+    defer md.deinit(gpa);
+    var base: std.process.Environ.Map = .init(gpa);
+    defer base.deinit();
+    // Each in a process of its own, and all in one, where a thread's question is every earlier test's too. In the second form as in the first.
+    for ([_]u32{ 1, 100 }) |batch| for ([_][]const [2][]const u8{ &.{}, &.{ .{ "CRANE_TEST_PAGE_PROCESSES", "1" }, .{ "FIXTURE_IS_IN_PROCESSES", "1" } } }) |settings| {
+        var env = try testEnvironment(gpa, &base, .{ .child_env = settings });
+        defer env.deinit();
+        const all = try gpa.alloc(u32, md.names.len);
+        defer gpa.free(all);
+        for (all, 0..) |*t, i| t.* = @intCast(i);
+        var plan = try @import("plan.zig").make(gpa, all, .{ .seed = 1, .shuffle = false, .batch_size = batch });
+        defer plan.deinit(gpa);
+        const asked = try gpa.alloc(std.atomic.Value(bool), md.names.len);
+        defer gpa.free(asked);
+        @memset(asked, .init(false));
+        {
+            var exec = try Executor.init(gpa, io, &argv, 60 * std.time.ns_per_s, 1);
+            defer exec.deinit();
+            exec.environ_map = &env;
+            exec.asked = asked;
+            var run = try sched.Run.init(gpa, io, &plan, md.names.len, exec.executor(), .{ .jobs = 1, .alone_runs = 0 });
+            defer run.deinit();
+            try run.execute();
+            for (md.names, run.records) |name, *record| {
+                errdefer std.debug.print("{s}: {t}, {s}\n", .{ name, record.first, record.output });
+                const fails = std.mem.indexOf(u8, name, "fails") != null or (settings.len != 0 and std.mem.indexOf(u8, name, "otherwise") != null);
+                try testing.expectEqual(fails, record.first == .fail);
+            }
+        }
+        for (md.names, asked) |name, *its| {
+            errdefer std.debug.print("{s}, {d} to a process\n", .{ name, batch });
+            const asks = std.mem.indexOf(u8, name, ".asks") != null or std.mem.indexOf(u8, name, ".says which") != null;
+            const before_a_thread_asked = batch == 100 and std.mem.indexOf(u8, name, "the last") == null;
+            try testing.expectEqual(asks or before_a_thread_asked, its.load(.monotonic));
+        }
+    };
 }
 
 test "real processes: the many-Browsers variant runs a busy Browser beside each test, and only with it does a test that assumes it is alone fail" {

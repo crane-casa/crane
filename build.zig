@@ -4990,6 +4990,18 @@ pub fn build(b: *std.Build) void {
         });
         _ = useCraneTestRunner(b, held_fixture, &engine, compared_globals, "test_held_loop_fixture", .fail, .per_test, &.{}, false, test_log_level);
         launcher_fixture_options.addOptionPath("held_loop_path", held_fixture.getEmittedBin());
+        // Who asks the runner whether pages have a process each (tests/
+        // test_runner_fixture/asked_fixture.zig; GitHub #2662).
+        const asked_fixture = b.addTest(.{
+            .name = "test_asked_fixture",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/test_runner_fixture/asked_fixture.zig"),
+                .target = target,
+                .link_libc = true,
+            }),
+        });
+        _ = useCraneTestRunner(b, asked_fixture, &engine, compared_globals, "test_asked_fixture", .fail, .per_test, &.{}, false, test_log_level);
+        launcher_fixture_options.addOptionPath("asked_path", asked_fixture.getEmittedBin());
         // A test that races, built with ThreadSanitizer: child.zig's tests
         // check that the launcher's TSAN_OPTIONS make the race a crash of
         // its process, blamed on that test (-Dsanitize-thread's contract).
