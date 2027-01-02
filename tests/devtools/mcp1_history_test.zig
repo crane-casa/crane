@@ -371,5 +371,5 @@ test "Page.getNavigationHistory, navigateToHistoryEntry and resetNavigationHisto
     defer allocator.free(path);
     const client = try cdp.Client.openWebSocket(allocator, server.port, path, null);
     defer client.close();
-    try check(allocator, arena_state.allocator(), client, site, 300);
+    try check(allocator, arena_state.allocator(), client, site, 0);
 }
