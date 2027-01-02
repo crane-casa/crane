@@ -9008,3 +9008,96 @@ test "the root element begins its lines where the body says, also where the same
         try f.expectWhole();
     }
 }
+
+test "a space that is combined across its line is a letter behind something on the line and none where the line begins, also when that comes, goes or leaves the flow" {
+    for ([_]bool{ false, true }) |is_in_contents| for ([_]enum { box, words, contents }{ .box, .words, .contents }) |kind| {
+        errdefer std.debug.print("in a box that is none: {}, behind {t}\n", .{ is_in_contents, kind });
+        var f = try Fixture.init();
+        defer f.deinit();
+        // (The lines of the whole page go down, so that what is in the block is in no turned box.)
+        _, const body = try test_tree.page(&f.tree);
+        f.tree.at(body).style.writing_mode = .vertical_lr;
+        var down = test_tree.block();
+        down.writing_mode = .vertical_lr;
+        down.combines = !is_in_contents;
+        const block = try f.tree.element(body, "div", down);
+        const around = if (is_in_contents) around: {
+            var none = test_tree.contents();
+            none.writing_mode = .vertical_lr;
+            none.combines = true;
+            break :around try f.tree.element(block, "span", none);
+        } else block;
+        const space = try f.tree.text(around, " ");
+        try f.start();
+        try testing.expectError(error.NoBox, f.rect(space));
+        var style = switch (kind) {
+            .box => sized(test_tree.inlineBlock(), 10, 10),
+            .words => test_tree.inlineBox(),
+            .contents => test_tree.contents(),
+        };
+        style.writing_mode = .vertical_lr;
+        const before = try f.tree.create(.{ .kind = .element, .name = "b", .style = style });
+        if (kind != .box) _ = try f.tree.text(before, "X");
+        try f.tree.insertBefore(block, before, f.tree.at(block).children.items[0]);
+        f.inserted(block, before);
+        try f.expectWhole();
+        if (kind == .box) {
+            f.tree.at(before).style.position = .absolute;
+            f.restyled(before);
+            try f.expectWhole();
+            f.tree.at(before).style.position = .static;
+            f.restyled(before);
+            try f.expectWhole();
+        }
+        f.tree.remove(before);
+        f.removed(block, before);
+        try f.expectWhole();
+        try testing.expectError(error.NoBox, f.rect(space));
+    };
+}
+
+test "a block that is to `stretch` stands beside a float wherever there is room for its frame, whatever its contents need and however it is aligned, on a page made anew and after a change" {
+    for ([_]enum { start, aligned, across, by_ratio }{ .start, .aligned, .across, .by_ratio }) |kind| {
+        errdefer std.debug.print("{t}\n", .{kind});
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var floated = sized(test_tree.block(), 100, 30);
+        floated.float = .right;
+        _ = try f.tree.element(body, "b", floated);
+        var style = test_tree.block();
+        style.width = .{ .kind = .stretch };
+        style.overflow_x = .hidden;
+        style.overflow_y = .hidden;
+        switch (kind) {
+            .start => {},
+            .aligned => style.justify_self = .{ .position = .center },
+            .across => style.writing_mode = .vertical_rl,
+            .by_ratio => {
+                style.aspect_ratio = 10;
+                style.height = LayoutLength.fixed(75);
+            },
+        }
+        const block = try f.tree.element(body, "div", style);
+        const inner = try f.tree.element(block, "i", sized(test_tree.block(), 750, 10));
+        try f.start();
+        // (The window is 800 px wide. Chrome 159: 700 px beside the float in the first two; Firefox 162 has `-moz-available` in its place, and that below the float.)
+        for ([_]f64{ 10, 760, 20 }) |width| {
+            const at = try f.rect(block);
+            try testing.expectEqual([3]f64{ 0, 0, 700 }, [3]f64{ at.x, at.y, at.width });
+            f.tree.at(inner).style.width = LayoutLength.fixed(width);
+            f.restyled(inner);
+            try f.expectWhole();
+        }
+    }
+}
+
+test "a fuzz round that once differed (version 52): a box came before a combined space that had none at the beginning of the line" {
+    var asked: usize = 0;
+    try fuzzRoundWith(0x43d5c45ad0282c8a, 52, .{ .marks = true, .changes = 40, .anchors = &asked });
+}
+
+test "a fuzz round that once differed (version 47): a block that is to `stretch` was put below a float for what was in it, and stayed there when that was smaller" {
+    var asked: usize = 0;
+    try fuzzRoundWith(0x8b74798ace2786b6, 47, .{ .marks = false, .changes = 1, .anchors = &asked });
+}
