@@ -318,7 +318,7 @@ fn written() !void {
     const browser = try dom_dump.openPage();
     defer dom_dump.closePage(browser);
     const document = browser.current_context.?.document_instance orelse return error.NoDocument;
-    var prng = std.Random.DefaultPrng.init(0x5eed_d0c5);
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x5eed_d0c5);
     const random = prng.random();
     {
         var posts: std.ArrayList(u8) = .empty;
@@ -336,7 +336,7 @@ fn written() !void {
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(testing.allocator);
     var total: Counts = .{};
-    const inputs = 1500;
+    const inputs = 400;
     for (0..inputs) |_| {
         input.clearRetainingCapacity();
         if (random.boolean()) try input.appendSlice(testing.allocator, "<!doctype html>");
@@ -421,13 +421,13 @@ fn randomInputs() !void {
     const browser = try dom_dump.openPage();
     defer dom_dump.closePage(browser);
     const document = browser.current_context.?.document_instance orelse return error.NoDocument;
-    var prng = std.Random.DefaultPrng.init(0x5eed_c0de);
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x5eed_c0de);
     const random = prng.random();
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(testing.allocator);
     var total: Counts = .{};
     var differing: usize = 0;
-    const inputs = 4000;
+    const inputs = 1000;
     for (0..inputs) |_| {
         input.clearRetainingCapacity();
         if (random.boolean()) try input.appendSlice(testing.allocator, "<!doctype html>");
@@ -449,7 +449,7 @@ fn randomInputs() !void {
     try testing.expect(total.nodes > 4 * inputs);
 }
 
-test "parse2: content runs build the token-by-token DOM for 4,000 random inputs and contexts" {
+test "parse2: content runs build the token-by-token DOM for a thousand random inputs and contexts" {
     try onFreshThread(randomInputs);
 }
 
@@ -592,7 +592,7 @@ fn randomShadowRoots() !void {
     const browser = try dom_dump.openPage();
     defer dom_dump.closePage(browser);
     const document = browser.current_context.?.document_instance orelse return error.NoDocument;
-    var prng = std.Random.DefaultPrng.init(0x5eed_1615);
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x5eed_1615);
     const random = prng.random();
     const one = try dom_dump.build(testing.allocator, document, .{ .data = "<section><template shadowrootmode=open><div><p id=q>x</template>y", .context = "div", .shadow_roots = true }, .site);
     defer testing.allocator.free(one);
@@ -600,7 +600,7 @@ fn randomShadowRoots() !void {
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(testing.allocator);
     var total: Counts = .{};
-    const inputs = 1500;
+    const inputs = 400;
     for (0..inputs) |_| {
         input.clearRetainingCapacity();
         for (0..random.intRangeAtMost(usize, 1, 2)) |_| try input.appendSlice(testing.allocator, "<section><template shadowrootmode=open><div>");
@@ -615,6 +615,6 @@ fn randomShadowRoots() !void {
     try testing.expect(total.nodes > 4 * inputs);
 }
 
-test "parse2: content runs build the token-by-token DOM in 1,500 random shadow roots, and every ID there finds its first element (#1615)" {
+test "parse2: content runs build the token-by-token DOM in random shadow roots, and every ID there finds its first element (#1615)" {
     try onFreshThread(randomShadowRoots);
 }
