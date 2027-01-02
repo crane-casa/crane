@@ -336,9 +336,10 @@ pub const ChildRun = struct {
 /// The command line of a supervised child. A static child gets only the
 /// options every runner's child has always taken (a frozen runner from before
 /// `--repeat` runs as a repeat child); a child of the shared queue adds its
-/// queue, runner and spawn, and the run's `--stop-file`, `--first` and
+/// queue, runner and spawn, and the run's `--stop-file` and
 /// `--files-per-runner`. A child that is this very runner has the run's
-/// `--server-places`. Neither gets the supervisor's own: no `--parallel`,
+/// `--server-places` and `--first`, and so has another one that knows the
+/// second of them. Neither gets the supervisor's own: no `--parallel`,
 /// `--repeat*`, `--load`, `--retry-failures`, `--resume`, and never the
 /// supervisor's `--journal=` - the child's journal is `run.journal`. Strings
 /// are allocated in `arena`.
@@ -363,9 +364,9 @@ pub fn childArgv(arena: std.mem.Allocator, options: Options, run: ChildRun) ![]c
         });
         if (options.stop_file) |p| try argv.append(arena, try std.fmt.allocPrint(arena, "--stop-file={s}", .{p}));
         if (options.handle_baseline) |p| try argv.append(arena, try std.fmt.allocPrint(arena, "--handle-baseline={s}", .{p}));
-        if (options.first_page) |p| try argv.append(arena, try std.fmt.allocPrint(arena, "--first={s}", .{p}));
         if (options.files_per_runner > 0) try argv.append(arena, try std.fmt.allocPrint(arena, "--files-per-runner={d}", .{options.files_per_runner}));
     }
+    if (run.queue != null or run.this_runner or run.knows_first_page) if (options.first_page) |p| try argv.append(arena, try std.fmt.allocPrint(arena, "--first={s}", .{p}));
     if ((run.queue != null or run.this_runner) and options.server_places != server_share.places) try argv.append(arena, try std.fmt.allocPrint(arena, "--server-places={d}", .{options.server_places}));
     return argv.toOwnedSlice(arena);
 }
