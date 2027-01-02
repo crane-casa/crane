@@ -654,7 +654,7 @@ const Style = struct {
     fn read(element: *runtime.Instance, comptime bounded: bool) !?Style {
         const style_hold = (try dom.style.computedStyle(element, null)) orelse return null;
         defer style_hold.release();
-        return of(element, style_hold.style, bounded);
+        return of(element, dom.instance_bridge.getNodeBase(element) orelse return null, style_hold.style, bounded);
     }
 
     /// `read` through the walk's reader (GitHub #655: its pointer read with
@@ -663,14 +663,14 @@ const Style = struct {
     fn readWith(reader: ?*dom.style.engine.TreeStyleReader, element: *runtime.Instance, comptime bounded: bool) !?Style {
         const r = reader orelse return read(element, bounded);
         const style = (try r.walkStyle(element)) orelse return null;
-        return of(element, style, bounded);
+        return of(element, dom.instance_bridge.getNodeBase(element) orelse return null, style, bounded);
     }
 
     /// `readWith` in a walk the document proved (GitHub #669 B1): the
     /// cached style, by pointer (TreeStyleReader.provenStyle).
     inline fn readProven(reader: *dom.style.engine.TreeStyleReader, element: *runtime.Instance, node: *NodeBase, comptime bounded: bool) !?Style {
         const style = (try reader.provenStyle(element, node)) orelse return null;
-        return of(element, style, bounded);
+        return of(element, node, style, bounded);
     }
 
     /// `readWith` for a child of frame `parent`'s element (GitHub #669): the
@@ -683,11 +683,11 @@ const Style = struct {
             r.walkChild(element, node, parent.node, parent.entry)
         else
             r.walkStyle(element)) orelse return null;
-        return of(element, style, bounded);
+        return of(element, node, style, bounded);
     }
 
-    fn of(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
-        var read_: Style = ofFacts(element, factsOf(element, style));
+    fn of(element: *runtime.Instance, node: *const NodeBase, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
+        var read_: Style = ofFacts(element, dom.style.engine.readTextFacts(node, style));
         if (bounded) {
             read_.selectable = !dom.style.engine.isInertByStyle(element, style) and !@import("focus.zig").isHostInert(element);
             read_.user_select = switch (style.keywordAt(.user_select)) {
@@ -699,14 +699,6 @@ const Style = struct {
             };
         }
         return read_;
-    }
-
-    /// The facts of `style`, which is `element`'s, and which of its pseudo-elements in the line with its text rules make.
-    fn factsOf(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle) callconv(hot) TextFacts {
-        const facts: TextFacts = .of(style);
-        const state = dom.style.element_style.existingOf(element) orelse return facts;
-        const cached = if (state.cached) |*c| c else return facts;
-        return facts.generating(cached.generated.before, cached.generated.after);
     }
 
     /// The style of `element`, of innerText's walk, whose facts are `facts`.

@@ -997,6 +997,9 @@ pub const StyleEngine = struct {
         /// was prepared (`provenWalk`) - void in every other build. A test
         /// reads it (tests/html/bst598_unprepared_walk_test.zig).
         unprepared_walks: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds: how often what rendered text asks of a style was made from that (`WalkedStyles.make`, `readTextFacts`), and not
+        /// read where it is kept beside it. A test reads it (tests/html/sites2_kept_text_facts_test.zig).
+        text_facts_made: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #1123): the trees whose sheets were made
         /// (`buildTree`), each time they were. A test reads it
         /// (tests/html/bst598_component_sheets_test.zig).
@@ -4979,12 +4982,13 @@ pub const WalkedStyles = struct {
         const cached = if (state.cached) |*c| c else return null;
         if (cached.invalidated or cached.@"volatile") return null;
         const facts = cached.text.facts();
-        if (!facts.known) return make(cached);
+        if (!facts.known) return make(node, cached);
         if (builtin.mode == .debug) invariant.assert(facts == TextFacts.of(cached.style), @src());
         return facts;
     }
 
-    noinline fn make(cached: *element_style.Cached) TextFacts {
+    noinline fn make(node: *const NodeBase, cached: *element_style.Cached) TextFacts {
+        countTextFacts(node);
         const facts = TextFacts.of(cached.style).generating(cached.generated.before, cached.generated.after);
         if (cached.text == text_facts.Code.unknown) cached.text = .of(facts);
         return facts;
@@ -5002,6 +5006,21 @@ pub const WalkedStyles = struct {
         return cached.style;
     }
 };
+
+/// `WalkedStyles.textFacts` of the element `node`, of whose styles a read has just answered `style`.
+pub fn readTextFacts(node: *const NodeBase, style: *const ComputedStyle) callconv(hot) TextFacts {
+    countTextFacts(node);
+    const facts: TextFacts = .of(style);
+    const state = element_style.existingOfNode(node) orelse return facts;
+    const cached = if (state.cached) |*c| c else return facts;
+    return facts.generating(cached.generated.before, cached.generated.after);
+}
+
+fn countTextFacts(node: *const NodeBase) void {
+    if (builtin.mode != .debug) return;
+    const engine = hooks.engineOf(node.documentInstance() orelse return) orelse return;
+    if (engine.rare) |rare| rare.text_facts_made += 1;
+}
 
 /// Whether the frame showing `window` still has a container that is being
 /// rendered (`hasComputedStyle`), and the viewport and the color scheme `active` - its document's
