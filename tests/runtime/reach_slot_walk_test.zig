@@ -103,6 +103,12 @@ test "a walk finds the objects at the first, the last and every border place of 
     }
 }
 
+fn walkAll(engine: *heap.Engine, found: *usize) void {
+    found.* = 0;
+    var slots = engine.instanceSlots();
+    while (slots.next() != null) found.* += 1;
+}
+
 test "a walk of the objects costs little for each place that is free" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
@@ -114,12 +120,10 @@ test "a walk of the objects costs little for each place that is free" {
     // One is left in each five hundred, so that no span of theirs is empty.
     for (made, 0..) |instance, i| if (i % 500 != 0) scope.slab.free(instance);
     defer for (made, 0..) |instance, i| if (i % 500 == 0) scope.slab.free(instance);
-    var counter = try instruction_count.Counter.start();
-    defer counter.deinit();
-    var slots = engine.instanceSlots();
+    // The fewest of several walks. macOS counts the kernel's work for the process too: of one and the same walk, 317,000 instructions, 13,000 to 15,000 are
+    // more where another program has its turn meanwhile, and 7,000 where a page is touched for the first time, which the first walk does (GitHub #2682).
     var found: usize = 0;
-    while (slots.next() != null) found += 1;
-    const each = counter.read() / count;
+    const each = try instruction_count.perCall(1, 20, walkAll, .{ engine, &found }) / count;
     try testing.expectEqual(count / 500, found);
     errdefer std.debug.print("{d} instructions for each place\n", .{each});
     // (Of a Debug program; 81 before.)
