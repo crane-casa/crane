@@ -130,6 +130,14 @@ test "a random page that once was not the same: an animation above began a trans
     try helpers.onFreshThread(pageOfAnimations);
 }
 
+fn pageOfContainers() !void {
+    _ = try pageAgrees(263281892, 6, false);
+}
+
+test "a random page that once was not the same: the color of a size container was given an animation, and the layout had no word of it, nor of its ::after (GitHub #2639)" {
+    try helpers.onFreshThread(pageOfContainers);
+}
+
 test "random pages with random rules are the same whether what is known is taken or made" {
     try helpers.onFreshThread(pagesAgree);
 }
