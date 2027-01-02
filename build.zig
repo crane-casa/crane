@@ -2802,15 +2802,15 @@ fn isGeneratedLayerModule(module: *const std.Build.Module) bool {
 /// to the impl's own module. Returns a module of the impl `sample` (the
 /// first found) for the negative test's impl cases. Reads no file and runs
 /// nothing: the configure cache is untouched.
-fn checkImplsBoundary(b: *std.Build, step: *std.Build.Step, sample: []const u8) ?*std.Build.Module {
+fn checkImplsBoundary(b: *std.Build, graph: *ModuleGraph, step: *std.Build.Step, sample: []const u8) ?*std.Build.Module {
     const gpa = b.allocator;
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
-    var modules: std.AutoArrayHashMapUnmanaged(*std.Build.Module, void) = .empty;
+    var roots: std.ArrayList(*std.Build.Module) = .empty;
     for (b.top_level_steps.values()) |tls| stack.append(gpa, &tls.step) catch @panic("OOM");
     while (stack.pop()) |s| {
         if ((seen.getOrPut(gpa, s) catch @panic("OOM")).found_existing) continue;
-        if (s.cast(std.Build.Step.Compile)) |compile| modules.put(gpa, compile.root_module, {}) catch @panic("OOM");
+        if (s.cast(std.Build.Step.Compile)) |compile| roots.append(gpa, compile.root_module) catch @panic("OOM");
         for (s.dependencies.items) |dep| stack.append(gpa, dep) catch @panic("OOM");
     }
     // One line per importer, imported module and name: the graphs hold many
@@ -2818,12 +2818,9 @@ fn checkImplsBoundary(b: *std.Build, step: *std.Build.Step, sample: []const u8) 
     var lines: std.StringArrayHashMapUnmanaged(void) = .empty;
     var found: ?*std.Build.Module = null;
     const sample_path = b.fmt("{s}{s}.zig", .{ impls_dir_prefix, sample });
-    var next: usize = 0;
-    while (next < modules.count()) : (next += 1) {
-        const module = modules.keys()[next];
+    for (graph.reach(roots.items, null)) |module| {
         if (found == null and std.mem.eql(u8, moduleRootName(b, module), sample_path)) found = module;
         for (module.import_table.keys(), module.import_table.values()) |name, imported| {
-            modules.put(gpa, imported, {}) catch @panic("OOM");
             if (implsImportAllowed(module, imported)) continue;
             lines.put(gpa, b.fmt("  {s} imports {s} as \"{s}\"", .{ moduleRootName(b, module), moduleRootName(b, imported), name }), {}) catch @panic("OOM");
         }
@@ -3940,6 +3937,8 @@ fn withCapability(b: *std.Build, list: []const []const u8, capability: []const u
 
 /// What every module graph shares, decided once in build().
 const ModuleConfig = struct {
+    /// The build's one graph of the modules, for the walks that give each of them an import.
+    graph: *ModuleGraph,
     /// What the graph's browser module imports as "startup_data" (browser
     /// process.zig): the tests' copy of the engine's startup data for the
     /// test graph - an options module whose `path` is it - and the products'
@@ -4080,16 +4079,8 @@ fn isCraneModule(b: *std.Build, module: *const std.Build.Module) bool {
 /// itself - and only those not already importing it, as the engine
 /// adapter's module does from its build file's list. The import goes at the
 /// end of each module's list.
-fn importInEveryModule(b: *std.Build, roots: []const *std.Build.Module, name: []const u8, module: *std.Build.Module) void {
-    const arena = b.graph.arena;
-    var seen: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
-    var stack: std.ArrayList(*std.Build.Module) = .empty;
-    stack.appendSlice(arena, roots) catch @panic("OOM");
-    while (stack.pop()) |m| {
-        if (m == module) continue;
-        const entry = seen.getOrPut(arena, m) catch @panic("OOM");
-        if (entry.found_existing) continue;
-        stack.appendSlice(arena, m.import_table.values()) catch @panic("OOM");
+fn importInEveryModule(b: *std.Build, graph: *ModuleGraph, roots: []const *std.Build.Module, name: []const u8, module: *std.Build.Module) void {
+    for (graph.reach(roots, module)) |m| {
         if (!isCraneModule(b, m)) continue;
         if (m.import_table.get(name)) |existing| {
             // A module of two graphs would import two copies of one file
@@ -4165,8 +4156,8 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
 }
 
 /// Give every module reachable from `roots` the parts of a page's picture (`picture_parts`), which `of` has in fields of their names.
-fn importPicture(b: *std.Build, roots: []const *std.Build.Module, of: anytype) void {
-    inline for (.{ "display_list", "glyphs", "plain", "raster", "pdf" }) |name| importInEveryModule(b, roots, name, @field(of, name));
+fn importPicture(b: *std.Build, graph: *ModuleGraph, roots: []const *std.Build.Module, of: anytype) void {
+    inline for (.{ "display_list", "glyphs", "plain", "raster", "pdf" }) |name| importInEveryModule(b, graph, roots, name, @field(of, name));
 }
 
 /// tools/release/steps.zig: a release's steps in their order, which take from tools/docs_paths.zig what a document is.
@@ -4637,7 +4628,10 @@ pub fn build(b: *std.Build) void {
     // for the build's target, or why there is none.
     const engine_startup_products = engine.startupProducts(b);
 
+    // What each module imports, by numbers, for every walk over them.
+    var module_graph: ModuleGraph = .{ .gpa = b.allocator };
     const module_config: ModuleConfig = .{
+        .graph = &module_graph,
         .startup_data = if (target_platform == platform_build.tests_platform) tests_startup_data else engine_startup_products.module,
         .optimize = optimize,
         .build_options = build_options,
@@ -6401,11 +6395,11 @@ pub fn build(b: *std.Build) void {
         });
         // Its files import `invariant` and `sorting` as the graph's do (#180):
         // the testing graph's, which its clock and host already import.
-        importInEveryModule(b, &.{old_platform}, "sorting", testing_graph.sorting);
-        importInEveryModule(b, &.{old_platform}, "calculation", testing_graph.calculation);
-        importInEveryModule(b, &.{old_platform}, "dropping", testing_graph.dropping);
-        importPicture(b, &.{old_platform}, &testing_graph);
-        importInEveryModule(b, &.{old_platform}, "invariant", testing_graph.invariant);
+        importInEveryModule(b, &module_graph, &.{old_platform}, "sorting", testing_graph.sorting);
+        importInEveryModule(b, &module_graph, &.{old_platform}, "calculation", testing_graph.calculation);
+        importInEveryModule(b, &module_graph, &.{old_platform}, "dropping", testing_graph.dropping);
+        importPicture(b, &module_graph, &.{old_platform}, &testing_graph);
+        importInEveryModule(b, &module_graph, &.{old_platform}, "invariant", testing_graph.invariant);
         const retained_old_platform = b.addTest(.{
             .name = "retained_old_platform",
             .root_module = b.createModule(.{
@@ -6436,17 +6430,17 @@ pub fn build(b: *std.Build) void {
             // Every module of this binding imports `invariant` and `sorting`,
             // as the graph's do (queue 273, GitHub #302): the testing graph's
             // own, which its clock, host and mimesniff already import.
-            importInEveryModule(b, &.{bound.facade}, "sorting", testing_graph.sorting);
-            importInEveryModule(b, &.{bound.facade}, "calculation", testing_graph.calculation);
-            importInEveryModule(b, &.{bound.facade}, "dropping", testing_graph.dropping);
-            importPicture(b, &.{bound.facade}, &testing_graph);
-            importInEveryModule(b, &.{bound.facade}, "invariant", testing_graph.invariant);
+            importInEveryModule(b, &module_graph, &.{bound.facade}, "sorting", testing_graph.sorting);
+            importInEveryModule(b, &module_graph, &.{bound.facade}, "calculation", testing_graph.calculation);
+            importInEveryModule(b, &module_graph, &.{bound.facade}, "dropping", testing_graph.dropping);
+            importPicture(b, &module_graph, &.{bound.facade}, &testing_graph);
+            importInEveryModule(b, &module_graph, &.{bound.facade}, "invariant", testing_graph.invariant);
             for (bound.kit_tested) |part| {
-                importInEveryModule(b, &.{part.module}, "sorting", testing_graph.sorting);
-                importInEveryModule(b, &.{part.module}, "calculation", testing_graph.calculation);
-                importInEveryModule(b, &.{part.module}, "dropping", testing_graph.dropping);
-                importPicture(b, &.{part.module}, &testing_graph);
-                importInEveryModule(b, &.{part.module}, "invariant", testing_graph.invariant);
+                importInEveryModule(b, &module_graph, &.{part.module}, "sorting", testing_graph.sorting);
+                importInEveryModule(b, &module_graph, &.{part.module}, "calculation", testing_graph.calculation);
+                importInEveryModule(b, &module_graph, &.{part.module}, "dropping", testing_graph.dropping);
+                importPicture(b, &module_graph, &.{part.module}, &testing_graph);
+                importInEveryModule(b, &module_graph, &.{part.module}, "invariant", testing_graph.invariant);
             }
             const conformance = b.addTest(.{
                 .name = b.fmt("platform_protocol_{s}", .{binding.name}),
@@ -8882,6 +8876,8 @@ pub fn build(b: *std.Build) void {
     const quietly_module = b.createModule(.{ .root_source_file = b.path("tools/quietly.zig"), .target = b.graph.host, .optimize = .Debug });
     const quietly = b.addExecutable(.{ .name = "quietly", .root_module = quietly_module });
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = quietly_module }), "tools-quietly", null).step);
+    // tools/module_graph.zig: what each program is made of, beside the build system's own answer.
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("tools/module_graph.zig"), .target = b.graph.host, .optimize = .Debug }) }), "tools-module_graph", null).step);
 
     // tools/zig_toolchain.zig: the configure's refusal of every Zig but the
     // pinned 0.17 (the comptime block at the top of this file), std-only.
@@ -11076,7 +11072,7 @@ pub fn build(b: *std.Build) void {
     }) |case| addImplsBoundaryCase(b, impls_boundary_step, target, b.fmt("{s}_to_html_layout", .{case[0]}), case[1], "@import(\"kit_html_layout\")", "no module named 'kit_html_layout' available within module 'root'");
     // Then the walk; then two cases in a copy of an impl's own import table
     // (Text's): it cannot import the impls module, nor another impl by name.
-    const impl_sample = checkImplsBoundary(b, impls_boundary_step, "Text") orelse
+    const impl_sample = checkImplsBoundary(b, &module_graph, impls_boundary_step, "Text") orelse
         std.debug.panic("build.zig: no compile reaches the impl Text's module (addImplModules)", .{});
     addImplsBoundaryCase(b, impls_boundary_step, target, "impl_to_impls", impl_sample, "@import(\"impls\")", no_impls_module);
     addImplsBoundaryCase(b, impls_boundary_step, target, "impl_to_impl", impl_sample, "@import(\"Node\")", "no module named 'Node' available within module 'root'");
@@ -11124,7 +11120,7 @@ pub fn build(b: *std.Build) void {
         // root's mode: it measures, and Crane's Debug checks are not measured.
         .{ .exe = gc_bench_exe, .program = gc_bench.program, .has_lto = gc_bench.lto, .root = .root(gc_bench_modes), .c = shared_c, .lto = gc_bench_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = gc_bench_modes.engine_headers_checked, .crane_modules = null, .step = null },
     };
-    checkLinkedC(b, &engine, &checked_builds);
+    checkLinkedC(b, &module_graph, &engine, &checked_builds);
     // And once built, each of the three binaries is read back: its symbol
     // tables name a `__ubsan_handle_*` exactly when its modes need the
     // runtime (tools/ubsan_symbols.zig), as part of its own step.
@@ -11205,10 +11201,6 @@ pub fn build(b: *std.Build) void {
     // No Run step replays the configure-time environment from a cached
     // configuration (checkNoEnvironmentCopies): part of check-configure-cache.
     checkNoEnvironmentCopies(b, configure_environment_step);
-
-    // Every module has its imports by now: the checks from here on ask them
-    // by number.
-    var module_graph: ModuleGraph = .{ .gpa = b.allocator };
 
     // Every compile builds all its modules for its own target (GitHub #458),
     // checked in this configuration and - part of the whole test run - in
@@ -11297,6 +11289,21 @@ pub fn build(b: *std.Build) void {
     // A cross build's graph, read here, once every step exists, and made
     // after the loop above so that it compiles nothing (checkCrossLinks).
     checkCrossLinks(b, b.step("check-cross-links", "Fail when a program that the release steps or `crane` reach links an artifact built for another CPU architecture or OS, or asks for a system framework that it would not find: configure a release target with -Dtarget, -Dcpu and the nightly's emulator flag (tools/release/targets.zig checkArgs; nothing is compiled)"), &.{ "crane-release", "crane-lib-release", "crane" });
+
+    // Last: no program gets another module or import any more, and the build system asks for what each is made of.
+    sayGraphs(b, &module_graph);
+}
+
+/// Gives the build system what each program of this build is made of (tools/module_graph.zig `say`).
+fn sayGraphs(b: *std.Build, graph: *ModuleGraph) void {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        if (step.cast(std.Build.Step.Compile)) |program| graph.say(program.root_module);
+    }
 }
 
 /// The mode and C sanitizer one part of a build compiles its C with (null:
@@ -11395,7 +11402,7 @@ fn engineRequest(modes: runner_build_mode.RunnerModes) engine_build.LinkRequest 
 /// artifact reachable through the link entries of the modules in their graphs, and of those libraries in turn (what the kit's network library
 /// links). A kit library whose sanitizer is its own in every mode is held
 /// to it (kit_build.expectedSanitizer).
-fn checkLinkedC(b: *std.Build, engine: *const engine_build.Engine, builds: []const CheckedBuild) void {
+fn checkLinkedC(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, builds: []const CheckedBuild) void {
     const gpa = b.allocator;
     var linked: std.ArrayList(runner_build_mode.LinkedCLibrary) = .empty;
     var runtimes: std.ArrayList(runner_build_mode.LinkedUbsanRuntime) = .empty;
@@ -11439,28 +11446,27 @@ fn checkLinkedC(b: *std.Build, engine: *const engine_build.Engine, builds: []con
             .links = checked.exe.bundle_ubsan_rt orelse (runner_build_mode.effectiveSanitizeC(root.sanitize_c, root_optimize) == .full),
             .needs = checked.needsUbsanRuntime(),
         }) catch @panic("OOM");
-        var modules: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
         var libraries: std.array_hash_map.Auto(*std.Build.Step.Compile, void) = .empty;
-        modules.put(gpa, root, {}) catch @panic("OOM");
-        modules.put(gpa, checked.exe.root_module, {}) catch @panic("OOM");
-        var next: usize = 0;
-        while (next < modules.count()) : (next += 1) {
-            const module = modules.keys()[next];
-            if (checked.crane_modules) |want| if (isCraneModule(b, module)) crane_modules.append(gpa, .{
-                .build = checked.label(),
-                .module = moduleRootName(b, module),
-                .has = module.optimize orelse root_optimize,
-                .want = want,
-            }) catch @panic("OOM");
-            for (module.import_table.values()) |imported| modules.put(gpa, imported, {}) catch @panic("OOM");
-            for (module.link_objects.items) |object| switch (object) {
+        var roots: std.ArrayList(*std.Build.Module) = .empty;
+        roots.appendSlice(gpa, &.{ root, checked.exe.root_module }) catch @panic("OOM");
+        // Until no module of theirs links a library whose modules are not among them.
+        const modules = while (true) {
+            const reached = graph.reach(roots.items, null);
+            const known = libraries.count();
+            for (reached) |module| for (module.link_objects.items) |object| switch (object) {
                 .other_step => |other| if (other.kind == .lib) {
-                    libraries.put(gpa, other, {}) catch @panic("OOM");
-                    modules.put(gpa, other.root_module, {}) catch @panic("OOM");
+                    if (!(libraries.getOrPut(gpa, other) catch @panic("OOM")).found_existing) roots.append(gpa, other.root_module) catch @panic("OOM");
                 },
                 else => {},
             };
-        }
+            if (libraries.count() == known) break reached;
+        };
+        if (checked.crane_modules) |want| for (modules) |module| if (isCraneModule(b, module)) crane_modules.append(gpa, .{
+            .build = checked.label(),
+            .module = moduleRootName(b, module),
+            .has = module.optimize orelse root_optimize,
+            .want = want,
+        }) catch @panic("OOM");
         for (libraries.keys()) |library| {
             linked.append(gpa, .{
                 .build = checked.label(),
@@ -13807,11 +13813,11 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // Every Crane module imports `invariant` (queue 273), `sorting` (GitHub
     // #302) and `calculation` (#1047). After the engine adapter's own list, which names the first, and
     // before the impls share their imports, so each impl has them too.
-    importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "sorting", sorting_mod);
-    importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "calculation", calculation_mod);
-    importPicture(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, &.{ .display_list = display_list_mod, .glyphs = glyphs_mod, .plain = plain_mod, .raster = raster_mod, .pdf = pdf_mod });
-    importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "dropping", dropping_mod);
-    importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "invariant", invariant_mod);
+    importInEveryModule(b, config.graph, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "sorting", sorting_mod);
+    importInEveryModule(b, config.graph, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "calculation", calculation_mod);
+    importPicture(b, config.graph, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, &.{ .display_list = display_list_mod, .glyphs = glyphs_mod, .plain = plain_mod, .raster = raster_mod, .pdf = pdf_mod });
+    importInEveryModule(b, config.graph, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "dropping", dropping_mod);
+    importInEveryModule(b, config.graph, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "invariant", invariant_mod);
 
     // Last: every import the impls share is known, so each impl becomes a
     // module of its own (`addImplModules`).
@@ -13905,20 +13911,15 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     const field_names = @typeInfo(CraneModules).@"struct".field_names;
     var roots: [field_names.len]*std.Build.Module = undefined;
     inline for (field_names, &roots) |name, *root| root.* = @field(result, name);
-    importInEveryModule(b, &roots, "sorting", sorting_mod);
-    importInEveryModule(b, &roots, "calculation", calculation_mod);
-    importPicture(b, &roots, &result);
-    importInEveryModule(b, &roots, "dropping", dropping_mod);
-    importInEveryModule(b, &roots, "invariant", invariant_mod);
+    importInEveryModule(b, config.graph, &roots, "sorting", sorting_mod);
+    importInEveryModule(b, config.graph, &roots, "calculation", calculation_mod);
+    importPicture(b, config.graph, &roots, &result);
+    importInEveryModule(b, config.graph, &roots, "dropping", dropping_mod);
+    importInEveryModule(b, config.graph, &roots, "invariant", invariant_mod);
     if (config.module_mode) |mode| {
-        var seen: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
-        inline for (@typeInfo(CraneModules).@"struct".field_names) |name| seen.put(b.allocator, @field(result, name), {}) catch @panic("OOM");
-        var next: usize = 0;
-        while (next < seen.count()) : (next += 1) {
-            const module = seen.keys()[next];
-            for (module.import_table.values()) |imported| seen.put(b.allocator, imported, {}) catch @panic("OOM");
-            if (isCraneModule(b, module) and module.optimize == null) module.optimize = mode;
-        }
+        for (config.graph.reach(&roots, null)) |module| if (isCraneModule(b, module) and module.optimize == null) {
+            module.optimize = mode;
+        };
     }
     return result;
 }
