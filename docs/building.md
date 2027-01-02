@@ -218,7 +218,8 @@ In billion instructions of all processes together, January 1, 2027, with `-j4`:
 | crane from nothing, with the C libraries | 6,331 | 6,611 |
 | after one changed line in `src/dom/mutation.zig` | 980 | 929 |
 | after one changed function | 848 | 806 |
-| the first web tests' runner of the same tree after it | 3,828 | 3,685 |
+
+The web tests' runner drives that crane and has no browser in it: it has no such parts, and none of it is made again when Crane changes.
 
 After a change it holds 3.2 GB at most, in the one process of the analysis, which is most of what is left of the work.
 
