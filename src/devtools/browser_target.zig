@@ -43,6 +43,8 @@ pub const Handlers = struct {
     /// Storage's cookie commands, on the browser session and - routed here
     /// by server.zig - a page's (domains/storage.zig; GH #229).
     pub const Storage = @import("domains/storage.zig");
+    /// Which service workers are registered, for a page's session (domains/service_workers.zig; GitHub #2659).
+    pub const ServiceWorker = @import("domains/service_workers.zig");
     /// A page's streams, which its Browser's thread makes and this one reads
     /// (domains/io.zig).
     pub const IO = @import("domains/io.zig");

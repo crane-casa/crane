@@ -47,6 +47,18 @@ test "an item whose lines go down is as high as these want to be, at the least a
     });
 }
 
+test "what is in a `-webkit-box` whose lines go down does not shrink, as in one whose lines go across (WPT css-flexbox/inline-flexbox-vertical-rl-image-flexitem-crash; GitHub #2537)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "a scroll container, a picture that is one, and one of each that is not",
+            .page =
+            \\<div t=c style="display:-webkit-box;writing-mode:vertical-lr;height:7px"><div t=a style="overflow:hidden"><div style="width:16px;height:16px"></div></div><svg t=b width=16 height=16 style="overflow:hidden;margin-top:5px"></svg><div t=d><div style="width:16px;height:16px"></div></div><svg t=e width=16 height=16></svg></div>
+            ,
+            .browser = "c=0,0,16,7 | a=0,0,16,16 | b=0,21,16,16 | d=0,37,16,16 | e=0,53,16,16",
+        },
+    });
+}
+
 test "a list box whose lines go down has its options beside one another, as many as it shows, and is as high as they are long (HTML 15.5.16; GitHub #1431)" {
     try test_page.expectBrowser(&.{
         // Letters of 10 px, a row of 12 with a px under it, 2 px beside each; the room of a scrollbar is 15, and the border 1.

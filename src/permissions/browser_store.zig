@@ -202,6 +202,23 @@ pub const BrowserStore = struct {
         return state;
     }
 
+    /// `listener`, which is registered, hears that its permission is `state` in a task of its own, as of a change that is made now. False: it has no loop for
+    /// that, or there is no memory.
+    pub fn tellLater(self: *BrowserStore, listener: *runtime.Instance, state: types.PermissionState) bool {
+        const batch = ChangeBatch.create(self.allocator) catch return false;
+        defer batch.release();
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        for (self.entries.items) |entry| {
+            if (entry.listener != listener) continue;
+            const sink = entry.sink orelse return false;
+            const delivery = Delivery.create(self, entry, state, batch) catch return false;
+            _ = sink.post(.{ .run = Delivery.run, .drop = Delivery.drop, .data = delivery, .source = .permissions });
+            return true;
+        }
+        return false;
+    }
+
     /// `realm`'s global ends (PermissionStatus's teardown step, on its own
     /// thread): every subscription of the realm leaves now, its sink
     /// released - not when each status is torn down. A Profile's store

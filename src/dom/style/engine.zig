@@ -8857,7 +8857,7 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     // Which custom properties an effect's keyframes read, its cascade does not say
     // (GitHub #1043).
     const effects = animationComponent(res, element, pseudo) != 0;
-    if (effects and base.custom_reads != .all) (try ComputedStyle.writable(&base)).custom_reads = .all;
+    if (effects and base.custom_reads != .all and !animations.effect_stack.readNothing(element, pseudo)) (try ComputedStyle.writable(&base)).custom_reads = .all;
     // H-R3-ENGINE-RESOLVE.
     if (effects) {
         const stack = animations.effect_stack.effectsOf(element, pseudo) orelse &.{};
@@ -9468,7 +9468,24 @@ fn sizeOf(res: *Resolution, container: *runtime.Instance) ?*container_sizes.Reco
 /// above every important declaration but the user agent's (CSS Transitions 2 4.2;
 /// Blink's active_interpolations_for_transitions beside those for animations).
 fn resolveAnimated(res: *Resolution, element: *runtime.Instance, effects: []const animations.effect_stack.Link, pseudo: ?[]const u8, ctx: css.cascade.Context, base: *const ComputedStyle) Error!?*ComputedStyle {
-    if (pseudo == null) animations.effect_stack.keep(element, base, hasImportant(res, base));
+    if (pseudo == null and !isOnPaper(res)) {
+        animations.effect_stack.keep(element, base, hasImportant(res, base));
+        if (try animations.effect_stack.ownStyle(res.allocator, element, base)) |style| {
+            if (builtin.mode == .debug) {
+                const aside: @import("../work_counts.zig").Aside = .begin();
+                defer aside.end();
+                const full = (try cascadeAnimated(res, element, effects, pseudo, ctx, base)) orelse invariant.fail(@src(), "a transition gives a value, and the cascade has none of it");
+                defer full.destroy();
+                checkMoved(style, full);
+            }
+            return style;
+        }
+    }
+    return cascadeAnimated(res, element, effects, pseudo, ctx, base);
+}
+
+/// `resolveAnimated` by a cascade with the effects' values in it.
+fn cascadeAnimated(res: *Resolution, element: *runtime.Instance, effects: []const animations.effect_stack.Link, pseudo: ?[]const u8, ctx: css.cascade.Context, base: *const ComputedStyle) Error!?*ComputedStyle {
     var above: AboveCascade = .{ .ctx = ctx, .matched = res.matched.items, .inherits = &res.parent_non_inherited };
     const cascader: animations.effect_stack.Cascader = .{ .context = &above, .cascadeAbove = AboveCascade.run };
     var animation_block = try animations.effect_stack.animatedBlock(res.allocator, element, effects, pseudo, base, cascader, .animations);

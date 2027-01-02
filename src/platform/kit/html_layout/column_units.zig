@@ -812,7 +812,7 @@ pub const List = struct {
         if (after == .always or before == .always) return .{
             .appeal = .perfect,
             .forced = true,
-            .margin = @max(0, self.tree.get(below[0]).result().top.sum()),
+            .margin = self.tree.get(below[0]).result().top.sum(),
         };
         return .{ .appeal = if (after == .avoid or before == .avoid) .avoided else .perfect };
     }
@@ -822,7 +822,7 @@ pub const List = struct {
     fn betweenBlocks(self: *List, above: Index, below: Index) Allocator.Error!Before {
         const out = try self.between(&.{above}, &.{below});
         if (!self.is_paper or out.forced or try self.pageOf(above, .last) == try self.pageOf(below, .first)) return out;
-        return .{ .appeal = .perfect, .forced = true, .margin = @max(0, self.tree.get(below).result().top.sum()) };
+        return .{ .appeal = .perfect, .forced = true, .margin = self.tree.get(below).result().top.sum() };
     }
 
     /// The page that box `index` begins on, or ends on: that of the first block in it, or of the last one, if it has blocks (8.1, "start page value").

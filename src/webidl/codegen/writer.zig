@@ -948,10 +948,15 @@ pub fn writeMetadata(
     try writer.writeAll("        \n");
     try writer.writeAll("        /// Methods defined/overridden by this interface\n");
     try writer.writeAll("        pub const own_methods = .{\n");
-    for (own_operations) |op| {
+    for (own_operations, 0..) |op, i| {
         if (op.name) |name| {
+            // Each once: Response has a json() of its own and one of its
+            // objects'.
+            const is_written = for (own_operations[0..i]) |earlier| {
+                if (earlier.name) |its| if (std.mem.eql(u8, its, name)) break true;
+            } else false;
             // Every named operation is a regular one (isRegularOperation).
-            if (isRegularOperation(op)) {
+            if (!is_written and isRegularOperation(op)) {
                 try writer.print("            \"{s}\",\n", .{name});
             }
         }

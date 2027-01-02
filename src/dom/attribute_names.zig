@@ -117,48 +117,49 @@ pub fn PerfectHash(comptime keys: []const []const u8) type {
         var hashes: [key_count]u64 = undefined;
         for (keys, 0..) |key, i| hashes[i] = hash64(key);
 
-        // The keys of each bucket, and the buckets largest first: the
-        // crowded ones are placed while most slots are free.
-        var bucket_sizes: [bucket_count]u32 = @splat(0);
-        for (hashes) |h| bucket_sizes[bucketOf(h, bucket_count)] += 1;
-        var order: [bucket_count]u32 = undefined;
-        for (&order, 0..) |*o, i| o.* = @intCast(i);
-        // Insertion sort, descending by size.
-        var a: usize = 1;
-        while (a < bucket_count) : (a += 1) {
-            const item = order[a];
-            var b: usize = a;
-            while (b > 0 and bucket_sizes[order[b - 1]] < bucket_sizes[item]) : (b -= 1) order[b] = order[b - 1];
-            order[b] = item;
+        // The keys of each bucket together, in their own order: `members` from
+        // `first` of the bucket to that of the next. (The compiler walks this for
+        // each program: to ask all keys for each bucket took it two seconds for
+        // the attributes' names, GitHub #2611.)
+        var first: [bucket_count + 2]u32 = @splat(0);
+        var buckets: [key_count]u32 = undefined;
+        for (hashes, 0..) |h, i| {
+            buckets[i] = bucketOf(h, bucket_count);
+            first[buckets[i] + 2] += 1;
+        }
+        var most: u32 = 0;
+        for (first[2..]) |size| most = @max(most, size);
+        for (first[1 .. bucket_count + 1], first[2..]) |before, *own| own.* += before;
+        var members: [key_count]u32 = undefined;
+        for (buckets, 0..) |bucket, i| {
+            members[first[bucket + 1]] = @intCast(i);
+            first[bucket + 1] += 1;
         }
 
         var out: Tables = .{
             .displacements = @splat(0),
             .slots = @splat(empty_slot),
         };
-        for (order) |bucket| {
-            if (bucket_sizes[bucket] == 0) continue;
-            var members: [key_count]u32 = undefined;
-            var member_count: usize = 0;
-            for (hashes, 0..) |h, i| if (bucketOf(h, bucket_count) == bucket) {
-                members[member_count] = @intCast(i);
-                member_count += 1;
-            };
+        // The largest buckets first: the crowded ones are placed while most
+        // slots are free.
+        var size = most;
+        while (size > 0) : (size -= 1) for (0..bucket_count) |bucket| {
+            if (first[bucket + 1] - first[bucket] != size) continue;
+            const own = members[first[bucket]..first[bucket + 1]];
             var displacement: u32 = 0;
-            const placed = search: while (displacement < std.math.maxInt(u16)) : (displacement += 1) {
+            const used = search: while (displacement < std.math.maxInt(u16)) : (displacement += 1) {
                 var used: [key_count]u32 = undefined;
-                for (members[0..member_count], 0..) |member, m| {
+                for (own, 0..) |member, m| {
                     const slot = slotOf(hashes[member], displacement, slot_count);
                     if (out.slots[slot] != empty_slot) continue :search;
                     for (used[0..m]) |other| if (other == slot) continue :search;
                     used[m] = slot;
                 }
-                break :search true;
-            } else false;
-            if (!placed) @compileError("PerfectHash: no displacement places a bucket (a duplicate key?): " ++ keys[members[0]]);
+                break :search used;
+            } else @compileError("PerfectHash: no displacement places a bucket (a duplicate key?): " ++ keys[own[0]]);
             out.displacements[bucket] = @intCast(displacement);
-            for (members[0..member_count]) |member| out.slots[slotOf(hashes[member], displacement, slot_count)] = @intCast(member);
-        }
+            for (own, used[0..size]) |member, slot| out.slots[slot] = @intCast(member);
+        };
         break :build out;
     };
 

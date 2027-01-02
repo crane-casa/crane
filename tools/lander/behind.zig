@@ -20,6 +20,9 @@
 //! A check that is `daily` begins once a day, on the commit that main could go back to: soon after
 //! midnight that is the nightly's. It takes changes out as the others do, and nothing waits for it.
 //!
+//! A check that is `nights` begins for the night's commit alone. What it finds stays on main and is told, with the landing that it came with,
+//! and as long as the integrator has not decided no nightly goes out from that commit.
+//!
 //! A check that is `twice` begins at noon, on main's newest commit, and takes the night's commit as every other one does: a
 //! nightly waits for it. It takes changes out too, and looks at once behind what it took out. Between the two main may be
 //! twenty landings further, so main does not go back for what it cannot name, and goes back without asking what it passed.
@@ -69,9 +72,12 @@ const Pass = struct {
     /// The day on which a daily one began last.
     day: []const u8 = "",
     daily: bool = false,
+    /// It begins twice a day, or for the night's commit alone (checks.zig `isRare`).
     twice: bool = false,
     /// One of twice a day found something, and looks once more when that is out.
     again: bool = false,
+    /// What the check of the night alone found at `at` is the integrator's to decide, and no nightly goes out before that.
+    holds: bool = false,
 };
 
 /// Looks once at every check behind main. Answers whether it moved main.
@@ -94,7 +100,7 @@ fn someOf(l: *Lander, arena: Allocator, most: usize) !bool {
             if (std.mem.eql(u8, p.check, c.name)) break p;
         } else .{ .check = c.name, .passed = try arena.dupe([]const u8, &.{main}) });
         passes.items[passes.items.len - 1].daily = c.daily;
-        passes.items[passes.items.len - 1].twice = c.twice;
+        passes.items[passes.items.len - 1].twice = c.isRare();
     };
     defer l.write(arena, "passes.json", passes.items) catch {};
     if (try l.read(arena, Search, "search.json")) |s| try search(l, arena, s);
@@ -223,7 +229,10 @@ fn nightWithout(l: *Lander, arena: Allocator, chain: []const []const u8, passes:
     const web = for (passes) |*p| {
         if (std.mem.eql(u8, p.check, "web")) break p.passed[p.passed.len - 1];
     } else named.commit;
-    if (is_old) if (placeOf(chain, web)) |there| if (there < placeOf(chain, named.commit) orelse chain.len) {
+    const is_held = for (passes) |*p| {
+        if (p.holds and p.at != null and std.mem.eql(u8, p.at.?, web)) break true;
+    } else false;
+    if (is_old and !is_held) if (placeOf(chain, web)) |there| if (there < placeOf(chain, named.commit) orelse chain.len) {
         try tellProven(l, arena, chain, web);
         n.had = web;
         var lacks: std.ArrayList([]const u8) = .empty;
@@ -240,7 +249,8 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
         p.at = null;
         p.told = "";
         p.failed = null;
-        p.again = c.twice;
+        p.holds = false;
+        p.again = c.isRare();
         try stay(l, arena, c);
     };
     if (p.at == null) {
@@ -256,7 +266,7 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
                         p.failed = l.now;
                         try l.tell(arena, .{ .at = l.now, .what = .stuck, .change = name, .commit = commit.commit, .text = why });
                     }
-                    if (c.daily or c.twice or l.now - p.failed.? < 60 * @as(i64, l.settings.search_minutes)) return false;
+                    if (c.daily or c.isRare() or l.now - p.failed.? < 60 * @as(i64, l.settings.search_minutes)) return false;
                     const range = try rangeOf(arena, l.git, p.passed[p.passed.len - 1], chain[0]);
                     return wayBack(l, arena, chain, passes, &range, c);
                 },
@@ -266,10 +276,10 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
         p.waits_for = &.{};
         if (c.apart and try single.goesFirst(l, arena, c.name)) return false;
         const is_afternoon = minuteOfDay(l.now) >= noon;
-        const day = if (c.daily or (c.twice and is_afternoon)) try land.dayOf(arena, l.now) else p.day;
+        const day = if (c.daily or (c.isRare() and is_afternoon)) try land.dayOf(arena, l.now) else p.day;
         if (c.daily and std.mem.eql(u8, p.day, day)) return false;
-        if (c.twice and !p.again and !isBehind(chain, p, night) and (!is_afternoon or std.mem.eql(u8, p.day, day))) return false;
-        const newest = (if (c.daily) lastGood(chain, passes, .but_daily) else if (isAhead(chain, p, night, undone)) night else pick(chain, passes, p, l.checks, c.within <= soon or c.twice, undone)) orelse return false;
+        if (c.isRare() and !p.again and !isBehind(chain, p, night) and (c.nights or !is_afternoon or std.mem.eql(u8, p.day, day))) return false;
+        const newest = (if (c.daily) lastGood(chain, passes, .but_daily) else if (isAhead(chain, p, night, undone)) night else pick(chain, passes, p, l.checks, c.within <= soon or c.isRare(), undone)) orelse return false;
         if (hasUndone(undone, chain, newest)) return false;
         // Every other one takes what is newer than its last one.
         if (c.daily and try l.git.isAncestor(arena, newest, p.passed[p.passed.len - 1])) return false;
@@ -325,6 +335,14 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
             var names: std.ArrayList([]const u8) = .empty;
             var all_out = true;
             for (red.out) |o| {
+                // Random pages that a night had and no night before it may have shown nothing new: who reads it says what becomes of the nightly.
+                if (c.nights) {
+                    all_out = false;
+                    p.holds = true;
+                    const m = range.members[o.member];
+                    try sayOnce(l, arena, p, at, try std.fmt.allocPrint(arena, "{s} came with {s} ({s}), and the integrator decides: {s}", .{ try std.mem.join(arena, ", ", o.failure.names), m.change, m.merge[0..9], o.log }));
+                    break;
+                }
                 switch (try takeOut(l, arena, range.members[o.member], c, o)) {
                     .name => |name| try names.append(arena, name),
                     .not => |why| {
@@ -336,14 +354,14 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
             if (all_out) {
                 try stay(l, arena, c);
                 p.waits_for = names.items;
-                p.again = c.twice;
+                p.again = c.isRare();
                 p.at = null;
                 p.failed = null;
                 return false;
             }
         },
     }
-    if (c.daily or c.twice or p.failed == null or l.now - p.failed.? < 60 * @as(i64, l.settings.search_minutes)) return false;
+    if (c.daily or c.isRare() or p.failed == null or l.now - p.failed.? < 60 * @as(i64, l.settings.search_minutes)) return false;
     return wayBack(l, arena, chain, passes, &range, c);
 }
 
@@ -372,6 +390,7 @@ fn pass(arena: Allocator, p: *Pass, commit: []const u8) !void {
     p.at = null;
     p.failed = null;
     p.told = "";
+    p.holds = false;
 }
 
 /// Main's commits, the newest first.
@@ -1641,6 +1660,82 @@ test "a check of twice a day begins at noon and for the night's commit, and a ni
     d.lander.now += 2 * std.time.s_per_hour;
     try t.work(arena);
     try testing.expectEqual(3, beganOf(d, "arm"));
+}
+
+test "a check of the night alone begins for the night's commit, and a nightly waits for it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    d.lander.checks = &(Trial.table ++ [_]Check{.{ .name = "seeds", .command = "random pages", .stands = .behind, .within = 12, .nights = true, .minutes = 9 }});
+    // December 31, 2026, 10:00 AM ET.
+    const ten = 1_798_765_200 - 10 * std.time.s_per_hour;
+    d.lander.now = ten;
+    _ = try step(&d.lander, arena);
+    const before = try d.at("main");
+    try d.handIn("one", "main", "src/a.zig", "1", 5);
+    try t.work(arena);
+    // Nor in the afternoon.
+    d.lander.now = ten + 5 * std.time.s_per_hour;
+    try t.work(arena);
+    try testing.expectEqual(0, beganOf(d, "seeds"));
+    try testing.expectEqualStrings(before, (try good(&d.lander, arena)).?);
+    const night = try d.at("main");
+    d.lander.now = ten + 10 * std.time.s_per_hour;
+    try t.work(arena);
+    try testing.expectEqual(1, beganOf(d, "seeds"));
+    try testing.expectEqualStrings(night, (try good(&d.lander, arena)).?);
+    try d.handIn("two", "main", "src/b.zig", "2", 6);
+    try t.work(arena);
+    d.lander.now += std.time.s_per_hour;
+    try t.work(arena);
+    try testing.expectEqual(1, beganOf(d, "seeds"));
+}
+
+test "what the check of the night alone finds is told with the landing that it came with, and the integrator decides" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    d.lander.checks = &(Trial.table ++ [_]Check{.{ .name = "seeds", .command = "random pages", .stands = .behind, .within = 12, .nights = true, .minutes = 9 }});
+    // December 31, 2026, 8:00 PM ET.
+    const evening_ = 1_798_765_200;
+    d.lander.now = evening_ - std.time.s_per_hour;
+    _ = try step(&d.lander, arena);
+    const before = try d.at("main");
+    try d.handIn("good", "main", "src/a.zig", "1", 5);
+    try t.work(arena);
+    try d.handIn("bad", "main", "src/b.zig", "2", 6);
+    try t.work(arena);
+    const landed = try d.at("main");
+    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{.{ .name = try std.fmt.allocPrint(arena, "seeds@{s}", .{landed[0..12]}), .exit = 1, .log = try Trial.log(arena, "src/b.zig") }});
+    try d.lander.write(arena, "night.json", Night{ .day = "2026-12-30", .commit = before, .had = before });
+    d.lander.now = evening_;
+    try t.work(arena);
+    d.lander.now += 2 * std.time.s_per_hour;
+    try t.work(arena);
+    // Nor does a nightly go out without it, as it does when a check could not run.
+    d.lander.now = evening_ + 5 * std.time.s_per_hour + 45 * std.time.s_per_min;
+    try t.work(arena);
+    try testing.expect(std.mem.find(u8, try d.told(), "for_the_night") == null);
+    try testing.expect(std.mem.find(u8, try d.told(), "takes_out") == null);
+    try testing.expect(std.mem.find(u8, try d.told(), "goes_back") == null);
+    try testing.expectEqualStrings(landed, try d.at("main"));
+    const said = for (try d.lander.journal(arena)) |e| {
+        if (e.what == .stuck) break e.text;
+    } else return error.NobodyWasTold;
+    for ([_][]const u8{ "seeds", "bad", "the integrator decides" }) |words| try testing.expect(std.mem.find(u8, said, words) != null);
+    // Said once, and the commit is not proven.
+    try testing.expectEqual(1, std.mem.count(u8, try d.told(), "stuck"));
+    try testing.expectEqualStrings(before, (try good(&d.lander, arena)).?);
 }
 
 test "what a check of twice a day finds is taken out, and the check looks at once whether that was all" {

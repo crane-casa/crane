@@ -303,8 +303,8 @@ test "the room for a piece is one piece's, and it ends as the script goes on" {
 }
 
 test "one long call that takes more than the heap may have ends the agent when it comes back, right after a refusal too" {
-    // JSON.parse() looks for no interrupt. Six million arrays are 96 MB, and what lists them 24.
-    const parse = "JSON.parse('[' + '[],'.repeat(6e6) + '[]]'); for (let i = 0; i < 1000; i++) ; 'the script went on'";
+    // JSON.parse() looks for no interrupt. Three million arrays are 48 MB, and what lists them 12: half as much again as the heap may have.
+    const parse = "JSON.parse('[' + '[],'.repeat(3e6) + '[]]'); for (let i = 0; i < 1000; i++) ; 'the script went on'";
     try onThread(struct {
         fn check() !void {
             inline for (.{ parse, "globalThis.kept = []; try { for (;;) kept.push(new ArrayBuffer(2 ** 30)); } catch { " ++ parse ++ " }" }) |source| {
