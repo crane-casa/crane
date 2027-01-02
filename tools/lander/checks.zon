@@ -88,10 +88,10 @@
     },
     .{
         .name = "release-mac",
-        .command = "zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dcpu=apple_m1 --summary line && said=$(./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>') && echo \"$said\" && [ \"$said\" = '<html><head></head><body>42</body></html>' ] && zig build wpt-runner -j2 -Dstrip-programs=false -Dcpu=apple_m1 --summary line",
+        .command = "zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dtarget=aarch64-macos.13.0 -Dcpu=apple_m1 --summary line && said=$(./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>') && echo \"$said\" && [ \"$said\" = '<html><head></head><body>42</body></html>' ] && zig build wpt-runner -j2 -Dstrip-programs=false -Dtarget=aarch64-macos.13.0 -Dcpu=apple_m1 --summary line",
         // The web tests' runner drives the crane beside it, and its step makes that one: built by itself in another tree the same crane was
         // optimized once more for each landing, 42 times from noon to noon on January 2, 2027. Here it is there.
-        .retry = "v=again-$(date +%s) && zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dcpu=apple_m1 -Dcrane-git-sha=$v --summary line && zig build wpt-runner -j2 -Dstrip-programs=false -Dcpu=apple_m1 -Dcrane-git-sha=$v --summary line",
+        .retry = "v=again-$(date +%s) && zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dtarget=aarch64-macos.13.0 -Dcpu=apple_m1 -Dcrane-git-sha=$v --summary line && zig build wpt-runner -j2 -Dstrip-programs=false -Dtarget=aarch64-macos.13.0 -Dcpu=apple_m1 -Dcrane-git-sha=$v --summary line",
         .system = .macos,
         .stands = .behind,
         .within = 3,
@@ -99,8 +99,8 @@
     },
     .{
         .name = "release-linux",
-        .command = "zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dcpu=baseline --summary line",
-        .retry = "zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dcpu=baseline -Dcrane-git-sha=again-$(date +%s) --summary line",
+        .command = "zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dtarget=x86_64-linux-gnu.2.31 -Dcpu=baseline --summary line",
+        .retry = "zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dtarget=x86_64-linux-gnu.2.31 -Dcpu=baseline -Dcrane-git-sha=again-$(date +%s) --summary line",
         .stands = .behind,
         .within = 3,
         .when = .{ .paths = .{ "tools/llvm_parts/**", "src/runtime/engines/v8/engine_build.zig", "src/platform/kit/kit_build.zig" } },
@@ -118,7 +118,7 @@
     // (tools/section_diff.zig): what a check takes from its tree's cache is what the compiler makes.
     .{
         .name = "kept-mac",
-        .command = "w='-j2 -Dstrip-programs=false -Dcpu=apple_m1 --summary line' && zig build crane-release $w && mkdir -p tmp && cp zig-out/bin/crane tmp/kept-crane && ZIG_LOCAL_CACHE_DIR=$PWD/tmp/from-nothing zig build crane-release $w && zig build section-diff -j2 -- tmp/kept-crane zig-out/bin/crane; r=$?; rm -rf tmp/from-nothing tmp/kept-crane; [ $r = 0 ]",
+        .command = "rm -rf tmp/from-nothing; w='-j2 -Dstrip-programs=false -Dtarget=aarch64-macos.13.0 -Dcpu=apple_m1 --summary line' && zig build crane-release $w && mkdir -p tmp && cp zig-out/bin/crane tmp/kept-crane && ZIG_LOCAL_CACHE_DIR=$PWD/tmp/from-nothing zig build crane-release $w && zig build section-diff -j2 -- tmp/kept-crane zig-out/bin/crane; r=$?; rm -rf tmp/from-nothing tmp/kept-crane; [ $r = 0 ]",
         .system = .macos,
         .stands = .behind,
         .within = 24,
@@ -155,7 +155,7 @@
         // Every number that a page or a client can give, made extreme (tools/number_hunt.zig): which one ends the browser, stands still or takes
         // more than 4 GB. The limit is long, for beside other work a select with 65,536 options takes half a minute.
         .name = "numbers",
-        .command = "zig build crane-release number-hunt -Dcpu=baseline -j2 --summary line && nice -n 10 ./zig-out/bin/number_hunt --crane=zig-out/bin/crane --out=tmp/number-hunt --cases=tools/number_hunt/drawn.txt --sets=calls,attributes,steps,worker,worker_steps,shared,shared_steps,service,service_steps,client,mcp --jobs=8 --limit=120 && rm -r tmp/number-hunt",
+        .command = "zig build crane-release number-hunt -Dtarget=aarch64-linux-gnu.2.31 -Dcpu=baseline -j2 --summary line && nice -n 10 ./zig-out/bin/number_hunt --crane=zig-out/bin/crane --out=tmp/number-hunt --cases=tools/number_hunt/drawn.txt --sets=calls,attributes,steps,worker,worker_steps,shared,shared_steps,service,service_steps,client,mcp --jobs=8 --limit=120 && rm -r tmp/number-hunt",
         .system = .linuxarm,
         .stands = .behind,
         .within = 24,

@@ -284,7 +284,7 @@ test "the browser is given extreme numbers once a day" {
     } else return error.NoCheck;
     try testing.expect(c.stands == .behind and c.daily);
     // The program that ships has its checks: that is what a number ends.
-    for ([_][]const u8{ "zig build crane-release number-hunt -Dcpu=baseline ", "number_hunt --crane=zig-out/bin/crane ", "client,mcp" }) |part| try testing.expect(std.mem.find(u8, c.command, part) != null);
+    for ([_][]const u8{ "zig build crane-release number-hunt ", "number_hunt --crane=zig-out/bin/crane ", "client,mcp" }) |part| try testing.expect(std.mem.find(u8, c.command, part) != null);
     try testing.expect(try commandOf(arena, c, &.{}, .{ .paths = &.{"src/dom/node.zig"}, .tests = &.{}, .commit = "a", .base = "b" }) != null);
     try testing.expectEqual(null, try commandOf(arena, c, &.{}, .{ .paths = &.{"tools/lander/land.zig"}, .tests = &.{}, .commit = "a", .base = "b" }));
 }
