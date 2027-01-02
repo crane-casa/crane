@@ -8905,3 +8905,51 @@ test "a fieldset that contains its size holds what is in it below its legend, as
         try testing.expectEqual(@as(usize, 0), f.doc().tree.content_ends.count());
     }
 }
+
+test "a fuzz round that once differed (version 54): a grid in the text over a ruby was asked how wide it is once more after its layout, and waited for another one (GitHub #2681)" {
+    try fuzzRoundWith(0x9fafdef126656805, 54, .{ .marks = true, .changes = 40 });
+}
+
+test "what is over a ruby and measures its items for its width is laid out behind that, and no box of it is to be laid out still (GitHub #2681)" {
+    for ([_]enum { grid, columns }{ .grid, .columns }) |kind| {
+        errdefer std.debug.print("of the {s}\n", .{@tagName(kind)});
+        var f = try Fixture.init();
+        defer f.deinit();
+        var tracks = std.heap.ArenaAllocator.init(testing.allocator);
+        defer tracks.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var around = test_tree.inlineBox();
+        around.display.inner = .ruby;
+        const ruby = try f.tree.element(try f.tree.element(body, "div", test_tree.block()), "ruby", around);
+        _ = try f.tree.text(ruby, "XXXXXXXXXX");
+        var over = test_tree.inlineBox();
+        over.display = .{ .box = .internal, .internal = .ruby_text };
+        const note = try f.tree.element(ruby, "rt", over);
+        const item = switch (kind) {
+            .grid => item: {
+                var style = itemStyle();
+                style.width = LayoutLength.percentage(50);
+                style.min_height = LayoutLength.percentage(10);
+                const image = try f.tree.element(try f.tree.element(note, "div", try gridbox(tracks.allocator(), "none", "auto")), "img", style);
+                f.tree.setNatural(image, .{ .has_width = true, .has_height = true, .width = 20, .height = 20, .ratio = 1 });
+                break :item image;
+            },
+            .columns => item: {
+                var style = flexbox(.column);
+                style.flex_wrap = .wrap;
+                style.height = LayoutLength.fixed(50);
+                const first = try f.tree.element(try f.tree.element(note, "div", style), "p", itemStyle());
+                _ = try f.tree.text(first, "X");
+                break :item first;
+            },
+        };
+        try f.start();
+        try testing.expectEqual(@as(?u64, null), f.doc().stillMarked());
+        // (As wide as what it is over, which is ten letters.)
+        try testing.expectEqual(@as(f64, if (kind == .grid) 50 else 100), (try f.rect(item)).width);
+        f.tree.at(item).style.width = LayoutLength.fixed(150);
+        f.restyled(item);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 150), (try f.rect(item)).width);
+    }
+}
