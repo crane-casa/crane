@@ -26,7 +26,14 @@ pub const Check = struct {
     daily: bool = false,
     /// Twice a day: on main's newest commit at noon, and on the night's. A nightly waits for it as for the others.
     twice: bool = false,
+    /// Once a day, on the night's commit, and a nightly waits for it. What it finds is told and not taken out: the integrator says whether the night goes without a nightly.
+    nights: bool = false,
     minutes: u32,
+
+    /// It begins once or twice a day, and not for each landing.
+    pub fn isRare(self: *const Check) bool {
+        return self.twice or self.nights;
+    }
 
     pub const When = union(enum) {
         always,
@@ -312,6 +319,9 @@ test "what runs on hosts that stand idle follows each landing, and the standard'
     for (table) |c| {
         try testing.expectEqual(std.mem.eql(u8, c.name, "test262"), c.twice);
         // Who takes his time is not waited for by the others (behind.zig `pick`).
+        // And the random pages on the night's commit, on no x86-64 machine.
+        try testing.expectEqual(std.mem.eql(u8, c.name, "seeds"), c.nights);
+        if (c.nights) try testing.expect(c.stands == .behind and !c.daily and !c.twice and !c.apart and c.system == .macos and c.within == 12);
         if (c.twice) try testing.expect(c.stands == .behind and !c.daily and !c.apart and c.within == 12);
         for ([_][]const u8{ "release-mac", "browser-mac", "repeated-mac", "runner-mac", "links-mac", "threads-mac", "tests-arm" }) |name| if (std.mem.eql(u8, name, c.name)) {
             n += 1;
