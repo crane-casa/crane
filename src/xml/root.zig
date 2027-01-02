@@ -7,6 +7,7 @@
 
 pub const chars = @import("chars.zig");
 pub const parser = @import("parser.zig");
+pub const latest = @import("latest.zig");
 
 pub const Parser = parser.Parser;
 pub const Options = parser.Options;
@@ -23,4 +24,5 @@ pub const xmlns_namespace = parser.xmlns_namespace;
 test {
     _ = chars;
     _ = parser;
+    _ = latest;
 }
