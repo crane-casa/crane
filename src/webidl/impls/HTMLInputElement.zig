@@ -207,7 +207,7 @@ pub const InternalState = struct {
     /// The input's insertion and cloning steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
     pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .insertion_when = &insertionStepsAreFor, .cloning = &cloningSteps, .adopting = &imageAdoptingSteps, .attribute_changed = .ofQuiet(Stepped, attributeChangeSteps, changesQuietly) };
-    /// An input that nobody wrote a value to, checked, edited or asked for an object is its attributes (`untouched`;
+    /// An input that nobody wrote a value to, checked, edited or asked for an object is its attributes (`untouched`, `isChecked`;
     /// dom.plain_teardown, dom.prepared_elements). `getInternal` makes the state for who writes it.
     pub const plain_teardown: dom.plain_teardown.Level = .{ .ended_by = &endState };
 
@@ -233,7 +233,8 @@ pub const InternalState = struct {
     /// Monotonic for this control; the style-created hook sets it once.
     has_style_state: bool = false,
     /// The element's checkedness, and its dirty checkedness flag. Set from
-    /// the checked content attribute while not dirty.
+    /// the checked content attribute while not dirty. Read by `isChecked`, which
+    /// asks the attribute itself where no state is made.
     checkedness: bool = false,
     dirty_checkedness: bool = false,
     /// The indeterminate IDL attribute's state.
@@ -359,7 +360,8 @@ const SavedRadio = struct {
     }
 };
 
-/// What an input as it is made says of itself: no value of its own, unchecked, no edit, no selection and no object made.
+/// What an input as it is made says of itself: no value of its own, no edit, no selection and no object made. (Whether it is
+/// checked is its attribute's to say: `isChecked`.)
 /// Its allocator is nobody's to use: a reader takes the element's realm's.
 const untouched: InternalState = .{ .allocator = .failing };
 
@@ -389,8 +391,18 @@ fn getInternal(instance: *runtime.Instance) ?*InternalState {
 
 noinline fn makeState(instance: *runtime.Instance) ?*InternalState {
     const internal = Own.create(instance) catch return null;
-    internal.* = .{ .allocator = instance.ctx.allocator };
+    internal.* = .{ .allocator = instance.ctx.allocator, .checkedness = hasCheckedAttribute(instance) };
     return internal;
+}
+
+/// The checkedness of the input `instance`. While nothing else has said it, it is whether there is a checked content attribute: a
+/// list's boxes that its markup checks have no state for that, and go as the others do (GitHub #2251).
+fn isChecked(instance: *const runtime.Instance) bool {
+    return if (madeState(instance)) |internal| internal.checkedness else hasCheckedAttribute(instance);
+}
+
+fn hasCheckedAttribute(instance: *const runtime.Instance) bool {
+    return dom.element_data.ofElement(dom.node_base.ofState(instance.state)).indexOfStatic(comptime dom.attribute_names.comptimeLocalId("checked")) != null;
 }
 
 fn validationState(instance: *runtime.Instance) !*forms.Validation {
@@ -417,11 +429,11 @@ fn problemsOf(element: *const dom.NodeBase) forms.Problems {
     switch (input_type) {
         .hidden, .submit, .image, .reset, .button, .color => return found,
         .radio => {
-            found.value_missing = !internal.checkedness and radioValueMissing(instance);
+            found.value_missing = !isChecked(instance) and radioValueMissing(instance);
             return found;
         },
         .checkbox => {
-            found.value_missing = given.required and !internal.checkedness;
+            found.value_missing = given.required and !isChecked(instance);
             return found;
         },
         .file => {
@@ -574,7 +586,7 @@ fn radioValueMissing(instance: *runtime.Instance) bool {
     var group = form_associated.radioGroup(instance) orelse return false;
     var required = false;
     while (group.next()) |member| {
-        if (stateOf(member).checkedness) return false;
+        if (isChecked(member)) return false;
         required = required or hasAttribute(member, "required");
     }
     return required;
@@ -838,10 +850,14 @@ fn attributeChangeSteps(instance: *runtime.Instance, name: Stepped, old_value: ?
         // agent must set the checkedness of the element to false."
         if (internal.dirty_checkedness) return;
         if ((old_value == null) == (value == null)) return;
-        setCheckedness(instance, value != null);
+        // Without a state the attribute has said it by being there or not. One that was made since then began with that, so the
+        // styles are told whatever it has.
+        if (madeState(instance)) |made| made.checkedness = value != null;
+        if (value != null and isRadio(instance)) uncheckOthersInGroup(instance);
+        dom.style.dynamicStateChanged(instance);
     } else if (name == .name) {
         // The radio button group rule: the name changed.
-        if (internal.checkedness and typeOf(instance) == .radio) uncheckOthersInGroup(instance);
+        if (typeOf(instance) == .radio and isChecked(instance)) uncheckOthersInGroup(instance);
     } else if (name == .form) {
         // The radio button group rule: "the element's form owner changes" -
         // setting, changing or removing the form attribute resets the form
@@ -850,7 +866,7 @@ fn attributeChangeSteps(instance: *runtime.Instance, name: Stepped, old_value: ?
         // change: with an unchanged owner the group is unchanged and its
         // other members are unchecked already. (radio-form-owner.html:
         // Chrome 157, Firefox 160, Safari 27.2 pass.)
-        if (internal.checkedness and typeOf(instance) == .radio) uncheckOthersInGroup(instance);
+        if (typeOf(instance) == .radio and isChecked(instance)) uncheckOthersInGroup(instance);
     }
 }
 
@@ -882,9 +898,10 @@ fn typeChangeSteps(instance: *runtime.Instance, previous: InputType, now: InputT
         made.was_password = true;
     };
     const internal = madeState(instance) orelse {
-        // An untouched input has no value, edit, files, checkedness or selection for the steps to change. What is left: the
-        // image a button of that state shows, and step 2's note that the value was taken from the attribute.
+        // An untouched input has no value, edit, files or selection for the steps to change. What is left: the image a button of that
+        // state shows, step 2's note that the value was taken from the attribute, and step 5's rule for one that its attribute checks.
         if (now == .image) updateImageResource(instance, borrowedAttribute(instance, "src"), false);
+        if (now == .radio and isChecked(instance)) uncheckOthersInGroup(instance);
         if (previous.valueMode() != .value and now.valueMode() == .value and hasAttribute(instance, "value"))
             (getInternal(instance) orelse return).value_taken_by_type_change = true;
         return;
@@ -1021,7 +1038,7 @@ fn insertionStepsCallback(node: *NodeBase) bool {
         updateImageResource(instance, borrowedAttribute(instance, "src"), false);
         acted = true;
     }
-    if (!stateOf(instance).checkedness or typeOf(instance) != .radio) return acted;
+    if (typeOf(instance) != .radio or !isChecked(instance)) return acted;
     if (!(interfaces.Node.get_isConnected(instance) catch false) and form_associated.formOwner(instance) == null) return acted;
     uncheckOthersInGroup(instance);
     return true;
@@ -1113,8 +1130,11 @@ fn abortImageDocument(document: *runtime.Instance) void {
 /// Set the element's checkedness; a radio button that becomes checked
 /// unchecks the others in its group.
 fn setCheckedness(instance: *runtime.Instance, checked: bool) void {
-    // An untouched input is unchecked.
-    if (!checked and madeState(instance) == null) return;
+    if (madeState(instance) == null and isChecked(instance) == checked) {
+        // As its attribute says: it needs no state for that.
+        if (checked and isRadio(instance)) uncheckOthersInGroup(instance);
+        return;
+    }
     setCheckednessOf(instance, getInternal(instance) orelse return, checked);
 }
 
@@ -1153,8 +1173,9 @@ fn uncheckOthersInGroup(instance: *runtime.Instance) void {
     while (true) {
         var len: usize = 0;
         var group = form_associated.radioGroup(instance) orelse return;
-        while (group.next()) |button| if (button != instance) if (madeState(button)) |other| if (other.checkedness) {
-            other.checkedness = false;
+        while (group.next()) |button| if (button != instance and isChecked(button)) {
+            // (Without memory for its state it stays what its attribute says.)
+            (getInternal(button) orelse continue).checkedness = false;
             turned_off[len] = button;
             len += 1;
             if (len == turned_off.len) break;
@@ -1167,7 +1188,7 @@ fn uncheckOthersInGroup(instance: *runtime.Instance) void {
 /// The checked radio button in `instance`'s group other than itself, if any.
 fn checkedInGroup(instance: *runtime.Instance) ?*runtime.Instance {
     var group = form_associated.radioGroup(instance) orelse return null;
-    while (group.next()) |button| if (button != instance and stateOf(button).checkedness) return button;
+    while (group.next()) |button| if (button != instance and isChecked(button)) return button;
     return null;
 }
 
@@ -2347,12 +2368,12 @@ pub fn get_autocomplete(instance: *runtime.Instance) anyerror!runtime.DOMString 
 
 /// Getter for checked: the element's checkedness.
 pub fn get_checked(instance: *runtime.Instance) anyerror!bool {
-    return stateOf(instance).checkedness;
+    return isChecked(instance);
 }
 
 /// `checked` and `indeterminate`, direct members.
 pub fn direct_checked(element: *const dom.NodeBase) bool {
-    return stateOf(element.instance()).checkedness;
+    return isChecked(element.instance());
 }
 
 pub fn direct_indeterminate(element: *const dom.NodeBase) bool {
