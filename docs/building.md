@@ -230,6 +230,8 @@ After a change it holds 3.2 GB at most, in the one process of the analysis, whic
 
 **It is for the answers of a change, and for nothing else.** It runs about a quarter more instructions than the release, and not evenly: read a count of it beside another quick build ([performance.md](performance.md), "Counting a change of your own"). It says what it is in `crane.modes` (`quick build, never a release`), in the web tests' journal (`"build":"quick"`) and in a freeze's BUILD_INFO (`kind=quick build`), and what publishes, times or proves takes the release's builds alone: the results page, `perf_bench`'s windows and reports, the release tool, the merge gate. `wpt_ab` takes its runner only with `--quick`, and runs what it lost again with main's quick build (`--quick-base`) before anybody believes it.
 
+**What its web tests are worth.** On January 1, 2027, on Linux x86_64, every script test that Crane runs was asked with both runners of one tree, 30,428 files. Six subtests in three files differed, each by chance: they passed in three more runs on both sides. A tree that had two past losses in it again, beside one without them, lost the same four subtests with both, and no other. The runner does not see the reference tests, in which two pages are drawn and their pictures compared: those are the web tests' own runner's, which drives `zig-out/quick/crane-webdriver` and the `crane` beside it. All 29,416 of them ended with the quick programs as with the release's, test by test.
+
 ## Getting V8
 
 Crane links V8 16.0.141.32 (commit `01ea1430edb0`). [`building-v8.md`](building-v8.md) has the details: Chromium's `libc++`, ICU's data, Temporal's Rust, Chromium's Linux sysroot and the glibc floor, and the ELF `SHT_CREL` relocations Zig's linker needs stripped.
