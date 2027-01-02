@@ -1,5 +1,5 @@
 //! Random pages of transitions that are changed while they run, several times in a frame: a page is the same whether its styles are made of what is kept of a transition or by the
-//! cascade. A Debug build holds much more of it against one another on the way, and that is how the faults were found that it has tests of its own for (GitHub #2649, #2650).
+//! cascade, or a script is handed each transition as it begins. A Debug build holds much more of it against one another on the way, and that is how the faults were found that it has tests of its own for (GitHub #2649, #2650).
 const std = @import("std");
 const testing = std.testing;
 const give_up = @import("give_up");
@@ -43,10 +43,6 @@ test "a transition that has no time left ends with its events in the next frame"
 
 const pages = 6;
 
-/// Of the three rows that a page has of each, the last is not held against the others: what a script is handed changes yet which transitions begin in an element whose parent's move too,
-/// of about one page in 300 (GitHub #2652).
-const rows_held = 2;
-
 fn saysTheSame() !void {
     var random = std.Random.DefaultPrng.init(testing.random_seed);
     for (0..pages) |_| {
@@ -56,7 +52,7 @@ fn saysTheSame() !void {
         defer page.close();
         try page.run(@import("rows1_turned_pages.zig").script);
         var buffer: [64]u8 = undefined;
-        try page.run(try std.fmt.bufPrint(&buffer, "turn({d}, [], {d})", .{ seed, rows_held }));
+        try page.run(try std.fmt.bufPrint(&buffer, "turn({d})", .{seed}));
         try until(page, "turned");
         const got = try page.evaluate("faults.join('\\n')");
         defer testing.allocator.free(got);
@@ -64,6 +60,6 @@ fn saysTheSame() !void {
     }
 }
 
-test "random pages of transitions that are changed while they run are the same by the cascade" {
+test "random pages of transitions that are changed while they run are the same by the cascade and for a script that is handed each" {
     try helpers.onFreshThread(saysTheSame);
 }

@@ -1,0 +1,43 @@
+//! A transition that begins on an element gives what is below it another value at each frame. What has a transition of its own there goes to the value that it will have (CSS Transitions 1
+//! 3: the after-change style excludes transitions, and inherits "from the after-change style of the parent"), whoever asks for which style first (GitHub #2652).
+//!
+//! What is expected is what Firefox 162 says, and Chrome 160 but for where a font size goes to, which its keyframes give as 0px.
+const std = @import("std");
+const testing = std.testing;
+const helpers = @import("edges_node_holders_helpers.zig");
+
+fn goesToItsOwn() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.head.innerHTML = `<style>@property --r { syntax: "<length>"; inherits: true; initial-value: 0px } .s { transition: font-size 1000s steps(4, jump-both), --r 1000s steps(4, jump-both) }</style>`;
+        \\const set = (x, v) => { x.style.fontSize = v; x.style.setProperty('--r', v); };
+        \\const say = (i, p = 'font-size') => { const a = i.getAnimations().find((a) => a.transitionProperty === p); return getComputedStyle(i).getPropertyValue(p) + (a ? ' to ' + a.effect.getKeyframes()[1][p === 'font-size' ? 'fontSize' : p] : ''); };
+        \\const build = (own) => { document.body.innerHTML = '<div><i>x</i></div>'; const e = document.body.firstChild, i = e.firstChild; set(e, '20px'); if (own) set(i, own); getComputedStyle(i).fontSize; return [e, i]; };
+        \\const out = [];
+        \\// Whoever is asked first.
+        \\for (const first of [() => {}, (e) => getComputedStyle(e).fontSize, (e) => document.body.offsetWidth, (e) => e.getAnimations({ subtree: true }), (e) => getComputedStyle(e, '::before').fontSize]) {
+        \\  const [e, i] = build(); e.className = i.className = 's'; getComputedStyle(i).fontSize; set(e, '30px'); first(e); out.push(say(i) + ', ' + say(i, '--r'));
+        \\}
+        \\globalThis.both = [...new Set(out)].join('; ');
+        \\// One that runs already is turned to it.
+        \\{ const [e, i] = build(); i.className = 's'; set(e, '40px'); getComputedStyle(i).fontSize; e.className = 's'; getComputedStyle(i).fontSize; set(e, '60px'); globalThis.turned = say(i) + ', ' + say(i, '--r'); }
+        \\// Below one that runs: what loses its own value goes to the one that is above now, what changes in another way goes nowhere, and where the other changes what is below goes with it.
+        \\for (const [name, own, change] of [['loses', '5px', (e, i) => { i.style = ''; }], ['beside', '', (e, i) => { i.style.opacity = 0.5; }], ['above', '', (e) => set(e, '40px')]]) {
+        \\  const [e, i] = build(own); e.className = 's'; set(e, '30px'); getComputedStyle(i).fontSize; i.className = 's'; getComputedStyle(i).fontSize; change(e, i); globalThis[name] = say(i) + ', ' + say(i, '--r');
+        \\}
+    );
+    const got = try page.evaluate("[both, turned, loses, beside, above].join('\\n')");
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings(
+        \\22px to 30px, 22px to 30px
+        \\31.2px to 60px, 31.2px to 60px
+        \\8.4px to 22px, 8.4px to 22px
+        \\22px, 22px
+        \\25.6px to 40px, 25.6px to 40px
+    , got);
+}
+
+test "what is below an element that begins a transition goes to the value that it will have, whoever is asked first" {
+    try helpers.onFreshThread(goesToItsOwn);
+}
