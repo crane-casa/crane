@@ -325,13 +325,14 @@ test "what is kept free for a build is a twentieth more than the most that the p
     // the most of earlier nights says nothing of them. The arm64 one for Linux
     // was made on an x86-64 host, as each nightly's is. The same build holds a
     // little more on one day than on the other, so a figure that only just
-    // covers the last one would warn at the next.
+    // covers the last one would warn at the next. The libraries: of that day too,
+    // the first that LLVM got in parts (GitHub #2671).
     const Held = struct { target: []const u8, program_mb: u64, library_mb: u64 };
     for ([_]Held{
-        .{ .target = "linux-x86_64", .program_mb = 7_391, .library_mb = 13_132 },
-        .{ .target = "linux-arm64", .program_mb = 7_454, .library_mb = 21_756 },
-        .{ .target = "macos-arm64", .program_mb = 6_005, .library_mb = 14_955 },
-        .{ .target = "macos-x86_64", .program_mb = 5_932, .library_mb = 8_809 },
+        .{ .target = "linux-x86_64", .program_mb = 7_391, .library_mb = 6_876 },
+        .{ .target = "linux-arm64", .program_mb = 7_454, .library_mb = 6_475 },
+        .{ .target = "macos-arm64", .program_mb = 6_005, .library_mb = 4_292 },
+        .{ .target = "macos-x86_64", .program_mb = 5_932, .library_mb = 4_349 },
     }) |held| {
         const t = targets.byName(held.target).?;
         errdefer std.debug.print("{s}: {d} GB for its program, {d} GB for its library\n", .{ t.name, t.program_memory_gb, t.library_memory_gb });

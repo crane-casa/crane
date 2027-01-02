@@ -45,8 +45,11 @@ const kinds = {
   script: (text) => new Function(text)(),
 };
 const tasks = [];
-for (const [kind, words] of CASES) for (const v of NUMBERS) {
-  const text_ = words.replaceAll('NUMBER', text(v));
-  tasks.push([`${kind} ${text_.slice(0, 200)}`, () => kinds[kind](text_)]);
+const add = (kind, text_) => tasks.push([`${kind} ${text_.slice(0, 200)}`, () => kinds[kind](text_)]);
+for (const [kind, words] of CASES) {
+  // (Two numbers by turns: the first of a case has the one, the next the other.)
+  const parts = words.split('NUMBER');
+  if (asked.get('pairs')) { if (parts.length > 2) for (const two of PAIRS) add(kind, parts.reduce((a, b, i) => a + text(two[(i - 1) % 2]) + b)); }
+  else for (const v of NUMBERS) add(kind, words.replaceAll('NUMBER', text(v)));
 }
 run(tasks);

@@ -454,14 +454,14 @@ test "what the four targets really take: each host makes all of its builds at on
     for ([_]usize{ 0, 4, 1, 2, 3 }) |i| linux_host.end(i, true);
     try testing.expectEqual(@as(usize, 0), linux_host.finished());
 
-    // With 50 GB the library for arm64, as large as the other three together,
-    // waits for two of them.
-    var fuller: Stage = .{ .builds = here, .free_mb = 50 << 10 };
+    // With 30 GB the package check and the programs, and each library when one
+    // of them is over.
+    var fuller: Stage = .{ .builds = here, .free_mb = 30 << 10 };
     defer fuller.deinit();
     try fuller.begin();
-    try fuller.expectUnderWay(&.{ 0, 1, 2, 4 });
+    try fuller.expectUnderWay(&.{ 0, 1, 2 });
     fuller.end(0, true);
-    try fuller.expectUnderWay(&.{ 1, 2, 4 });
+    try fuller.expectUnderWay(&.{ 1, 2, 3 });
     fuller.end(1, true);
     try fuller.expectUnderWay(&.{ 2, 3, 4 });
     for ([_]usize{ 2, 3, 4 }) |i| fuller.end(i, true);
@@ -476,12 +476,12 @@ test "what the four targets really take: each host makes all of its builds at on
     for ([_]usize{ 0, 1, 2, 3 }) |i| mac.end(i, true);
     try testing.expectEqual(@as(usize, 0), mac.finished());
 
-    // Beside another build of 24 GB both programs and the larger library, and
-    // the other library when that one or both programs are over.
-    var shared: Stage = .{ .builds = there, .free_mb = (64 - 8 - 24) << 10 };
+    // Beside other builds of 40 GB both programs, and a library when one of them
+    // is over.
+    var shared: Stage = .{ .builds = there, .free_mb = (64 - 8 - 40) << 10 };
     defer shared.deinit();
     try shared.begin();
-    try shared.expectUnderWay(&.{ 0, 1, 2 });
+    try shared.expectUnderWay(&.{ 0, 1 });
     shared.end(0, true);
     try shared.expectUnderWay(&.{ 1, 2 });
     shared.end(1, true);

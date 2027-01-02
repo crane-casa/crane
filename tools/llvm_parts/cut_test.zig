@@ -90,7 +90,11 @@ const Read = struct {
 };
 
 fn partsOf(arena: Allocator, text: []const u8, count: u32) ![]const []const u8 {
-    var cutter: cut.Cutter = try .init(arena, try bitstream.padded(arena, text), count, null);
+    return divided(arena, text, count, false);
+}
+
+fn divided(arena: Allocator, text: []const u8, count: u32, by_place: bool) ![]const []const u8 {
+    var cutter: cut.Cutter = try .init(arena, try bitstream.padded(arena, text), count, null, by_place);
     const parts = try arena.alloc([]const u8, count);
     for (parts, 0..) |*part, i| part.* = try arena.dupe(u8, try cutter.part(@intCast(i)));
     return parts;
@@ -131,6 +135,8 @@ test "each thing is in one part and declared in the others, and nothing else is 
                     if (v.name.len > 0) try testing.expectEqualStrings(v.name, p.name) else try testing.expect(std.mem.startsWith(u8, p.name, "__llvmsplit_unnamed"));
                     // Its type.
                     try testing.expectEqual(v.fields[0], p.fields[0]);
+                    const visibility: usize = if (p.kind == module_code.function) split.function_field.visibility else split.variable_field.visibility;
+                    const preemption: usize = if (p.kind == module_code.function) split.function_field.preemption else split.variable_field.preemption;
                     if (!Read.isDefined(v)) {
                         try testing.expectEqualSlices(u64, v.fields, p.fields);
                         continue;
@@ -142,8 +148,10 @@ test "each thing is in one part and declared in the others, and nothing else is 
                         try testing.expect(local and builtin.object_format == .macho);
                         try testing.expectEqualSlices(u64, v.fields[0..3], p.fields[0..3]);
                     } else if (local or !defined) try testing.expectEqual(@as(u64, linkage.external), Read.linkageOf(p)) else try testing.expectEqual(Read.linkageOf(v), Read.linkageOf(p));
-                    const visibility: usize = if (p.kind == module_code.function) split.function_field.visibility else split.variable_field.visibility;
-                    if (local) try testing.expectEqual(@as(u64, split.hidden), p.fields[visibility - 2]);
+                    // Hidden where it is; and the other parts know that it is the program's own, and do not
+                    // ask LLVM to write its name into their objects, used or not.
+                    if (local) try testing.expectEqual(@as(u64, if (defined) split.hidden else 0), p.fields[visibility - 2]);
+                    if (local) try testing.expectEqual(@as(u64, split.dso_local), p.fields[preemption - 2]);
                     if (defined and v.kind == module_code.function) {
                         try testing.expectEqualSlices(u8, whole.bodies.items[body], part.bodies.items[next[number]]);
                         next[number] += 1;
@@ -161,7 +169,7 @@ test "a variable with the address of a block stands with its function, and a sec
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     for ([_]usize{ 2, 5, 7 }) |second| {
-        const cutter: cut.Cutter = try .init(arena, try bitstream.padded(arena, try (samples.Sample{ .second_name_of = second }).text(arena)), 8, null);
+        const cutter: cut.Cutter = try .init(arena, try bitstream.padded(arena, try (samples.Sample{ .second_name_of = second }).text(arena)), 8, null, false);
         var jump: ?u32 = null;
         var of_jump: ?u32 = null;
         var name: ?cut.Value = null;
@@ -283,16 +291,16 @@ test "in a Mach-O program a private function of C++ has a name of its own, and a
     }
 }
 
-test "a Mach-O program's functions stand in the parts as they stood in it, and each part has as many" {
+test "a Mach-O program's functions stand in the parts as they stood in it, and each part has as many; and an ELF library's" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const text = try withDistances(arena, .macos);
-    const whole: Read = try .of(arena, text);
-    try testing.expectEqual(@as(usize, 6), whole.bodies.items.len);
-    for ([_]u32{ 1, 2, 3, 6 }) |count| {
+    for ([_]std.Target.Os.Tag{ .macos, .linux }) |os| for ([_]u32{ 1, 2, 3, 6 }) |count| {
+        const text = try withDistances(arena, os);
+        const whole: Read = try .of(arena, text);
+        try testing.expectEqual(@as(usize, 6), whole.bodies.items.len);
         var bodies: usize = 0;
-        for (try partsOf(arena, text, count)) |part_text| {
+        for (try divided(arena, text, count, os != .macos)) |part_text| {
             const part: Read = try .of(arena, part_text);
             // Each of them calls all the others and is as long as they are.
             try testing.expectEqual(6 / count, part.bodies.items.len);
@@ -300,7 +308,7 @@ test "a Mach-O program's functions stand in the parts as they stood in it, and e
             bodies += part.bodies.items.len;
         }
         try testing.expectEqual(whole.bodies.items.len, bodies);
-    }
+    };
 }
 
 test "a Mach-O program's parts know the values of its own constants, and an ELF program's are the linker's" {
@@ -315,7 +323,7 @@ test "a Mach-O program's parts know the values of its own constants, and an ELF 
             for ((try Read.of(arena, text)).values.items) |v| for (&defines, &knows, [_][]const u8{ "text.one", "text.two", "table.of.distances" }) |*d, *k, name| if (std.mem.eql(u8, v.name, name)) {
                 d.* += @intFromBool(Read.isDefined(v));
                 k.* += @intFromBool(Read.isKnown(v));
-                try testing.expectEqual(@as(u64, split.hidden), v.fields[split.variable_field.visibility - 2]);
+                try testing.expectEqual(@as(u64, if (Read.isDefined(v)) split.hidden else 0), v.fields[split.variable_field.visibility - 2]);
             };
         }
         try testing.expectEqual([_]usize{ 1, 1, 1 }, defines);

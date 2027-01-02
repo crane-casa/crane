@@ -86,8 +86,9 @@ test "a page that is closed is told of until its documents have been left, and i
 }
 
 test "a command whose script is running as its page is closed has no answer" {
-    var fx: events.Fixture = .{};
-    try fx.start(.{}, &pages);
+    // (No page here has anything to do for its end, and what runs never comes to one.)
+    var fx: events.Fixture = .{ .close_wait_ms = 1 };
+    try fx.start(.{ .jobs_wait_ms = 50 }, &pages);
     defer fx.stop();
     const browser: Tab = .browser(&fx);
     const opener: Tab = .first(&fx);
@@ -95,9 +96,9 @@ test "a command whose script is running as its page is closed has no answer" {
     _ = try browser.ok("Target.setDiscoverTargets", .{ .discover = true });
     // With an agent of its own, and beside another tab of the same Browser.
     for ([_]bool{ false, true }) |shares| for ([_][]const u8{
-        "console.log('runs'); for (;;);",
-        "Promise.resolve().then(() => { console.log('runs'); for (;;); })",
-        "(function f() { console.log('runs'); try { for (;;); } finally { f(); } })()",
+        "console.log('runs'); for (;;) (() => 0)();",
+        "Promise.resolve().then(() => { console.log('runs'); for (;;) (() => 0)(); })",
+        "(function f() { console.log('runs'); try { for (;;) (() => 0)(); } finally { f(); } })()",
     }) |script| {
         errdefer std.debug.print("{s}{s}\n", .{ script, if (shares) ", beside another tab" else "" });
         const page = if (shares) try opener.beside("/p") else try opener.opened("/p", null);

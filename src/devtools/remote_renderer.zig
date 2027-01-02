@@ -357,6 +357,9 @@ pub const RemoteRenderer = struct {
     ends: std.atomic.Value(bool) = .init(false),
     /// When it was asked to end itself (`leave`; the monotonic clock, ns). 0: it was not.
     asked_to_leave_ns: std.atomic.Value(u64) = .init(0),
+    /// And how long it has for that, ms: as long as a page has in one process for coming out of its script (browser.BrowserHost.stuck_after_ms). All are asked at
+    /// once. Before `leave`.
+    leave_ms: u32 = 2000,
     /// It has a site's shared or service workers, or is to have them (`beWorkersHome`). Under `lines_lock`.
     is_home: bool = false,
     /// The home (html.worker_processes) that it is as soon as its process says something. Under `lines_lock`.
@@ -657,9 +660,6 @@ pub const RemoteRenderer = struct {
         if (!self.channel.tell(.devtools, messages.ToPage, .leave)) self.kill();
     }
 
-    /// As long as a page has in one process for coming out of its script (browser.BrowserHost.stuck_after_ms). All are asked at once.
-    const leave_ms = 2000;
-
     /// Whether it has a page or a worker, or is to have one: a process whose last tab was closed has done all that a tab's end does. But
     /// for what a client's trace is still to have of it.
     fn hasSomebody(self: *RemoteRenderer) bool {
@@ -733,7 +733,7 @@ pub const RemoteRenderer = struct {
     pub fn join(self: *RemoteRenderer) void {
         const asked_ns = self.asked_to_leave_ns.load(.acquire);
         if (asked_ns != 0) {
-            const until_ns = asked_ns + leave_ms * std.time.ns_per_ms;
+            const until_ns = asked_ns + @as(u64, self.leave_ms) * std.time.ns_per_ms;
             while (!self.gone.isSet()) {
                 const left_ns = until_ns -| platform.monotonicNow().ns;
                 if (left_ns == 0) {

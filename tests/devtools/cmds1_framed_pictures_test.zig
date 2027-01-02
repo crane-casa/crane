@@ -47,6 +47,8 @@ test "a second screenshot has what has changed in a frame since the first" {
         try fx.start(.{}, &pages);
         defer fx.stop();
         const page: Tab = .first(&fx);
+        // (A window that has the frame, and no more to paint.)
+        _ = try page.ok("Emulation.setDeviceMetricsOverride", .{ .width = 320, .height = 160, .deviceScaleFactor = 1, .mobile = false });
         for (kinds) |kind| {
             errdefer std.debug.print("{s} of {s}{s}, hidden meanwhile: {}, a process for each page: {}\n", .{ kind.element, kind.host, kind.path, kind.hidden_meanwhile, in_processes });
             try page.go("/page");

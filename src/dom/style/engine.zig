@@ -992,11 +992,16 @@ pub const StyleEngine = struct {
         /// (`TreeStyleReader.beginWalk`) and the proofs walks made
         /// (`endWalk`). A test reads them.
         proven_walks: usize = 0,
+        /// See `walksGenerate`.
+        walks_generate: bool = false,
         proofs_made: usize = 0,
         /// Debug builds (GitHub #598): the walks answered before anything
         /// was prepared (`provenWalk`) - void in every other build. A test
         /// reads it (tests/html/bst598_unprepared_walk_test.zig).
         unprepared_walks: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds: how often what rendered text asks of a style was made from that (`WalkedStyles.make`, `readTextFacts`), and not
+        /// read where it is kept beside it. A test reads it (tests/html/sites2_kept_text_facts_test.zig).
+        text_facts_made: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #1123): the trees whose sheets were made
         /// (`buildTree`), each time they were. A test reads it
         /// (tests/html/bst598_component_sheets_test.zig).
@@ -4925,6 +4930,12 @@ pub fn provenWalk(root: *runtime.Instance) Error!bool {
     return true;
 }
 
+/// Whether a walk that prepared nothing met an element in the document of `root` that rules make a ::before or an ::after for, which the next
+/// one begins with (html.inner_text). Only for a root that `provenWalk` answered for.
+pub fn walksGenerate(root: *runtime.Instance) *bool {
+    return &hooks.engineOf(instance_bridge.getNodeBase(root).?.documentInstance().?).?.rare.?.walks_generate;
+}
+
 /// The epoch of the read proof of `element`'s document while that proves the
 /// style of `element` (`provenRead`); null else. Each input of any style of the
 /// document, its tree and its attributes among them, is then where it was when
@@ -4979,12 +4990,13 @@ pub const WalkedStyles = struct {
         const cached = if (state.cached) |*c| c else return null;
         if (cached.invalidated or cached.@"volatile") return null;
         const facts = cached.text.facts();
-        if (!facts.known) return make(cached);
+        if (!facts.known) return make(node, cached);
         if (builtin.mode == .debug) invariant.assert(facts == TextFacts.of(cached.style), @src());
         return facts;
     }
 
-    noinline fn make(cached: *element_style.Cached) TextFacts {
+    noinline fn make(node: *const NodeBase, cached: *element_style.Cached) TextFacts {
+        countTextFacts(node);
         const facts = TextFacts.of(cached.style).generating(cached.generated.before, cached.generated.after);
         if (cached.text == text_facts.Code.unknown) cached.text = .of(facts);
         return facts;
@@ -5002,6 +5014,32 @@ pub const WalkedStyles = struct {
         return cached.style;
     }
 };
+
+/// `WalkedStyles.textFacts` of the element `node`, for which a read of its walk has just answered `style`: kept beside that as well, volatile or not.
+pub fn readTextFacts(node: *const NodeBase, style: *const ComputedStyle) callconv(hot) TextFacts {
+    if (element_style.existingOfNode(node)) |state| if (state.cached) |*cached| if (cached.style == style) {
+        const facts = cached.text.facts();
+        if (!facts.known) return WalkedStyles.make(node, cached);
+        if (builtin.mode == .debug) invariant.assert(facts == TextFacts.of(style), @src());
+        return facts;
+    };
+    return otherTextFacts(node, style);
+}
+
+/// `readTextFacts` of a style that its element does not keep.
+noinline fn otherTextFacts(node: *const NodeBase, style: *const ComputedStyle) TextFacts {
+    countTextFacts(node);
+    const facts: TextFacts = .of(style);
+    const state = element_style.existingOfNode(node) orelse return facts;
+    const cached = if (state.cached) |*c| c else return facts;
+    return facts.generating(cached.generated.before, cached.generated.after);
+}
+
+fn countTextFacts(node: *const NodeBase) void {
+    if (builtin.mode != .debug) return;
+    const engine = hooks.engineOf(node.documentInstance() orelse return) orelse return;
+    if (engine.rare) |rare| rare.text_facts_made += 1;
+}
 
 /// Whether the frame showing `window` still has a container that is being
 /// rendered (`hasComputedStyle`), and the viewport and the color scheme `active` - its document's
@@ -5449,16 +5487,21 @@ pub const TreeStyleReader = struct {
     /// pointer. Debug builds validate it in full and fail naming the check
     /// its cache fails, then take the full read and check the two agree.
     pub inline fn provenStyle(self: *TreeStyleReader, element: *runtime.Instance, node: *NodeBase) Error!?*const ComputedStyle {
-        const state = element_style.existingOf(element) orelse return self.walkStyle(element);
-        const cached = state.cached orelse return self.walkStyle(element);
+        const state = element_style.existingOfNode(node) orelse return self.walkStyle(element);
+        const style = if (state.cached) |*c| c.style else return self.walkStyle(element);
         if (builtin.mode == .debug) {
             if (explainInvalid(&self.prepared.?, element, node)) |check| switch (check) {
                 inline else => |c| invariant.fail(@src(), "a proven read's cache fails its check " ++ @tagName(c) ++ ": the walk proof misses an input (engine.coveredBy)"),
             };
             const full = (try self.walkStyle(element)) orelse invariant.fail(@src(), "a proven read has a style the full read does not");
-            if (full != cached.style) invariant.fail(@src(), "a proven read answered another style than the full read");
+            if (full != style) invariant.fail(@src(), "a proven read answered another style than the full read");
         }
-        return cached.style;
+        return style;
+    }
+
+    /// What rendered text asks of `provenStyle`, whose record is at hand (`readTextFacts`).
+    pub fn provenTextFacts(self: *TreeStyleReader, element: *runtime.Instance, node: *NodeBase) callconv(hot) Error!?TextFacts {
+        return readTextFacts(node, (try self.provenStyle(element, node)) orelse return null);
     }
 
     /// The inputs' stamp now, when the reader is prepared and its prepared
@@ -8860,7 +8903,9 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     if (effects and base.custom_reads != .all and !animations.effect_stack.readNothing(element, pseudo)) (try ComputedStyle.writable(&base)).custom_reads = .all;
     // H-R3-ENGINE-RESOLVE.
     if (effects) {
-        const stack = animations.effect_stack.effectsOf(element, pseudo) orelse &.{};
+        const all = animations.effect_stack.effectsOf(element, pseudo) orelse &.{};
+        const stack = if (isOnPaper(res) and isOnSheets(res.document)) try animations.effect_stack.onPaper(res.allocator, all) else all;
+        defer if (stack.ptr != all.ptr) res.allocator.free(stack);
         const animated = animations.effect_stack.animated(stack, pseudo);
         if (try resolveAnimated(res, element, stack, pseudo, ctx, base)) |style| {
             // A keyframe's length: the effects stand as they are.
@@ -14433,6 +14478,22 @@ pub const Paper = struct {
 pub fn isPrinted(document: *runtime.Instance) bool {
     const engine = hooks.engineOf(document) orelse return false;
     return ((engine.rare orelse return false).paper orelse return false).is_printed;
+}
+
+/// Whether all of `document` is to be seen that it shows, wherever that is: it is printed now (html.page_print), or for paper or a picture that no window shows (`paperOf`).
+pub fn isSeenWhole(document: *runtime.Instance) bool {
+    if (paperOf(document) != null) return true;
+    return (navigableOf(document) orelse return false).getTop().printing != null;
+}
+
+/// Whether `document` is the page itself that is printed now, and not in a frame of it, which is as far scrolled on paper as on the screen.
+fn isOnSheets(document: *runtime.Instance) bool {
+    return (navigableOf(document) orelse return false).printing != null;
+}
+
+fn navigableOf(document: *runtime.Instance) ?*@import("../browser_state.zig").BrowsingContext {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return null;
+    return @import("../browser_state.zig").browsingContextOf(window);
 }
 
 /// How large the page is that `document` is laid out as, which no window shows; null for any other.

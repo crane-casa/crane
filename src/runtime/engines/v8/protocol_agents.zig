@@ -1722,6 +1722,7 @@ fn endWaitingAgent(record: *AgentRecord) void {
         defer std.Io.Threaded.mutexUnlock(&agents_lock);
         record.ending = true;
     }
+    context_manager.queueIsHosts(record);
     if (record.window_realms.count() != 0) log.err("the agent ended with {d} Window realm(s) still alive; the host must destroy them first", .{record.window_realms.count()});
     if (record.teardown_holds.count != 0) log.err("the agent ended inside {d} teardown hold(s); a walk did not release its engine.holdTeardowns", .{record.teardown_holds.count});
     context_manager.endWaitingRealms(&record.realms, record.deferred_teardown);
@@ -3330,6 +3331,7 @@ pub fn forgetAgent(agent: *Agent) void {
         record.ending = true;
         break :blk record;
     };
+    context_manager.queueIsHosts(record);
     // Off the isolate's storage too (`fastRecordOf`), with the isolate
     // entered - the thread ending the agent is the one using its isolate -
     // and so before the storage (isolate_lifecycle.cleanupAll) and the

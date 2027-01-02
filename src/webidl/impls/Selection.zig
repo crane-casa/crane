@@ -207,6 +207,7 @@ pub const InternalState = struct {
         if (whole) |range| if (self.ends[0].list.getLastOrNull()) |last| if (last.live() == range) hold.take(range);
         self.endMarks(selection);
         self.is_users = who == .users;
+        if (!mayBeInShadow(ends.start.node) and !mayBeInShadow(ends.end.node)) return;
         const roots = [2]*runtime.Instance{ getRoot(ends.start.node), getRoot(ends.end.node) };
         if (!isShadowRoot(roots[0]) and !isShadowRoot(roots[1])) return;
         errdefer self.endMarks(selection);
@@ -435,6 +436,7 @@ const Whose = enum { pages, users };
 /// The point of the document's own tree that stands for (`node`, `offset`): that, or where the outermost host around it is.
 fn placeInDocument(node: *runtime.Instance, offset: u32) PositionResult {
     var place: PositionResult = .{ .node = node, .offset = offset };
+    if (!mayBeInShadow(node)) return place;
     while (true) {
         const root = getRoot(place.node);
         if (root.stateAs(interfaces.ShadowRoot.State) == null) return place;
@@ -1349,6 +1351,13 @@ fn adjustForShadowBoundary(
     }
 
     return .{ .node = current_node, .offset = current_offset };
+}
+
+/// Whether `node` may be in a shadow tree: its document has one, or had one. (Who asks after its root in every other goes up the tree for nothing,
+/// twice at each `focus()` of a field.)
+fn mayBeInShadow(node: *runtime.Instance) bool {
+    const document = (dom.instance_bridge.getNodeBase(node) orelse return true).getNodeDocument() orelse return true;
+    return document.documentBits().shadow_trees_seen;
 }
 
 /// Get the root node of a node

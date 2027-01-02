@@ -224,7 +224,7 @@ const Sheet = struct {
     origin_clean: bool = false,
     /// For an @import's sheet: the rule's index among its sheet's @import
     /// rules (`css.import_rules` order, which the style engine counts too).
-    import_index: u16 = 0,
+    import_index: u32 = 0,
     /// Once fetched: the sheet's location (its response's URL, OWNED) and the
     /// referrer policy its response's Referrer-Policy header gave - the
     /// referrer and policy its own @imports are fetched with.
@@ -804,7 +804,7 @@ fn startStyleImports(load: *Load, text: []const u8, parser_created: bool) void {
 /// StyleRuleImport::RequestStyleSheet returns without a document - and nor
 /// does an owner whose document no browsing context can show (`startStyle`).
 /// "If that failed, return": a URL that does not parse fetches nothing.
-pub fn startInsertedImport(record: *dom.style.SheetRecord, slot: u16, href: []const u8) void {
+pub fn startInsertedImport(record: *dom.style.SheetRecord, slot: u32, href: []const u8) void {
     var root = record;
     while (root.parentSheet()) |parent| root = parent;
     const owner = root.owner_node orelse return;
@@ -1170,14 +1170,14 @@ fn startFetch(load: *Load, url: []const u8, parent: ?*Sheet, options: LinkOption
     startFetchImport(load, url, parent, 0, options, destination);
 }
 
-fn startFetchImport(load: *Load, url: []const u8, parent: ?*Sheet, import_index: u16, options: LinkOptions, destination: fetch.internal.Destination) void {
+fn startFetchImport(load: *Load, url: []const u8, parent: ?*Sheet, import_index: u32, options: LinkOptions, destination: fetch.internal.Destination) void {
     startFetchOrFail(load, url, parent, import_index, options, destination) catch |err| {
         log.debug("style sheet fetch of {s} not started: {}", .{ url, err });
         load.failed = true;
     };
 }
 
-fn startFetchOrFail(load: *Load, url: []const u8, parent: ?*Sheet, import_index: u16, options: LinkOptions, destination: fetch.internal.Destination) !void {
+fn startFetchOrFail(load: *Load, url: []const u8, parent: ?*Sheet, import_index: u32, options: LinkOptions, destination: fetch.internal.Destination) !void {
     const allocator = load.allocator;
     const cors = options.cors;
     const sheet = try allocator.create(Sheet);
@@ -1518,7 +1518,7 @@ fn deliver(load: *Load, sheet: *Sheet, text: []const u8, location: []const u8) v
     // The @import path from the element's own sheet, outermost first. A
     // style element's own sheet is its text, never fetched: every Sheet of
     // its load is an import.
-    var path: [max_import_depth + 2]u16 = undefined;
+    var path: [max_import_depth + 2]u32 = undefined;
     var n: usize = 0;
     var current: ?*Sheet = sheet;
     while (current) |s| : (current = s.parent) {
@@ -1527,7 +1527,7 @@ fn deliver(load: *Load, sheet: *Sheet, text: []const u8, location: []const u8) v
         path[n] = s.import_index;
         n += 1;
     }
-    std.mem.reverse(u16, path[0..n]);
+    std.mem.reverse(u32, path[0..n]);
     // An inserted @import's sheets are delivered into the sheet the rule was
     // inserted into, which the load holds - whether or not it is still the
     // element's.
@@ -1566,7 +1566,7 @@ fn fetchRequests(load: *Load, sheet: ?*Sheet, requests: []const css.import_rules
                 continue;
             }
         }
-        startFetchImport(load, url, sheet, @intCast(@min(index, std.math.maxInt(u16))), importOptions(url, request.modifiers), .style);
+        startFetchImport(load, url, sheet, @intCast(index), importOptions(url, request.modifiers), .style);
     }
 }
 

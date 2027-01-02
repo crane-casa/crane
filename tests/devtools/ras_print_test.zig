@@ -38,13 +38,21 @@ const paper_only = "<!doctype html><style>@page{margin:1in;@top-left{content:url
 const read = "<!doctype html><style>@page{margin:1in}body{margin:0}main{display:grid;grid-template-columns:300px 300px}</style><main><article><h1>Long</h1>an<span style='color:transparent'>unseen</span>word" ++
     "<h2 style='break-before:page'>Later</h2>end</article><aside><h2>Beside</h2>" ++
     "<h3><svg width=9 height=9><title>mark</title></svg><span style='display:block'>By</span>some<b>body</b><br>else <i style='display:none'>not</i></h3></aside></main>";
+/// Parts that are not laid out until somebody comes near them, and one that nobody is to see.
+const skipped = "<!doctype html><style>@page{margin:1in}body{margin:0}section{content-visibility:auto;contain-intrinsic-size:auto 700px}h3{margin:0;height:600px;font-weight:400}</style>" ++
+    "<section><h3>one</h3></section><section><h3>two</h3></section><section><h3>three</h3></section><section id=last><h3>four</h3></section><section style='content-visibility:hidden;contain-intrinsic-size:0 0'>never</section>" ++
+    "<script>skips=()=>[...document.querySelectorAll('h3')].map(e=>e.checkVisibility({contentVisibilityAuto:true})).join()+last.offsetHeight</script>";
+/// Parts that are red while the page is scrolled past them, and blue without that; one that is red in a box that scrolls itself, and one that is green in a frame, whose page is scrolled on paper as it is on the screen.
+const scrolled = "<!doctype html><style>@page{margin:1in}body{margin:0;color:#00f}p{margin:0;height:600px}@keyframes red{from,to{color:#f00}}p,i{animation:red linear both;animation-timeline:view()}" ++
+    "section{overflow:auto;height:50px}i{display:block;height:100px}</style><section><i>inner</i></section><iframe style='display:block;border:0;height:50px' srcdoc='<style>html{height:500px}@keyframes green{from,to{color:#0f0}}b{animation:green linear both;animation-timeline:scroll()}</style><b>framed</b>'></iframe><p>one<p>two<p>three<p>four" ++
+    "<script>colors=()=>[...document.querySelectorAll('p,i')].map(e=>getComputedStyle(e).color).join();said=[];for(const t of ['beforeprint','afterprint'])addEventListener(t,()=>said.push(colors()))</script>";
 fn dot(comptime color: []const u8) events.Page {
     return .{ "/" ++ color ++ ".svg", "<svg xmlns='http://www.w3.org/2000/svg' width='30' height='30'><rect width='30' height='30' fill='" ++ color ++ "'/></svg>", "Content-Type: image/svg+xml\r\n" };
 }
 /// A link to the page itself and one to a page that nobody has seen, by the colors of their letters: dark ones, which paper leaves as they are.
 const visited = "<!doctype html><style>a{color:#005}a:visited{color:#050}</style><a href='/visited'>here</a>";
 const unvisited = "<!doctype html><style>a{color:#005}a:visited{color:#050}</style><a href='/never'>there</a>";
-const pages = [_]events.Page{ .{ "/visited", visited, "" }, .{ "/unvisited", unvisited, "" }, dot("red"), dot("blue"), dot("lime"), .{ "/page", markup, "" }, .{ "/report", reported, "" }, .{ "/letter", letter, "" }, .{ "/cover", cover, "" }, .{ "/beside", beside, "" }, .{ "/named", named, "" }, .{ "/paper", paper_only, "" }, .{ "/read", read, "" }, .{ "/closed", "<!doctype html><details>inside</details>", "" } };
+const pages = [_]events.Page{ .{ "/visited", visited, "" }, .{ "/unvisited", unvisited, "" }, dot("red"), dot("blue"), dot("lime"), .{ "/page", markup, "" }, .{ "/report", reported, "" }, .{ "/letter", letter, "" }, .{ "/cover", cover, "" }, .{ "/beside", beside, "" }, .{ "/named", named, "" }, .{ "/paper", paper_only, "" }, .{ "/read", read, "" }, .{ "/skipped", skipped, "" }, .{ "/scrolled", scrolled, "" }, .{ "/closed", "<!doctype html><details>inside</details>", "" } };
 
 fn start(fx: *events.Fixture) !Tab {
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
@@ -334,6 +342,44 @@ test "each sheet is as large as the page that is on it says, and what is on it i
     }
 }
 
+test "what is skipped until somebody comes near it is on paper, and is skipped on the screen afterwards, as large as it was there (CSS Containment 2 4.3; GitHub #2699)" {
+    var fx: events.Fixture = .{};
+    const page = try start(&fx);
+    defer fx.stop();
+    try page.go("/skipped");
+    try page.run("new Promise(d=>requestAnimationFrame(()=>requestAnimationFrame(()=>{before_=skips();if(!/^true,.*false700$/.test(before_))throw Error(before_);d()})))");
+    const pdf = try file(page, .{});
+    defer testing.allocator.free(pdf);
+    var texts: Texts = try .of(pdf);
+    defer texts.deinit();
+    var all: std.ArrayList(u8) = .empty;
+    defer all.deinit(testing.allocator);
+    for (texts.pages) |text| try all.appendSlice(testing.allocator, text);
+    try testing.expectEqualStrings("one\ntwo\nthree\nfour\n", all.items);
+    try page.run("if(skips()!=before_)throw Error(skips()+' but '+before_)");
+    try page.run("new Promise(d=>requestAnimationFrame(()=>requestAnimationFrame(()=>{if(skips()!=before_)throw Error(skips()+' but '+before_);d()})))");
+}
+
+test "what goes by how far the page is scrolled is on paper as if it did not, and is on the screen what it was (Scroll-driven Animations 1 3.3.2, \"no such ancestor, e.g. in print media\"; GitHub #2696)" {
+    var fx: events.Fixture = .{};
+    const page = try start(&fx);
+    defer fx.stop();
+    try page.go("/scrolled");
+    // (A timeline is looked at in a frame.)
+    try page.run("new Promise(d=>requestAnimationFrame(()=>requestAnimationFrame(()=>{screen_=colors();if(screen_!=Array(5).fill('rgb(255, 0, 0)').join())throw Error(screen_);d()})))");
+    const pdf = try file(page, .{ .printBackground = true });
+    defer testing.allocator.free(pdf);
+    var texts: Texts = try .of(pdf);
+    defer texts.deinit();
+    for (texts.streams, 0..) |stream, n| {
+        errdefer std.debug.print("{s}\n", .{stream});
+        try testing.expectEqual(n == 0, std.mem.find(u8, stream, "1 0 0 rg") != null);
+        try testing.expectEqual(n == 0, std.mem.find(u8, stream, "0 1 0 rg") != null);
+        try testing.expect(std.mem.find(u8, stream, "0 0 1 rg") != null);
+    }
+    try page.run("if(said.length!=2||said[0]!=screen_||said[1]!=screen_||colors()!=screen_)throw Error(said+' and '+colors()+' but '+screen_)");
+}
+
 test "what a page shows on paper alone, or far down, is loaded before that is made" {
     var fx: events.Fixture = .{};
     const page = try start(&fx);
@@ -449,16 +495,16 @@ fn times(comptime text: []const u8, comptime n: usize) []const u8 {
     return out;
 }
 
-/// Five hundred sheets, and on each what `inner` is in a fixed header: of no sheet it is much.
+/// A hundred sheets, and on each what `inner` is in a fixed header: of no sheet it is much.
 fn onEach(comptime css: []const u8, comptime inner: []const u8) []const u8 {
-    return "<style>body{margin:0}#h{position:fixed;top:0;left:0;width:600px;-webkit-print-color-adjust:exact}" ++ css ++ "</style><div id=h>" ++ inner ++ "</div><div style=height:480000px></div>";
+    return "<style>body{margin:0}#h{position:fixed;top:0;left:0;width:600px;-webkit-print-color-adjust:exact}" ++ css ++ "</style><div id=h>" ++ inner ++ "</div><div style=height:96000px></div>";
 }
 
 test "a page that is more than a print may have is refused, whatever it is that it has too much of, and all goes on (the budget is of all sheets together)" {
     var fx: events.Fixture = .{};
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
-    // What is in the tables of a list, and no memory that this test takes: a quarter of a million bytes.
-    try fx.start(.{ .picture_memory_limit = 250_000 }, &pages);
+    // What is in the tables of a list, and no memory that this test takes: fifty thousand bytes.
+    try fx.start(.{ .picture_memory_limit = 50_000 }, &pages);
     defer fx.stop();
     const page: Tab = .first(&fx);
     try page.go("/page");
@@ -469,8 +515,8 @@ test "a page that is more than a print may have is refused, whatever it is that 
         .{ "boxes", onEach("i{float:left;width:3px;height:3px;background:red}", comptime times("<i></i>", 20)), null },
         .{ "letters", onEach("", letters), null },
         .{ "points", onEach("", "<svg width=600 height=99><path fill=none stroke=red d='M0 0" ++ comptime times("L9 9L3 4L5 1", 50) ++ "'/></svg>"), null },
-        .{ "boxes in the margins, a list for each sheet", "<style>@page{@top-left{content:'" ++ letters ++ "' counter(page)}}</style><div style=height:480000px></div>", null },
-        .{ "a client's header, a list for each sheet", "<div style=height:480000px></div>", "<p>" ++ letters ++ "<b class=pageNumber></b>" },
+        .{ "boxes in the margins, a list for each sheet", "<style>@page{@top-left{content:'" ++ letters ++ "' counter(page)}}</style><div style=height:96000px></div>", null },
+        .{ "a client's header, a list for each sheet", "<div style=height:96000px></div>", "<p>" ++ letters ++ "<b class=pageNumber></b>" },
     }) |row| {
         const what, const html, const header = row;
         errdefer std.debug.print("{s}\n", .{what});

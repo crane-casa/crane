@@ -37,7 +37,7 @@ By hand, before and after: the release's own counted profile, the measurements a
 ## Preconditions
 
 - **The page hunt ends clean on the checked build of `<sha>`** (tools/page_hunt.zig): on a Linux host, `zig build crane page-hunt -j2` - a Debug crane, which fills freed memory and checks its own rules -, then `./zig-out/bin/page_hunt --crane=./zig-out/bin/crane --out=tmp/page-hunt --runs=360 --jobs=6 --seed=<the date, as 20261226>`. What one run in a hundred meets, 360 runs meet 97 times of 100. Start it the day before: 0.2.0 waited two hours for what it found that morning. Nine pages whose handlers do again what they have just heard of are opened, and left in nine ways: tabs closed at work, ten at once, contexts thrown away, the browser ended. `tmp/page-hunt/report.txt` has each cause once, and how to have it again. A cause without an issue gets one before the tag; one that a release build has too holds the release up.
-- **The number hunt ends clean on the release crane of `<sha>`** (tools/number_hunt.zig): `zig build number-hunt -j2`, then `./zig-out/bin/number_hunt --crane=<the release crane> --out=tmp/number-hunt --cases=tools/number_hunt/drawn.txt --jobs=8`, on x86-64 and on arm64 Linux. It gives every call and attribute of the IDL, every content attribute and every style 32 extreme numbers, and ends with 1 where a crane ended or stood still. Its report names the interfaces that it did not ask. Then the same with `--sets=worker,worker_steps,shared,shared_steps,service,service_steps,client,webdriver,mcp --webdriver=<the crane-webdriver of crane-webdriver-release> --limit=60` and without `--cases`: the workers, and what a client of the DevTools protocol, of WebDriver or of the MCP server sends.
+- **The number hunt ends clean on the release crane of `<sha>`** (tools/number_hunt.zig): `zig build number-hunt -j2`, then `./zig-out/bin/number_hunt --crane=<the release crane> --out=tmp/number-hunt --cases=tools/number_hunt/drawn.txt --jobs=8`, on x86-64 and on arm64 Linux. It gives every call and attribute of the IDL, every content attribute and every style 32 extreme numbers, and ends with 1 where a crane ended or stood still. Its report names the interfaces that it did not ask. Then the same with `--sets=worker,worker_steps,shared,shared_steps,service,service_steps,client,webdriver,mcp --webdriver=<the crane-webdriver of crane-webdriver-release> --limit=60` and without `--cases`: the workers, and what a client of the DevTools protocol, of WebDriver or of the MCP server sends. And once with `--pairs=1 --sets=calls,worker --cases=tools/number_hunt/drawn.txt`: two numbers at once, two minutes.
 - **The refused keys are Chromium's newest** ([how](#the-refused-keys)).
 - **A million damaged pictures of each format** have ended nothing at `<sha>` ([how](#damaged-pictures)).
 - **What follows another project has been read** by somebody who wrote none of it, and each piece has its notice or is written anew ([how](#what-follows-another-project)).
@@ -470,20 +470,20 @@ A run has nine builds: the package check, and the program and the library of eac
 - **A landing can look at a part of it before the night**: `zig build check-lib-archives -Dtarget=<target> -Dcpu=<cpu>`, with the words of `tools/release/targets.zig`, compiles the C libraries that the release library has in it for one target and joins them as the library's build does. That is a minute or two the first time and nothing while none of them is another. On December 28, 2026, the library of one target could not be joined for want of a single byte, and no check for this machine's own target had seen it.
 - **The log** says in each line which target it is about. What a build writes is in a file of its own while it runs, `crane-<tag>-<target>-<program|library>.build.log` among the run's assets (`~/crane-release-assets/builds/<tag>.staging/`, on the Mac `~/crane-release-assets/dist/`); a failed build's stands in the nightly's log whole and in one piece, whichever host it was on.
 
-The eight builds of the nightly of 2027-01-02, the first whose programs LLVM got in parts ([#2670](https://github.com/crane-casa/crane/issues/2670)): the four for Linux at the same time, the four for macOS on a 64 GB Mac two at a time, because 28 GB were still kept free for a program:
+The eight builds of the nightly of 2027-01-02, the first whose programs LLVM got in parts ([#2670](https://github.com/crane-casa/crane/issues/2670)): the four for Linux at the same time, the four for macOS on a 64 GB Mac two at a time, because 28 GB were still kept free for a program. The libraries as `crane_release library-check` made them on the same day, one after the other beside other work, the first in parts ([#2671](https://github.com/crane-casa/crane/issues/2671)); in one part they had held 21,756, 13,132, 14,955 and 8,809 MB that night:
 
 | Build | Minutes | All its processes together | Kept free |
 | :--- | ---: | ---: | ---: |
 | linux-arm64, program | 18 | 7,454 MB | 8 GB |
-| linux-arm64, library | 18 | 21,756 MB | 23 GB |
+| linux-arm64, library | 33 | 6,475 MB | 7 GB |
 | linux-x86_64, program | 19 | 7,391 MB | 8 GB |
-| linux-x86_64, library | 18 | 13,132 MB | 14 GB |
+| linux-x86_64, library | 30 | 6,876 MB | 8 GB |
 | macos-arm64, program | 10 | 6,005 MB | 7 GB |
-| macos-arm64, library | 9 | 14,955 MB | 16 GB |
+| macos-arm64, library | 11 | 4,292 MB | 5 GB |
 | macos-x86_64, program | 10 | 5,932 MB | 7 GB |
-| macos-x86_64, library | 9 | 8,809 MB | 10 GB |
+| macos-x86_64, library | 10 | 4,349 MB | 5 GB |
 
-13 GB are kept free for the package check, whose two compiles run together. A library is the largest of these builds now: LLVM optimizes it and makes its machine code in one process.
+13 GB are kept free for the package check, whose two compiles run together. That is the largest of these builds now.
 
 What is kept free is at least a twentieth more than the most that a build of its kind has held in any run since the way it is made last changed (`tests/release/targets_test.zig` has the most of each). The same build holds more on one day than on another: macos-arm64's program 27,019 MB and 26,741 MB on one evening, when LLVM had it in one part. Until 2026-12-28 one process optimized a program and made its machine code too, and held 38,774 MB for x86_64 Linux and 53,115 MB for arm64 (GitHub #2039).
 

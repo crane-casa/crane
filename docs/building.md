@@ -73,6 +73,7 @@ Zig compiles a program as one unit, so the whole of Crane is in memory at once. 
 | `zig build crane -Dstrip-programs=false` | the same: it is the default there | 9.6 GB | 6.5 GB |
 | `zig build crane-release -Dstrip-programs` | 5.8 GB | 5.7 GB | 3.9 GB |
 | `zig build crane-release` | 7.1 GB | 7.1 GB | 4.7 GB |
+| `zig build crane-lib-release` (January 2, 2027) | 7.2 GB | 6.8 GB | 4.5 GB |
 
 The nightly makes its program for arm64 Linux on an x86_64 host. Until December 2026 LLVM optimized all of a release at the link ([GitHub #2039](https://github.com/crane-casa/crane/issues/2039)): the last such one held 9.8 GB on Linux x86_64, 10.1 on Linux arm64 and 6.2 on macOS. `-Drelease-parts=1` makes one in that way still. It held 10.7 GB on Linux arm64, and 92.6 percent of the counts of the profile fitted it where 97.1 fitted the release in parts, because the profile was recorded of one in parts.
 
@@ -172,7 +173,7 @@ LLVM works in one thread in the second and the third step. On Linux it begins wi
 
 The linker can do the third and the fourth as one step, and did: it held the whole program beside what its eight threads needed. The parts are those that it would make ([`tools/llvm_parts/cut.zig`](../tools/llvm_parts/cut.zig)), and LLVM is told the same of each, so nothing about the program changes. A test makes a small program both ways and compares the two files (`tests/release/counted_profile_test.zig`): it fails when a new version of LLVM divides a program in another way or has a new word for something. A program for macOS is divided by the places of its functions, so that they stand in the program as before; the linker made it in one part, because Mach-O objects cannot say all that the parts have to know of each other, and the tool says it for them.
 
-The library (`crane-lib-release`) has no third and no fourth step: LLVM makes its machine code in the second. A quick build (below) has none either.
+The library (`crane-lib-release`) has no second optimization: an archive goes to the embedder's own linker. It is divided in the same way all the same, and the code of what runs is cut in eight after its one optimization, each of which gets its machine code in a process of its own ([GitHub #2671](https://github.com/crane-casa/crane/issues/2671)). Until January 2027 one process did both for the whole library, and held 22.8 GB on arm64 Linux. Nothing counts there, so LLVM is told to keep the entrances small: it does not know that no running function calls them. `check-llvm-parts` fails when a step of what ships may hold more than 8 GB and a fifth. A quick build (below) has no second optimization either, and other parts.
 
 In billion instructions and GB for each process, with a counted profile that fits 97 percent of the counts, December 31, 2026. A release in one part is main's of that day, whose profile fitted 87 percent, so it is a little larger than it had to be:
 

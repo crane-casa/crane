@@ -839,7 +839,7 @@ pub const SheetRecord = struct {
 
     /// The import reached by `path` (indices of @import rules, outermost
     /// first), or null.
-    pub fn importAt(self: *SheetRecord, path: []const u16) ?*SheetRecord {
+    pub fn importAt(self: *SheetRecord, path: []const u32) ?*SheetRecord {
         var record: *SheetRecord = self;
         for (path) |index| {
             if (index >= record.import_slots.items.len) return null;

@@ -678,7 +678,7 @@ pub const Drawing = struct {
         var writing: ?Writing = if (self.texts.items.len != 0) try .init(self.allocator, self) else null;
         defer if (writing) |*own| own.deinit();
         if (writing) |*own| {
-            own.player = try .init(self.allocator, &own.list.list, &painter.canvas, &own.masks);
+            own.player = try .init(&own.list.list, &painter.canvas, &own.masks);
             painter.writing = own;
         }
         for (self.ops.items) |*op| {
@@ -1176,7 +1176,7 @@ pub const Painter = struct {
         const allocator = canvas.allocator;
         var masks: glyphs.Masks = .init(allocator, most_of_masks);
         defer masks.deinit();
-        var player: ?raster.Player = if (look.list) |list| (if (list.tables.patterns.len != 0) try .init(allocator, list, canvas, &masks) else null) else null;
+        var player: ?raster.Player = if (look.list) |list| (if (list.tables.patterns.len != 0) try .init(list, canvas, &masks) else null) else null;
         defer if (player) |*own| own.deinit();
         const drawer = if (player) |*own| own.drawer() else null;
         if (look.shadow.color.a != 0) {

@@ -3012,9 +3012,12 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
     }
     const height: ?f64 = if (style_mod.contentSize(style, style.height, available.height, extra_v)) |h| style_mod.clamp(style, h, style.min_height, style.max_height, available.height, extra_v) else null;
     const own = style_mod.contentSize(style, style.width, available.width, extra_h);
-    const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style) or holdsTable(ctx.tree, child) or crossesLines(style) or (isOfContents(asksAcross(ctx.tree, box)) and (style.aspect_ratio <= 0 or height == null))));
+    // (One that is to `stretch` is as wide as there is room for it, whatever is in it, its alignment and its ratio say: CSS Sizing 3 4.2, "use the space available to line boxes (i.e. excluding floats) in place
+    // of the containing block". So its layout has it, and Chrome 159. Safari 27.3 puts one whose lines go down below the float; Firefox 162 does not know the value.)
+    const stretches = style.width.kind == .stretch;
+    const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style) or holdsTable(ctx.tree, child) or (!stretches and (crossesLines(style) or (isOfContents(asksAcross(ctx.tree, box)) and (style.aspect_ratio <= 0 or height == null))))));
     const sizes: ?Intrinsic = if (asks) try widthsAs(ctx, .{ .box = child, .height = height, .quirk_height = height }) else null;
-    const width = own orelse if (sizes) |of| (if (style.width.kind == .max_content) of.max else if (style.width.says_room) ofContents(of, style_mod.roomToFit(style, style.width, available.width, extra_h, 0, 0), .fit_content) else of.min) else if (style.aspect_ratio > 0 and height != null) ratioWidth(style, height.?, extra_h, extra_v) else narrowest: {
+    const width = own orelse if (sizes) |of| (if (style.width.kind == .max_content) of.max else if (style.width.says_room) ofContents(of, style_mod.roomToFit(style, style.width, available.width, extra_h, 0, 0), .fit_content) else of.min) else if (style.aspect_ratio > 0 and height != null and !stretches) ratioWidth(style, height.?, extra_h, extra_v) else narrowest: {
         // One whose width is automatic is so wide at the least that it and its margins come to nothing (CSS 2 10.3.3): with negative ones it does not fit where that is more than there is
         // (WPT css/CSS2/floats/floats-wrap-bfc-with-margin-001.html; Chrome, Firefox and Safari).
         const sides = style_mod.margins(style, available.width);
@@ -3610,7 +3613,8 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
         const given = if (isStretched(ctx.tree, index))
             definiteHeight(ctx, index)
         else if (further_up) |basis|
-            style_mod.clamp(style, style_mod.contentSize(style, style.height, basis, extra_v).?, style.min_height, style.max_height, basis, extra_v)
+            // (None where what has the percentage is no height by itself: what it is in its own layout, `level.specified_height`.)
+            if (style_mod.contentSize(style, style.height, basis, extra_v)) |height| style_mod.clamp(style, height, style.min_height, style.max_height, basis, extra_v) else null
         else
             null;
         out.* = .{
