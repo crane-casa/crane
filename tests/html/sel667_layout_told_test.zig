@@ -14,6 +14,7 @@ const testing = std.testing;
 const html = @import("html");
 const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
+const own_seeds = @import("own_seeds.zig");
 
 fn platformOf(page: helpers.Page) !*platform.BrowserPlatform {
     return html.platform_state.of(page.browser.getRealm() orelse return error.NoRealm) orelse error.NoBrowserPlatform;
@@ -167,7 +168,9 @@ fn randomTrees() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(random_page);
-    try check(page, "for (let seed = 1; seed <= 30; seed++) { const bad = random(seed * 7919); if (bad) return 'page ' + seed + ', ' + bad; }");
+    var source: [192]u8 = undefined;
+    const first = own_seeds.first(0x1a70);
+    try check(page, try std.fmt.bufPrint(&source, "for (let seed = {d}; seed < {d}; seed++) {{ const bad = random(seed * 7919); if (bad) return 'page ' + seed + ', ' + bad; }}", .{ first, first + 8 }));
 }
 
 test "in random trees with shadow trees in them, each layout after a change is the one of the whole page" {

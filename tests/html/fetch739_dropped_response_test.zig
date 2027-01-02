@@ -129,7 +129,7 @@ const library =
     \\  // one: garbage lives eight rounds.
     \\  const garbage = [];
     \\  for (let i = 0; i < 1000 && ref.deref(); i++) {
-    \\    garbage[i % 8] = Array.from({ length: 50000 }, (_, j) => ({ j, s: 'x' + j }));
+    \\    garbage[i % 8] = Array.from({ length: 40 }, () => new Array(1 << 14).fill(i));
     \\    await new Promise(r => setTimeout(r, 0));
     \\  }
     \\  return ref.deref() ? 'not collected' : 'collected';

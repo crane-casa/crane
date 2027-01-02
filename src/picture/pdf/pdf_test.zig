@@ -776,6 +776,46 @@ fn onePage(b: *dl.Builder, width: f32, height: f32) ![]u8 {
     return written(testing.allocator, &.{owned.list}, .{ .draw = draw });
 }
 
+test "a turned clip and a turned box that go over far more than the sheet go no farther in the file than about the sheet: some readers put a line that begins a million pixels away beside its place (GitHub #2647)" {
+    const allocator = testing.allocator;
+    var b: dl.Builder = .init(allocator);
+    defer b.deinit();
+    try b.add(.transform, .{ .a = 0.995, .b = 0.0998, .c = -0.0998, .d = 0.995, .e = 40, .f = 20 });
+    // Its upper side goes over the sheet; of the next one the sheet has nothing.
+    try b.add(.clip_rect, .{ .shape = .{ .rect = .of(-1e6, 50, 2e6, 2e6) } });
+    try b.add(.fill_rect, .{ .rect = .of(-5e5, 0, 1e6, 1e6), .paint = .of(.hex(0xff0000)) });
+    try b.pop();
+    try b.add(.clip_rect, .{ .shape = .{ .rect = .of(-1e6, 5000, 2e6, 2e6) } });
+    try b.add(.fill_rect, .{ .rect = .of(-5e5, 0, 1e6, 1e6), .paint = .of(.hex(0x00ff00)) });
+    for (0..2) |_| try b.pop();
+    const file = try onePage(&b, 400, 300);
+    defer allocator.free(file);
+    var read: Read = try .of(allocator, file);
+    defer read.deinit();
+    // Of each of the two how far down its upper side is in the turned plane, by its highest corner there.
+    var upper: [2]f64 = @splat(std.math.inf(f64));
+    var shapes: usize = 0;
+    for (read.objects) |*object| {
+        const stream = object.stream orelse continue;
+        errdefer std.debug.print("{s}\n", .{stream});
+        try testing.expect(std.mem.find(u8, stream, "0 1 0 rg") == null);
+        var each = std.mem.splitScalar(u8, stream, '\n');
+        while (each.next()) |line| {
+            const begins = std.mem.endsWith(u8, line, " m");
+            if (!begins and !std.mem.endsWith(u8, line, " l")) continue;
+            shapes += @intFromBool(begins);
+            var numbers = std.mem.tokenizeScalar(u8, line[0 .. line.len - 2], ' ');
+            const x = try std.fmt.parseFloat(f64, numbers.next().?);
+            const y = try std.fmt.parseFloat(f64, numbers.next().?);
+            try testing.expect(@abs(x) < 3000 and @abs(y) < 3000);
+            upper[shapes - 1] = @min(upper[shapes - 1], (0.995 * (y - 20) - 0.0998 * (x - 40)) / (0.995 * 0.995 + 0.0998 * 0.0998));
+        }
+    }
+    try testing.expectEqual(2, shapes);
+    try testing.expectApproxEqAbs(50, upper[0], 0.01);
+    try testing.expectApproxEqAbs(0, upper[1], 0.01);
+}
+
 test "a filter of colours alone, and the shadow of one, leave what they are of as it is, in other colours" {
     const allocator = testing.allocator;
     var b: dl.Builder = .init(allocator);

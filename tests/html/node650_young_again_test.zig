@@ -120,12 +120,12 @@ fn otherNodesToo() !void {
     var wrong = false;
     inline for (other_nodes) |made| {
         try page.run("TestUtils.gc(); TestUtils.gc();");
-        try page.run("{ const full = fullCollections(), young = minorCollections(); for (let i = 0; i < 140000; i++) { " ++ made ++ "; } globalThis.full = fullCollections() - full; globalThis.young = minorCollections() - young; }");
+        try page.run("{ const full = fullCollections(), young = minorCollections(); for (let i = 0; i < 75000; i++) { " ++ made ++ "; } globalThis.full = fullCollections() - full; globalThis.young = minorCollections() - young; }");
         const young = try number(page, "String(young)");
         const full = try number(page, "String(full)");
-        // Two young rounds; V8 may owe one full one to what else the page holds.
+        // One young round, of 65,536 wrappers; V8 may owe one full one to what else the page holds.
         if (young == 0 or full > 1) {
-            std.debug.print("{s}: {d} young and {d} full collections in 140,000\n", .{ made, young, full });
+            std.debug.print("{s}: {d} young and {d} full collections in 75,000\n", .{ made, young, full });
             wrong = true;
         }
     }

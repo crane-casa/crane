@@ -658,6 +658,10 @@ fn inRange(allocator: Allocator, l: Longhand, v: Value) Allocator.Error!?Value {
             const aspect = adjust.aspect orelse return null;
             return if (isNegative(aspect)) .{ .font_size_adjust = try font_size_adjust.Adjust.create(allocator, adjust.metric, nonNegative(aspect)) } else null;
         },
+        // What comes of two rotations may be about a negative main axis, or about one of a length that is not quite 1, and is written by its angle alone: as computing
+        // leaves it then, which a style that is made without the cascade has of nobody else (GitHub #2634).
+        .transform => |transform| return if (transform.isSettled()) null else .{ .transform = try transform.compute(allocator, .{}) },
+        .transform_list => |list| return if (list.isSettled()) null else .{ .transform_list = try list.compute(allocator, .{}) },
         .corner_radius => |corner| {
             const axes = corner.axes();
             if (!anyNegative(&axes)) return null;

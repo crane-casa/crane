@@ -163,6 +163,47 @@ pub const Grid = struct {
     }
 };
 
+/// How far beyond what is seen a turned shape goes in a file.
+const beyond = 1000;
+
+/// A rectangle as a path, where `seen` is all that is seen: `shape`, but that a turned one goes only so far beyond that. Some readers put a line that begins a million pixels away beside its place
+/// (those that draw with Cairo; GitHub #2647). Answers where it is.
+pub fn rectangle(out: *Text, grid: Grid, m: Matrix, rect: dl.Rect, edges: dl.Edges, seen: Box) Allocator.Error!Box {
+    const room = seen.larger(beyond);
+    const is: Box = .around(m, rect);
+    if (m.keepsRectangles() or room.has(is) or !std.math.isFinite(is.width() + is.height())) return shape(out, grid, m, &.{ .rect = rect }, edges);
+    const right = @as(f64, rect.x) + rect.width;
+    const bottom = @as(f64, rect.y) + rect.height;
+    // (Each of the four sides of the room makes one corner more at the most; and were it half as many more, by what rounding does to a thin one, there would be nineteen.)
+    var some: [2][32]Point = undefined;
+    some[0][0..4].* = .{ m.apply(rect.x, rect.y), m.apply(right, rect.y), m.apply(right, bottom), m.apply(rect.x, bottom) };
+    var count: usize = 4;
+    for ([4]Point{ .{ .x = 1, .y = 0 }, .{ .x = -1, .y = 0 }, .{ .x = 0, .y = 1 }, .{ .x = 0, .y = -1 } }, [4]f64{ room.left, -room.right, room.top, -room.bottom }, 0..) |side, least, n| {
+        const from, const to = .{ some[n % 2][0..count], &some[1 - n % 2] };
+        count = 0;
+        for (from, 0..) |p, k| {
+            const next = from[(k + 1) % from.len];
+            const here = p.x * side.x + p.y * side.y - least;
+            const there = next.x * side.x + next.y * side.y - least;
+            if (here >= 0) {
+                to[count] = p;
+                count += 1;
+            }
+            if ((here >= 0) == (there >= 0)) continue;
+            const part = here / (here - there);
+            to[count] = .{ .x = p.x + part * (next.x - p.x), .y = p.y + part * (next.y - p.y) };
+            count += 1;
+        }
+    }
+    if (count < 3) return .nothing;
+    for (some[0][0..count], 0..) |p, k| {
+        try out.point(p.x, p.y);
+        try out.add(if (k == 0) "m\n" else "l\n");
+    }
+    try out.add("h\n");
+    return is;
+}
+
 /// A rectangle, which may have round corners, as a path. Answers where it is.
 pub fn shape(out: *Text, grid: Grid, m: Matrix, of: *const dl.RoundRect, edges: dl.Edges) Allocator.Error!Box {
     const r = of.rect;

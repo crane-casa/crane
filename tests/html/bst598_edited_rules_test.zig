@@ -17,6 +17,7 @@ const dom = @import("dom");
 const html = @import("html");
 const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
+const own_seeds = @import("own_seeds.zig");
 
 fn documentOf(page: helpers.Page) !*runtime.Instance {
     return page.browser.current_context.?.document_instance orelse error.NoDocument;
@@ -150,7 +151,7 @@ test "bst598 edited rules: the layout after an edit is of the boxes that it reac
 
 /// Edits of every kind in an order of chance, each followed by a read of some styles or none. `state()` says what every element's style is.
 const chance =
-    \\let seed = 598; globalThis.pick = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+    \\let seed = @SEED@; globalThis.pick = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
     \\const names = ['a', 'b', 'c', 'd'], one = () => '.' + names[pick(4)];
     \\globalThis.selector = () => { switch (pick(16)) {
     \\  case 0: return one() + ' ' + one(); case 1: return one() + ' > ' + one(); case 2: return one() + ' + ' + one(); case 3: return one() + ' ~ i'; case 4: return one() + ':first-child'; case 5: return '#x' + pick(5);
@@ -182,9 +183,15 @@ const chance =
 fn anyOrder() !void {
     const page = try helpers.Page.open();
     defer page.close();
-    try page.run("{" ++ chance ++ "}");
+    const seed = own_seeds.first(0x598);
+    errdefer std.debug.print("the page of seed {d}\n", .{seed});
+    var number: [16]u8 = undefined;
+    const seeded = try std.mem.replaceOwned(u8, testing.allocator, "{" ++ chance ++ "}", "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
+    defer testing.allocator.free(seeded);
+    try page.run(seeded);
     const style_engine = dom.style.engine.engineOf(try documentOf(page)) orelse return error.NoStyleEngine;
-    for (0..if (builtin.mode == .debug) 160 else 600) |turn| {
+    // (Each run has a page of its own: 17,000 turns a day.)
+    for (0..if (builtin.mode == .debug) 50 else 200) |turn| {
         try page.run("turn()");
         const kept = try page.evaluate("state()");
         defer testing.allocator.free(kept);

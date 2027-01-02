@@ -5942,10 +5942,9 @@ const Painting = struct {
         all: std.ArrayList([7]f32) = .empty,
 
         fn take(self: *Sheets, list: *const platform.display_list.List, first: u32, count: u32) !void {
-            const dl = platform.display_list;
-            const At = struct { by: [6]f64, clip: dl.Rect, is_known: bool };
+            const At = struct { by: [6]f64, clip: Shape, is_known: bool };
             var stack: std.ArrayList(At) = .empty;
-            try stack.append(self.allocator, .{ .by = .{ 1, 0, 0, 1, 0, 0 }, .clip = .of(-1e9, -1e9, 2e9, 2e9), .is_known = true });
+            try stack.append(self.allocator, .{ .by = .{ 1, 0, 0, 1, 0, 0 }, .clip = &.{ .{ -1e9, -1e9 }, .{ 1e9, -1e9 }, .{ 1e9, 1e9 }, .{ -1e9, 1e9 } }, .is_known = true });
             for (list.commandsOf(list.main)) |command| {
                 var now = stack.items[stack.items.len - 1];
                 switch (list.item(command)) {
@@ -5959,7 +5958,7 @@ const Painting = struct {
                         try stack.append(self.allocator, now);
                     },
                     .clip_rect => |clip| {
-                        now.clip = both(now.clip, seen(&now.by, clip.shape.rect));
+                        now.clip = try self.both(now.clip, &seen(&now.by, clip.shape.rect));
                         try stack.append(self.allocator, now);
                     },
                     .projection => {
@@ -5968,15 +5967,14 @@ const Painting = struct {
                     },
                     .clip_path, .layer => try stack.append(self.allocator, now),
                     .fill_rect => |fill| if (now.is_known) {
-                        const at = both(now.clip, seen(&now.by, fill.rect));
-                        if (!(at.width > 0.5 and at.height > 0.5)) continue;
-                        const from_sheet: u32 = @intFromFloat(std.math.clamp(@floor(at.y / self.step), @as(f64, @floatFromInt(first)), @as(f64, @floatFromInt(first + count))));
-                        const to_sheet: u32 = @intFromFloat(std.math.clamp(@floor((at.y + at.height) / self.step) + 1, @as(f64, @floatFromInt(from_sheet)), @as(f64, @floatFromInt(first + count))));
+                        const shape = try self.both(now.clip, &seen(&now.by, fill.rect));
+                        const whole = boundsOf(shape) orelse continue;
+                        const from_sheet: u32 = @intFromFloat(std.math.clamp(@floor(whole.y / self.step), @as(f64, @floatFromInt(first)), @as(f64, @floatFromInt(first + count))));
+                        const to_sheet: u32 = @intFromFloat(std.math.clamp(@floor((whole.y + whole.height) / self.step) + 1, @as(f64, @floatFromInt(from_sheet)), @as(f64, @floatFromInt(first + count))));
                         for (from_sheet..to_sheet) |n| {
                             const from: f64 = @as(f64, @floatFromInt(n)) * self.step;
-                            if (at.y + at.height <= from or at.y >= from + self.height) continue;
-                            const top, const end = .{ @max(at.y, from) - from, @min(at.y + at.height, from + self.height) - from };
-                            try self.all.append(self.allocator, .{ @floatFromInt(n), tenths(at.x), tenths(top), tenths(at.width), tenths(end - top), @floatFromInt(stack.items.len), @round(fill.paint.color.blue * 255) + 256 * @round(fill.paint.color.green * 255) });
+                            const at = boundsOf(try self.both(shape, &.{ .{ -2e9, from }, .{ 2e9, from }, .{ 2e9, from + self.height }, .{ -2e9, from + self.height } })) orelse continue;
+                            try self.all.append(self.allocator, .{ @floatFromInt(n), tenths(at.x), tenths(at.y - from), tenths(at.width), tenths(at.height), @floatFromInt(stack.items.len), @round(fill.paint.color.blue * 255) + 256 * @round(fill.paint.color.green * 255) });
                         }
                     },
                     else => {},
@@ -5984,20 +5982,64 @@ const Painting = struct {
             }
         }
 
-        fn seen(by: *const [6]f64, rect: platform.display_list.Rect) platform.display_list.Rect {
-            var from = [2]f64{ std.math.inf(f64), std.math.inf(f64) };
-            var to = [2]f64{ -std.math.inf(f64), -std.math.inf(f64) };
-            for ([_]f64{ rect.x, rect.x + rect.width }) |x| for ([_]f64{ rect.y, rect.y + rect.height }) |y| for (&from, &to, 0..) |*least, *most, i| {
-                const at = by[i] * x + by[2 + i] * y + by[4 + i];
-                least.*, most.* = .{ @min(least.*, at), @max(most.*, at) };
-            };
-            return .of(@floatCast(from[0]), @floatCast(from[1]), @floatCast(to[0] - from[0]), @floatCast(to[1] - from[1]));
+        /// The corners of what is seen of a rectangle, which other ones cut and a matrix may turn: a rectangle around it would have more in it than is seen, and a box that is all cut off would count.
+        const Shape = []const [2]f64;
+
+        fn seen(by: *const [6]f64, rect: platform.display_list.Rect) [4][2]f64 {
+            var out: [4][2]f64 = undefined;
+            for (&out, [4][2]f64{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }) |*corner, at| {
+                const x = rect.x + at[0] * rect.width;
+                const y = rect.y + at[1] * rect.height;
+                corner.* = .{ by[0] * x + by[2] * y + by[4], by[1] * x + by[3] * y + by[5] };
+            }
+            return out;
         }
 
-        fn both(a: platform.display_list.Rect, b: platform.display_list.Rect) platform.display_list.Rect {
-            const x = @max(a.x, b.x);
-            const y = @max(a.y, b.y);
-            return .of(x, y, @max(0, @min(a.x + a.width, b.x + b.width) - x), @max(0, @min(a.y + a.height, b.y + b.height) - y));
+        /// What is in both: of `a` what is on the inner side of each edge of `b`.
+        fn both(self: *Sheets, a: Shape, b: Shape) !Shape {
+            const side = areaOf(b);
+            if (side == 0) return &.{};
+            var left = a;
+            for (b, 0..) |from, n| {
+                const to = b[(n + 1) % b.len];
+                var out: std.ArrayList([2]f64) = .empty;
+                for (left, 0..) |one, k| {
+                    const next = left[(k + 1) % left.len];
+                    const here, const there = .{ std.math.sign(side) * beside(from, to, one), std.math.sign(side) * beside(from, to, next) };
+                    if (here >= 0) try out.append(self.allocator, one);
+                    if ((here >= 0) == (there >= 0)) continue;
+                    const part = here / (here - there);
+                    try out.append(self.allocator, .{ one[0] + part * (next[0] - one[0]), one[1] + part * (next[1] - one[1]) });
+                }
+                left = out.items;
+            }
+            return left;
+        }
+
+        fn beside(from: [2]f64, to: [2]f64, at: [2]f64) f64 {
+            return (to[0] - from[0]) * (at[1] - from[1]) - (to[1] - from[1]) * (at[0] - from[0]);
+        }
+
+        /// Twice that, and less than nothing where the corners go the other way around.
+        fn areaOf(shape: Shape) f64 {
+            var out: f64 = 0;
+            for (shape, 0..) |one, n| {
+                const next = shape[(n + 1) % shape.len];
+                out += one[0] * next[1] - next[0] * one[1];
+            }
+            return out;
+        }
+
+        /// Null for one that is no wider than half a pixel, whichever way it lies: what rounding leaves of two that touch.
+        fn boundsOf(shape: Shape) ?platform.Rect {
+            if (shape.len < 3) return null;
+            var from, var to = .{ shape[0], shape[0] };
+            for (shape[1..]) |one| for (one, &from, &to) |at, *least, *most| {
+                least.*, most.* = .{ @min(least.*, at), @max(most.*, at) };
+            };
+            const size: [2]f64 = .{ to[0] - from[0], to[1] - from[1] };
+            if (!(@abs(areaOf(shape)) / 2 > 0.5 * @max(size[0], size[1]))) return null;
+            return .{ .x = from[0], .y = from[1], .width = size[0], .height = size[1] };
         }
 
         fn tenths(n: f64) f32 {
@@ -6069,6 +6111,30 @@ test "pages of random rounds that were painted, and laid out in another way than
     try fuzzRoundWith(0xec80c7d96145ab62, 44, .{ .paints = true, .changes = 3, .compares = .all });
     // The backdrop of a box whose inside is skipped, which is in no box.
     try fuzzRoundWith(0xd7d751874e9b90a4, 17, .{ .paints = true, .changes = 3, .compares = .all });
+    // #2646: no fault of these, but of who compares them: a clip that is turned, and a box that it cuts off.
+    try fuzzRoundWith(0x6f37f3973b195336, 57, .{ .paints = true, .changes = 40 });
+}
+
+test "what a turned clip cuts off of a turned box is not seen on any sheet, though upright rectangles around the two meet (GitHub #2646)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // Of a box of 800 by 1,000 px, turned by six degrees: what is in its first 100 px down, or in the 100 px that begin 50 px below it.
+    for ([_]f32{ 0, 1050 }, [_]usize{ 1, 0 }) |top, count| {
+        var to: platform.display_list.Builder = .init(testing.allocator);
+        defer to.deinit();
+        try to.add(.transform, .{ .a = 0.995, .b = 0.0998, .c = -0.0998, .d = 0.995 });
+        try to.add(.clip_rect, .{ .shape = .{ .rect = .of(0, top, 800, 100) } });
+        try to.add(.fill_rect, .{ .rect = .of(0, 0, 800, 1000), .paint = .of(.hex(1)) });
+        try to.pop();
+        try to.pop();
+        var list = try to.finish(.{ .x = 1, .y = 1 });
+        defer list.deinit();
+        var sheets: Painting.Sheets = .{ .allocator = arena.allocator(), .count = 1, .step = 2000, .height = 1500 };
+        try sheets.take(&list.list, 0, 1);
+        errdefer std.debug.print("{any}\n", .{sheets.sorted()});
+        try testing.expectEqual(count, sheets.sorted().len);
+        if (count != 0) try testing.expectEqual([7]f32{ 0, -10, 0, 806, 179.3, 3, 1 }, sheets.sorted()[0]);
+    }
 }
 
 test "fuzz: random pages of each kind are painted, on a screen and on paper (GitHub #717)" {
