@@ -106,6 +106,14 @@ pub const Transform = struct {
         return result;
     }
 
+    /// Whether computing would leave this value as it is, one that was made of computed ones (`interpolation.clampFinal`).
+    pub fn isSettled(self: *const Transform) bool {
+        for (self.components) |number| if (!number.isSettled()) return false;
+        // (A rotation about a main axis is about its positive direction, which `serialize` counts on.)
+        const axis = (if (self.kind == .rotate) self.principalAxis() else null) orelse return true;
+        return self.components[axis].literal.value == 1;
+    }
+
     fn isLiteral(number: Number, value: f64, unit: math.Unit) bool {
         return number == .literal and number.literal.unit == unit and number.literal.value == value;
     }
