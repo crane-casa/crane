@@ -5,6 +5,7 @@
 //! the value above that moves: 20.4px to 22px.)
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 fn goesToItsOwn() !void {
@@ -62,4 +63,30 @@ fn allMovesThem() !void {
 
 test "`transition: all` moves a registered custom property, and another one where it may jump" {
     try helpers.onFreshThread(allMovesThem);
+}
+
+fn inTheirOrder() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.head.innerHTML = '<style>@property --r { syntax: "<length>"; inherits: true; initial-value: 0px }</style>'; document.body.innerHTML = '<div></div>'; const e = document.body.firstChild;
+        \\e.style.cssText = 'width: 10px; color: red; --r: 0px; opacity: 0; margin-left: 0px'; getComputedStyle(e).color; globalThis.out = []; globalThis.come = false;
+        \\for (const type of ['transitionrun', 'transitionstart', 'transitionend']) e.addEventListener(type, (v) => { out.push(type.slice(10) + ' ' + v.propertyName); come = out.length === 15; });
+        \\e.style.transition = ['width', '--r', 'opacity', 'color', 'margin-left'].map((name) => name + ' 1ms').join(); e.style.width = '20px'; e.style.color = 'blue'; e.style.setProperty('--r', '9px'); e.style.opacity = 1; e.style.marginLeft = '4px';
+    );
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the last of the fifteen events")) {
+        const got = try page.evaluate("come");
+        defer testing.allocator.free(got);
+        if (std.mem.eql(u8, got, "true")) break;
+        _ = try page.browser.runEventLoopBlocking(5);
+    }
+    const got = try page.evaluate("out.filter((one) => !one.startsWith('start')).join(', ')");
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings("run --r, run color, run margin-left, run opacity, run width, end --r, end color, end margin-left, end opacity, end width", got);
+}
+
+// (So Firefox 162 sends them. Chrome 160 goes by an order of its own, and Safari 27.3 sends the custom property last, as Crane did.)
+test "the events of transitions that begin at once come by the names of their properties" {
+    try helpers.onFreshThread(inTheirOrder);
 }

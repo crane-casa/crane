@@ -124,6 +124,10 @@ const StyleEvent = struct {
     name_len: usize,
     moment: ?performance_timeline.Moment,
 
+    fn property(self: *const StyleEvent) []const u8 {
+        return self.names[0..self.name_len];
+    }
+
     fn free(self: *StyleEvent) void {
         self.allocator.free(self.names);
         self.names = &.{};
@@ -1176,6 +1180,12 @@ fn eventLessThan(_: void, a: QueuedEvent, b: QueuedEvent) bool {
     // Owned CSS transitions and animations: the composite order captured at
     // queuing (CSS Transitions 2 4.1, CSS Animations 2 2.2).
     if (a.class != 2) if (@import("css_events.zig").OrderKey.lessThan(a.key, b.key)) |less| return less;
+    // Transitions of one generation: "by expanded transition property name", in the order of code points (CSS Transitions 2 4.1).
+    if (a.class == 0 and a.key.owner != null and b.key.owner != null and a.event == .of_style and b.event == .of_style) switch (std.mem.order(u8, a.event.of_style.property(), b.event.of_style.property())) {
+        .lt => return true,
+        .gt => return false,
+        .eq => {},
+    };
     if (a.sequence != b.sequence) return a.sequence < b.sequence;
     return a.order < b.order;
 }
