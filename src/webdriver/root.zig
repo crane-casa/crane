@@ -82,5 +82,6 @@ test {
     _ = @import("commands.zig");
     _ = @import("capabilities.zig");
     _ = @import("browser.zig");
-    _ = child;
+    // (By its path: a build that starts no other program has no `child`, and what its tests ask starts none. GitHub #2641.)
+    _ = @import("child.zig");
 }
