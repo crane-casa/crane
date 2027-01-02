@@ -19,6 +19,10 @@ pub const Check = struct {
     stands: enum { front, behind } = .front,
     within: u32 = 0,
     when: When = .always,
+    /// Behind: another check behind main, whose commits this one takes: the one that it stands at, or the newest that it passed.
+    /// So two checks ask for one program of one commit, and it can be made once. Whether it is there this one's own program sees: a
+    /// check passes a commit too for which it built nothing.
+    beside: ?[]const u8 = null,
     /// It measures: a landing whose work is speed or memory is measured by itself, so that
     /// what it gains hides no other one's loss.
     apart: bool = false,
@@ -331,6 +335,30 @@ test "a counted profile is made in the afternoon, for the nightly's commit of ei
     try testing.expectEqual(7, hours[1].?);
 }
 
+test "a check goes beside one that follows each landing, and that one beside nobody" {
+    var n: usize = 0;
+    for (table) |*c| {
+        const name = c.beside orelse continue;
+        const lead = for (table) |*o| {
+            if (std.mem.eql(u8, o.name, name)) break o;
+        } else return error.NotInTheTable;
+        n += 1;
+        try testing.expect(c != lead and c.stands == .behind and !c.daily and !c.isRare() and !c.apart);
+        try testing.expect(lead.stands == .behind and !lead.daily and !lead.isRare() and !lead.apart and lead.beside == null and lead.when == .always);
+    }
+    try testing.expectEqual(1, n);
+}
+
+test "the release check of a Mac links the web tests' runner too, in the same words: its crane is the one that stands there" {
+    const c = for (table) |*c| {
+        if (std.mem.eql(u8, c.name, "release-mac")) break c;
+    } else return error.NotInTheTable;
+    for ([_][]const u8{ c.command, c.retry.? }) |command| {
+        const at_ = std.mem.find(u8, command, "&& zig build wpt-runner ") orelse return error.NoRunner;
+        for ([_][]const u8{ "-Dstrip-programs=false", "-Dcpu=apple_m1" }) |word| for ([_][]const u8{ command[0..at_], command[at_..] }) |part| try testing.expect(std.mem.find(u8, part, word) != null);
+    }
+}
+
 test "once a day the second run of the DevTools' tests leaves nobody out" {
     const c = for (table) |*c| {
         if (std.mem.eql(u8, c.name, "devtools-all")) break c;
@@ -348,11 +376,11 @@ test "what runs on hosts that stand idle follows each landing, and the standard'
         try testing.expectEqual(std.mem.eql(u8, c.name, "seeds"), c.nights);
         if (c.nights) try testing.expect(c.stands == .behind and !c.daily and !c.twice and !c.apart and c.system == .macos and c.within == 12);
         if (c.twice) try testing.expect(c.stands == .behind and !c.daily and !c.apart and c.within == 12);
-        for ([_][]const u8{ "release-mac", "browser-mac", "repeated-mac", "runner-mac", "links-mac", "threads-mac", "tests-arm" }) |name| if (std.mem.eql(u8, name, c.name)) {
+        for ([_][]const u8{ "release-mac", "browser-mac", "repeated-mac", "links-mac", "threads-mac", "tests-arm" }) |name| if (std.mem.eql(u8, name, c.name)) {
             n += 1;
             try testing.expect(c.stands == .behind and !c.daily and c.system != .linux);
             try testing.expectEqual(@as(u8, if (std.mem.eql(u8, name, "release-mac")) 3 else 5), c.within);
         };
     }
-    try testing.expectEqual(7, n);
+    try testing.expectEqual(6, n);
 }
