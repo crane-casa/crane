@@ -349,6 +349,27 @@ test "a round of random changes that once stopped a Debug build: a new element g
     try playRound(browser, 563794812);
 }
 
+test "a details element's own line goes and comes with its summary, with another style of the element that is nothing to the layout (GitHub #2583)" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const browser = try open();
+    defer browser.deinit();
+    try expectAnswer(browser,
+        \\(() => {
+        \\  const own = make('details', 'inside'), summary = make('summary'), out = []; summary.style.height = '30px'; host.append(own); const high = () => { read(); return host.getBoundingClientRect().height; };
+        \\  out.push(high()); own.style.color = 'red'; own.append(summary); out.push(high()); own.style.color = 'blue'; summary.remove(); out.push(high());
+        \\  own.style.color = 'green'; own.prepend(make('p'), summary); out.push(high()); own.style.color = 'red'; own.replaceChildren('inside'); out.push(high()); own.remove();
+        \\  return out.map((h) => h === 30 ? 'summary' : h === out[0] ? 'own' : h).join();
+        \\})()
+    , "own,summary,own,summary,own");
+}
+
+test "the rounds of random changes in which a details element's own line went with a style of it that is nothing to the layout (GitHub #2583)" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const browser = try open();
+    defer browser.deinit();
+    // The launch seed 0x6c26fad132e62b92 played them, and one of them stopped a Debug build.
+    for ([_]u31{ 1764129254, 770412398 }) |seed| try playRound(browser, seed);
+}
 test "rounds of many random changes between two reads: every layout is the whole document's" {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const browser = try open();

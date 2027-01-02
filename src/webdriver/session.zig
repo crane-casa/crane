@@ -3,33 +3,37 @@
 //! chromedriver, geckodriver and safaridriver are clients of a browser, and so is this one: windows
 //! are targets, a navigation is `Page.navigate` and the events that say what became of it, a prompt is
 //! `Page.javascriptDialogOpening`. What a command does in a document is the remote end's, on the
-//! page's thread (remote.zig), and `Crane._webDriverCommand` carries it there
-//! (src/devtools/domains/crane_webdriver.zig). So the session does not know whether its pages are
-//! threads of this process or processes of their own (GitHub #691), where one that ends takes
-//! nothing of another window's with it.
+//! page's thread (remote.zig), and `Crane.webDriverCommand` carries it there
+//! (src/devtools/domains/crane_webdriver.zig). So the session does not know where its browser is, nor
+//! whether its pages are threads of one process or processes of their own (GitHub #691, #2610):
+//! browser.zig says what it has of it.
 //!
-//! Each session has a server for itself, with a Profile of its own: sessions share nothing, and the
-//! server's address is the session's `se:cdp`, by which a DevTools client drives the same pages. A
+//! Each session has a browser for itself: sessions share nothing, and the address of its DevTools
+//! server is the session's `se:cdp`, by which a DevTools client drives the same pages. A
 //! window handle is its tab's id (WebDriver BiDi: the top-level browsing context's navigable id).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const browser_mod = @import("browser");
-const devtools = @import("devtools");
 const platform = @import("platform");
 const capabilities = @import("capabilities.zig");
 const Wanted = capabilities.Wanted;
-const protocol = @import("webdriver_remote").protocol;
-const remote_end = @import("webdriver_remote").remote_end;
-const state_commands = @import("webdriver_remote").state_commands;
-const cookiestore = @import("cookiestore");
-const permissions = @import("permissions");
-const Client = devtools.mcp.client.Client;
-const Deadline = devtools.mcp.client.Deadline;
-const Response = devtools.mcp.client.Response;
-const commands_in_pages = devtools.crane_webdriver;
+const browser_mod = @import("browser.zig");
+const Browser = browser_mod.Browser;
+const Link = browser_mod.Link;
+const Starter = browser_mod.Starter;
+const Why = browser_mod.Why;
+const wire = @import("webdriver_wire");
+const protocol = wire.protocol;
+const Command = wire.Command;
+const devtools_client = @import("devtools_client");
+const ids = devtools_client.ids;
+const Client = devtools_client.client.ClientOf(Link);
+const Deadline = devtools_client.client.Deadline;
+const Response = devtools_client.client.Response;
+const Fate = devtools_client.client.Fate;
 const Value = std.json.Value;
 
+const crane_version = @import("build_options").crane_version;
 const log = std.log.scoped(.webdriver);
 
 /// How long a command may take that waits for no page.
@@ -58,16 +62,14 @@ pub const Error = error{
     OutOfMemory,
 };
 
-/// How a server starts its pages' processes. Always null in a build that has every page in its one process.
-pub const PageProcesses = @FieldType(devtools.ServerOptions, "page_processes");
-
 pub const Session = struct {
     allocator: Allocator,
     id: []const u8,
     timeouts: protocol.Timeouts,
-    pages: Pages,
-    server: *devtools.Server,
-    link: *devtools.LocalLink,
+    browser: Browser,
+    /// What the browser sends as its User-Agent, where no page says otherwise, and its version.
+    user_agent: []const u8 = "",
+    version: []const u8 = "",
 
     /// One command at a time has it from its beginning to its answer (`beginTurn`).
     turn: std.Io.Mutex = .init,
@@ -100,33 +102,6 @@ pub const Session = struct {
     memory: std.heap.ArenaAllocator.State,
 
     listener: Listener,
-
-    pub const Options = struct {
-        /// The testing APIs (BrowserConfig.enable_test_utils, GitHub #601).
-        enable_test_utils: bool = false,
-        /// Certificates that are trusted beside the system's (BrowserConfig.ca_bundle_path). BORROWED.
-        ca_bundle: ?[]const u8 = null,
-        /// What the client asks for (7), BORROWED.
-        wanted: Wanted = .{},
-        /// Every window has a process of its own, started as this says. Null: all of them are
-        /// threads of this process.
-        page_processes: PageProcesses = null,
-    };
-
-    /// Where the session's pages are.
-    const Pages = union(enum) {
-        /// On the thread of one Browser of this process.
-        host: *browser_mod.BrowserHost,
-        /// In processes of their own, which share this of it.
-        profile: *browser_mod.Profile,
-
-        fn end(self: Pages) void {
-            switch (self) {
-                .host => |host| host.stop(),
-                .profile => |profile| profile.release(),
-            }
-        }
-    };
 
     /// OWNED, all of it.
     const Prompt = struct {
@@ -196,69 +171,63 @@ pub const Session = struct {
         }
     };
 
-    /// A new session, with a browser of its own. `allocator` must be thread-safe.
-    pub fn init(allocator: Allocator, options: Options) !*Session {
+    /// A new session of what its client `wanted` (BORROWED), with a browser of its own. `allocator` must be thread-safe. Where there is none, `why` says it
+    /// to the client.
+    pub fn init(allocator: Allocator, starter: Starter, wanted: Wanted, why: *Why) !*Session {
         const self = try allocator.create(Session);
         errdefer allocator.destroy(self);
         const id = try protocol.generateSessionId(allocator);
         errdefer allocator.free(id);
         var memory: std.heap.ArenaAllocator = .init(allocator);
         errdefer memory.deinit();
-        var wanted = options.wanted;
-        if (wanted.proxy == .manual) inline for (.{ "http", "https", "no_proxy" }) |name| {
-            if (@field(wanted.proxy.manual, name)) |text| @field(wanted.proxy.manual, name) = try memory.allocator().dupe(u8, text);
+        var kept = wanted;
+        if (kept.proxy == .manual) inline for (.{ "http", "https", "no_proxy" }) |name| {
+            if (@field(kept.proxy.manual, name)) |text| @field(kept.proxy.manual, name) = try memory.allocator().dupe(u8, text);
         };
-        const config: browser_mod.BrowserConfig = .{
-            .snapshot_path = "", // Disable snapshot for faster startup in tests
-            .enable_test_utils = options.enable_test_utils,
-            .accept_insecure_certs = options.wanted.accept_insecure_certs,
-            .ca_bundle_path = options.ca_bundle,
-            .proxy = wanted.proxy,
-            // The webdriver-active flag (8.1 step 14), from the first page on.
-            .enable_automation = true,
-        };
-        const pages = pagesOf(allocator, options, config) catch |err| {
-            log.err("no browser for a session: {t}", .{err});
+        const browser = starter.start(starter.context, allocator, &kept, why) catch |err| {
+            log.warn("no browser for a session: {t}: {s}", .{ err, why.text });
             return error.SessionNotCreated;
         };
-        errdefer pages.end();
-        const server = devtools.Server.start(allocator, switch (pages) {
-            .host => |host| .{ .port = 0, .default_host = host },
-            .profile => |profile| .{ .port = 0, .page_processes = options.page_processes, .default_profile = profile, .context_config = config },
-        }) catch |err| {
-            log.err("no DevTools server for a session: {t}", .{err});
-            return error.SessionNotCreated;
-        };
-        errdefer server.stop();
-        const link = try server.openLocal();
-        errdefer link.close();
+        errdefer browser.end(browser.context);
         self.* = .{
             .allocator = allocator,
             .id = id,
             .timeouts = wanted.timeouts,
-            .wanted = wanted,
-            .memory = memory.state,
-            .pages = pages,
-            .server = server,
-            .link = link,
-            .client = .{ .allocator = allocator, .link = link },
+            .wanted = kept,
+            .memory = .init,
+            .browser = browser,
+            .client = .{ .allocator = allocator, .link = &self.browser.link },
             .listener = .{ .session = self },
         };
         self.client.sink = .{ .context = self, .on_event = onEvent, .fate = fateOf };
         errdefer self.forget();
+        const product = try self.getToKnow(memory.allocator());
         // Every tab is this session's from its first moment: a page waits in window.open() until it
         // is one, so that no prompt of its opens unheard.
         try self.command("", "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true,\"filter\":[{\"type\":\"page\"}]}");
         if (self.windows.items.len == 0) return error.SessionNotCreated;
         // The first window is the session's first top-level browsing context.
         self.current = self.windows.items[0].id;
+        // A browser from before the domain refuses this, and everything that a session is made of.
+        self.command(self.windows.items[0].session, wire.enable, "{}") catch {
+            why.say("This is crane-webdriver {s}, and the browser is {s}, which does not do the commands of a WebDriver server ({s}). Use the crane that came with this crane-webdriver", .{ crane_version, product, wire.enable });
+            log.warn("{s}", .{why.text});
+            return error.SessionNotCreated;
+        };
         try self.listener.start();
+        self.memory = memory.state;
         return self;
     }
 
-    fn pagesOf(allocator: Allocator, options: Options, config: browser_mod.BrowserConfig) !Pages {
-        if (options.page_processes == null) return .{ .host = try .start(allocator, config) };
-        return .{ .profile = try .create(allocator, .{ .enable_test_utils = options.enable_test_utils }) };
+    /// The browser says who it is, before anything is asked of it: its name and version.
+    fn getToKnow(self: *Session, arena: Allocator) ![]const u8 {
+        var answer = self.client.call("Browser.getVersion", "{}", "", command_ms) catch |err| return errorOf(err);
+        defer answer.deinit();
+        const result = answer.result() orelse return error.BrowserGone;
+        self.user_agent = try arena.dupe(u8, textOf(result, "userAgent"));
+        const product = try arena.dupe(u8, textOf(result, "product"));
+        self.version = product[if (std.mem.indexOfScalar(u8, product, '/')) |slash| slash + 1 else 0..];
+        return product;
     }
 
     /// The session ends, and its browser with every window, none of which is asked.
@@ -268,9 +237,7 @@ pub const Session = struct {
         while (for (self.windows.items) |window| {
             if (window.prompt != null) break window;
         } else null) |window| self.answerPrompt(window, false, "");
-        self.link.close();
-        self.server.stop();
-        self.pages.end();
+        self.browser.end(self.browser.context);
         self.forget();
         self.allocator.free(self.id);
         self.memory.promote(self.allocator).deinit();
@@ -318,12 +285,12 @@ pub const Session = struct {
 
         fn start(self: *Listener) !void {
             self.thread = try platform.spawnThread(.{ .name = .from("webdriver-events") }, main, self);
-            self.session.link.listen(.{ .context = self, .pushed = pushed });
+            self.session.browser.link.listen(.{ .context = self, .pushed = pushed });
             self.ring();
         }
 
         fn stop(self: *Listener) void {
-            self.session.link.listen(null);
+            self.session.browser.link.listen(null);
             self.is_stopping.store(true, .release);
             self.ring();
             if (self.thread) |thread| platform.joinThread(thread);
@@ -335,7 +302,7 @@ pub const Session = struct {
             std.Io.Threaded.global_single_threaded.io().futexWake(u32, &self.bell.raw, 1);
         }
 
-        fn pushed(context: *anyopaque, _: usize) void {
+        fn pushed(context: *anyopaque) void {
             const self: *Listener = @ptrCast(@alignCast(context));
             self.ring();
         }
@@ -361,7 +328,7 @@ pub const Session = struct {
         };
     }
 
-    fn fateOf(context: *anyopaque, session: []const u8) devtools.mcp.client.Fate {
+    fn fateOf(context: *anyopaque, session: []const u8) Fate {
         const self: *const Session = @ptrCast(@alignCast(context));
         const window = self.windowOf(session) orelse return .closed;
         return if (window.has_crashed) .crashed else .open;
@@ -377,8 +344,8 @@ pub const Session = struct {
         @"Page.frameStoppedLoading",
         @"Page.javascriptDialogOpening",
         @"Page.javascriptDialogClosed",
-        @"Crane._craneHeld",
-        @"Crane._craneNoPage",
+        @"Crane.heldByDialog",
+        @"Crane.navigationFailed",
         @"Inspector.targetCrashed",
         @"Inspector.targetReloadedAfterCrash",
     };
@@ -442,11 +409,11 @@ pub const Session = struct {
                 window.prompt = try promptOf(self.allocator, params);
             },
             .@"Page.javascriptDialogClosed" => window.dropPrompt(self.allocator),
-            .@"Crane._craneHeld" => {
-                window.held_by = if (devtools.ids.parseFrameId(textOf(params, "by"))) |token| token.navigable_id else null;
+            .@"Crane.heldByDialog" => {
+                window.held_by = if (ids.parseFrameId(textOf(params, "targetId"))) |token| token.navigable_id else null;
                 if (window.held_by != null and self.current == window.id) self.was_prompted = true;
             },
-            .@"Crane._craneNoPage" => {
+            .@"Crane.navigationFailed" => {
                 const text = try self.allocator.dupe(u8, textOf(params, "errorText"));
                 window.dropFailure(self.allocator);
                 window.failure = text;
@@ -479,7 +446,7 @@ pub const Session = struct {
     fn attached(self: *Session, params: Value) Allocator.Error!void {
         const info = member(params, "targetInfo") orelse return;
         const target = textOf(info, "targetId");
-        const token = devtools.ids.parseFrameId(target) orelse return;
+        const token = ids.parseFrameId(target) orelse return;
         const window = try self.allocator.create(Window);
         errdefer self.allocator.destroy(window);
         window.* = .{ .id = token.navigable_id, .target = try self.allocator.dupe(u8, target), .session = &.{} };
@@ -491,6 +458,7 @@ pub const Session = struct {
         for ([_][2][]const u8{
             .{ "Page.enable", "{}" },
             .{ "Inspector.enable", "{}" },
+            .{ "Crane.enable", "{}" },
             .{ "Page.setLifecycleEventsEnabled", "{\"enabled\":true}" },
             .{ "Runtime.runIfWaitingForDebugger", "{}" },
         }) |its| self.client.post(its[0], its[1], window.session) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
@@ -556,7 +524,7 @@ pub const Session = struct {
         const window = self.currentWindow() catch return;
         if (window.has_crashed or window.is_busy or self.held() != null) return;
         self.was_prompted = false;
-        var answer = self.client.callTextOrAbort(commands_in_pages.method, "{\"command\":\"" ++ @tagName(remote_end.Command.settle) ++ "\"}", window.session, settle_ms, &self.was_prompted) catch |err| return switch (err) {
+        var answer = self.client.callTextOrAbort(wire.method, "{\"command\":\"" ++ @tagName(Command.settle) ++ "\"}", window.session, settle_ms, &self.was_prompted) catch |err| return switch (err) {
             error.OutOfMemory, error.Closed => errorOf(err),
             error.Timeout => {
                 window.is_busy = true;
@@ -603,7 +571,7 @@ pub const Session = struct {
         defer answer.deinit();
         const result = answer.result() orelse return error.InvalidUrl;
         // An address that is there to make the page crash: the navigation is over before the crash is told.
-        if (browser_mod.Browser.isCrashAddress(self.allocator, url)) return wait.untilCrashed();
+        if (isCrashAddress(url)) return wait.untilCrashed();
         // It stayed in its document, or no document comes: a download, a 204, a javascript: address.
         if (textOf(result, "loaderId").len == 0 or std.mem.eql(u8, textOf(result, "errorText"), "net::ERR_ABORTED")) return;
         return wait.finish();
@@ -699,7 +667,7 @@ pub const Session = struct {
                 if (goal == .is_there and (self.session.was_prompted or window.isThere(&self.before))) return;
                 const left = if (self.deadline) |deadline| deadline.leftNs() orelse return error.Timeout else std.time.ns_per_s;
                 _ = self.session.client.pumpNext(@min(left, std.time.ns_per_s)) catch |err| return errorOf(err);
-                if (self.session.link.closed) return error.BrowserGone;
+                if (self.session.browser.link.closed) return error.BrowserGone;
             }
         }
     };
@@ -814,7 +782,7 @@ pub const Session = struct {
         const params = if (size) |its| std.fmt.bufPrint(&buffer, "{{\"url\":\"about:blank\",\"background\":true,\"width\":{d},\"height\":{d}}}", .{ its.width, its.height }) catch return error.BrowserGone else "{\"url\":\"about:blank\",\"background\":true}";
         var answer = self.client.call("Target.createTarget", params, "", command_ms) catch |err| return errorOf(err);
         defer answer.deinit();
-        const made = devtools.ids.parseFrameId(textOf(answer.result() orelse return error.BrowserGone, "targetId")) orelse return error.BrowserGone;
+        const made = ids.parseFrameId(textOf(answer.result() orelse return error.BrowserGone, "targetId")) orelse return error.BrowserGone;
         const deadline: Deadline = .after(command_ms);
         while (self.windowById(made.navigable_id) == null) {
             const left = deadline.leftNs() orelse return error.Timeout;
@@ -841,30 +809,11 @@ pub const Session = struct {
 
     /// `name` on the current window's page, with the URL variables `id` and `id2` and the request's
     /// `body` (JSON; empty for none). The answer is OWNED by `allocator`.
-    pub fn run(self: *Session, allocator: Allocator, name: remote_end.Command, id: []const u8, id2: []const u8, body: []const u8) Error!RemoteAnswer {
+    pub fn run(self: *Session, allocator: Allocator, name: Command, id: []const u8, id2: []const u8, body: []const u8) Error!RemoteAnswer {
         self.acquire();
         defer self.release();
         const trimmed = std.mem.trim(u8, body, " \t\r\n");
         if (trimmed.len != 0 and !try std.json.validate(self.allocator, trimmed)) return error.InvalidJson;
-        // What the browser's process has for a page that has a process of its own.
-        if (self.pages == .profile) switch (name) {
-            .get_all_cookies => return self.cookies(allocator, .get_all),
-            .get_named_cookie => return self.cookies(allocator, .{ .get_named = id }),
-            .delete_cookie => return self.cookies(allocator, .{ .delete_named = id }),
-            .delete_all_cookies => return self.cookies(allocator, .delete_all),
-            .add_cookie => {
-                const parameters = std.json.parseFromSlice(Value, self.allocator, trimmed, .{}) catch return error.InvalidJson;
-                defer parameters.deinit();
-                return self.cookies(allocator, .{ .add = parameters.value });
-            },
-            .set_storage_access => {
-                const parameters = std.json.parseFromSlice(Value, self.allocator, trimmed, .{}) catch return error.InvalidJson;
-                defer parameters.deinit();
-                return self.cookies(allocator, .{ .set_access = parameters.value });
-            },
-            .set_permission => return self.setPermission(allocator, trimmed),
-            else => {},
-        };
         const answer = try self.ask(allocator, name, id, id2, trimmed);
         // (The page answers with the rect that the window has now.)
         if (name == .set_window_rect and answer == .success) if (std.json.parseFromSlice(Window.Size, self.allocator, answer.success, .{ .ignore_unknown_fields = true })) |rect| {
@@ -874,48 +823,8 @@ pub const Session = struct {
         return answer;
     }
 
-    /// The cookie commands (14): the page says which document it is, and the browser has its cookies.
-    fn cookies(self: *Session, allocator: Allocator, which: state_commands.CookieCommand) Error!RemoteAnswer {
-        const answer = try self.ask(allocator, .cookie_scope, "", "", "");
-        if (answer == .failure) return answer;
-        defer answer.deinit(allocator);
-        var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-        const scope = std.json.parseFromSliceLeaky(state_commands.CookieScope, arena, answer.success, .{}) catch |err| return errorOf(err);
-        const jar = try self.pages.profile.scope.of(cookiestore.CookieJar);
-        const its = try state_commands.cookiesIn(arena, jar, which, &scope);
-        // The page has heard of it before the client goes on.
-        if (which.changes()) if (self.ask(allocator, .cookie_scope, "", "", "")) |scoped| scoped.deinit(allocator) else |_| {};
-        return switch (its) {
-            .success => |json| .{ .success = try allocator.dupe(u8, json) },
-            .failure => |failure| .{ .failure = .{ .code = failure.code, .message = try allocator.dupe(u8, failure.message) } },
-        };
-    }
-
-    /// Set Permission (Permissions B.1.1): the page says for whom, the browser sets it, and the
-    /// command is done once the page has heard so.
-    fn setPermission(self: *Session, allocator: Allocator, body: []const u8) Error!RemoteAnswer {
-        const answer = try self.ask(allocator, .permission_key, "", "", body);
-        if (answer == .failure) return answer;
-        defer answer.deinit(allocator);
-        var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-        const key = std.json.parseFromSliceLeaky([]const u8, arena, answer.success, .{}) catch |err| return errorOf(err);
-        const parameters = std.json.parseFromSliceLeaky(Value, arena, body, .{}) catch |err| return errorOf(err);
-        const wanted = switch (state_commands.WantedPermission.of(parameters)) {
-            .wanted => |its| its,
-            // (The page has read the same.)
-            .failure => return error.BrowserGone,
-        };
-        const store = try self.pages.profile.scope.of(permissions.BrowserStore);
-        (try store.set(key, wanted.descriptor, wanted.state)).release();
-        return self.ask(allocator, .permission_heard, key, "", "");
-    }
-
     /// `name` on the current window's page, with `body` as `run` has checked it.
-    fn ask(self: *Session, allocator: Allocator, name: remote_end.Command, id: []const u8, id2: []const u8, body: []const u8) Error!RemoteAnswer {
+    fn ask(self: *Session, allocator: Allocator, name: Command, id: []const u8, id2: []const u8, body: []const u8) Error!RemoteAnswer {
         const window = try self.currentWindow();
         if (window.has_crashed) return error.TabCrashed;
         var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
@@ -929,7 +838,7 @@ pub const Session = struct {
         // this bounds only a page that never answers. No script timeout is no bound at all.
         const bound: u32 = if (self.timeouts.script) |script| std.math.lossyCast(u32, script +| implicit +| 60_000) else std.math.maxInt(u32);
         self.was_prompted = false;
-        var answer = while (true) break self.client.callTextOrAbort(commands_in_pages.method, params, window.session, bound, &self.was_prompted) catch |err| {
+        var answer = while (true) break self.client.callTextOrAbort(wire.method, params, window.session, bound, &self.was_prompted) catch |err| {
             if (err != error.Aborted) return errorOf(err);
             // A prompt opened, and the page stands in it. What acts on a page is done (13.2: "if
             // the prompt was opened by the script, return null"), and the next command finds the
@@ -946,7 +855,7 @@ pub const Session = struct {
         };
         defer answer.deinit();
         window.is_busy = false;
-        return switch (try commands_in_pages.Read.of(arena, answer.text)) {
+        return switch (try wire.Read.of(arena, answer.text)) {
             .value => |json| .{ .success = try allocator.dupe(u8, json) },
             .failure => |failure| .{ .failure = .{ .code = failure.code, .message = try allocator.dupe(u8, failure.message) } },
             .neither => error.BrowserGone,
@@ -955,7 +864,7 @@ pub const Session = struct {
 
     /// The command as its domain takes it (devtools crane_webdriver.zig), without what is as it is
     /// there where nothing says otherwise.
-    fn paramsOf(arena: Allocator, name: remote_end.Command, id: []const u8, id2: []const u8, script: ?u64, implicit: u64, top: bool, strict: bool, body: []const u8) Allocator.Error![]u8 {
+    fn paramsOf(arena: Allocator, name: Command, id: []const u8, id2: []const u8, script: ?u64, implicit: u64, top: bool, strict: bool, body: []const u8) Allocator.Error![]u8 {
         var text: std.ArrayList(u8) = try .initCapacity(arena, 256 + body.len);
         try text.appendSlice(arena, "{\"command\":\"");
         try text.appendSlice(arena, @tagName(name));
@@ -1076,6 +985,16 @@ pub const Session = struct {
     }
 };
 
+/// An address that a client sends a page to for it to crash (html navigate_steps.crashAddress).
+fn isCrashAddress(url: []const u8) bool {
+    const prefix = "chrome://";
+    const text = std.mem.trim(u8, url, &(std.ascii.whitespace ++ [_]u8{0}));
+    if (!std.ascii.startsWithIgnoreCase(text, prefix)) return false;
+    const page = text[prefix.len .. std.mem.indexOfAnyPos(u8, text, prefix.len, "?#") orelse text.len];
+    const name = if (std.mem.endsWith(u8, page, "/")) page[0 .. page.len - 1] else page;
+    return std.ascii.eqlIgnoreCase(name, "crash") or std.ascii.eqlIgnoreCase(name, "kill");
+}
+
 fn member(value: Value, name: []const u8) ?Value {
     return if (value == .object) value.object.get(name) else null;
 }
@@ -1097,17 +1016,14 @@ pub const SessionManager = struct {
     /// Who looks for a session holds it, or has one more or less.
     lock: std.Io.Mutex = .init,
     sessions: std.StringHashMapUnmanaged(*Session) = .empty,
-    /// Whether each session's Browser exposes the testing APIs
-    /// (BrowserConfig.enable_test_utils, GitHub #601): the server's
-    /// --enable-test-utils.
-    enable_test_utils: bool = false,
-    /// The server's --ca-bundle (Session.Options.ca_bundle).
-    ca_bundle: ?[]const u8 = null,
-    /// How each window's process is started (Session.Options.page_processes).
-    page_processes: PageProcesses = null,
+    /// Who starts each session's browser.
+    starter: Starter,
+    /// The version of the browser of the last session: New Session matches what a client asks for with it, and begins with this program's own. Under `lock`.
+    version: [64]u8 = undefined,
+    version_len: usize = 0,
 
-    pub fn init(allocator: Allocator) SessionManager {
-        return .{ .allocator = allocator };
+    pub fn init(allocator: Allocator, starter: Starter) SessionManager {
+        return .{ .allocator = allocator, .starter = starter };
     }
 
     /// No command runs any more.
@@ -1118,22 +1034,33 @@ pub const SessionManager = struct {
     }
 
     pub fn createSession(self: *SessionManager) !*Session {
-        return self.createSessionWith(.{});
+        var why: Why = .{};
+        return self.createSessionWith(.{}, &why);
     }
 
-    /// `wanted`: what a client asks for.
-    pub fn createSessionWith(self: *SessionManager, wanted: Wanted) !*Session {
-        const session = try Session.init(self.allocator, .{
-            .enable_test_utils = self.enable_test_utils,
-            .ca_bundle = self.ca_bundle,
-            .wanted = wanted,
-            .page_processes = self.page_processes,
-        });
+    /// `wanted`: what a client asks for. `why` there is none, if so.
+    pub fn createSessionWith(self: *SessionManager, wanted: Wanted, why: *Why) !*Session {
+        const session = try Session.init(self.allocator, self.starter, wanted, why);
         errdefer session.deinit();
         std.Io.Threaded.mutexLockUncancelable(&self.lock);
         defer std.Io.Threaded.mutexUnlock(&self.lock);
         try self.sessions.putNoClobber(self.allocator, session.id, session);
+        if (session.version.len <= self.version.len and !std.mem.eql(u8, session.version, self.version[0..self.version_len])) {
+            self.version_len = session.version.len;
+            @memcpy(self.version[0..session.version.len], session.version);
+            // Once, and again where another browser is there by then: whoever keeps a run's record reads which one it was.
+            std.log.info("the browser is Crane {s}, this is crane-webdriver {s}", .{ session.version, crane_version });
+        }
         return session;
+    }
+
+    /// The version of the browser that a new session will have, as far as this knows, in `buffer`.
+    pub fn browserVersion(self: *SessionManager, buffer: *[64]u8) []const u8 {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        if (self.version_len == 0) return crane_version;
+        buffer.* = self.version;
+        return buffer[0..self.version_len];
     }
 
     /// The session `id`, which stays until `letGo`.
@@ -1170,10 +1097,77 @@ pub const SessionManager = struct {
     }
 };
 
+test "an address that crashes a page" {
+    for ([_][]const u8{ "chrome://crash", " chrome://Kill/?a\n", "CHROME://crash/#b" }) |url| try std.testing.expect(isCrashAddress(url));
+    for ([_][]const u8{ "chrome://crashes", "http://crash", "chrome:crash", "" }) |url| try std.testing.expect(!isCrashAddress(url));
+}
+
 test "what is wrong with a certificate is an error of its own" {
     const testing = std.testing;
     try testing.expectEqual(error.InsecureCertificate, Session.noPageFor("net::ERR_CERT_AUTHORITY_INVALID"));
     try testing.expectEqual(error.InsecureCertificate, Session.noPageFor("net::ERR_CERT_DATE_INVALID"));
     try testing.expectEqual(error.NoPage, Session.noPageFor("net::ERR_SSL_PROTOCOL_ERROR"));
     try testing.expectEqual(error.NoPage, Session.noPageFor("net::ERR_CONNECTION_REFUSED"));
+}
+
+/// A browser of 0.2.0, as far as a session gets with it: it knows the protocol and no domain of Crane's own.
+const Older = struct {
+    messages: std.Deque([]u8) = .empty,
+    has_ended: bool = false,
+
+    fn of(context: *const anyopaque) *Older {
+        return @ptrCast(@alignCast(@constCast(context)));
+    }
+
+    fn start(context: *const anyopaque, _: Allocator, _: *const Wanted, _: *Why) anyerror!Browser {
+        return .{ .context = of(context), .link = .{ .context = of(context), .vtable = &.{ .send = send, .receive = receive, .listen = listen, .taken = taken } }, .address = "ws://127.0.0.1:1/devtools/browser/A", .end = end };
+    }
+
+    fn end(context: *anyopaque) void {
+        of(context).has_ended = true;
+    }
+
+    fn send(context: *anyopaque, text: []const u8) error{ OutOfMemory, Closed }!void {
+        const Command_ = struct { id: i64, method: []const u8 };
+        const said = std.json.parseFromSlice(Command_, std.testing.allocator, text, .{ .ignore_unknown_fields = true }) catch return error.Closed;
+        defer said.deinit();
+        const id = said.value.id;
+        const method = said.value.method;
+        const is = struct {
+            fn is(a: []const u8, b: []const u8) bool {
+                return std.mem.eql(u8, a, b);
+            }
+        }.is;
+        const self = of(context);
+        if (is(method, "Target.setAutoAttach")) try self.say("{{\"method\":\"Target.attachedToTarget\",\"params\":{{\"sessionId\":\"S\",\"targetInfo\":{{\"targetId\":\"{X:0>32}\",\"type\":\"page\"}}}}}}", .{7});
+        if (is(method, "Browser.getVersion")) return self.say("{{\"id\":{d},\"result\":{{\"product\":\"Crane/0.2.0\",\"userAgent\":\"u\"}}}}", .{id});
+        if (std.mem.startsWith(u8, method, "Crane.")) return self.say("{{\"id\":{d},\"error\":{{\"code\":-32601,\"message\":\"'{s}' wasn't found\"}},\"sessionId\":\"S\"}}", .{ id, method });
+        return self.say("{{\"id\":{d},\"result\":{{}}}}", .{id});
+    }
+
+    fn say(self: *Older, comptime format: []const u8, args: anytype) error{OutOfMemory}!void {
+        try self.messages.pushBack(std.testing.allocator, try std.fmt.allocPrint(std.testing.allocator, format, args));
+    }
+
+    fn receive(context: *anyopaque, _: u64) error{Closed}!?[]u8 {
+        return of(context).messages.popFront();
+    }
+
+    fn taken(context: *anyopaque) usize {
+        return of(context).messages.len;
+    }
+
+    fn listen(_: *anyopaque, _: ?Link.Listener) void {}
+};
+
+test "a browser from before Crane's own domain makes no session, and the client is told both versions" {
+    var older: Older = .{};
+    defer {
+        while (older.messages.popFront()) |message| std.testing.allocator.free(message);
+        older.messages.deinit(std.testing.allocator);
+    }
+    var why: Why = .{};
+    try std.testing.expectError(error.SessionNotCreated, Session.init(std.testing.allocator, .{ .context = &older, .start = Older.start }, .{}, &why));
+    for ([_][]const u8{ "Crane/0.2.0", "crane-webdriver " ++ crane_version }) |words| try std.testing.expect(std.mem.indexOf(u8, why.text, words) != null);
+    try std.testing.expect(older.has_ended);
 }

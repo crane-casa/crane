@@ -11,6 +11,7 @@ const std = @import("std");
 const testing = std.testing;
 const engine = @import("engine");
 const give_up = @import("give_up");
+const clock = @import("clock");
 const v8 = @import("v8");
 const ffi = v8.ffi;
 const Page = @import("evt657_page.zig").Page;
@@ -522,15 +523,24 @@ test "node650: the lists of an agent's collections are looked at when it has res
 
 const most_of_all = v8.young_rounds.most_grown - 1;
 
+/// The event loop waits, as `delay` says or for V8 to wake it, which it asks after every few milliseconds: a loop that turned and turned
+/// meanwhile took a processor for as long.
+fn sleepsFor(delay: ?u64) void {
+    clock.sleep(@min(delay orelse std.math.maxInt(u64), 5 * std.time.ns_per_ms));
+}
+
 /// The event loop turns, and waits for as long as the engine says, until the engine has had a young collection. False: it says that it has
-/// nothing to come back for, and the loop sleeps.
+/// nothing to come back for, and the loop sleeps, or nothing but what V8 does by itself after some seconds.
 fn collectsAtRest(page: *Page) !bool {
     const before = collections(page);
     const waiting: give_up.Deadline = .default();
     while (waiting.on("the collection of an agent that rests")) {
         _ = engine.runEngineTasks(page.agent);
         if (collections(page) != before) return true;
-        if (engine.nextEngineTaskDelay(page.agent) == null) return false;
+        const delay = engine.nextEngineTaskDelay(page.agent) orelse return false;
+        // (V8 has a task of its own for when some seconds have gone by, its memory reducer's. None of the agent's rests is as long.)
+        if (delay > v8.young_rounds.long_rest_ns) return false;
+        sleepsFor(delay);
     }
     return error.NoCollection;
 }
@@ -592,8 +602,10 @@ test "node650: an agent whose young collections have dropped much has a full one
             while (engine.runEngineTasks(page.agent)) {}
             if (fullCollections(&page) != before) break;
             // (While V8 marks on other threads it has nothing for this one, which it wakes when it is done.)
-            if (engine.nextEngineTaskDelay(page.agent) == null and !ffi.v8_test_Isolate_CppHeapIsMarking(isolateOf(&page))) return error.TheLoopSleepsForGood;
+            const delay = engine.nextEngineTaskDelay(page.agent);
+            if (delay == null and !ffi.v8_test_Isolate_CppHeapIsMarking(isolateOf(&page))) return error.TheLoopSleepsForGood;
             if (!waiting.on("the full collection of an agent that rests")) return error.NoFullCollection;
+            sleepsFor(delay);
         }
         if (fullsByTheClock(&page) != by_the_clock) continue;
         // It is not asked for again: from here they count anew. (V8's own memory reducer may come for more, some seconds later.)

@@ -132,6 +132,17 @@ pub const Font = struct {
         };
     }
 
+    /// The glyph that `glyph` is seen as on a line that runs from right to left, where its character has no pair (`GSUB` `rtlm`: a root sign); `glyph` itself where the font has none.
+    pub fn mirrored(self: *const Font, allocator: Allocator, glyph: u16) Allocator.Error!u16 {
+        const gsub = tableOf(self.data, self.face, "GSUB") catch return glyph;
+        var found = substitutes.Substitutes.ofFeature(allocator, gsub, "rtlm") catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadFont => return glyph,
+        };
+        defer found.deinit(allocator);
+        return found.instead(glyph);
+    }
+
     pub fn deinit(self: *Font, allocator: Allocator) void {
         self.ligatures.deinit(allocator);
         self.substitutes.deinit(allocator);

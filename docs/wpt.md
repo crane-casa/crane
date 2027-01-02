@@ -178,10 +178,10 @@ The bug-finding runner takes the two options too. With `-Dv8-extra-flags='--gc-g
 
 ### WebDriver's Own Tests, and the Reference Tests
 
-Crane's runner takes the tests of pages (testharness). The tests of WebDriver itself (`tests/wpt/webdriver/tests`) are written in Python, and the reference tests compare pictures: both are run by the suite's own runner, which starts `crane-webdriver` and speaks to it as any client does.
+Crane's runner takes the tests of pages (testharness). The tests of WebDriver itself (`tests/wpt/webdriver/tests`) are written in Python, and the reference tests compare pictures: both are run by the suite's own runner, which starts `crane-webdriver` and speaks to it as any client does. That one starts the `crane` beside it for each session, so what is tested is the browser that ships.
 
 ```bash
-zig build crane-webdriver-release -j2
+zig build crane-release crane-webdriver-release -j2
 cd tests/wpt
 ./wpt --venv /tmp/wpt-venv run --yes --no-pause-after-test --no-manifest-update \
   --webdriver-binary ../../zig-out/bin/crane-webdriver \

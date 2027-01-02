@@ -236,6 +236,11 @@ pub const StreamedBody = struct {
         return self.pipe;
     }
 
+    /// Where the rest of it can be had without this process (AsyncFetch.transferAway).
+    pub fn transferAway(self: *const StreamedBody) ?u64 {
+        return (self.fetch orelse return null).transferAway();
+    }
+
     /// The holder is done with the body: its reader goes - a transfer still
     /// arriving stops - and so does the fetch. Frees this.
     pub fn release(self: *StreamedBody) void {

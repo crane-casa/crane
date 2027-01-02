@@ -146,7 +146,8 @@ const edits = [_]Edit{
     .{ .said = "as it was", .changed = parts / 2 },
     .{ .said = "a function that says its line, one line further down", .other = "\n" ++ other_text, .changed = parts / 2 },
     .{ .said = "another first value of a variable", .other = changed(other_text, ".{ .a = 4 }", ".{ .a = 5 }"), .changed = parts / 2 },
-    .{ .said = "a member more in a structure", .other = changed(other_text, "b: u32 = 3 }", "b: u32 = 3, c: u64 = 1 }"), .changed = parts / 2, .anew = true },
+    .{ .said = "a member more in a structure", .other = changed(other_text, "b: u32 = 3 }", "b: u32 = 3, c: u64 = 1 }"), .changed = parts / 2 },
+    .{ .said = "a member more in a structure that a union holds", .other = changed(other_text, "c: u8 = 3 }", "c: u8 = 3, d: [4]u64 = @splat(0) }"), .changed = parts / 2, .anew = true },
     .{ .said = "a union whose largest member is a smaller one", .other = changed(other_text, "few: [room]u64", "few: []const u64"), .changed = parts / 2, .anew = true },
     .{ .said = "as it was before", .changed = parts / 2, .anew = true },
     .{ .said = "a constant that says how long the largest member is", .other = changed(other_text, "room = 4", "room = 1"), .changed = parts / 2, .anew = true },
@@ -164,6 +165,8 @@ const edits = [_]Edit{
 /// `argv`: the compiler, the directory of its library and its global cache. `work`: a directory for
 /// the program and the caches. `said`: a line for each edit that came out right.
 pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []const []const u8, said: *std.ArrayList(u8)) !?[]const u8 {
+    // A run that was ended, or whose answer the cache has lost, leaves its files here: what they say of compilers that ended is not of this one.
+    try Io.Dir.cwd().deleteTree(io, work);
     try Io.Dir.cwd().createDirPath(io, work);
     const stay_in = try std.fs.path.join(arena, &.{ work, "stay" });
     defer end(arena, io, stay_in) catch {};
@@ -209,7 +212,63 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
         try said.print(arena, "llvm_parts: {s}: {d} of {d} parts for LLVM\n", .{ edit.said, others, parts });
         try forget(arena, io, work, number);
     }
+    if (try endsItself(arena, io, tool, work, argv, patches, said)) |fault| return fault;
     return twice(arena, io, tool, work, argv, said);
+}
+
+/// A compiler that ends in the middle of its work, as one does by a fault of its own: who asked has the
+/// program all the same. One that ends at an edit is followed by another, and nobody hears of it. Where
+/// each one ends that makes the machine code itself, LLVM makes it, and says so.
+fn endsItself(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []const []const u8, patches: bool, said: *std.ArrayList(u8)) !?[]const u8 {
+    const stay_in = try std.fs.path.join(arena, &.{ work, "ends" });
+    try Io.Dir.cwd().createDirPath(io, stay_in);
+    defer end(arena, io, stay_in) catch {};
+    const pid = try std.fs.path.join(arena, &.{ stay_in, "pid" });
+    const always = try std.fs.path.join(arena, &.{ stay_in, "always" });
+    // It is the compiler, but for one that is to stay: that says which process it is, and ends at once where it is told to.
+    const compiler = try std.fs.path.join(arena, &.{ stay_in, "zig" });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = compiler, .flags = .{ .permissions = .executable_file }, .data = try std.fmt.allocPrint(arena,
+        \\#!/bin/sh
+        \\if grep -q -e -fincremental "${{2#@}}" 2> /dev/null; then
+        \\  echo $$ > {s}
+        \\  if [ -e {s} ]; then kill -SEGV $$; fi
+        \\fi
+        \\exec {s} "$@"
+        \\
+    , .{ pid, always, argv[0] }) });
+    const own = [_][]const u8{ compiler, argv[1], argv[2] };
+    const options = try makeOptions(arena, io, work, "one place");
+    try write(arena, io, work, "main.zig", main_text);
+    const cases = comptime [_]struct { said: []const u8, other: []const u8, ends: enum { no, at_an_edit, always }, ended: [2]usize }{
+        // (How many ends are noted by then: without a program that is patched, and with one.)
+        .{ .said = "one that goes on", .other = other_text, .ends = .no, .ended = .{ 0, 0 } },
+        .{ .said = "one that ended at an edit", .other = changed(other_text, "usize = 5", "usize = 7"), .ends = .at_an_edit, .ended = .{ 1, 1 } },
+        .{ .said = "one that ends whenever it begins", .other = changed(other_text, "usize = 5", "usize = 8"), .ends = .always, .ended = .{ 2, 3 } },
+    };
+    for (cases, 0..) |case, number| {
+        try write(arena, io, work, "other.zig", case.other);
+        try nextTick(arena, io, work);
+        if (case.ends == .always) try Io.Dir.cwd().writeFile(io, .{ .sub_path = always, .data = "" });
+        // (Where LLVM makes the parts none has been begun behind the one that ended.)
+        if (case.ends != .no) std.posix.kill(try std.fmt.parseInt(std.posix.pid_t, std.mem.trim(u8, try Io.Dir.cwd().readFileAlloc(io, pid, arena, .limited(64)), "\n"), 10), .SEGV) catch |err| if (err != error.ProcessNotFound) return err;
+        if (patches) {
+            const patched = try says(arena, io, tool, work, options, &own, try std.fmt.allocPrint(arena, "ends-patched-{d}", .{number}), stay_in) orelse return try std.fmt.allocPrint(arena, "{s}: no program", .{case.said});
+            const whole = (try says(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "ends-whole-{d}", .{number}), null)).?;
+            if (!std.mem.eql(u8, patched.text, whole.text)) return try std.fmt.allocPrint(arena, "{s}: the program says \"{s}\", and one from nothing \"{s}\"", .{ case.said, patched.text, whole.text });
+            // (The first is linked twice, and says that.)
+            if (case.ends == .at_an_edit and patched.words.len != 0) return try std.fmt.allocPrint(arena, "{s}: who waits hears of it: {s}", .{ case.said, patched.words });
+            if (case.ends == .always and (std.mem.count(u8, patched.words, "\n") != 1 or std.mem.indexOf(u8, patched.words, "LLVM makes it") == null)) return try std.fmt.allocPrint(arena, "{s}: who waits does not hear in one line that LLVM made it: {s}", .{ case.said, patched.words });
+        } else {
+            const stayed = try ask(arena, io, tool, work, options, &own, try std.fmt.allocPrint(arena, "ends-stayed-{d}", .{number}), .{ .stay_in = stay_in }) orelse return try std.fmt.allocPrint(arena, "{s}: no program", .{case.said});
+            const fresh = (try ask(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "ends-fresh-{d}", .{number}), .{})).?;
+            for (stayed.sums, fresh.sums, 0..) |a, b, part| if (!std.mem.eql(u8, a, b)) return try std.fmt.allocPrint(arena, "{s}: part {d} is not that of a compiler from nothing", .{ case.said, part });
+        }
+        const noted = Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ stay_in, "ended" }), arena, .limited(1 << 16)) catch |err| if (err == error.FileNotFound) "" else return err;
+        const ended = case.ended[@intFromBool(patches)];
+        if (std.mem.count(u8, noted, "\n") != ended) return try std.fmt.allocPrint(arena, "{s}: {d} ends are noted, and there were {d}: {s}", .{ case.said, std.mem.count(u8, noted, "\n"), ended, noted });
+        try said.print(arena, "llvm_parts: {s}: the program is there, and right\n", .{case.said});
+    }
+    return null;
 }
 
 fn beganOrNot(arena: Allocator, edit: Edit, why: ?[]const u8) ![]const u8 {
@@ -365,7 +424,7 @@ fn ask(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: []
 
 /// What the program says when it runs: with `stay_in` the one that is patched, else one that the
 /// compiler makes from nothing. Null when it did not compile.
-fn says(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: []const u8, argv: []const []const u8, name: []const u8, stay_in: ?[]const u8) !?struct { text: []const u8, anew: ?[]const u8 } {
+fn says(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: []const u8, argv: []const []const u8, name: []const u8, stay_in: ?[]const u8) !?struct { text: []const u8, anew: ?[]const u8, words: []const u8 } {
     const out = try std.fs.path.join(arena, &.{ work, name });
     defer Io.Dir.cwd().deleteTree(io, out) catch {};
     try Io.Dir.cwd().createDirPath(io, out);
@@ -385,7 +444,7 @@ fn says(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: [
     if (made.term != .exited) return error.ToolEnded;
     if (made.term.exited != 0) return null;
     const ran = try std.process.run(arena, io, .{ .argv = &.{program} });
-    return .{ .text = try std.fmt.allocPrint(arena, "{s}{s}{f}", .{ ran.stdout, ran.stderr, ran.term }), .anew = reasonIn(made.stderr) };
+    return .{ .text = try std.fmt.allocPrint(arena, "{s}{s}{f}", .{ ran.stdout, ran.stderr, ran.term }), .anew = reasonIn(made.stderr), .words = made.stderr };
 }
 
 /// Ends the compiler that stays.

@@ -1426,6 +1426,16 @@ pub const DeclarationBlock = struct {
     /// CSSOM "serialize a CSS declaration block" (the cssText getter),
     /// appended to `out`.
     pub fn serialize(self: *const DeclarationBlock, out: *std.ArrayList(u8)) Allocator.Error!void {
+        return self.serializeBy(.each_once, out);
+    }
+
+    /// `serialize` with nothing remembered from one declaration to the next, as the standard says the steps: what a test holds `serialize` against.
+    pub fn serializeStepByStep(self: *const DeclarationBlock, out: *std.ArrayList(u8)) Allocator.Error!void {
+        if (!builtin.is_test) @compileError("serializeStepByStep is for tests");
+        return self.serializeBy(.again, out);
+    }
+
+    fn serializeBy(self: *const DeclarationBlock, comptime shorthands: enum { each_once, again }, out: *std.ArrayList(u8)) Allocator.Error!void {
         const allocator = self.allocator;
         const count = self.entries.items.len;
         // "Let already serialized be an empty array."
@@ -1433,6 +1443,12 @@ pub const DeclarationBlock = struct {
         const done = if (count <= few.len) few[0..count] else try allocator.alloc(bool, count);
         defer if (count > few.len) allocator.free(done);
         @memset(done, false);
+        // A shorthand that cannot be written for one of its longhands cannot be for the next: the declarations are the same, and what is serialized stays so. And
+        // a block of many, which `all` and one more property make, says where each longhand is once: each of several hundred asked for `all` again, and that
+        // for the place of each of them from the first declaration on (GitHub #2630).
+        var refused: std.EnumSet(Shorthand) = .empty;
+        var room: Places = undefined;
+        const places: ?*const Places = if (shorthands == .each_once and count > few.len) self.placesIn(&room) else null;
         var first = true;
         for (self.entries.items, 0..) |*e, index| {
             if (done[index]) continue;
@@ -1462,7 +1478,7 @@ pub const DeclarationBlock = struct {
                     if (d.longhand == .perspective and d.value == .value and d.value.value == .pending) {
                         if (d.value.value.pending.property) |declared| {
                             if (declared == .shorthand and declared.shorthand == ._webkit_perspective and
-                                try self.serializeAsShorthand(._webkit_perspective, done, out, &first)) continue;
+                                try self.serializeAsShorthand(._webkit_perspective, places, done, out, &first)) continue;
                         }
                     }
                     var wrote_shorthand = false;
@@ -1470,10 +1486,12 @@ pub const DeclarationBlock = struct {
                         // `all` needs every one of its longhands in the
                         // block: a shorter block skips its long scan.
                         if (s == .all and count < all_longhand_count) continue;
-                        if (try self.serializeAsShorthand(s, done, out, &first)) {
+                        if (shorthands == .each_once and refused.contains(s)) continue;
+                        if (try self.serializeAsShorthand(s, places, done, out, &first)) {
                             wrote_shorthand = true;
                             break;
                         }
+                        refused.insert(s);
                     }
                     if (wrote_shorthand) continue;
                     const value = try beginDeclaration(.raw, out, allocator, &first, d.longhand.name());
@@ -1488,21 +1506,45 @@ pub const DeclarationBlock = struct {
     /// The shorthand steps of "serialize a CSS declaration block": every
     /// longhand of `s` present and not yet serialized, with one importance
     /// and either all or none CSS-wide keywords; then "shorthand: value".
-    fn serializeAsShorthand(self: *const DeclarationBlock, s: Shorthand, done: []bool, out: *std.ArrayList(u8), first: *bool) Allocator.Error!bool {
+    fn serializeAsShorthand(self: *const DeclarationBlock, s: Shorthand, places: ?*const Places, done: []bool, out: *std.ArrayList(u8), first: *bool) Allocator.Error!bool {
         // Most blocks miss a longhand of it, and need none of the room.
-        for (s.longhands()) |l| if (self.indexOf(l) == null) return false;
-        if (s == .all) return self.writeAsShorthand(properties.max_assignments, s, done, out, first);
-        return self.writeAsShorthand(properties.max_non_all_assignments, s, done, out, first);
+        for (s.longhands()) |l| if (self.placeBy(places, l) == null) return false;
+        if (s == .all) return self.writeAsShorthand(properties.max_assignments, s, places, done, out, first);
+        return self.writeAsShorthand(properties.max_non_all_assignments, s, places, done, out, first);
+    }
+
+    /// Where each longhand is among a block's declarations, or `nowhere`.
+    const Places = [Longhand.count]u32;
+    const nowhere = std.math.maxInt(u32);
+
+    fn placesIn(self: *const DeclarationBlock, room: *Places) *const Places {
+        @memset(room, nowhere);
+        var i = self.entries.items.len;
+        while (i > 0) {
+            i -= 1;
+            switch (self.entries.items[i]) {
+                .typed => |*d| room[@backingInt(d.longhand)] = @intCast(i),
+                .unparsed, .custom => {},
+            }
+        }
+        return room;
+    }
+
+    /// `indexOf`, by `places` where they were written down.
+    fn placeBy(self: *const DeclarationBlock, places: ?*const Places, l: Longhand) callconv(hot) ?usize {
+        const known = places orelse return self.indexOf(l);
+        const at = known[@backingInt(l)];
+        return if (at == nowhere) null else at;
     }
 
     /// `serializeAsShorthand` with room for `room` longhands (`shorthandValueIn`).
-    noinline fn writeAsShorthand(self: *const DeclarationBlock, comptime room: usize, s: Shorthand, done: []bool, out: *std.ArrayList(u8), first: *bool) Allocator.Error!bool {
+    noinline fn writeAsShorthand(self: *const DeclarationBlock, comptime room: usize, s: Shorthand, places: ?*const Places, done: []bool, out: *std.ArrayList(u8), first: *bool) Allocator.Error!bool {
         const ls = s.longhands();
         var vs: [room]Assigned = undefined;
         var indices: [room]usize = undefined;
         var important: ?bool = null;
         for (ls, 0..) |l, k| {
-            const i = self.indexOf(l) orelse return false;
+            const i = self.placeBy(places, l) orelse return false;
             if (done[i]) return false;
             const d = self.entries.items[i].typed;
             if (important) |imp| if (imp != d.important) return false;

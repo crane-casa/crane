@@ -7,6 +7,7 @@
 const std = @import("std");
 const testing = std.testing;
 const webdriver = @import("webdriver");
+const in_process = @import("webdriver_in_process");
 const platform = @import("platform");
 
 test "crane-webdriver's command line: --enable-test-utils turns the switch on, beside --port and --host; off without it" {
@@ -42,9 +43,9 @@ test "crane-webdriver's --help lists --enable-test-utils" {
 /// What `return typeof TestUtils` answers in a new session's page, its
 /// SessionManager launching Browsers with the switch `on`.
 fn typeofTestUtils(on: bool) ![]u8 {
-    var sessions = webdriver.SessionManager.init(testing.allocator);
+    const here: in_process.Options = .{ .enable_test_utils = on };
+    var sessions = webdriver.SessionManager.init(testing.allocator, here.starter());
     defer sessions.deinit();
-    sessions.enable_test_utils = on;
     const session = try sessions.createSession();
     const path = try std.fmt.allocPrint(testing.allocator, "/session/{s}/execute/sync", .{session.id});
     defer testing.allocator.free(path);

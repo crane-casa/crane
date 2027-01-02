@@ -689,6 +689,16 @@ until the next read of the source, whichever that is, so a renderer that goes on
 freed by the renderer. In Blink a LayoutText keeps the transformed text and an OffsetMapping back to the DOM, in WebKit a
 RenderText keeps both texts (`originalText`), and Gecko's nsTransformedTextRun maps while the text is shaped.
 
+**Formulas** (GitHub #2435). The `display` of MathML's elements has an inner type of its own (MathML Core 4.1): `math` for one
+that puts its children where its name says, and `math_text` for a token, whose contents are laid out as those of any block and
+which is as high as its letters. What an element says beside its style - which one it is, what its attributes `lspace`,
+`minsize`, `linethickness` and their like ask for, in px already - is the answer of the optional `LayoutSource.math`, a typed
+record (`LayoutMath`): asked when the element's box is made, and again when its style or an attribute of it is reported. False
+means that the element says nothing, and a source that has no such function says nothing of any: the element is an `mrow` then,
+whose children stand in a row. `LayoutStyle.math_compact` and `math_cramped` are `math-style` and `math-shift`, and `FontMetrics`
+has how much smaller a script is in a font (`script_scale`, `script_script_scale`), which the cascade asks. A renderer that knows
+nothing of formulas takes both inner types for `flow_root`.
+
 **How letters are shown** (GitHub #717, #1431). Three fields of a style say what no letter of a text is changed by. `letters`
 has how they stand on lines that go down (`text-orientation`): along these, or upright, each or those of the scripts that are
 written so; what is on such a line is aligned by its middle. `combines` says that a text is one upright letter there
@@ -1269,6 +1279,7 @@ Blocking calls, from threads that a channel has of its own.
 | Operation | Signature | Notes |
 |---|---|---|
 | `startPageProcess` | `(options: *const PageProcessOptions) Error!PageProcess` | `program` (empty: this very program) with `arguments` behind its name, on the end of `channel` or of a new pair. Nothing of this process is open in it but its end of the channel and stderr. The process and the channel are owned apart. With `is_copied` it gives copies and has no page. |
+| `startDrivenBrowser` | `(options: *const DrivenBrowserOptions) Error!DrivenBrowser` | Another program, a browser that this one drives: it reads descriptor 3 and writes descriptor 4 (`--remote-debugging-pipe`), and what it writes on stderr comes to this one. A `program` without a folder is the one beside this very program. Its end is `waitPageProcess`'s and `killPageProcess`'s. |
 | `holdOwnProgram` / `letOwnProgramGo` | `() OwnProgram`, `(own) void` | This very program's file, for `PageProcessOptions.own`: a page's process is started from it for as long as this one runs, though an update replaces it or deletes it meanwhile. A system that always finds the file of a program that runs holds nothing (Linux). |
 | `pageProcessRoom` | `() PageProcessRoom` | The memory that there is for them, how many there can be, and how many threads all of them can have together where the system counts those: the machine's and the user's limits, a container's where it allows less. |
 | `inheritedPageChannel` | `() Error!InheritedPageChannel` | In the started process, once, before any thread: its end, and where it is asked for copies. The terminal's signals are the browser's from then on. |

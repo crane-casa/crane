@@ -351,9 +351,11 @@ pub const ToldArea = struct {
         self.allocator.destroy(self);
     }
 
-    /// Before `map`, the page's copy, is read: what it has is taken anew where another process has changed it. The thread waits then.
-    pub fn renew(self: *ToldArea, map: *std.StringHashMap([]u8), memory: Allocator) callconv(hot) void {
-        if (self.is_old.load(.monotonic)) self.takeAnew(map, memory);
+    /// Before `map`, the page's copy, is read: what it has is taken anew where another process has changed it, and the thread waits then. Whether that was so.
+    pub fn renew(self: *ToldArea, map: *std.StringHashMap([]u8), memory: Allocator) callconv(hot) bool {
+        if (!self.is_old.load(.monotonic)) return false;
+        self.takeAnew(map, memory);
+        return true;
     }
 
     fn takeAnew(self: *ToldArea, map: *std.StringHashMap([]u8), memory: Allocator) void {

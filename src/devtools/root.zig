@@ -19,6 +19,8 @@ pub const unavailable_message = "this Crane was built without CDP support (-Dcdp
 pub const protocol = @import("protocol/root.zig");
 
 pub const ids = @import("ids.zig");
+/// A client of this protocol (client_side.zig has both for a program without a browser).
+pub const client = @import("client.zig");
 pub const json_rpc = @import("json_rpc.zig");
 pub const outbound = @import("outbound.zig");
 pub const dispatch = @import("dispatch.zig");

@@ -19,7 +19,10 @@ const drawing =
     \\const $ = id => document.getElementById(id), round = v => Math.round(v * 1e6) / 1e6 + 0, wrong = [], NS = 'http://www.w3.org/2000/svg';
     \\const make = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
     \\const list = (o, names) => names.map(n => round(o[n])).join(' '), box = r => list(r, ['x', 'y', 'width', 'height']), tried = f => { try { return f(); } catch (e) { return e.name; } };
-    \\// All that can be asked of the drawing, one line for each element and one for the points.
+    \\// All that can be asked of the drawing, one line for each element and one for the points. They are those of 231 in a grid at which the changes
+    \\// below show, each at two of them where it does at more than one.
+    \\const points = [[19.5, 43], [34, 43], [48.5, 81], [63, 24], [77.5, 24], [77.5, 62], [92, 62], [92, 100], [106.5, 100], [121, 119], [121, 138], [135.5, 100], [135.5, 138], [164.5, 43], [164.5, 62], [179, 43], [193.5, 43],
+    \\  [222.5, 138], [237, 138], [237, 157]];
     \\const ask = () => {
     \\  const said = [];
     \\  for (const e of $('s').querySelectorAll('g, rect, path, circle, use, polyline, ellipse')) {
@@ -28,14 +31,15 @@ const drawing =
     \\      e.getTotalLength ? round(e.getTotalLength()) + ' ' + tried(() => list(e.getPointAtLength(25), ['x', 'y'])) + ' ' + e.isPointInStroke({ x: 30, y: 30 }) + e.isPointInFill({ x: 50, y: 50 }) : ''].join(' | '));
     \\  }
     \\  const at = $('s').getBoundingClientRect(), hits = [];
-    \\  for (let x = 5; x < 300; x += 14.5) for (let y = 5; y < 200; y += 19) hits.push(document.elementsFromPoint(at.x + x, at.y + y).slice(0, 3).map(e => e.id || e.localName).join('/'));
+    \\  for (const [x, y] of points) hits.push(document.elementsFromPoint(at.x + x, at.y + y).slice(0, 3).map(e => e.id || e.localName).join('/'));
     \\  return [...said, hits.join(' ')];
     \\};
     \\let touched = 0;
     \\const check = (what, change) => {
-    \\  for (let i = 0; i < 3; i++) ask();
+    \\  // A drawing is kept from the second question on, and an `ask` puts many.
+    \\  ask();
     \\  change();
-    \\  const kept = [ask(), ask(), ask()];
+    \\  const kept = [ask(), ask()];
     \\  document.body.dataset.touched = ++touched;
     \\  const fresh = ask();
     \\  kept.forEach((lines, i) => { for (const [n, line] of fresh.entries()) if (lines[n] !== line) { wrong.push(`${what}, read ${i + 1}: ${lines[n]?.slice(0, 300)}\n   not ${line.slice(0, 300)}`); break; } });
@@ -47,7 +51,11 @@ fn changes() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(drawing ++
-        \\const seen = new Set([ask().join()]), told = (what, change) => { const now = check(what, change).join(); if (seen.has(now)) wrong.push(what + ' changed nothing'); seen.add(now); };
+        \\let hits = ask().at(-1), shown = 0;
+        \\const seen = new Set([ask().join()]), told = (what, change) => {
+        \\  const all = check(what, change), now = all.join(); if (seen.has(now)) wrong.push(what + ' changed nothing'); seen.add(now);
+        \\  if (all.at(-1) !== hits) shown++; hits = all.at(-1);
+        \\};
         \\// The attributes, by name and through the objects of the SVG DOM.
         \\told('an attribute', () => $('r1').setAttribute('x', 3));
         \\told('a path', () => $('p').setAttribute('d', 'M30 30H75V75Z'));
@@ -87,6 +95,8 @@ fn changes() !void {
         \\const animated = make('animate', { attributeName: 'cx', from: 5, to: 9, dur: '10s', fill: 'freeze' }); $('dot').append(animated); $('u').setAttribute('href', '#sym'); $('s').pauseAnimations();
         \\told('a time of the drawing', () => $('s').setCurrentTime(4));
         \\told('another time of the drawing', () => $('s').setCurrentTime(8));
+        \\// An attribute of a box that no point is beside, a path by its far end, two declarations, and what is above it show in the other answers alone.
+        \\if (shown !== 26) wrong.push(`${shown} changes show at the points`);
         \\globalThis.answer = wrong.length ? wrong.join('\n') : 'right';
     );
     const answer = try page.evaluate("answer");

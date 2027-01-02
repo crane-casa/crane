@@ -201,6 +201,10 @@ const Args = struct {
     /// The executable's root file (`--written=FILE`, build.zig's -Dstay): its
     /// tests are compared with those that its files have (written.zig).
     written: ?[]const u8 = null,
+    /// The directory of its root file (`--files=DIR`): what the files there say
+    /// of their tests has to have each of the executable's, since build.zig's
+    /// -Dtest-filter does not make one for a test that no file says (written.zig `unsaid`).
+    files: ?[]const u8 = null,
 
     fn parse(arena: std.mem.Allocator, args: []const []const u8) !Args {
         var a: Args = .{};
@@ -290,6 +294,8 @@ const Args = struct {
                 a.patched = v;
             } else if (value(arg, "--written=")) |v| {
                 a.written = v;
+            } else if (value(arg, "--files=")) |v| {
+                a.files = v;
             } else if (value(arg, "--verify=")) |v| {
                 try verify.append(arena, v);
             } else if (value(arg, "--verify-batched=")) |v| {
@@ -349,6 +355,12 @@ const Args = struct {
     /// `tsan_timeout_factor` for an executable built with ThreadSanitizer.
     fn effectiveTimeout(a: Args) u32 {
         return if (a.sanitize_thread) a.timeout_s *| tsan_timeout_factor else a.timeout_s;
+    }
+
+    /// Whether its report goes to the error output, which the build shows as a step ends. In server mode the other one is the
+    /// protocol; of a step that repeats tests, which expects an exit code alone, the build does not read the other one at all.
+    fn saysOnStderr(self: Args) bool {
+        return self.listen or self.verify.len != 0;
     }
 
     /// The seed spec in force: `--launch-seed=` first; then, outside server
@@ -484,6 +496,8 @@ const usage =
     \\  --written=FILE    FILE is its root, and a compiler that stays has made it (build.zig's -Dstay): a test
     \\                    that no file has any more is not run, and nothing is when it lacks one that a
     \\                    file has
+    \\  --files=DIR       the directory of its root file: each of its tests has to be one that a file there
+    \\                    says to be there, as -Dtest-filter reads them before it makes an executable
     \\  --plain=PREFIX    with --many-browsers: the tests whose names start with PREFIX run without the
     \\                    busy Browser (a suite that links no V8 as an executable of its own; repeatable)
     \\
@@ -599,6 +613,14 @@ test "args: verify mode - prefixes, run counts, and never in server mode" {
     try std.testing.expectEqual(@as(u32, 1), v.verify_batched);
     try std.testing.expectEqual(@as(u32, 0), v.verify_alone);
     try std.testing.expectError(error.VerifyInServerMode, Args.parse(arena, &.{ "x", "--verify=a.", "--listen=-" }));
+}
+
+test "args: what a repetition says goes to the error output, which the build collects from a step that runs beside others" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expect((try Args.parse(arena, &.{ "x", "--verify=a.test." })).saysOnStderr());
+    try testing.expect(!(try Args.parse(arena, &.{"x"})).saysOnStderr());
 }
 
 test "args: --verify-may-miss, for a src/ module root's executable, is off unless asked and needs --verify" {
@@ -920,9 +942,7 @@ pub fn main(init: std.process.Init) !void {
         try w.flush();
         std.process.exit(2);
     };
-    // In server mode stdout is the protocol; the report goes to stderr,
-    // which the build runner shows.
-    const out = if (args.listen) &stderr_writer.interface else &stdout_writer.interface;
+    const out = if (args.saysOnStderr()) &stderr_writer.interface else &stdout_writer.interface;
     defer out.flush() catch {};
 
     const exe = args.exe.?;
@@ -981,6 +1001,11 @@ pub fn main(init: std.process.Init) !void {
             };
             tsan_skipped[i] = true;
         }
+    }
+    if (args.files) |directory| {
+        const unsaid = written_mod.unsaid(arena, io, directory, md.names) catch |err|
+            launcherFailure(out, "could not read the tests of the files in {s}: {f}", .{ name, directory, child_mod.FmtError{ .err = err } });
+        if (unsaid.len > 0) launcherFailure(out, "no file in {s} says that it has {s} ({d} such tests), so -Dtest-filter would not make this executable for it: tools/test_launcher/written.zig `Said` has to know this kind", .{ name, directory, unsaid[0], unsaid.len });
     }
     const gone: ?[]const bool = if (args.written) |root| found: {
         const found = written_mod.look(arena, io, root, md.names) catch |err|

@@ -9,7 +9,6 @@
 src/devtools/dom_events.zig std.debug.assert 1
 src/devtools/domains/page.zig unreachable 2
 src/devtools/ids.zig unreachable 3
-src/devtools/mcp/client.zig unreachable 1
 src/devtools/mcp/heap_formatter.zig unreachable 1
 src/devtools/mcp/json_error.zig unreachable 1
 src/devtools/node_ids.zig std.debug.assert 1
