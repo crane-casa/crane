@@ -8996,6 +8996,21 @@ pub fn build(b: *std.Build) void {
     number_hunt_test_step.dependOn(&run_number_hunt_tests.step);
     number_hunt_test_step.dependOn(&run_number_hunt_model_tests.step);
 
+    // What a server sends, made extreme (tools/answer_hunt.zig): it starts the crane that it is given, and is the server itself. A tool: std alone.
+    const answer_hunt_module = b.createModule(.{ .root_source_file = b.path("tools/answer_hunt.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true });
+    const answer_hunt_exe = b.addExecutable(.{ .name = "answer_hunt", .root_module = answer_hunt_module });
+    b.step("answer-hunt", "Build the tool that gives a crane extreme and damaged answers of a server (zig-out/bin/answer_hunt)").dependOn(&b.addInstallArtifact(answer_hunt_exe, .{}).step);
+    const run_answer_hunt_tests = addSuiteRun(b, launch, b.addTest(.{ .root_module = answer_hunt_module }), "tools-answer_hunt", null);
+    test_step.dependOn(&run_answer_hunt_tests.step);
+    const answer_hunt_test_step = b.step("answer-hunt-test", "Run the tests of tools/answer_hunt.zig, of its answers and of its changes alone");
+    answer_hunt_test_step.dependOn(&run_answer_hunt_tests.step);
+    for ([_][]const u8{ "answers", "changed" }) |name| {
+        const module = b.createModule(.{ .root_source_file = b.path(b.fmt("tools/answer_hunt/{s}.zig", .{name})), .target = b.graph.host, .optimize = .ReleaseSafe });
+        const run = addSuiteRun(b, launch, b.addTest(.{ .root_module = module }), b.fmt("tools-answer_hunt_{s}", .{name}), null);
+        test_step.dependOn(&run.step);
+        answer_hunt_test_step.dependOn(&run.step);
+    }
+
     // tools/build_probe.zig: what the configure would ask the machine, asked
     // at make time.
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = build_probe_module }), "tools-build_probe", null).step);

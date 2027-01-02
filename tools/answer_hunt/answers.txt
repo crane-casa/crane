@@ -1,0 +1,167 @@
+# What a server can answer, in the places where it can say a number, a length or a list (tools/answer_hunt.zig; tools/answer_hunt/answers.zig reads this).
+#
+# A line: what the text is, a tab, the ways in which the page meets it (hunt.js), a tab, the text. What the text is:
+#   head    one header or some, behind them a small page
+#   script  the same before a small script
+#   status  what stands behind "HTTP/1.1 "
+#   raw     the whole answer
+#   body    a type, a space, and the body of an answer that has that type
+#   coded   a coding, a space, and the body that is said to be in it
+#   socket  what follows when a WebSocket has been opened
+# In a text, {N} is each value of the list in answers.zig, one after the other, and {n2} {n4} {n8} are its bytes, the highest first, where it is a whole number. {1000*a} is "a" a thousand times, and
+# {1000#a#} "a0a1a2..."; both end at the first "}", and "\}" is one in them. \r \n \t \0 \\ and \x41 are bytes.
+
+# ---- caches and dates
+head	fetch,frame,bodies	Cache-Control: max-age={N}
+head	fetch	Cache-Control: max-age={N}, must-revalidate
+head	fetch	Cache-Control: s-maxage={N}, stale-while-revalidate={N}, stale-if-error={N}
+head	fetch	Cache-Control: max-age=1, stale-while-revalidate={N}
+head	fetch	Cache-Control: max-age="{N}", no-cache="{N}"
+head	fetch	Cache-Control: max-age={N}\r\nAge: {N}
+head	fetch	Cache-Control: max-age=100\r\nAge: {N}, {N}
+head	fetch,frame	Date: Thu, 01 Jan {N} 00:00:00 GMT\r\nCache-Control: max-age=5
+head	fetch	Date: Thu, 01 Jan {N} 00:00:00 GMT\r\nExpires: Thu, 01 Jan 9999 00:00:00 GMT
+head	fetch	Date: Thu, 01 Jan 1900 00:00:00 GMT\r\nExpires: Thu, 31 Dec 9999 23:59:59 GMT\r\nLast-Modified: Thu, 01 Jan {N} 00:00:00 GMT
+head	fetch,frame	Expires: {N}\r\nLast-Modified: {N}\r\nDate: {N}
+head	fetch,frame	Expires: Thu, {N} Jan 2030 {N}:{N}:{N} GMT\r\nLast-Modified: Thu, {N} Jan 2020 {N}:{N}:{N} GMT
+head	frame	Last-Modified: Thursday, 01-Jan-{N} 00:00:00 GMT
+head	frame	Last-Modified: Thu Jan {N} 00:00:00 {N}
+head	fetch	ETag: "{N}"\r\nVary: {N}
+head	fetch,frame	Pragma: {N}\r\nNo-Vary-Search: params=({N}), except=({N}), key-order={N}
+head	fetch	Use-As-Dictionary: match="{N}", id="{N}", ttl={N}
+# ---- parts of a body
+status	fetch,bodies,sound,picture	206 Partial\r\nContent-Range: bytes {N}-{N}/{N}
+status	fetch,bodies,sound,picture	206 Partial\r\nContent-Range: bytes 0-{N}/*
+status	fetch,sound	206 Partial\r\nContent-Range: bytes {N}-5/10
+status	fetch,sound	416 No\r\nContent-Range: bytes */{N}
+head	fetch,sound	Accept-Ranges: {N}
+# ---- who may read, and what a page may do
+head	others	Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Methods: PUT\r\nAccess-Control-Max-Age: {N}\r\nAccess-Control-Expose-Headers: {N}
+head	others	Access-Control-Allow-Origin: {N}\r\nAccess-Control-Allow-Headers: {N}\r\nAccess-Control-Allow-Methods: {N}
+head	fetch,frame	Strict-Transport-Security: max-age={N}; includeSubDomains
+head	fetch,frame	Content-Security-Policy: {N}
+head	fetch,frame	Content-Security-Policy: script-src 'nonce-{N}' 'sha256-{N}' http://*:{N} *.{N}:*; report-uri {N}; sandbox {N}
+head	frame	Content-Security-Policy-Report-Only: default-src {N}; report-to {N}
+head	frame	Content-Security-Policy: script-src {8000#http://h#.example:1/a }
+head	frame	Content-Security-Policy: {20000#x# y;}
+head	fetch,frame	Permissions-Policy: geolocation=({N} "{N}"), camera=(self "{N}")
+head	frame	Permissions-Policy: a={100000*(}
+head	frame	Document-Policy: {N}\r\nReferrer-Policy: {N}, {N}, origin\r\nX-Frame-Options: {N}
+head	fetch,frame	Cross-Origin-Opener-Policy: {N}\r\nCross-Origin-Embedder-Policy: require-corp; report-to="{N}"\r\nCross-Origin-Resource-Policy: {N}
+head	fetch,frame	Origin-Agent-Cluster: ?{N}\r\nService-Worker-Allowed: {N}
+head	fetch,frame	Clear-Site-Data: "{N}"
+head	frame	Integrity-Policy: blocked-destinations=({N}), endpoints=({N})
+# ---- what is told to others
+head	fetch,frame	Reporting-Endpoints: a="{N}", {N}="/r"
+head	frame	Report-To: {"group":"a","max_age":{N},"endpoints":[{"url":"{N}","priority":{N},"weight":{N}}]}\r\nNEL: {"report_to":"a","max_age":{N},"success_fraction":{N}}
+head	frame	Report-To: {200000*[}
+head	fetch,frame	Server-Timing: a;dur={N};desc={N}, b;{N}={N}
+head	fetch,frame	Server-Timing: a;dur="{N}";desc="{N}"\r\nTiming-Allow-Origin: {N}
+# ---- links and where to go
+head	frame	Link: <{N}>; rel={N}; as={N}; imagesrcset="{N} {N}w, {N} {N}x"; imagesizes="{N}px"
+head	frame	Link: </x>; rel=preload; as=style; media="(min-width: {N}px)"; fetchpriority={N}; title*=UTF-8''{N}
+head	frame	Link: <a>; rel="{100000*\\"}
+head	frame	Refresh: {N}; url=/none
+head	frame	Refresh: {N}.{N}
+status	fetch,others,frame,picture,script,style,socket,events	302 Found\r\nLocation: {N}
+status	fetch,frame	302 Found\r\nLocation: http://127.0.0.1:{N}/
+status	fetch,frame	302 Found\r\nLocation: http://{N}/
+status	fetch,frame,picture	302 Found\r\nLocation: /{60000*../}
+status	fetch,frame,picture	302 Found\r\nLocation: http://{50000*a.}/
+status	fetch,frame	302 Found\r\nLocation: http://xn--{60000*9}/
+status	fetch,frame,script	302 Found\r\nLocation: data:text/html;{N},x
+head	frame,script	SourceMap: {N}
+# ---- names and cookies
+head	fetch,frame	Set-Cookie: a=b; Max-Age={N}
+head	fetch,frame	Set-Cookie: a=b; Expires=Thu, 01 Jan {N} 00:00:00 GMT
+head	fetch,frame	Set-Cookie: a=b; Expires=Thu, {N} Jan 2030 {N}:{N}:{N} GMT
+head	fetch,frame	Set-Cookie: a{N}={N}; Domain={N}; Path=/{N}; SameSite={N}; Secure; Partitioned
+head	fetch,frame	{5000#Set-Cookie: c#=#; Max-Age=9999\r\n}X: y
+head	frame	Content-Disposition: inline; filename="{N}"
+head	fetch,frame	Content-Disposition: attachment; filename*={N}''%ff%00%; filename="{N}"
+status	fetch,frame	401 No\r\nWWW-Authenticate: Digest realm="{N}", nonce="{N}", qop="{N}", algorithm={N}
+head	fetch	Alt-Svc: h2="{N}:{N}"; ma={N}, h3=":{N}"; ma={N}; persist={N}
+head	fetch	Accept-CH: {N}\r\nCritical-CH: {N}\r\nPriority: u={N}, i={N}
+status	fetch,events	503 Busy\r\nRetry-After: {N}
+# ---- types
+raw	fetch,bodies,frame	HTTP/1.1 200 OK\r\nContent-Type: {N}\r\nContent-Length: 4\r\n\r\nabcd
+raw	fetch,bodies,frame	HTTP/1.1 200 OK\r\nContent-Type: text/html; charset="{N}"; {N}={N}\r\nContent-Length: 4\r\n\r\nabcd
+raw	bodies,frame,picture	HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary={N}\r\n\r\n--{N}\r\nContent-Type: text/html\r\nContent-Length: {N}\r\n\r\npart\r\n--{N}--
+raw	bodies	HTTP/1.1 200 OK\r\nContent-Type: multipart/form-data; boundary={N}\r\n\r\n--{N}\r\nContent-Disposition: form-data; name="{N}"; filename="{N}"\r\n\r\nx\r\n--{N}--\r\n
+# ---- the status line, and where an answer ends
+status	fetch,others,frame,bodies,picture,events	{N} OK
+status	fetch,frame	200 {90000*a}
+raw	fetch,frame	HTTP/{N}.{N} 200 OK\r\nContent-Length: 2\r\n\r\nab
+raw	fetch,frame	{N} 200 OK\r\n\r\nab
+raw	fetch,frame,bodies,picture,sound,script	HTTP/1.1 200 OK\r\nContent-Length: {N}\r\nConnection: close\r\n\r\nabcd
+raw	fetch,frame	HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Length: {N}\r\nConnection: close\r\n\r\nabcd
+raw	fetch,frame	HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: {N}\r\nConnection: close\r\n\r\n4\r\nabcd\r\n0\r\n\r\n
+raw	fetch,frame,bodies,picture,script	HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{N}\r\nabcd\r\n0\r\n\r\n
+raw	fetch,frame	HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4;x={N}\r\nabcd\r\n0\r\nX-T: {N}\r\n\r\n
+raw	fetch,frame	HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{200000*1\r\na\r\n}0\r\n{20000*X: y\r\n}\r\n
+raw	fetch,frame	{20000*HTTP/1.1 100 Continue\r\nX: y\r\n\r\n}HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nab
+raw	fetch,frame	{2000#HTTP/1.1 103 Early\r\nLink: </none#>; rel=preload; as=image\r\n\r\n}HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nab
+raw	fetch,frame	HTTP/1.1 200 OK\r\n{10000#X-#: y\r\n}Content-Length: 2\r\nConnection: close\r\n\r\nab
+raw	fetch,frame	HTTP/1.1 200 OK\r\nX-A: {N}\r\n folded {N}\r\n{N}: x\r\nContent-Length: 2\r\nConnection: close\r\n\r\nab
+raw	fetch,frame,picture,script,font,sound	\0
+raw	fetch,frame	{100000*\r\n}
+# ---- event streams
+raw	events	HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nretry: {N}\nid: {N}\nevent: {N}\ndata: {N}\n\n
+raw	events	HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{200000*data: a\n\n}
+raw	events	HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{1000000*data\n}\n
+raw	events	HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {20000000*a}
+# ---- codings
+coded	coded,picture,script,style,frame	gzip \x1f\x8b\x08\0\0\0\0\0\0\xff\x63{520000*\x18\x05\xa3\x60\x14\x8c\x82\x51\x30\x0a\x46\xc1\x28}
+coded	coded,bodies,sound	deflate \x63{520000*\x18\x05\xa3\x60\x14\x8c\x82\x51\x30\x0a\x46\xc1\x28}
+coded	coded,picture,font,style,frame	zstd \x28\xb5\x2f\xfd\0\x58{8191*\x02\0\x10\0}\x03\0\x10\0
+coded	coded	gzip \x1f\x8b\x08\x1f\0\0\0\0\0\xff{n2}{1000*a}
+coded	coded	zstd \x28\xb5\x2f\xfd\xe0{n8}\x01\0\0
+coded	coded	zstd \x28\xb5\x2f\xfd\xa0{n4}\x02\0\x10\0\x03\0\x10\0
+coded	coded	{N} abcd
+coded	coded	{3000*gzip,} \x1f\x8b\x08\0\0\0\0\0\0\xff\x03\0\0\0\0\0\0\0\0\0
+# ---- sockets
+socket	socket	\x81\x7f{n8}aaaaaaaa
+socket	socket	\x82\x7f{n8}aaaaaaaa
+socket	socket	\x01\x7f{n8}aaaaaaaa
+socket	socket	\x89\x7f{n8}aaaaaaaa
+socket	socket	\x88\x7f{n8}aaaaaaaa
+socket	socket	\x88\x7e{n2}aaaaaaaa
+socket	socket	\x88\x05{n2}abc
+socket	socket	\x88\x05\x03\xe8\xed\xa0\x80
+socket	socket	\xc1\x05aaaaa\xf1\x01a
+socket	socket	\x01\0{1000000*\0\0}\x80\0
+socket	socket	{200000*\x89\x01a}\x81\x02ok
+socket	socket	{200000*\x81\0}
+# ---- documents that go on and on
+body	xml,frame	text/xml <a{N}>&#{N};&#x{N};</a{N}>
+body	xml,frame,picture	text/xml <a {100000# b#="c"}/>
+body	xml,frame	text/xml <a {5000# xmlns:b#="c"}>{5000*<b1:c/>}</a>
+body	xml,frame	text/xml {100000*<a>}
+body	xml,frame	text/xml <!DOCTYPE a [<!ATTLIST a {2000# b# CDATA "c"}>]><a>{2000*<a/>}</a>
+body	xml,frame	text/xml <!DOCTYPE a [<!ENTITY e "{100000*x}">]><a b="{3000*&e;}">{3000*&e;}</a>
+body	xml,frame	text/xml <!DOCTYPE a [<!ENTITY % p "%p;">%p;<!ENTITY b "&b;">]><a c="&b;">&b;</a>
+body	xml,frame	text/xml <!DOCTYPE a [<!ELEMENT a {100000*(}b{100000*)}>]><a/>
+body	picture,frame	image/svg+xml <svg xmlns="http://www.w3.org/2000/svg" width="{N}" height="{N}" viewBox="0 0 {N} {N}"><rect width="{N}" height="{N}" rx="{N}"/></svg>
+body	picture,frame	image/svg+xml <svg xmlns="http://www.w3.org/2000/svg" width="90" height="90"><pattern id="p" width="{N}" height="{N}" patternUnits="userSpaceOnUse"><rect width="4" height="4"/></pattern><rect width="90" height="90" fill="url(#p)"/></svg>
+body	picture,frame	image/svg+xml <svg xmlns="http://www.w3.org/2000/svg" width="90" height="90"><pattern id="p" width="9" height="9" patternUnits="userSpaceOnUse"><rect width="4" height="4"/></pattern><rect width="90" height="90" fill="url(#p)"/></svg>
+body	picture,frame	image/svg+xml <svg xmlns="http://www.w3.org/2000/svg" width="90" height="90"><g id="a"><use href="#a"/><use href="#b"/></g><g id="b"><use href="#a"/></g><mask id="m"><rect width="9" height="9" mask="url(#m)"/></mask><rect width="9" height="9" mask="url(#m)"/></svg>
+body	picture,frame	image/svg+xml <svg xmlns="http://www.w3.org/2000/svg" width="90" height="90"><rect id="r" width="9" height="9"/>{20000*<use href="#r"/>}</svg>
+body	picture,frame	image/svg+xml <svg xmlns="http://www.w3.org/2000/svg" width="90" height="90"><path stroke="red" stroke-width="{N}" stroke-dasharray="{N} {N}" stroke-miterlimit="{N}" d="M{N} 0L90 {N}A{N} {N} 0 1 1 9 9"/><g transform="scale({N}) rotate({N} {N} {N})"><text font-size="{N}">a</text></g></svg>
+body	picture,frame	image/svg+xml <svg xmlns="http://www.w3.org/2000/svg" width="90" height="90"><filter id="f" x="{N}" width="{N}"><feGaussianBlur stdDeviation="{N}"/><feTurbulence numOctaves="{N}" baseFrequency="{N}"/><feMorphology radius="{N}"/><feOffset dx="{N}"/></filter><rect width="9" height="9" filter="url(#f)"/></svg>
+body	picture,frame	image/svg+xml <svg xmlns="http://www.w3.org/2000/svg" width="90" height="90">{4000*<g opacity=".5" transform="rotate(1)">}<rect width="9" height="9"/>{4000*</g>}</svg>
+body	style	text/css div p{width:{N}px;z-index:{N};columns:{N};font-size:{N}px;line-height:{N};grid-template-columns:repeat({N},1px)}
+body	style	text/css {100000*@media all{}
+body	style	text/css a{width:calc({200000*(}
+body	style	text/css {50000*:not(}a{50000*)}{}
+body	style	text/css :root{--a0:x;{11#--b#:var(--a#) var(--a#);}--a1:var(--b0) var(--b0)}p{color:var(--b1)}
+body	script	text/javascript {1000000*(}
+body	script	application/json {1000000*[}
+body	script	application/json 1e{1000000*9}
+body	links	application/manifest+json {"icons":[{20000*{"src":"/none","sizes":"999999999999x999999999999"\},}{}]}
+body	track	text/vtt WEBVTT\n\n{N}:59:59.999 --> {N}:59:59.999 line:{N} position:{N}% size:{N}%\nb<{N}:59:59.999>c\n\nREGION\nid:a\nwidth:{N}%\nlines:{N}\nregionanchor:{N}%,{N}%\n
+body	track	text/vtt WEBVTT\n\n00:00.000 --> 00:09.000\n{100000*<b>}
+body	track	text/vtt WEBVTT\n\n{5000*00:00.000 --> 99:59.999\na\n\n}
+body	bodies,frame,script	text/html;charset=gb18030 <p>a\x84\x31\xa4{N}\xfe
+body	bodies,frame,script	text/html;charset=iso-2022-jp <p>a\x1b$B!{N}\x1b
+body	bodies,frame,script	text/html;charset=utf-16le a\0\0\xd8{N}\xd8
+body	bodies,frame,script	text/html;charset=big5 <p>a\x88\x62{N}\x88
