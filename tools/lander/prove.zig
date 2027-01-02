@@ -90,6 +90,8 @@ pub const Change = struct {
     tests: []const []const u8 = &.{},
     /// Of those, the ones that differ from main's at the commit of the failing test already.
     red_tests: []const []const u8 = &.{},
+    /// Whether a test of the launcher (tools/test_launcher/), which cannot repeat its own, differs there too.
+    red_launcher: bool = false,
     /// Which tests of these files are new or changed themselves, at the tip and at that commit; null where the
     /// build of the commit does not know -Dverify-touched.
     touched: ?[]const u8 = null,
@@ -130,6 +132,10 @@ fn isHeldList(path: []const u8) bool {
     return for (held_lists) |l| {
         if (std.mem.eql(u8, l, path)) break true;
     } else false;
+}
+
+fn isLauncher(path: []const u8) bool {
+    return std.mem.startsWith(u8, path, "tools/test_launcher/") and std.mem.endsWith(u8, path, ".zig");
 }
 
 /// The jobs of a change. The ones that take longest are first: they begin first where not all find room.
@@ -176,6 +182,11 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
         try command.appendSlice(arena, " -Dlaunch-seed=random -j4 --summary line");
         try out.append(arena, .{ .name = "lists", .kind = .build, .command = command.items });
     }
+    // The launcher repeats every program's tests but its own.
+    for (change.paths) |p| if (isLauncher(p)) {
+        try out.append(arena, .{ .name = "launcher", .kind = .build, .command = "zig build test-launcher -j4 --summary line" });
+        break;
+    };
     const only_documents = for (change.paths) |p| {
         if (!reaches.isDocument(p)) break false;
     } else true;
@@ -202,7 +213,8 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
     }
     if (apart.items.len > 0) try out.append(arena, .{ .name = "repeated", .kind = .repeated, .files = apart.items, .command = try std.fmt.allocPrint(arena, "zig build {s} -j4 --summary line", .{try verifyWords(arena, apart.items, change.touched)}) });
     // A test that never ends is no reason to wait for it fifteen times.
-    if (change.red_tests.len > 0) try out.append(arena, .{ .name = "red", .kind = .red, .command = try std.fmt.allocPrint(arena, "zig build {s} -Dlaunch-timeout=60 -j4 --summary line", .{try verifyWords(arena, change.red_tests, change.red_touched)}) });
+    const of_red = if (change.red_tests.len > 0) try std.fmt.allocPrint(arena, " {s} -Dlaunch-timeout=60", .{try verifyWords(arena, change.red_tests, change.red_touched)}) else "";
+    if (of_red.len > 0 or change.red_launcher) try out.append(arena, .{ .name = "red", .kind = .red, .command = try std.fmt.allocPrint(arena, "zig build{s}{s} -j4 --summary line", .{ of_red, if (change.red_launcher) " test-launcher" else "" }) });
     return out.items;
 }
 
@@ -255,6 +267,17 @@ fn differences(arena: Allocator, files: []const []const u8, names: []const []con
 fn turned(arena: Allocator, red: []const results.Failure, passed: []const []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     for (red) |f| if (f.kind == .@"test") for (f.names) |name| for (passed) |p| if (std.mem.eql(u8, p, name)) try addOnce(arena, &out, name);
+    return out.items;
+}
+
+/// `passed`, and those of the tests in `found` that the launcher's files have at the tip: its own run there has all of them, and
+/// where one fails the whole proof does.
+fn withLauncher(r: *const Run, tip: []const u8, paths: []const []const u8, found: []const results.Failure, passed: []const []const u8) ![]const []const u8 {
+    var titles: std.array_hash_map.String(void) = .empty;
+    for (paths) |p| if (isLauncher(p)) for (try r.titles(tip, p)) |title| try titles.put(r.arena, title, {});
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.appendSlice(r.arena, passed);
+    for (found) |f| if (f.kind == .@"test") for (f.names) |name| if (titles.contains(titleOf(name))) try out.append(r.arena, name);
     return out.items;
 }
 
@@ -546,10 +569,12 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
             const is_own = for (change.paths) |own| {
                 if (std.mem.eql(u8, own, p)) break true;
             } else false;
-            if (is_own and reaches.mayHoldTests(p) and (try r.titles(red.?, p)).len > 0) try red_tests.append(arena, p);
+            if (!is_own) continue;
+            if (isLauncher(p) and (try r.titles(red.?, p)).len > 0) change.red_launcher = true;
+            if (reaches.mayHoldTests(p) and (try r.titles(red.?, p)).len > 0) try red_tests.append(arena, p);
         }
         change.red_tests = red_tests.items;
-        if (red_tests.items.len == 0) return refuse(r, "at {s} no test differs from {s}'s: commit the failing test before the repair", .{ rev, below.name });
+        if (red_tests.items.len == 0 and !change.red_launcher) return refuse(r, "at {s} no test differs from {s}'s: commit the failing test before the repair", .{ rev, below.name });
     } else if (code != null and options.no_red == null)
         return refuse(r, "{s} changed, and no failing test is named: --red=<the commit that has the test and not the repair>, or --no-red=<why nothing could fail>", .{code.?});
 
@@ -655,7 +680,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
             try r.say("== {s}: it ran at {s}{s}, not at {s}: {s}", .{ a.check.name, job.?.commit[0..9], if (job.?.clean) "" else " with changes", a.ask.commit[0..9], try logOf(r, a) });
             bad += 1;
         } else if (a.check.kind == .red) {
-            turned_names = try turned(arena, found, passed);
+            turned_names = try turned(arena, found, if (change.red_launcher) try withLauncher(r, tip, change.paths, found, passed) else passed);
             if (turned_names.len > 0) continue;
             bad += 1;
             try r.say("== red: at {s} no test failed that passes now: {s}", .{ a.ask.commit[0..9], try logOf(r, a) });
@@ -895,6 +920,50 @@ test "a change's jobs come from its files" {
         try testing.expect(std.mem.find(u8, list[2].command, "-Dtest-filter='ab_dirs.test.*'") != null and std.mem.find(u8, list[2].command, "-Dtest-filter='config.test.*'") != null);
     }
     try testing.expectEqualStrings("tests-html check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/platform/kit/html_layout/block.zig"} })));
+}
+
+test "the launcher's own tests run by a step of theirs, at the tip and at the commit of the failing one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    try lane.repository.do(&.{ "switch", "-q", "-C", "lane/x", "main" });
+    try lane.write("tools/test_launcher/order.zig", "test \"a note is kept\" {}\n");
+    lane.red = try lane.repository.commit("red", 1_700_000_200);
+    try lane.write("tools/test_launcher/order.zig", "// repaired\ntest \"a note is kept\" {}\n");
+    lane.tip = try lane.repository.commit("green", 1_700_000_300);
+    const fails = "test\n+- test-launcher\n   +- run test test_launcher 3 pass, 1 fail (4 total)\nerror: 'order.test.a note is kept' failed:\n       expected 1, found 2\nfailed command: x";
+    var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{
+        .{ .name = "launcher", .log = try lane.log(lane.tip, 0, "") },
+        .{ .name = "check", .log = try lane.log(lane.tip, 0, "") },
+        .{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, fails) },
+    } };
+    defer fake.deinit();
+    try testing.expectEqual(0, try lane.prove_(&fake, .{ .red = "HEAD~1", .message = try lane.message() }));
+    try lane.expectSaid("is handed in: 3 jobs passed, 0 tests repeated, 1 seen to fail at ");
+    for (fake.started.items) |j| if (std.mem.eql(u8, j.name, "launcher") or std.mem.eql(u8, j.name, "red")) try testing.expectEqualStrings("zig build test-launcher -j4 --summary line", j.command);
+    // One that fails there and is no test of the change says nothing of it.
+    fake.ends = &.{.{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, "test\n+- run test test_launcher 3 pass, 1 fail (4 total)\nerror: 'order.test.another' failed:\nfailed command: x") }};
+    try lane.write("tools/test_launcher/order.zig", "// repaired twice\ntest \"a note is kept\" {}\n");
+    lane.tip = try lane.repository.commit("green again", 1_700_000_400);
+    try testing.expect(try lane.prove_(&fake, .{ .red = "HEAD~2" }) != 0);
+}
+
+test "a test of the launcher beside one of a directory: one command has both at the commit of the failing one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const both = try plan(arena, .{
+        .paths = &.{ "tests/dom/node_test.zig", "tools/test_launcher/order.zig" },
+        .tests = &.{"tests/dom/node_test.zig"},
+        .red_tests = &.{"tests/dom/node_test.zig"},
+        .red_launcher = true,
+    });
+    try testing.expectEqualStrings("tests-dom launcher check red", try listOf(arena, both));
+    try testing.expectEqualStrings("zig build test-verify -Dverify-files=tests/dom/node_test.zig -Dlaunch-timeout=60 test-launcher -j4 --summary line", both[3].command);
 }
 
 test "a changed test is repeated by the command that makes its program, and by one of its own where no directory of the change does" {

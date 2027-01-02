@@ -1786,26 +1786,13 @@ fn endDeclaration(out: *std.ArrayList(u8), allocator: Allocator, value: usize, i
 /// The names the CSS specifications define for declarations - properties
 /// and at-rule descriptors (a @font-face rule's block keeps `src` and
 /// `font-display` for read-back) - webref's CSS data, vendored and dated in
-/// spec_declaration_names.txt. A declaration Crane does not support must
+/// spec_declaration_names.txt, one a line in the order of their bytes behind
+/// the lines that begin with "#". A declaration Crane does not support must
 /// name one to be kept for read-back.
-const spec_declaration_names = blk: {
-    @setEvalBranchQuota(1_000_000);
-    const text = @embedFile("spec_declaration_names.txt");
-    var count: usize = 0;
-    var lines = std.mem.tokenizeScalar(u8, text, '\n');
-    while (lines.next()) |line| {
-        if (line[0] != '#') count += 1;
-    }
-    var entries: [count]struct { []const u8 } = undefined;
-    var i: usize = 0;
-    lines = std.mem.tokenizeScalar(u8, text, '\n');
-    while (lines.next()) |line| {
-        if (line[0] == '#') continue;
-        entries[i] = .{line};
-        i += 1;
-    }
-    break :blk std.StaticStringMap(void).initComptime(entries);
-};
+///
+/// It is read as it is: a table of it took the compiler three seconds for each
+/// program, and fifteen kilobytes of every process (GitHub #2611).
+const spec_declaration_names = @embedFile("spec_declaration_names.txt");
 
 /// None of them is longer.
 const spec_name_length = 64;
@@ -1814,8 +1801,22 @@ const spec_name_length = 64;
 /// some CSS specification defines (`spec_declaration_names`).
 fn isSpecDeclarationName(name: []const u8) bool {
     var buffer: [spec_name_length]u8 = undefined;
-    if (name.len > buffer.len) return false;
-    return spec_declaration_names.has(std.ascii.lowerString(&buffer, name));
+    if (name.len == 0 or name.len > buffer.len or name[0] == '#') return false;
+    const wanted = std.ascii.lowerString(&buffer, name);
+    // Where the lines begin that it may be among. ("#" is before every name.)
+    var from: usize = 0;
+    var to: usize = spec_declaration_names.len;
+    while (from < to) {
+        const middle = from + (to - from) / 2;
+        const line = if (std.mem.lastIndexOfScalar(u8, spec_declaration_names[from..middle], '\n')) |before| from + before + 1 else from;
+        const end = std.mem.indexOfScalarPos(u8, spec_declaration_names, middle, '\n') orelse spec_declaration_names.len;
+        switch (std.mem.order(u8, spec_declaration_names[line..end], wanted)) {
+            .eq => return true,
+            .lt => from = end + 1,
+            .gt => to = line,
+        }
+    }
+    return false;
 }
 
 const all_longhand_count = Shorthand.all.longhands().len;
@@ -2241,10 +2242,27 @@ test "unsupported properties a CSS spec defines are kept for read-back only; any
 }
 
 test "the vendored CSS spec declaration names: webref's 920 property and descriptor names, ASCII lowercase" {
-    try testing.expectEqual(@as(usize, 920), spec_declaration_names.keys().len);
-    for (spec_declaration_names.keys()) |name| {
+    var count: usize = 0;
+    var before: []const u8 = "#";
+    var lines = std.mem.tokenizeScalar(u8, spec_declaration_names, '\n');
+    while (lines.next()) |name| : (before = name) {
+        if (name[0] == '#') {
+            try testing.expect(before[0] == '#');
+            try testing.expect(!isSpecDeclarationName(name));
+            continue;
+        }
+        count += 1;
         for (name) |c| try testing.expect(c == '-' or std.ascii.isLower(c) or std.ascii.isDigit(c));
+        // Each is found, and nothing beside it.
+        try testing.expect(std.mem.lessThan(u8, before, name) and name.len <= spec_name_length);
+        try testing.expect(isSpecDeclarationName(name));
+        var buffer: [spec_name_length + 1]u8 = undefined;
+        try testing.expect(!isSpecDeclarationName(try std.fmt.bufPrint(&buffer, "{s}0", .{name})));
+        const shorter = name[0 .. name.len - 1];
+        try testing.expectEqual(std.mem.indexOf(u8, spec_declaration_names, try std.fmt.bufPrint(&buffer, "\n{s}\n", .{shorter})) != null, isSpecDeclarationName(shorter));
     }
+    try testing.expectEqual(@as(usize, 920), count);
+    for ([_][]const u8{ "", "#", "0", "a", "~", "-", "zzz", "\n", "color\nz" }) |name| try testing.expect(!isSpecDeclarationName(name));
     try testing.expect(isSpecDeclarationName("color"));
     try testing.expect(isSpecDeclarationName("SCROLL-TIMELINE-NAME"));
     try testing.expect(isSpecDeclarationName("-webkit-box-flex"));
