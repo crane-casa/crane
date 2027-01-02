@@ -3277,3 +3277,10 @@ kind = user-ruling
 why = 3 -> 2 in generation 313 (main d87b55a62), as in generation 273: "LoAF script: StreamPromise.resolve resolve-promise," lost in none of three re-runs. The test passes only when a fetched body comes early enough; its own race, reported as web-platform-tests/wpt#67143 (GitHub #1255).
 date = 2027-01-01
 decision = as for generation 273, main's ruling train-227 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[html/webappapis/dynamic-markup-insertion/html-unsafe-methods/Document-parseHTMLUnsafe-url-base.html]
+generation = 314
+kind = user-ruling
+why = 6 -> 0 in generation 314 (main 2aceb90a5), as in generation 312: the page's iframe has onload="window.resolveLoadPromise()", and the function is defined by the script after it (resources/parseHTMLUnsafe-url-tests.js), so a frame that loads before that script has come ends the test with "window.resolveLoadPromise is not a function", which is what this run said; lost in none of three re-runs. The fault of the test that is reported as web-platform-tests/wpt#65281 (GitHub #356).
+date = 2027-01-01
+decision = as for generation 283, main's ruling train-243 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
