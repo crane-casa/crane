@@ -1225,6 +1225,16 @@ pub fn halfOf(face: *const Face, character: u21, on: trims.On) ?platform.FontHal
     return if (face.square or character < 0x3000) null else machine_fonts.halfOf(face, character, on);
 }
 
+/// Whether `quote`, ‘ or “, is as wide as an ideograph in the font that shows it. What a feature of the style makes of it says nothing: a mark without its empty half is one of Chinese as before.
+pub fn isWideQuote(face: *const Face, quote: u21) bool {
+    if (face.base) |base| return isWideQuote(base, quote);
+    const fonts = face.page orelse return unitsOf(face, quote) >= units_per_em;
+    return switch (fonts.fontOf(quote)) {
+        .page => |own| own.advances.wide_quotes[@intFromBool(quote == 0x201C)],
+        .installed => |own| isWideQuote(own.face, quote),
+    };
+}
+
 pub fn unitsOf(face: *const Face, cp: u21) callconv(hot) u16 {
     return if (cp >= 0x20 and cp <= 0xFF) face.advances[cp - 0x20] else unitsPast(face, cp);
 }

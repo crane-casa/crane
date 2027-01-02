@@ -5862,6 +5862,8 @@ pub const FontAdvances = struct {
     /// The marks of Chinese and Japanese that the face can take the empty half of, by their characters, along a line and down one (src/picture/glyphs/halves.zig).
     halves: []const FontHalf = &.{},
     halves_down: []const FontHalf = &.{},
+    /// Whether the face's ‘ and “ for the text's language are an em wide, as an ideograph is, before a feature takes the empty half of them away.
+    wide_quotes: [2]bool = @splat(false),
     /// Of a text on lines that go down whose style asks for a feature that moves letters there ("vhal", "vpal"): by their characters how much less than an em each takes where it stands upright.
     stands: []const FontHalf = &.{},
 

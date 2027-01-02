@@ -365,6 +365,10 @@ const Letters = struct {
             its_joins = widths;
             advances.joins = .{ .letters = &widths.letters, .lam_alef = widths.lam_alef };
         }
+        for (&advances.wide_quotes, [_]u21{ 0x2018, 0x201C }) |*is_wide, quote| {
+            const glyph = (Shown{ .characters = &characters }).glyphOf(quote);
+            is_wide.* = glyph != 0 and self.unitsOf(&characters, scalars, glyph, &steps) >= self.units;
+        }
         advances.average, advances.widest = self.ofFields(if (self.zero) |glyph| self.unitsOf(&characters, scalars, glyph, &steps) else null);
         var pages: Pages = .{ .allocator = self.allocator };
         defer pages.deinit();

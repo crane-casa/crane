@@ -911,7 +911,7 @@ pub const Collector = struct {
             const hyphen = self.hyphenBehind(&it);
             const last = self.place.cp;
             var may_end = self.place.takes(rules, cp, data[next..]);
-            if (!may_end and matters and (cp == 0x201C or cp == 0x2018)) may_end = self.opensInChinese(index, rules, last);
+            if (!may_end and (cp == 0x201C or cp == 0x2018)) may_end = self.opensInChinese(index, face, rules, last, cp);
             if (!may_end and unspaced.mayBe(cp)) may_end = try self.beginsWord(rules, cp, data, i, last);
             // CSS Text 3 4.1.2: "other space separators" at a line's end hang there, and what may stand before one is no line's end (UAX #14 LB21).
             if (cp >= 0x1680 and isOtherSeparator(cp)) {
@@ -972,11 +972,13 @@ pub const Collector = struct {
         }
     }
 
-    /// Whether a line may end before an opening quotation mark of text `index` that is behind `last`, though what follows is no letter of Chinese, or nothing (UAX #14, LB19a, which takes a mark there for one that may
-    /// close as well): it may in Chinese, where “ opens as 「 does and no line ends with it. Chrome 160 has it so of “ in Chinese, Safari 27.3 of both marks in every language, and Firefox 162 of none.
+    /// Whether a line may end before `cp`, an opening quotation mark of text `index` that is behind `last`, though what follows is no letter of Chinese, or nothing (UAX #14, LB19a, which takes a mark there for one
+    /// that may close as well): it may in Chinese, where a mark as wide as an ideograph opens as 「 does and no line ends with it. `text-spacing-trim` has no say in it: that is how wide a mark is (CSS Text 4 8.5). Chrome 160
+    /// has it so of “ in Chinese in such a font, whatever the trim, and not of ‘, which opens as much; Safari 27.3 has it of both marks in every language and font, and Firefox 162 of none.
     /// WPT css/css-text/text-spacing-trim/text-spacing-trim-start-001.html.
-    noinline fn opensInChinese(self: *Collector, index: Index, rules: line_breaks.Rules, last: u21) bool {
+    noinline fn opensInChinese(self: *Collector, index: Index, face: *const text_metrics.Face, rules: line_breaks.Rules, last: u21, cp: u21) bool {
         if (rules.words == .keep_all or !segment_breaks.isIdeographic(last) or trims.classOf(last) == .open) return false;
+        if (!text_metrics.isWideQuote(face, cp)) return false;
         return switch (box_tree.hanOf(self.ctx.tree, self.ctx.reader, index)) {
             .simplified, .traditional, .hong_kong => true,
             .unsaid, .japanese, .korean => false,

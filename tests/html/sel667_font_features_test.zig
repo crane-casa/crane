@@ -277,6 +277,45 @@ test "one of two empty halves beside one another is taken away, and one at the e
     try helpers.onFreshThread(trimmedWidths);
 }
 
+/// Where a line may end before a quotation mark that opens, behind ideographs and with nothing behind it (UAX #14, LB19a; GitHub #2657): four of them and the mark in a box that is four wide. In Chrome 160 before “ in Chinese, if the font
+/// has it as wide as an ideograph, whatever `text-spacing-trim` says, whether it is in the same element, and where a feature takes its empty half away; and not before ‘. In Safari 27.3 before both marks in every language and font, and in
+/// Firefox 162 before none. Here ‘, which opens what is quoted in a quotation, is as “ is. By CSS Text 4 8.5 the property says how wide the marks are, and nothing of where a line may end.
+fn openingQuotes() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try open();
+    defer page.close();
+    try page.run(
+        \\const rows = [];
+        \\for (const family of ['noto', 'serif']) for (const trim of ['normal', 'space-all', 'space-first', 'trim-start']) {
+        \\  const out = [];
+        \\  for (const language of ['zh-hans', 'zh-hant', 'ja', 'en']) for (const mark of ['“', '‘']) for (const html of [`国国国国${mark}`, `国国国国<i style="font-style: normal">${mark}</i>`, `国国国国<i style='font-style: normal; font-feature-settings: "halt"'>${mark}</i>`]) {
+        \\    const s = document.createElement('div'); s.lang = language; s.style.cssText = `font: 20px ${family}; width: 4em; text-spacing-trim: ${trim}`; s.innerHTML = html; document.body.append(s);
+        \\    const r = document.createRange(); r.setStart(s.firstChild, 3); r.setEnd(s.firstChild, 4); const last = r.getBoundingClientRect(), box = s.getBoundingClientRect();
+        \\    out.push(last.left - box.left > 50 && box.height > last.height * 1.5 ? 'before it' : 'no'); s.remove();
+        \\  }
+        \\  rows.push(`${family} ${trim}: ${['“', 'apart', 'halved', '‘', 'apart', 'halved'].map((name, n) => `${name} ${[0, 1, 2, 3].map((l) => out[6 * l + n] === 'no' ? '-' : ['hans', 'hant', 'ja', 'en'][l]).join(' ')}`).join(', ')}`);
+        \\}
+        \\said = rows.join('\n');
+    );
+    try page.settle();
+    const answer = try page.evaluate("said");
+    defer testing.allocator.free(answer);
+    try testing.expectEqualStrings(
+        \\noto normal: “ hans hant - -, apart hans hant - -, halved hans hant - -, ‘ hans hant - -, apart hans hant - -, halved hans hant - -
+        \\noto space-all: “ hans hant - -, apart hans hant - -, halved hans hant - -, ‘ hans hant - -, apart hans hant - -, halved hans hant - -
+        \\noto space-first: “ hans hant - -, apart hans hant - -, halved hans hant - -, ‘ hans hant - -, apart hans hant - -, halved hans hant - -
+        \\noto trim-start: “ hans hant - -, apart hans hant - -, halved hans hant - -, ‘ hans hant - -, apart hans hant - -, halved hans hant - -
+        \\serif normal: “ - - - -, apart - - - -, halved - - - -, ‘ - - - -, apart - - - -, halved - - - -
+        \\serif space-all: “ - - - -, apart - - - -, halved - - - -, ‘ - - - -, apart - - - -, halved - - - -
+        \\serif space-first: “ - - - -, apart - - - -, halved - - - -, ‘ - - - -, apart - - - -, halved - - - -
+        \\serif trim-start: “ - - - -, apart - - - -, halved - - - -, ‘ - - - -, apart - - - -, halved - - - -
+    , answer);
+}
+
+test "a line may end before “ and ‘ in Chinese where those are as wide as an ideograph, whatever `text-spacing-trim` says" {
+    try helpers.onFreshThread(openingQuotes);
+}
+
 /// The pixels of `text` in `css`, which the caller frees.
 fn pictureOf(page: helpers.Page, css: []const u8, text: []const u8) ![]u8 {
     const source = try std.fmt.allocPrint(testing.allocator, "document.body.style.margin = 0; document.body.innerHTML = `<style>i {{ font-style: normal; font-feature-settings: \"halt\", \"vhal\" }}</style><div lang=ja style='font: 40px/50px noto; width: 200px; height: 150px; {s}'>{s}</div>`", .{ css, text });
