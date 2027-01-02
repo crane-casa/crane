@@ -324,6 +324,7 @@ pub const TestTree = struct {
             .passEnds = passEndsOf,
             .shownText = shownTextOf,
             .isIdeographic = isIdeographicOf,
+            .hanOf = hanOfNode,
             .letterStyle = letterStyleOf,
             .onFirstLine = onFirstLine,
             .math = mathOf,
@@ -332,13 +333,15 @@ pub const TestTree = struct {
 
     /// By the `lang` of the nearest element around it that has one.
     fn isIdeographicOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) bool {
+        const han = hanOfNode(context, node);
+        return han != .unsaid and han != .korean;
+    }
+
+    fn hanOfNode(context: ?*anyopaque, node: LayoutNode) callconv(.c) platform.LayoutHan {
         const self = of(context);
         var around = node;
-        while (self.nodeOf(around) != null) : (around = parentOf(context, around)) {
-            const tag = self.attributeValue(around.id, "lang") orelse continue;
-            return std.mem.startsWith(u8, tag, "ja") or std.mem.startsWith(u8, tag, "zh");
-        }
-        return false;
+        while (self.nodeOf(around) != null) : (around = parentOf(context, around)) return .of(self.attributeValue(around.id, "lang") orelse continue);
+        return .unsaid;
     }
 
     fn onFirstLine(context: ?*anyopaque, holder: LayoutNode, blocks: ?[*]const LayoutNode, count: u32) callconv(.c) void {
