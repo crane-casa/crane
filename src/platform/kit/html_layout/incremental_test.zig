@@ -8789,3 +8789,88 @@ test "a fuzz round that once differed (version 26): an item whose lines cross th
 test "a fuzz round that once differed (version 27): a collapsed item got higher at the width that its strut is of, and not at the one that it is laid out at, and its container did not hear of it (GitHub #1483)" {
     try fuzzRoundWith(0xf4631a96f294581, 27, .{ .changes = 1 });
 }
+
+test "an item whose lines cross those of its grid, with a ratio, and that is to stand by its baseline there, is as wide as what is in it also once its line was asked for (GitHub #2663)" {
+    for ([_]bool{ false, true }) |stands| {
+        errdefer std.debug.print("it stands by its baseline: {}\n", .{stands});
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var grid = sized(test_tree.block(), 30, null);
+        grid.display.inner = .grid;
+        _ = try test_grid.declare(arena.allocator(), &grid, "grid-template-columns", "20px 1fr");
+        const outer = try f.tree.element(body, "div", grid);
+        var down = test_tree.block();
+        down.writing_mode = .sideways_lr;
+        down.aspect_ratio = 2;
+        down.width = LayoutLength.percentage(96);
+        if (stands) down.justify_self = .{ .position = .baseline };
+        const item = try f.tree.element(outer, "div", down);
+        _ = try f.tree.element(item, "div", sized(test_tree.inlineBlock(), 111, null));
+        try f.start();
+        try f.expectWhole();
+        // It goes into the second column then, which is as wide as it needs.
+        const words = try f.tree.text(outer, "XX");
+        _ = f.tree.at(outer).children.pop();
+        try f.tree.at(outer).children.insert(f.tree.allocator, 0, words);
+        f.inserted(outer, words);
+        try f.expectWhole();
+        try testing.expect((try f.rect(item)).width > 100);
+    }
+}
+
+test "a fuzz round that once differed (version 53): an item was asked where its line is, and that was kept for how wide it is, 0 px by its ratio and not what its contents need (GitHub #2663)" {
+    var asked: usize = 0;
+    try fuzzRoundWith(0xa1ad6a3bb8026cf1, 53, .{ .anchors = &asked, .marks = true });
+}
+
+test "a fuzz round that once differed (version 34): where the line of a fieldset in a grid is was asked before how wide it is, and with its ratio that said another width (GitHub #2675)" {
+    try fuzzRoundWith(0x2f398e3ddac394c9, 34, .{});
+}
+
+test "an item whose lines cross those of its container, with a ratio and a largest or a least width in percent, is as large after a change beside it as on the page made anew (GitHub #2663)" {
+    const Case = struct { tracks: ?[]const u8, width: f64, height: ?f64 = null, least: f64 = 0, most: f64 = 0 };
+    for ([_]Case{
+        // Laid out in its area it knew what the percentage is, and that width was kept for its container, in which it says nothing.
+        .{ .tracks = "20px 1fr", .width = 30, .most = 20 },
+        // How long its lines are at the least was asked after it was laid out as high as the column made it, where its ratio said how wide it is.
+        .{ .tracks = null, .width = 60, .height = 70, .least = 70 },
+    }) |case| {
+        errdefer std.debug.print("{any}\n", .{case});
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var around = if (case.tracks == null) flexbox(.column) else test_tree.block();
+        if (case.tracks) |tracks| {
+            around.display.inner = .grid;
+            _ = try test_grid.declare(arena.allocator(), &around, "grid-template-columns", tracks);
+        }
+        around.width = LayoutLength.fixed(case.width);
+        if (case.height) |height| around.height = LayoutLength.fixed(height);
+        const outer = try f.tree.element(body, "div", around);
+        var down = test_tree.block();
+        down.writing_mode = .vertical_rl;
+        down.aspect_ratio = 2;
+        down.align_self = .{ .position = .center };
+        if (case.least != 0) down.min_width = LayoutLength.percentage(case.least);
+        if (case.most != 0) down.max_width = LayoutLength.percentage(case.most);
+        const item = try f.tree.element(outer, "div", down);
+        _ = try f.tree.element(item, "div", sized(test_tree.inlineBlock(), 111, 17));
+        _ = try f.tree.text(item, "XX XX");
+        const beside = try f.tree.element(outer, "p", sized(test_tree.block(), 20, 10));
+        try f.start();
+        try f.expectWhole();
+        f.tree.at(beside).style.height = LayoutLength.fixed(44);
+        f.restyled(beside);
+        try f.expectWhole();
+        const words = try f.tree.text(outer, "XX");
+        _ = f.tree.at(outer).children.pop();
+        try f.tree.at(outer).children.insert(f.tree.allocator, 0, words);
+        f.inserted(outer, words);
+        try f.expectWhole();
+    }
+}
