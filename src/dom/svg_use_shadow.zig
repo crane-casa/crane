@@ -98,6 +98,7 @@ const work_counts = @import("work_counts.zig");
 const ValueId = attribute_values.ValueId;
 const svg_resources = @import("style/svg_resources.zig");
 const document_animations = @import("smil/document_animations.zig");
+const developer_console = @import("developer_console.zig");
 const tree_ordered_map = @import("tree_ordered_map.zig");
 
 const Instance = runtime.Instance;
@@ -118,6 +119,10 @@ pub const DocumentState = struct {
     /// How many `entries` there may be before the ones whose use element is gone are looked for (one that leaves its document says so,
     /// `forget`; one that ends with its tree does not).
     sweep_at: usize = 16,
+    /// How many nodes the trees of `entries` have together (`Entry.made`), and how many they may.
+    made: usize = 0,
+    most_made: usize = most_instances,
+    said_limit: bool = false,
     /// The use elements whose tree was cloned from another document, with
     /// that document, whose sheets match the instances (SVG 2 5.5.3,
     /// `ruleSourceOf`): weak links, keyed by the use element for the style
@@ -155,6 +160,15 @@ pub const DocumentState = struct {
     }
 };
 
+/// The most nodes that the use elements of one document make together. One that would go beyond shows nothing, as one whose reference is invalid does, and the console says so once. SVG 2 says
+/// no number: docs/deviations.md, "the nodes that use elements make", has what Chrome, Firefox and Safari do and why Crane does not.
+pub const most_instances = 1_000_000;
+
+/// A test's own `most_instances` for `document`.
+pub fn limitInstances(document: *Instance, most: usize) void {
+    (stateOf(document, true) orelse return).most_made = most;
+}
+
 /// The bit that `id` chooses of the document's word of the IDs that its use elements name (NodeBase.DocumentBits.use_ids).
 pub inline fn bitOf(id: ValueId) u32 {
     return @as(u32, 1) << @truncate(@backingInt(id));
@@ -183,6 +197,8 @@ const Entry = struct {
     id: ValueId,
     /// What is still to be done for it, by its task or by a read that comes first (`instanceRootOf`); null for nothing.
     waits: ?Reason = null,
+    /// How many nodes its tree has.
+    made: usize = 0,
     /// A task of the loop comes for it. It has nothing to do where a read came first. (Nobody looks for it: that is a walk over all that wait, and each of a page's
     /// icons looked through the others.)
     is_queued: bool = false,
@@ -227,6 +243,7 @@ pub fn forget(use: *Instance, document: *Instance) void {
     const state = stateOf(document, false) orelse return;
     if (state.entries.fetchSwapRemove(use)) |gone| {
         if (instance_bridge.getNodeBase(document)) |base| state.unname(base, gone.value.id);
+        state.made -= gone.value.made;
     }
     _ = state.external.swapRemove(use);
 }
@@ -441,6 +458,10 @@ fn rebuild(use: *Instance, for_: enum { shown, picture }) !void {
     const shadow = try custom_elements.attachUserAgentShadow(use);
     // Blink DetachShadowTree: "shadow_root.RemoveChildren()".
     while (try interfaces.Node.get_lastChild(shadow)) |child| _ = try interfaces.Node.call_removeChild(shadow, child);
+    if (entryFor(state, use)) |entry| {
+        state.made -= entry.made;
+        entry.made = 0;
+    }
 
     // The entry is what later mutations are checked against: recorded
     // whether or not a tree comes of it, so an element that takes the id
@@ -477,8 +498,45 @@ fn rebuild(use: *Instance, for_: enum { shown, picture }) !void {
     // element, then this is an invalid circular reference."
     if (try hasCycle(use, target)) return;
 
+    const count = countInstances(instance_bridge.getNodeBase(target) orelse return, state.most_made -| state.made) orelse return sayLimit(state, document);
     const instance_root = try cloneInstanceTree(allocator, document, target);
+    // (Before its tree is in the document: the use elements in that one count on from here.)
+    if (entryFor(state, use)) |entry| {
+        entry.made = count;
+        state.made += count;
+    }
     _ = try interfaces.Node.call_appendChild(shadow, instance_root);
+}
+
+/// The console says once for a document that not all of its use elements are shown.
+fn sayLimit(state: *DocumentState, document: *Instance) void {
+    if (state.said_limit) return;
+    state.said_limit = true;
+    var buffer: [160]u8 = undefined;
+    const text = std.fmt.bufPrint(&buffer, "Some <use> elements are not shown: those of a document may make {d} nodes together.", .{state.most_made}) catch return;
+    if (!developer_console.report(&.{ .realm = document.ctx, .kind = .console, .level = .warn, .text = text })) log.info("{s}", .{text});
+}
+
+/// How many nodes `cloneInstanceTree` makes of `target`; null for more than `most`.
+fn countInstances(target: *NodeBase, most: usize) ?usize {
+    var count: usize = 1;
+    var at = target;
+    while (count <= most) {
+        if (if (at == target or isInstanced(at)) at.firstChild() else null) |child| {
+            at = child;
+        } else {
+            while (at != target and at.next_sibling == null) at = at.parent_node.?;
+            if (at == target) return count;
+            at = at.next_sibling.?;
+        }
+        count += @intFromBool(isInstanced(at));
+    }
+    return null;
+}
+
+/// Whether a tree has an instance of `node`, one below an element that it has one of.
+fn isInstanced(node: *const NodeBase) bool {
+    return node.node_type != NodeBase.ELEMENT_NODE or (isSvg(node) and !std.mem.eql(u8, element_data.ofElement(node).localName(), "foreignObject"));
 }
 
 const Resolved = struct {
@@ -826,6 +884,7 @@ fn entryOf(state: *DocumentState, document: *Instance, use: *Instance) Allocator
         if (entry.value_ptr.use.isLive()) return entry.value_ptr;
         // Another's, which ended at this address.
         state.unname(base, entry.value_ptr.id);
+        state.made -= entry.value_ptr.made;
     }
     entry.value_ptr.* = .{ .use = same_object.Link.to(use), .target = null, .id = .empty };
     return entry.value_ptr;
@@ -858,6 +917,7 @@ fn sweepEntries(state: *DocumentState, document: *NodeBase) void {
         const entry = state.entries.values()[index];
         if (entry.use.isLive()) continue;
         state.unname(document, entry.id);
+        state.made -= entry.made;
         state.entries.swapRemoveAt(index);
     }
     state.sweep_at = 2 * state.entries.count() + 16;
