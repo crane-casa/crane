@@ -264,8 +264,8 @@ fn applies(registry: *registry_mod.Registry, animation: *model.Animation, effect
         // to and including the committing animation, which counts even when
         // removed - with the endpoint-inclusive active interval.
         if (animation != commit.animation and registry_mod.compositeOrderLessThan({}, commit.animation, animation)) return false;
-        if (animation.replace_state == .removed and animation != commit.animation) return false;
-        return effect.computedWith(true).active_time != null;
+        if (animation == commit.animation) return effect.computedWith(true).active_time != null;
+        // (The stack that is copied is one of effects that are in effect, 5.4.2: one below that is over and keeps no value is not there at its end either.)
     }
     if (animation.replace_state == .removed) return false;
     return effect.isInEffect();
