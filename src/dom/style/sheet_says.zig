@@ -2,7 +2,7 @@
 //! remembered, sets the sides of a scroll snap or has a scroll container snap. A document does nothing for these before the first that says so, and so every rule that comes, or is written to, is
 //! asked. All of it is asked in one look: a rule was gone over once for each question, and every new question was one more for every change of every sheet (GitHub #1834).
 //!
-//! `SheetRecord.says` keeps what no rule of a sheet says.
+//! `SheetRecord.says` keeps what no rule of a sheet says, and what one does.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -68,8 +68,17 @@ fn ofWhole(rule: *Rule, open: Says) Says {
     return found;
 }
 
-/// What of `open` a rule of `record` says, every rule asked: of a sheet that has not read its rules yet, what its text may say.
+/// What of `open` a rule of `record` says, or of a sheet that it imports, every rule asked: of a sheet that has not read its rules yet, what its text may say.
 pub fn ofSheet(record: *SheetRecord, open: Says) Says {
+    return ofRules(record, open, true);
+}
+
+/// The same without the sheets that it imports.
+pub fn ofOwn(record: *SheetRecord, open: Says) Says {
+    return ofRules(record, open, false);
+}
+
+fn ofRules(record: *SheetRecord, open: Says, comptime has_imports: bool) Says {
     var found: Says = .{};
     if (record.text) |text| {
         found.loads = open.loads and resource_loading.sheetTextNamesResource(text);
@@ -78,7 +87,7 @@ pub fn ofSheet(record: *SheetRecord, open: Says) Says {
     if (record.rules) |rules| for (rules.items) |rule| {
         const left = open.without(found);
         if (left.isNone()) break;
-        found = found.with(ofRule(rule, left));
+        if (has_imports or rule.data != .import) found = found.with(ofRule(rule, left));
     };
     return found;
 }
