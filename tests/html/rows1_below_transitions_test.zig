@@ -46,3 +46,20 @@ fn goesToItsOwn() !void {
 test "what is below an element that begins a transition goes to the value that it will have, whoever is asked first" {
     try helpers.onFreshThread(goesToItsOwn);
 }
+
+fn allMovesThem() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.head.innerHTML = '<style>@property --r { syntax: "<length>"; inherits: true; initial-value: 0px }</style>'; document.body.innerHTML = '<div></div>'; const e = document.body.firstChild;
+        \\globalThis.said = ['', ' allow-discrete'].map((discrete) => { e.style.cssText = '--r: 0px; --u: 0px'; getComputedStyle(e).color; e.style.transition = 'all 1000s linear -400s' + discrete; e.style.setProperty('--r', '10px'); e.style.setProperty('--u', '10px');
+        \\  return getComputedStyle(e).getPropertyValue('--r') + ' ' + getComputedStyle(e).getPropertyValue('--u'); }).join(', ');
+    );
+    const got = try page.evaluate("said");
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings("4px 10px, 4px 0px", got);
+}
+
+test "`transition: all` moves a registered custom property, and another one where it may jump" {
+    try helpers.onFreshThread(allMovesThem);
+}
