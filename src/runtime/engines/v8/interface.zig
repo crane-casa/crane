@@ -2545,12 +2545,10 @@ pub fn memberIsExposed(comptime Interface: type, comptime name: []const u8, comp
     return true;
 }
 
-/// The existing exposure helper consumes heterogeneous comptime metadata.
-/// Resolve each scope at comptime, then choose its result for this realm.
+/// Whether a realm of `scope` has `Interface`, by its [Exposed].
 pub fn interfaceIsExposedInScope(comptime Interface: type, scope: webidl.helpers.GlobalScope) bool {
-    return switch (scope) {
-        inline else => |current| comptime webidl.helpers.isExposedIn(Interface, current),
-    };
+    const scopes = comptime webidl.helpers.exposureOf(Interface);
+    return scopes.contains(scope);
 }
 
 fn hideUnexposedMembers(comptime Interface: type, comptime static: bool, isolate: *v8.Isolate, context: *v8.Context, object: *v8.Object) void {

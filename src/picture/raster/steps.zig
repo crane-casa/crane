@@ -537,11 +537,27 @@ const Curve = struct {
 
     const steps = 4096;
 
-    fn init(comptime how: fn (f32) f32) Curve {
-        @setEvalBranchQuota(10_000_000);
-        var out: Curve = undefined;
-        for (&out.values, 0..) |*value, i| value.* = how(@min(1, @as(f32, @floatFromInt(i)) / steps));
-        return out;
+    /// All places at once: the compiler makes both curves for every program, and took a quarter of a millisecond for each power by itself (two seconds, GitHub #2611). In f64, so each value
+    /// is the nearest that an f32 has.
+    const All = @Vector(steps + 2, f64);
+    const places: All = places: {
+        @setEvalBranchQuota(10_000);
+        var out: [steps + 2]f64 = undefined;
+        for (&out, 0..) |*place, i| place.* = @as(f64, @floatFromInt(@min(i, steps))) / steps;
+        break :places out;
+    };
+
+    /// `low` up to `end`, and `high` from there on.
+    fn init(comptime end: f64, comptime low: All, comptime high: All) Curve {
+        return .{ .values = @as(@Vector(steps + 2, f32), @floatCast(@select(f64, places <= all(end), low, high))) };
+    }
+
+    fn all(comptime number: f64) All {
+        return @splat(number);
+    }
+
+    fn power(comptime of_all: All, comptime exponent: f64) All {
+        return @exp(@log(of_all) * all(exponent));
     }
 
     fn of(self: *const Curve, color: Exact) Exact {
@@ -560,8 +576,8 @@ const Curve = struct {
     }
 };
 
-const to_linear: Curve = .init(linear);
-const from_linear: Curve = .init(bent);
+const to_linear: Curve = .init(0.04045, Curve.places / Curve.all(12.92), Curve.power((Curve.places + Curve.all(0.055)) / Curve.all(1.055), 2.4));
+const from_linear: Curve = .init(0.0031308, Curve.places * Curve.all(12.92), Curve.all(1.055) * Curve.power(Curve.places, 1.0 / 2.4) - Curve.all(0.055));
 
 test "the curves of the light are what their powers say" {
     const testing = std.testing;
@@ -586,6 +602,7 @@ test "the curves of the light are what their powers say" {
     _ = from_linear.of(.{ std.math.nan(f32), std.math.inf(f32), 0, 1 });
 }
 
+/// What the curves are made of, one number at a time: the test's.
 fn linear(c: f32) f32 {
     return if (c <= 0.04045) c / 12.92 else std.math.pow(f32, (c + 0.055) / 1.055, 2.4);
 }
