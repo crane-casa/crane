@@ -255,9 +255,9 @@ pub const Parser = struct {
     frames: std.ArrayList(Frame) = .empty,
     elements: std.ArrayList(OpenElement) = .empty,
     bindings: std.ArrayList(Binding) = .empty,
-    /// Where the binding in scope of a prefix is in `bindings`, and that of the default namespace. (A stranger's tag may have any number of them, and of
+    /// Where the binding in scope of a prefix is in `bindings`, null for one that is out of scope, and that of the default namespace. (A stranger's tag may have any number of them, and of
     /// attributes: none is looked for among the others one by one.)
-    bound: std.StringHashMapUnmanaged(usize) = .empty,
+    bound: std.StringHashMapUnmanaged(?usize) = .empty,
     bound_default: ?usize = null,
     text_buffer: std.ArrayList(u8) = .empty,
     values: std.ArrayList(u8) = .empty,
@@ -1379,8 +1379,8 @@ pub const Parser = struct {
         const at = self.bindings.items.len;
         var hides = self.bound_default;
         if (prefix) |name| {
-            const entry = try self.bound.getOrPut(self.allocator, name);
-            hides = if (entry.found_existing) entry.value_ptr.* else null;
+            const entry = try self.bound.getOrPutValue(self.allocator, name, null);
+            hides = entry.value_ptr.*;
             entry.value_ptr.* = at;
         } else self.bound_default = at;
         self.bindings.appendAssumeCapacity(.{ .prefix = prefix, .uri = uri, .hides = hides });
@@ -1390,17 +1390,14 @@ pub const Parser = struct {
     fn unbind(self: *Parser, mark: usize) void {
         while (self.bindings.items.len > mark) {
             const ended = self.bindings.pop().?;
-            const prefix = ended.prefix orelse {
-                self.bound_default = ended.hides;
-                continue;
-            };
-            if (ended.hides) |before| self.bound.getPtr(prefix).?.* = before else _ = self.bound.remove(prefix);
+            // (A prefix stays there: its letters are the document's or an entity's, which outlive the parse.)
+            if (ended.prefix) |prefix| self.bound.getPtr(prefix).?.* = ended.hides else self.bound_default = ended.hides;
         }
     }
 
     fn lookup(self: *const Parser, prefix: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, prefix, "xml")) return xml_namespace;
-        return self.bindings.items[self.bound.get(prefix) orelse return null].uri;
+        return self.bindings.items[(self.bound.get(prefix) orelse return null) orelse return null].uri;
     }
 
     fn lookupDefault(self: *const Parser) ?[]const u8 {

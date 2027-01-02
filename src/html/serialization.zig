@@ -4,6 +4,7 @@
 //! and it reaches all DOM state through interfaces or owner-installed hooks.
 const std = @import("std");
 const runtime = @import("runtime");
+const TombstoneGuard = @import("infra").tombstones.TombstoneGuard;
 const interfaces = @import("interfaces");
 const dom = @import("dom");
 const markup = @import("markup.zig");
@@ -116,6 +117,8 @@ const Writer = struct {
     /// The last of `bindings` with a prefix, and with a namespace ("" for none). An element may have any number of them, so none is looked for one by one.
     by_prefix: std.StringHashMapUnmanaged(usize) = .empty,
     by_namespace: std.StringHashMapUnmanaged(usize) = .empty,
+    by_prefix_guard: TombstoneGuard = .{},
+    by_namespace_guard: TombstoneGuard = .{},
     generated: std.ArrayList([]u8) = .empty,
     prefix_index: usize = 1,
     /// The containers whose children are being written, innermost last: the
@@ -443,6 +446,8 @@ const Writer = struct {
     /// `prefix` stands for `namespace` from here on, until `unbind`. Both are BORROWED until then.
     fn bind(self: *Writer, prefix: []const u8, namespace: ?[]const u8) std.mem.Allocator.Error!void {
         try self.bindings.ensureUnusedCapacity(self.allocator, 1);
+        self.by_prefix_guard.beforeInsert(&self.by_prefix);
+        self.by_namespace_guard.beforeInsert(&self.by_namespace);
         try self.by_namespace.ensureUnusedCapacity(self.allocator, 1);
         const at = self.bindings.items.len;
         const of_prefix = try self.by_prefix.getOrPut(self.allocator, prefix);
@@ -462,8 +467,16 @@ const Writer = struct {
             if (ended.hides) |hidden| {
                 self.bindings.items[hidden].is_hidden = false;
                 self.by_prefix.getPtr(ended.prefix).?.* = hidden;
-            } else _ = self.by_prefix.remove(ended.prefix);
-            if (ended.before) |before| self.by_namespace.getPtr(ended.namespace orelse "").?.* = before else _ = self.by_namespace.remove(ended.namespace orelse "");
+            } else {
+                _ = self.by_prefix.remove(ended.prefix);
+                self.by_prefix_guard.noteRemoval(&self.by_prefix);
+            }
+            if (ended.before) |before| {
+                self.by_namespace.getPtr(ended.namespace orelse "").?.* = before;
+            } else {
+                _ = self.by_namespace.remove(ended.namespace orelse "");
+                self.by_namespace_guard.noteRemoval(&self.by_namespace);
+            }
         }
     }
 
