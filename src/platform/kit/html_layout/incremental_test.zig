@@ -8804,6 +8804,12 @@ test "painted rounds that once differed, with boxes on a path: a header that a m
     }) |row| try fuzzRoundWith(row[0], row[1], .{ .paints = true, .compares = .all, .paths = true, .marks = row[2], .changes = row[3] });
 }
 
+test "painted rounds that once differed: what a ::first-line has behind its letters was painted once, and not in each part of a line that is on two sheets (GitHub #2707)" {
+    for ([_]struct { u64, u8, bool, usize }{
+        .{ 0x7e752f113a850a19, 54, true, 40 }, .{ 0x13e519f2d4f1a8f3, 54, false, 40 }, .{ 0x2a65637f17361820, 54, true, 3 }, .{ 0x13013f1409d6cdf, 43, true, 40 },
+    }) |row| try fuzzRoundWith(row[0], row[1], .{ .paints = true, .compares = .all, .marks = row[2], .changes = row[3] });
+}
+
 test "a fuzz round that once differed (version 47): a table with a padding in percent, whose lines cross its grid's, has another width by its contents in its own layout, and that was kept as the grid's (GitHub #2628)" {
     try fuzzRoundWith(0xfc706aabe425f041, 47, .{ .paths = true });
 }
