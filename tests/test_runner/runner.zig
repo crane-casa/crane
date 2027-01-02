@@ -42,7 +42,7 @@
 //!
 //! The page-processes variant (CRANE_TEST_PAGE_PROCESSES=1; build.zig
 //! -Dpage-processes): the remote end's tests have a process for each page
-//! (`pages_have_processes`, which tests/devtools/page_ways.zig asks for; GitHub
+//! (`pagesHaveProcesses`, which tests/devtools/page_ways.zig asks for; GitHub
 //! #691).
 //!
 //! Not a test file: build.zig copies this directory beside the suite's
@@ -247,7 +247,8 @@ pub fn main(init: std.process.Init.Minimal) void {
     state.configure(init.environ);
     configureNeighbour(init.environ);
     configureHeldLoop(init.environ);
-    pages_have_processes = init.environ.getPosix("CRANE_TEST_PAGE_PROCESSES") != null;
+    page_processes.main_thread = std.Thread.getCurrentId();
+    page_processes.are_there = takeOut(init.environ, "CRANE_TEST_PAGE_PROCESSES");
 
     if (listen) {
         letTheLauncherLook();
@@ -265,13 +266,48 @@ fn letTheLauncherLook() void {
     _ = std.os.linux.prctl(@backingInt(std.os.linux.PR.SET_PTRACER), std.os.linux.PR.SET_PTRACER_ANY, 0, 0, 0);
 }
 
-/// The page-processes variant (the file comment says what it is).
-pub var pages_have_processes = false;
+/// The page-processes variant (the file comment says what it is), and who asked for it.
+const PageProcesses = struct {
+    are_there: bool = false,
+    main_thread: std.Thread.Id = 0,
+    /// Since the last test began: on the test's own thread, and on another.
+    was_asked: std.atomic.Value(bool) = .init(false),
+    was_asked_elsewhere: std.atomic.Value(bool) = .init(false),
+};
+var page_processes: PageProcesses = .{};
 
-/// Whether the tests' pages have a process each in this run.
+/// Whether the tests' pages have a process each in this run. Nothing else says it: the runner takes the setting out of its environment, so a program that a
+/// test starts has none of it either. So whoever does not ask does the same in both runs of a suite, and the launcher hears who asked, and has the others run
+/// once (tools/test_launcher/asked.zig; GitHub #2662).
 pub fn pagesHaveProcesses() bool {
-    return pages_have_processes;
+    const elsewhere = std.Thread.getCurrentId() != page_processes.main_thread;
+    (if (elsewhere) &page_processes.was_asked_elsewhere else &page_processes.was_asked).store(true, .release);
+    return page_processes.are_there;
 }
+
+/// Takes `name` out of the environment of this process, for whoever reads it from here on: std's own readers have the list already, as the C library has, so
+/// its entry becomes one more of another's. No other thread runs yet. Returns whether it was there.
+fn takeOut(environ: std.process.Environ, comptime name: [:0]const u8) bool {
+    if (environ.getPosix(name) == null) return false;
+    if (comptime builtin.os.tag == .windows) return true;
+    const entries: []?[*:0]const u8 = @constCast(environ.block.slice);
+    for (entries, 0..) |*entry, i| if (std.mem.startsWith(u8, std.mem.span(entry.*.?), name ++ "=")) {
+        entry.* = if (entries.len == 1) "CRANE_TEST=1" else entries[if (i == 0) 1 else 0];
+    };
+    return true;
+}
+
+/// Tells the launcher which tests may have asked: the one at `index`, and each that this process has run (`runs`) where a thread asked, which an
+/// earlier one may have left behind.
+fn sayWhoAsked(server: *std.zig.Server, index: u32, runs: []const u32) !void {
+    const own = page_processes.was_asked.swap(false, .acq_rel);
+    if (page_processes.was_asked_elsewhere.swap(false, .acq_rel)) {
+        for (runs, 0..) |count, i| if (count != 0) try server.serveU32Message(asked_tag, @intCast(i));
+    } else if (own) try server.serveU32Message(asked_tag, index);
+}
+
+/// No message of Zig's own: tools/test_launcher/child.zig reads it, and the build runner, which starts no test program itself, never sees it.
+pub const asked_tag: std.zig.Server.Message.Tag = @fromBackingInt(0x6b736163);
 
 /// In a page's process: the name of the socket where the test waits that may look into it (page_look.zig).
 var looked_into_by: ?[]const u8 = null;
@@ -604,11 +640,13 @@ fn mainServer(init: std.process.Init.Minimal) !void {
     const first_seed = testing.random_seed;
     const runs = try std.heap.page_allocator.alloc(u32, builtin.test_functions.len);
     @memset(runs, 0);
+    var last: u32 = 0;
 
     while (true) {
         const hdr = try server.receiveMessage();
         switch (hdr.tag) {
             .exit => {
+                try sayWhoAsked(&server, last, runs);
                 stopNeighbour();
                 return std.process.exit(0);
             },
@@ -658,6 +696,9 @@ fn mainServer(init: std.process.Init.Minimal) !void {
                 const index = try server.receiveBody_u32();
                 const test_fn = builtin.test_functions[index];
                 testing.random_seed = first_seed +% runs[index];
+                // (What a thread of an earlier test's asked behind its end.)
+                try sayWhoAsked(&server, last, runs);
+                last = index;
                 runs[index] += 1;
 
                 // let the build server know we're starting the test now
@@ -686,6 +727,7 @@ fn mainServer(init: std.process.Init.Minimal) !void {
                 };
                 testing.io_instance.deinit();
                 const leak_count = testing.allocator_instance.deinit();
+                try sayWhoAsked(&server, index, runs);
                 try server.serveTestResults(.{
                     .index = index,
                     .flags = .{

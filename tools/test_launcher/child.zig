@@ -80,6 +80,9 @@ pub fn parseResults(body: []const u8) !struct { index: u32, status: sched.Status
     return .{ .index = tr.index, .status = status };
 }
 
+/// tests/test_runner/runner.zig `asked_tag`: body, the index of a test that may have asked.
+pub const asked_tag: std.zig.Server.Message.Tag = @fromBackingInt(0x6b736163);
+
 /// One child process and its pipes. Heap-allocated: the multi-reader keeps
 /// pointers into it.
 const Proc = struct {
@@ -139,7 +142,8 @@ pub const Executor = struct {
     /// busy Browser runs beside it (main.zig, `--alone`).
     alone: []const bool = &.{},
     alone_environ_map: ?*const std.process.Environ.Map = null,
-    /// By a test's index, whether it may have asked for the setting of its suite's second run. TODO(#2662): nobody writes it.
+    /// By a test's index, whether it may have asked for the setting of its suite's second run (asked.zig): the runner says so. Every worker writes, and nobody
+    /// reads before the last process has ended. Empty: nobody wants to know.
     asked: []std.atomic.Value(bool) = &.{},
 
     pub fn init(gpa: Allocator, io: Io, argv: []const []const u8, test_timeout_ns: u64, jobs: u32) !Executor {
@@ -315,6 +319,7 @@ pub const Executor = struct {
                     retired_before = if (p.retired) |counter| counter.read(.start) else null;
                     timeout = e.deadline(began, test_ns);
                 },
+                asked_tag => try e.noteAsked(body),
                 .test_results => {
                     const res = try parseResults(body);
                     if (res.index != t) return error.ProtocolMismatch;
@@ -390,6 +395,7 @@ pub const Executor = struct {
             p.mr.fillRemaining(.{ .duration = .{ .clock = .awake, .raw = .fromSeconds(30) } }) catch {
                 kill = true;
             };
+            e.readLastWords(p);
         }
         if (kill) {
             p.child.kill(io);
@@ -413,6 +419,23 @@ pub const Executor = struct {
         }
         e.account(w, &p.child);
         return term;
+    }
+
+    fn noteAsked(e: *Executor, body: []const u8) error{ProtocolMismatch}!void {
+        if (body.len != 4) return error.ProtocolMismatch;
+        const t = std.mem.readInt(u32, body[0..4], .little);
+        if (t < e.asked.len) e.asked[t].store(true, .monotonic);
+    }
+
+    /// Who asked behind the last result of the process, which has ended.
+    fn readLastWords(e: *Executor, p: *Proc) void {
+        const Header = std.zig.Server.Message.Header;
+        const out = p.mr.reader(0);
+        while (out.buffered().len >= @sizeOf(Header)) {
+            const header = out.takeStruct(Header, .little) catch return;
+            const body = if (out.buffered().len < header.bytes_len) return else out.take(header.bytes_len) catch return;
+            if (header.tag == asked_tag) e.noteAsked(body) catch return;
+        }
     }
 
     /// The processes that held much, of all workers.
