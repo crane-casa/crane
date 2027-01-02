@@ -638,7 +638,7 @@ fn addSource(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved
         wrapper.link_data_sections = true;
     }
     const own: []const []const u8 = if (sanitized) &.{"-DCRANE_V8_WRAPPER_APART_FOR_TSAN=1"} else &.{};
-    addSourceTo(b, wrapper.root_module, resolved, wrapper_source, std.mem.concat(b.allocator, []const u8, &.{ extra, own, apartFlags(wrapper.root_module.optimize.?) }) catch @panic("OOM"));
+    addSourceTo(b, wrapper.root_module, resolved, wrapper_source, std.mem.concat(b.allocator, []const u8, &.{ extra, own, if (sanitized) &.{} else apartFlags(wrapper.root_module.optimize.?) }) catch @panic("OOM"));
     module.linkLibrary(wrapper);
     module.link_libc = true;
 }
@@ -658,6 +658,11 @@ fn addSource(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved
 /// it, and so do the frames: a stack is as long in a crash's report as it was,
 /// with a frame for each function that is not inlined, one that ends with a
 /// call too (tests/v8/header_checks_test.zig).
+///
+/// Not for a thread-checked program: what it says of V8's side is left out by the
+/// name of a frame of V8's or of its C++ library (tools/test_launcher/tsan_suppressions.txt,
+/// section 5), and a template that is inlined has no frame. The task for the processor's
+/// clock, made here and deleted by a worker of V8's, was a race from then on.
 fn apartFlags(optimize: std.builtin.OptimizeMode) []const []const u8 {
     return if (optimize == .debug) &.{ "-O2", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls" } else &.{};
 }
