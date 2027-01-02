@@ -3006,6 +3006,8 @@ pub const OwnStates = packed struct(u8) {
 pub const HasCache = struct {
     /// The extents open on it: the outermost close empties it.
     opens: u32 = 0,
+    /// It is one match's own, made outside of every extent or for a picture's visited link (`Matcher.matchesParent`).
+    of_one_match: bool = false,
     /// Its owner's allocator, for a table past `inline_slots`.
     allocator: ?std.mem.Allocator = null,
     /// The entries: open addressing, linear probing, at most half full. In
@@ -3082,7 +3084,11 @@ pub const HasCache = struct {
         pub const Flags = packed struct(u8) {
             scoped: bool,
             featureless: bool,
-            _: u6 = 0,
+            /// Of a list that `&` stands for alone (`Matcher.matchesParent`): it is asked of another element than the one that the rule is for, and by a
+            /// match that leaves no mark (`StateReads.non_subject`, `checks`).
+            non_subject: bool = false,
+            checks: bool = false,
+            _: u4 = 0,
         };
     };
 
@@ -3095,11 +3101,13 @@ pub const HasCache = struct {
         any_hover: bool = false,
         any_active: bool = false,
         any_target: bool = false,
-        _: u2 = 0,
+        beyond_path: bool = false,
+        _: u1 = 0,
 
         fn of(matched: bool, reads: StateReads) Value {
             return .{
                 .matched = matched,
+                .beyond_path = reads.beyond_path,
                 .@"volatile" = reads.@"volatile",
                 .any_focus = reads.any_focus,
                 .any_hover = reads.any_hover,
@@ -3115,6 +3123,7 @@ pub const HasCache = struct {
             if (self.any_hover) reads.any_hover = true;
             if (self.any_active) reads.any_active = true;
             if (self.any_target) reads.any_target = true;
+            if (self.beyond_path) reads.beyond_path = true;
         }
     };
 
@@ -3295,6 +3304,12 @@ pub const HasCache = struct {
         slots[free] = slotOf(key, value, self.epoch);
         self.recent = free;
         self.count +%= 1;
+    }
+
+    /// `fill` after a walk, before which the cache had `kept` entries. The walk of a :has() keeps none of another, which is not valid inside it, so `free`
+    /// is still the key's slot; but it may have kept answers of `Matcher.matchesParent`.
+    fn fillAfter(self: *HasCache, kept: u32, free: usize, key: Key, value: Value) callconv(hot) void {
+        if (self.count == kept) self.fill(free, key, value) else self.put(key, value);
     }
 
     /// `fill` past half the table: a table four times as large, then the
@@ -4138,6 +4153,11 @@ inline fn dataOf(node: *NodeBase) ?ElementData {
 /// one, and accept `:host` and `:host:host` (css/selectors/
 /// featureless-007.html, wpt.fyi aligned run 2358bd4835) - golden rule 2.
 pub fn featurelessAllows(compound: *const CompoundSelector) bool {
+    var last: selector.nesting.Last(bool) = .{};
+    return compoundAllowsFeatureless(compound, &last);
+}
+
+fn compoundAllowsFeatureless(compound: *const CompoundSelector, last: *selector.nesting.Last(bool)) bool {
     var allowed = false;
     var namespaced = false;
     var host_only = true;
@@ -4147,7 +4167,7 @@ pub fn featurelessAllows(compound: *const CompoundSelector) bool {
         .PseudoClass => |pseudo| switch (pseudo.kind) {
             .Host, .Scope => allowed = true,
             .Is, .Where, .Not => |list| {
-                if (!featurelessAllowsList(list)) return false;
+                if (!listAllowsFeatureless(list, last)) return false;
                 allowed = true;
                 host_only = false;
             },
@@ -4169,11 +4189,12 @@ pub fn featurelessAllows(compound: *const CompoundSelector) bool {
 
 /// A selector list is allowed to match a featureless element when one of its
 /// complex selectors is - that is, its subject compound (Selectors 4 3.2.1).
-fn featurelessAllowsList(list: *const SelectorList) bool {
+fn listAllowsFeatureless(list: *const SelectorList, last: *selector.nesting.Last(bool)) bool {
+    if (last.of(list)) |known| return known;
     for (list.selectors) |*complex| {
-        if (featurelessAllows(&complex.compound)) return true;
+        if (compoundAllowsFeatureless(&complex.compound, last)) return last.keep(list, true);
     }
-    return false;
+    return last.keep(list, false);
 }
 
 /// `node`'s parent when it is an element; null at a tree's top (the easy
@@ -5117,7 +5138,7 @@ const Matcher = struct {
                 // A featureless document (a scoping root, parentElement) is
                 // no shadow host.
                 .Host => |argument| if (subject.node.node_type != ELEMENT_NODE) false else if (argument) |list| self.hostMatches(subject.node, list) else true,
-                .Is, .Where => |list| self.matchesList(subject, list),
+                .Is, .Where => |list| if (list.isDeep()) self.matchesParent(subject, list) else self.matchesList(subject, list),
                 // 3.2.1: "logical combination pseudo-classes, if their
                 // argument selector is allowed to match it" -
                 // featurelessAllows checked that, so `:not(:host(.nope))`
@@ -5385,7 +5406,11 @@ const Matcher = struct {
     /// singletons were consulted so unaffected elements stay cached across
     /// focus/hover/active/target moves (Blink's AffectedBy* flags).
     fn matchesPseudoClassRead(self: *const Matcher, node: *NodeBase, data: ElementData, kind: PseudoClassKind) bool {
-        if (self.state_reads) |reads| recordPseudoClassRead(reads, node, kind);
+        if (self.state_reads) |reads| switch (kind) {
+            // (Their arguments say what they read: `recordPseudoClassRead`. `&` is one of these.)
+            .Is, .Where, .Not => {},
+            else => recordPseudoClassRead(reads, node, kind),
+        };
         // In line by its word, as `matchesList`: every element that a query or a
         // rule asks for a pseudo-class comes by. With one caller more it was a
         // call, and `li:first-child` a tenth dearer (StyleMatcher.askStates).
@@ -5424,7 +5449,7 @@ const Matcher = struct {
 
             // (In line for the same reason: a call was a twentieth of `:is()`.)
             .Not => |list| !@call(.always_inline, matchesList, .{ self, Subject{ .node = node }, list }),
-            .Is, .Where => |list| @call(.always_inline, matchesList, .{ self, Subject{ .node = node }, list }),
+            .Is, .Where => |list| if (list.isDeep()) self.matchesParent(.{ .node = node }, list) else @call(.always_inline, matchesList, .{ self, Subject{ .node = node }, list }),
             // An open HasCache (a style update, a reader scope, a query that
             // keeps :has() results) takes its own path, so that the walk
             // alone costs one test here and is the code it was before #622
@@ -5549,6 +5574,59 @@ const Matcher = struct {
     /// elements it visits are never cleared
     /// (element_style.ElementStyle.Structure), so a hit needs none of them
     /// again.
+    /// `matchesList` of a list that is deep: each of them is asked for an element once, and its answer kept with those of :has(). A rule names its
+    /// parent's list in two places, or asks the elements above for it one after another, and so does its parent: each rule around it would be as much work
+    /// again as all that are further out, 2 to the 75th for the most that a sheet may have in one another (GitHub #2665). So a match is at most each of those
+    /// lists for each of the elements that it comes to.
+    noinline fn matchesParent(self: *const Matcher, subject: Subject, list: *const SelectorList) bool {
+        // (No extent keeps what a picture takes for visited, which is its own answer, nor one that does not say what was read for it, which a check of a
+        // Debug build asks for.)
+        if (self.has_cache) |cache| if (cache.of_one_match or (self.state_reads != null and self.state_reads.?.visited == null)) return self.matchesParentIn(cache, subject, list);
+        const instance = instanceOf(subject.node) orelse return self.matchesList(subject, list);
+        var own: HasCache = .{ .of_one_match = true };
+        own.open(instance.ctx.getAllocator());
+        defer own.close();
+        var with_own = self.*;
+        with_own.has_cache = &own;
+        return with_own.matchesParentIn(&own, subject, list);
+    }
+
+    fn matchesParentIn(self: *const Matcher, cache: *HasCache, subject: Subject, list: *const SelectorList) bool {
+        const key: HasCache.Key = .{
+            .anchor = subject.node,
+            .list = list,
+            .scope = self.scope,
+            .flags = .{
+                .scoped = self.scoped,
+                .featureless = subject.featureless,
+                .non_subject = if (self.state_reads) |reads| reads.non_subject != 0 else false,
+                .checks = if (debug_checks) (if (self.state_reads) |reads| reads.checks else false) else false,
+            },
+        };
+        if (cache.get(key)) |value| {
+            if (self.state_reads) |reads| value.giveTo(reads);
+            return value.matched;
+        }
+        // What it reads, apart from what the match read before it: whoever has its answer reads that too.
+        var own: StateReads = .{};
+        var apart = self.*;
+        if (self.state_reads) |reads| {
+            own = .within(reads);
+            own.visited = reads.visited;
+            apart.state_reads = &own;
+        }
+        const value = HasCache.Value.of(apart.matchesList(subject, list), own);
+        if (self.state_reads) |reads| {
+            value.giveTo(reads);
+            if (debug_checks) {
+                reads.new_marks += own.new_marks;
+                reads.easy_chains += own.easy_chains;
+            }
+        }
+        cache.put(key, value);
+        return value.matched;
+    }
+
     noinline fn matchesHasCached(self: *const Matcher, cache: *HasCache, anchor: *NodeBase, host_root: ?*NodeBase, list: *const SelectorList) bool {
         // Kept only when the :has() is evaluated on an element other than
         // the one being styled - left of a combinator, or in an argument
@@ -5590,8 +5668,8 @@ const Matcher = struct {
         };
         // The walk's own reads, apart from what this match read before it:
         // what every later match taking the result reads too. A query reads
-        // none. The walk keeps nothing (no :has() is valid inside :has()),
-        // so `free` is still the key's slot after it.
+        // none.
+        const kept = cache.count;
         if (debug_checks) cache.evaluations += 1;
         var own: StateReads = .{};
         const walk_reads: ?*StateReads = if (self.state_reads) |reads| blk: {
@@ -5601,7 +5679,7 @@ const Matcher = struct {
         const matched = if (host_root) |root| self.walkHostHasWith(root, anchor, list, walk_reads) else self.walkHasWith(anchor, list, walk_reads);
         const value = HasCache.Value.of(matched, own);
         if (self.state_reads) |reads| value.giveTo(reads);
-        cache.fill(free, key, value);
+        cache.fillAfter(kept, free, key, value);
         return matched;
     }
 
@@ -5626,9 +5704,10 @@ const Matcher = struct {
             },
             .free => |free| free,
         };
+        const kept = cache.count;
         if (debug_checks) cache.evaluations += 1;
         const matched = if (host_root) |root| self.walkHostHasWith(root, anchor, list, null) else self.walkHasWith(anchor, list, null);
-        cache.fill(free, key, .{ .matched = matched });
+        cache.fillAfter(kept, free, key, .{ .matched = matched });
         return matched;
     }
 
