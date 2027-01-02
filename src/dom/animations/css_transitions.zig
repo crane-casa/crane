@@ -269,6 +269,14 @@ pub const ElementTransitions = struct {
         self.above_at.deinit(allocator);
     }
 
+    /// The newest transition of the page when the style of `pseudo`, or of the element, was noted last (`noteAbove`).
+    fn notedAt(self: *const ElementTransitions, pseudo: ?[]const u8) ?u64 {
+        const part = partOf(pseudo);
+        return for (self.above_at.items) |one| {
+            if (one.part == part) break one.generation;
+        } else null;
+    }
+
     fn aboveFor(self: *const ElementTransitions, pseudo: ?[]const u8, property: PropertyRef) ?*const Above {
         const part = partOf(pseudo);
         for (self.above.items) |*one| if (one.part == part and one.property.matches(property)) return one;
@@ -797,14 +805,15 @@ fn begin(element: *runtime.Instance, pseudo: ?[]const u8, event: Event, changed:
     return .{ .allocator = allocator, .element = element, .pseudo = pseudo, .event = event, .before = before, .lists = lists, .quiet = quiet };
 }
 
-/// Goes over the transitions of the elements above an element, or a pseudo-element, on the elements themselves.
+/// Goes over the transitions of the elements above an element, or a pseudo-element, on the elements themselves; over none where it is known that none has begun since its last style.
 const TransitionsAbove = struct {
     at: ?*runtime.Instance,
     of_one: usize = 0,
 
     fn of(element: *runtime.Instance, pseudo: ?[]const u8) TransitionsAbove {
         const registry = registry_mod.of(element.ctx) orelse return .{ .at = null };
-        if (registry.animations.items.len == 0) return .{ .at = null };
+        const noted = if (setOf(element)) |set| set.notedAt(pseudo) else null;
+        if (registry.animations.items.len == 0 or registry.transition_generation == (noted orelse 0)) return .{ .at = null };
         return .{ .at = if (pseudo != null) element else flatTreeParentElement(element) };
     }
 
@@ -1089,9 +1098,7 @@ const Run = struct {
     fn ofAbove(self: *const Run, p: PropertyRef, before: TransitionValue, after: *TransitionValue) bool {
         const set = setOf(self.element);
         const known = if (set) |its| its.aboveFor(self.pseudo, p) else null;
-        const since: Since = if (set) |its| (for (its.above_at.items) |one| {
-            if (one.part == partOf(self.pseudo)) break .{ .generation = one.generation };
-        } else .{ .value = before }) else .{ .value = before };
+        const since: Since = if (if (set) |its| its.notedAt(self.pseudo) else null) |generation| .{ .generation = generation } else .{ .value = before };
         const made: Made = .of(self.element, self.pseudo, self.event.after, p, since);
         if (known == null and !made.is_of_above) return false;
         if (made.own.eql(if (known) |one| one.own else before)) return true;
