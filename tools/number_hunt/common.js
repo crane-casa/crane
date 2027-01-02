@@ -8,6 +8,9 @@ const realTimeout = setTimeout, rest = (ms) => new Promise((r) => realTimeout(r,
 // (A service worker has no XMLHttpRequest: what it says is waited for.)
 const say = self.document === undefined && self.XMLHttpRequest === undefined ? (line) => fetch('/said', { method: 'POST', body: line }) : (line) => { const x = new XMLHttpRequest(); x.open('POST', '/said', false); x.send(line); };
 const asked = new URLSearchParams(location.search);
+// With `--pairs=1`: two that are not the same, each at a place of its own. (With NUMBERS that would be a thousand times each case.)
+const HARD = [NaN, Infinity, 1.7976931348623157e308, -1e300, 1e-300, -1, 65536, 2 ** 31 - 1, -(2 ** 31), 2 ** 32, 2 ** 53];
+const PAIRS = asked.get('pairs') ? HARD.flatMap((v) => HARD.filter((w) => !Object.is(v, w)).map((w) => [v, w])) : [];
 
 // The page takes each block of a hundred tasks whose number is `share` by `shares`, from `first` on. It says each task before it does it: what it said last is what ended the browser.
 const run = async (tasks, open = []) => {
