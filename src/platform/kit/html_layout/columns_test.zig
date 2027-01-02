@@ -10217,3 +10217,206 @@ test "what keeps two lines together in columns (CSS Fragmentation 3 3.3, GitHub 
         },
     });
 }
+
+test "what has no room at the top of a column begins in the next one of the container around this one, if that is higher (CSS Fragmentation 3 2.2 and 4.4, GitHub #2694)" {
+    // Chrome 160 has it so of a box, a picture and lines. Firefox 162 has it of the boxes that say `break-inside: avoid`: where the first one has no room either it goes on in the next column, with nothing in this one. A picture and a
+    // line that have no room take all of the container along there, and three lines are parted. Safari 27.3 lets each of them stick out of its column, over what is there.
+    try test_page.expectPieces(&.{
+        .{
+            .what = "a picture of 100",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;height:100px;column-fill:auto"><div t=y style="height:50px;"></div><div t=i style="columns:2;column-gap:0;"><div t=x style="height:50px;"></div><canvas t=z width=10 height=100 style="display:block"></canvas></div></div>
+            ,
+            .browser = "c=0,0,200,100 | y=0,0,100,50 | i=0,50,100,50 + 100,0,100,100 | x=0,50,50,50 | z=100,0,10,100",
+        },
+        .{
+            .what = "a picture of 120",
+            .page =
+            \\<div t=c style="columns:3;column-gap:0;width:300px;height:100px;column-fill:auto"><div t=y style="height:50px;"></div><div t=i style="columns:2;column-gap:0;"><div t=x style="height:50px;"></div><canvas t=z width=10 height=120 style="display:block"></canvas></div></div>
+            ,
+            .browser = "c=0,0,300,100 | y=0,0,100,50 | i=0,50,100,50 + 100,0,100,100 | x=0,50,50,50 | z=100,0,10,120",
+        },
+        .{
+            .what = "whole, 120",
+            .page =
+            \\<div t=c style="columns:3;column-gap:0;width:300px;height:100px;column-fill:auto"><div t=y style="height:50px;"></div><div t=i style="columns:2;column-gap:0;"><div t=x style="height:50px;"></div><div t=z style="height:120px;break-inside:avoid"></div></div></div>
+            ,
+            .browser = "c=0,0,300,100 | y=0,0,100,50 | i=0,50,100,50 + 100,0,100,100 | x=0,50,50,50 | z=100,0,50,100 + 150,0,50,20",
+        },
+        .{
+            .what = "whole, 60, first",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;height:100px;column-fill:auto"><div t=y style="height:50px;"></div><div t=i style="columns:2;column-gap:0;"><div t=z style="height:60px;break-inside:avoid"></div><div t=x style="height:20px;"></div></div></div>
+            ,
+            .browser = "c=0,0,200,100 | y=0,0,100,50 | i=100,0,100,60 | z=100,0,50,60 | x=150,0,50,20",
+        },
+        .{
+            .what = "whole, 60, after 20",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;height:100px;column-fill:auto"><div t=y style="height:50px;"></div><div t=i style="columns:2;column-gap:0;"><div t=x style="height:20px;"></div><div t=z style="height:60px;break-inside:avoid"></div></div></div>
+            ,
+            .browser = "c=0,0,200,100 | y=0,0,100,50 | i=0,50,100,50 + 100,0,100,60 | x=0,50,50,20 | z=100,0,50,60",
+        },
+        .{
+            .what = "whole, 60, then 20",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;height:100px;column-fill:auto"><div t=y style="height:50px;"></div><div t=i style="columns:2;column-gap:0;"><div t=x style="height:50px;"></div><div t=z style="height:60px;break-inside:avoid"></div><div t=w style="height:20px;"></div></div></div>
+            ,
+            .browser = "c=0,0,200,100 | y=0,0,100,50 | i=0,50,100,50 + 100,0,100,60 | x=0,50,50,50 | z=100,0,50,60 | w=150,0,50,20",
+        },
+        .{
+            .what = "three columns in it",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;height:100px;column-fill:auto"><div t=y style="height:50px;"></div><div t=i style="columns:3;column-gap:0"><div t=x style="height:50px;"></div><div t=z style="height:60px;break-inside:avoid"></div><div t=w style="height:20px;"></div></div></div>
+            ,
+            .browser = "c=0,0,200,100 | y=0,0,100,50 | i=0,50,100,50 + 100,0,100,60 | x=0,50,33.33,50 | z=100,0,33.33,60 | w=133.33,0,33.33,20",
+        },
+        .{
+            .what = "lines of 30",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;height:100px;column-fill:auto"><div t=y style="height:50px;"></div><div t=i style="columns:2;column-gap:0;"><div t=x style="line-height:30px">A<br>B<br>C</div></div></div>
+            ,
+            .browser = "c=0,0,200,100 | y=0,0,100,50 | i=100,0,100,60 | x=100,0,50,60 + 150,0,50,30",
+        },
+        .{
+            .what = "lines of 60",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;height:100px;column-fill:auto"><div t=y style="height:50px;"></div><div t=i style="columns:2;column-gap:0;"><div t=x style="height:50px"></div><div t=z style="line-height:60px">B</div></div></div>
+            ,
+            .browser = "c=0,0,200,100 | y=0,0,100,50 | i=0,50,100,50 + 100,0,100,60 | x=0,50,50,50 | z=100,0,50,60",
+        },
+        .{
+            .what = "three lines kept",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;height:100px;column-fill:auto"><div t=y style="height:50px;"></div><div t=i style="columns:2;column-gap:0;"><div t=x style="height:50px"></div><div t=z style="line-height:20px;orphans:3">B<br>B<br>B</div></div></div>
+            ,
+            .browser = "c=0,0,200,100 | y=0,0,100,50 | i=0,50,100,50 + 100,0,100,60 | x=0,50,50,50 | z=100,0,50,60",
+        },
+        .{
+            .what = "a flex container, whole",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;height:100px;column-fill:auto"><div t=y style="height:50px;"></div><div t=i style="columns:2;column-gap:0;"><div t=x style="height:50px;"></div><div t=z style="display:flex;break-inside:avoid"><div t=w style="height:60px;width:5px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,200,100 | y=0,0,100,50 | i=0,50,100,50 + 100,0,100,60 | x=0,50,50,50 | z=100,0,50,60 | w=100,0,5,60",
+        },
+        .{
+            .what = "balanced, 30 above",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;"><div t=y style="height:30px;"></div><div t=i style="columns:2;column-gap:0;"><div t=x style="height:40px;break-inside:avoid"></div><div t=z style="height:40px;break-inside:avoid"></div><div t=w style="height:40px;break-inside:avoid"></div></div></div>
+            ,
+            .browser = "c=0,0,200,70 | y=0,0,100,30 | i=0,30,100,40 + 100,0,100,40 | x=0,30,50,40 | z=50,30,50,40 | w=100,0,50,40",
+        },
+        .{
+            .what = "balanced, no border",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;"><div t=i style="columns:2;column-gap:0;"><div t=x style="height:37px;break-inside:avoid"></div><div t=y style="height:47px;break-inside:avoid"></div><div t=z style="height:27px;break-inside:avoid"></div></div></div>
+            ,
+            .browser = "c=0,0,200,47 | i=0,0,100,47 + 100,0,100,27 | x=0,0,50,37 | y=50,0,50,47 | z=100,0,50,27",
+        },
+        .{
+            .what = "balanced, a border",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;"><div t=i style="columns:2;column-gap:0;border-top:3px solid"><div t=x style="height:37px;break-inside:avoid"></div><div t=y style="height:47px;break-inside:avoid"></div><div t=z style="height:27px;break-inside:avoid"></div></div></div>
+            ,
+            .browser = "c=0,0,200,47 | i=0,0,100,47 + 100,0,100,47 | x=0,3,50,37 | y=100,0,50,47 | z=150,0,50,27",
+        },
+        .{
+            .what = "balanced, a border, two",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;"><div t=i style="columns:2;column-gap:0;border-top:3px solid"><div t=x style="height:37px;break-inside:avoid"></div><div t=y style="height:47px;break-inside:avoid"></div></div></div>
+            ,
+            .browser = "c=0,0,200,47 | i=0,0,100,47 + 100,0,100,47 | x=0,3,50,37 | y=100,0,50,47",
+        },
+        .{
+            .what = "balanced, a border, a picture",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;"><div t=i style="columns:2;column-gap:0;border-top:3px solid"><div t=x style="height:37px;break-inside:avoid"></div><canvas t=y width=10 height=47 style="display:block"></canvas><div t=z style="height:27px;break-inside:avoid"></div></div></div>
+            ,
+            .browser = "c=0,0,200,47 | i=0,0,100,47 + 100,0,100,47 | x=0,3,50,37 | y=100,0,10,47 | z=150,0,50,27",
+        },
+        .{
+            .what = "balanced, a border of 20",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;"><div t=i style="columns:2;column-gap:0;border-top:20px solid"><div t=x style="height:37px;break-inside:avoid"></div><div t=y style="height:47px;break-inside:avoid"></div><div t=z style="height:27px;break-inside:avoid"></div></div></div>
+            ,
+            .browser = "c=0,0,200,57 | i=0,0,100,57 + 100,0,100,47 | x=0,20,50,37 | y=100,0,50,47 | z=150,0,50,27",
+        },
+        .{
+            .what = "in a height of its own",
+            .page =
+            \\<div t=c style="columns:3;column-gap:0;width:300px;height:100px;column-fill:auto"><div t=y style="height:50px;"></div><div t=i style="columns:2;column-gap:0;height:120px;column-fill:auto"><div t=x style="height:50px;"></div><div t=z style="height:60px;break-inside:avoid"></div></div></div>
+            ,
+            .browser = "c=0,0,300,100 | y=0,0,100,50 | i=0,50,100,50 + 100,0,100,70 | x=0,50,50,50 | z=100,0,50,60",
+        },
+        .{
+            .what = "below it",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;height:100px;column-fill:auto"><div t=y style="height:50px;"></div><div t=i style="columns:2;column-gap:0;"><div t=x style="height:50px;"></div><div t=z style="height:60px;break-inside:avoid"></div></div><div t=w style="height:20px;"></div></div>
+            ,
+            .browser = "c=0,0,200,100 | y=0,0,100,50 | i=0,50,100,50 + 100,0,100,60 | x=0,50,50,50 | z=100,0,50,60 | w=100,60,100,20",
+        },
+        .{
+            .what = "a next column that is no higher",
+            .page =
+            \\<div t=c style="columns:3;column-gap:0;width:300px;height:100px;column-fill:auto"><div t=i style="columns:2;column-gap:0;"><div t=x style="height:100px;"></div><div t=z style="height:120px;break-inside:avoid"></div></div></div>
+            ,
+            .browser = "c=0,0,300,100 | i=0,0,100,100 + 100,0,100,10 | x=0,0,50,100 | z=50,0,50,100 + 100,0,50,10 + 150,0,50,10",
+        },
+        .{
+            .what = "a first thing that is higher than what the border leaves",
+            .page =
+            \\<div t=c style="columns:3;column-gap:0;width:360px;"><div t=i style="columns:2;column-gap:0;padding-top:5px"><div t=b1 style="height:15px;width:10px;overflow:hidden"></div><div t=b2 style="break-inside:avoid;border-top:3px solid"><div t=b3 style="border-top:3px solid;height:8px"></div></div></div><div t=b4 style="height:8px"></div></div>
+            ,
+            .browser = "c=0,0,360,20 | i=0,0,120,20 | b1=0,5,10,15 | b2=60,5,60,14 | b3=60,8,60,11 | b4=120,0,120,8",
+        },
+        .{
+            .what = "behind a break that is asked for",
+            .page =
+            \\<div t=c style="columns:3;column-gap:0;width:360px;"><div t=i style="columns:2;column-gap:0;border-top:3px solid"><div t=b1 style="break-inside:avoid;height:24px"></div><div t=b2 style="break-inside:avoid;break-before:column;height:37px"></div></div></div>
+            ,
+            .browser = "c=0,0,360,37 | i=0,0,120,37 + 120,0,120,37 | b1=0,3,60,24 | b2=120,0,60,37",
+        },
+        .{
+            .what = "lines after a parted one",
+            .page =
+            \\<div t=c style="columns:2;column-fill:auto;column-gap:0;width:200px;height:100px"><div t=y style="height:70px;contain:size"></div><div t=i style="break-before:avoid;columns:5;column-fill:auto;column-gap:0"><div t=x style="height:60px;break-inside:avoid"></div><div t=l style="line-height:30px">A<br>B<br>C</div></div><div t=e style="height:100px"></div></div>
+            ,
+            .browser = "c=0,0,200,100 | y=0,0,100,70 | i=0,70,100,30 | x=0,70,20,30 + 20,70,20,30 | l=40,70,20,30 + 60,70,20,30 + 80,70,20,30 | e=100,0,100,100",
+        },
+        .{
+            .what = "a picture after a parted one",
+            .page =
+            \\<div t=c style="columns:2;column-fill:auto;column-gap:0;width:200px;height:100px"><div t=y style="height:70px;contain:size"></div><div t=i style="break-before:avoid;columns:5;column-fill:auto;column-gap:0"><div t=x style="height:60px;break-inside:avoid"></div><canvas t=z width=10 height=60 style="display:block"></canvas></div><div t=e style="height:100px"></div></div>
+            ,
+            .browser = "c=0,0,200,100 | y=0,0,100,70 | i=0,70,100,30 + 100,0,100,60 | x=0,70,20,30 + 20,70,20,30 | z=100,0,10,60 | e=100,60,100,40 + 200,0,100,60",
+        },
+        .{
+            .what = "lines first, then whole",
+            .page =
+            \\<div t=c style="columns:2;column-fill:auto;column-gap:0;width:200px;height:100px"><div t=y style="height:70px;contain:size"></div><div t=i style="break-before:avoid;columns:5;column-fill:auto;column-gap:0"><div t=l style="line-height:30px">A<br>B<br>C</div><div t=z style="height:60px;break-inside:avoid"></div></div><div t=e style="height:100px"></div></div>
+            ,
+            .browser = "c=0,0,200,100 | y=0,0,100,70 | i=0,70,100,30 + 100,0,100,60 | l=0,70,20,30 + 20,70,20,30 + 40,70,20,30 | z=100,0,20,60 | e=100,60,100,40 + 200,0,100,60",
+        },
+        .{
+            .what = "lines after a box that fits",
+            .page =
+            \\<div t=c style="columns:2;column-fill:auto;column-gap:0;width:200px;height:100px"><div t=y style="height:70px;contain:size"></div><div t=i style="break-before:avoid;columns:5;column-fill:auto;column-gap:0"><div t=x style="height:30px;break-inside:avoid"></div><div t=l style="line-height:30px">A<br>B<br>C</div></div><div t=e style="height:100px"></div></div>
+            ,
+            .browser = "c=0,0,200,100 | y=0,0,100,70 | i=0,70,100,30 + 100,0,100,90 | x=0,70,20,30 | l=100,0,20,90 | e=100,90,100,10 + 200,0,100,90",
+        },
+        .{
+            .what = "a whole box after a parted one: as in Firefox, where Chrome parts the second one too",
+            .page =
+            \\<div t=c style="columns:2;column-fill:auto;column-gap:0;width:200px;height:100px"><div t=y style="height:70px;contain:size"></div><div t=i style="break-before:avoid;columns:5;column-fill:auto;column-gap:0"><div t=x style="height:60px;break-inside:avoid"></div><div t=z style="height:60px;break-inside:avoid"></div></div><div t=e style="height:100px"></div></div>
+            ,
+            .browser = "c=0,0,200,100 | y=0,0,100,70 | i=0,70,100,30 + 100,0,100,60 | x=0,70,20,30 + 20,70,20,30 | z=100,0,20,60 | e=100,60,100,40 + 200,0,100,60",
+        },
+        .{
+            .what = "a fieldset with a height that has only a legend, as the last thing (Firefox 162 gave no answer within a minute)",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:200px;height:100px;column-fill:auto"><div t=y style="height:50px"></div><div t=i style="columns:2;column-gap:0;height:50px;column-fill:auto"><div t=x style="height:50px"></div><fieldset t=z style="margin:0;border:0;padding:0;height:20px"><legend t=l style="padding:0">A</legend></fieldset></div></div>
+            ,
+            .browser = "c=0,0,200,100 | y=0,0,100,50 | i=0,50,100,50 | x=0,50,50,50 | z=50,50,50,20 | l=50,50,10,10",
+        },
+    });
+}
