@@ -516,6 +516,7 @@ pub fn getOrCreateWithExternalEventLoop(
     // finds - null for an isolate createAgent did not make, or once its end
     // began.
     ctx_data.host_state = agentHostStateOf(ctx_data.agent);
+    ctx_data.deferred_teardown = agentQueueOf(ctx_data.agent);
 
     // Heap-allocate the entry so it doesn't move when HashMap rehashes
     const entry = try state.alloc().create(ContextEntry);
@@ -559,6 +560,7 @@ pub fn createWaiting(record: *protocol_agents.AgentRecord, waiting: *waiting_rea
     // As in getOrCreateWithExternalEventLoop.
     ctx_data.agent = record.name;
     ctx_data.host_state = @ptrCast(record.host_state);
+    ctx_data.deferred_teardown = queueOfRecord(record);
 
     const entry = try state.alloc().create(ContextEntry);
     errdefer state.alloc().destroy(entry);
@@ -734,6 +736,7 @@ pub fn getOrCreateWithIsolate(v8_ctx: *v8.Context, isolate: ?*v8.Isolate, alloca
     // finds - null for an isolate createAgent did not make, or once its end
     // began.
     ctx_data.host_state = agentHostStateOf(ctx_data.agent);
+    ctx_data.deferred_teardown = agentQueueOf(ctx_data.agent);
 
     // Create realm for cross-realm support (only if we have an isolate)
     // Per WebIDL, every context has an associated realm with intrinsics
@@ -2027,7 +2030,24 @@ fn agentHostStateOf(agent: ?*runtime.Agent) ?*anyopaque {
     return @ptrCast(record.host_state orelse return null);
 }
 
-pub fn queueIsHosts(_: *protocol_agents.AgentRecord) void {}
+/// The same for the agent's deferred teardown queue (runtime.ContextData.deferred_teardown).
+fn agentQueueOf(agent: ?*runtime.Agent) ?*runtime.gc.DeferredTeardown {
+    const isolate = @import("waiting_agent.zig").existingIsolate(agent orelse return null) orelse return null;
+    return queueOfRecord(protocol_agents.callbackRecordOf(isolate) orelse return null);
+}
+
+fn queueOfRecord(record: *const protocol_agents.AgentRecord) ?*runtime.gc.DeferredTeardown {
+    return if (record.ending and record.own_deferred_teardown == null) null else record.deferred_teardown;
+}
+
+/// The end of the agent of `record` has begun: where its queue is its host's, no realm of it has that any more, live or retired (each is
+/// on the record until it is freed). On the agent's thread.
+pub fn queueIsHosts(record: *protocol_agents.AgentRecord) void {
+    if (queueOfRecord(record) != null) return;
+    var live = record.realms.contexts.valueIterator();
+    while (live.next()) |entry| entry.*.runtime_ctx.deferred_teardown = null;
+    for (record.realms.retired.items) |entry| entry.runtime_ctx.deferred_teardown = null;
+}
 
 /// The agent whose isolate is current, by the name that its host has for it.
 fn currentAgent() ?*runtime.Agent {

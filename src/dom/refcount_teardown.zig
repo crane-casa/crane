@@ -83,7 +83,8 @@ pub fn queueOf(instance: *runtime.Instance) ?*DeferredTeardown {
     var current: ?runtime.Context = instance.ctx;
     while (current) |realm| : (current = realm.principal_realm) {
         const agent = realm.agent orelse continue;
-        return engine.deferredTeardownOf(agent);
+        // (No lock that the agents of other pages take: each dispatch of an event asks, on the agent's own thread.)
+        return realm.deferred_teardown orelse engine.deferredTeardownOf(agent);
     }
     return null;
 }
@@ -296,7 +297,7 @@ const long_markup = 32 * 1024;
 /// that are made of none.)
 pub fn makeRoomFor(realm: runtime.Context, markup: usize) void {
     if (markup < long_markup) return;
-    const queue = engine.deferredTeardownOf(realm.agent orelse return) orelse return;
+    const queue = realm.deferred_teardown orelse engine.deferredTeardownOf(realm.agent orelse return) orelse return;
     queue.makeRoom(markup / 8);
 }
 

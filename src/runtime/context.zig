@@ -362,7 +362,13 @@ pub const ContextData = struct {
     /// Null for a realm with no agent, or an agent made without host state.
     host_state: ?*anyopaque = null,
 
-    /// The deferred teardown queue of `agent` (engine.deferredTeardownOf).
+    /// The deferred teardown queue of `agent` (engine.deferredTeardownOf),
+    /// which each dispatch of an event asks for (dom.refcount_teardown.
+    /// queueOf): under the lock of the registry of all agents, until GitHub
+    /// #2691. BORROWED, set by the adapter with `agent` and taken off where
+    /// that one has none to answer with any more: a host's own queue, once
+    /// the agent's end has begun. Null says nothing: then the engine is asked.
+    /// Read on the agent's thread.
     deferred_teardown: ?*@import("gc_integration.zig").DeferredTeardown = null,
 
     /// The storage of dead objects of this realm that are no nodes, for its
