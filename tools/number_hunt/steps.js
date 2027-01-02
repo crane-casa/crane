@@ -81,6 +81,9 @@ add('notification',(v)=>{new Notification('x',{timestamp:v,vibrate:[v,v]}).times
 add('vibrate',(v)=>navigator.vibrate?.([v,v]));
 add('cookies',(v)=>{document.cookie=`a=b; max-age=${v}`;document.cookie=`c=d; expires=${new Date(v).toUTCString()}`;return cookieStore.set({name:'q',value:'w',maxAge:v});});
 add('random',(v)=>crypto.getRandomValues(new Uint8Array(v)),[0,65536,65537,1e6]);
+const file=async()=>(await navigator.storage.getDirectory()).getFileHandle('f'+Math.random(),{create:true});
+add('file writable',async(v)=>{const h=await file();for(const f of [(w)=>w.seek(v),(w)=>w.write({type:'write',position:v,data:'x'}),(w)=>w.truncate(v),(w)=>w.write({type:'seek',position:v}),(w)=>w.write({type:'truncate',size:v})]){const w=await h.createWritable();try{await f(w);await w.write('y');await w.close();}catch(x){}}const b=await h.getFile();b.slice(v).size;b.slice(-5,v).size;await h.remove?.();});
+add('file sync access',async(v)=>{const h=await file(),a=await h.createSyncAccessHandle?.();if(!a)return;const x=new Uint8Array(9);for(const f of [()=>a.write(x,{at:v}),()=>a.read(x,{at:v}),()=>a.write(x),()=>a.truncate(v),()=>a.getSize(),()=>a.truncate(5),()=>a.read(x)])try{f();}catch(x){}a.close();await h.remove?.();});
 add('decode',(v)=>{const x=new TextDecoder();x.decode(new Uint8Array(4).subarray(v));},[-1,2]);
 add('structured',(v)=>{structuredClone(new Date(v));structuredClone([v,{a:v}]);});
 add('intl of the page',(v)=>{document.lastModified;const m=make['<meter>']();for(const p of ['value','min','max','low','high','optimum'])try{m[p]=v;}catch(x){}m.offsetWidth;const p=make['<progress>']();try{p.max=v;p.value=v;p.position;}catch(x){}});

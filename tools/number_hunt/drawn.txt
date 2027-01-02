@@ -913,6 +913,134 @@ svg	<defs><filter id=d><feFlood width=.01 height=.01 flood-color=red /><feTile w
 svg	<defs><filter id=d><feImage href="data:image/bmp;base64,Qk1OAAAAAAAAADYAAAAoAAAABAAAAAIAAAABABgAAAAAABgAAAATCwAAEwsAAAAAAAAAAAAAAIAAAIAAAIAAAIAAAIAAAIAAAIAAAIAA" width="NUMBER" height="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
 svg	<defs><filter id=d><feComposite in2=SourceGraphic operator=arithmetic k1="NUMBER" k2="NUMBER" k3="NUMBER" k4="NUMBER" /></filter></defs><rect width=60 height=40 fill=teal stroke=red filter="url(#d)" />
 
+# More of a drawing: what an animation of SVG goes through, filters, gradients, patterns, markers and the text on a path.
+svg	<rect width="50" height="50" fill="blue"><animate id="a" attributeName="x" from="0" to="NUMBER" dur="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform id="a" attributeName="transform" type="rotate" from="0" to="NUMBER NUMBER NUMBER" dur="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion id="a" path="M0 0L9 9" dur="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><set id="a" attributeName="x" to="5" dur="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate id="a" attributeName="x" from="0" to="NUMBER" dur="NUMBERh" repeatCount="2"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform id="a" attributeName="transform" type="rotate" from="0" to="NUMBER NUMBER NUMBER" dur="NUMBERh" repeatCount="2"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion id="a" path="M0 0L9 9" dur="NUMBERh" repeatCount="2"/></rect>
+svg	<rect width="50" height="50" fill="blue"><set id="a" attributeName="x" to="5" dur="NUMBERh" repeatCount="2"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate id="a" attributeName="x" from="0" to="NUMBER" dur="1s" repeatCount="NUMBER"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform id="a" attributeName="transform" type="rotate" from="0" to="NUMBER NUMBER NUMBER" dur="1s" repeatCount="NUMBER"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion id="a" path="M0 0L9 9" dur="1s" repeatCount="NUMBER"/></rect>
+svg	<rect width="50" height="50" fill="blue"><set id="a" attributeName="x" to="5" dur="1s" repeatCount="NUMBER"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate id="a" attributeName="x" from="0" to="NUMBER" dur="1s" repeatDur="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform id="a" attributeName="transform" type="rotate" from="0" to="NUMBER NUMBER NUMBER" dur="1s" repeatDur="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion id="a" path="M0 0L9 9" dur="1s" repeatDur="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><set id="a" attributeName="x" to="5" dur="1s" repeatDur="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate id="a" attributeName="x" from="0" to="NUMBER" dur="1s" begin="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform id="a" attributeName="transform" type="rotate" from="0" to="NUMBER NUMBER NUMBER" dur="1s" begin="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion id="a" path="M0 0L9 9" dur="1s" begin="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><set id="a" attributeName="x" to="5" dur="1s" begin="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate id="a" attributeName="x" from="0" to="NUMBER" dur="1s" begin="-NUMBERs;NUMBERs;1s"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform id="a" attributeName="transform" type="rotate" from="0" to="NUMBER NUMBER NUMBER" dur="1s" begin="-NUMBERs;NUMBERs;1s"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion id="a" path="M0 0L9 9" dur="1s" begin="-NUMBERs;NUMBERs;1s"/></rect>
+svg	<rect width="50" height="50" fill="blue"><set id="a" attributeName="x" to="5" dur="1s" begin="-NUMBERs;NUMBERs;1s"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate id="a" attributeName="x" from="0" to="NUMBER" dur="1s" end="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform id="a" attributeName="transform" type="rotate" from="0" to="NUMBER NUMBER NUMBER" dur="1s" end="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion id="a" path="M0 0L9 9" dur="1s" end="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><set id="a" attributeName="x" to="5" dur="1s" end="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate id="a" attributeName="x" from="0" to="NUMBER" dur="1s" begin="0s" min="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform id="a" attributeName="transform" type="rotate" from="0" to="NUMBER NUMBER NUMBER" dur="1s" begin="0s" min="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion id="a" path="M0 0L9 9" dur="1s" begin="0s" min="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><set id="a" attributeName="x" to="5" dur="1s" begin="0s" min="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate id="a" attributeName="x" from="0" to="NUMBER" dur="1s" max="NUMBERs" min="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform id="a" attributeName="transform" type="rotate" from="0" to="NUMBER NUMBER NUMBER" dur="1s" max="NUMBERs" min="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion id="a" path="M0 0L9 9" dur="1s" max="NUMBERs" min="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><set id="a" attributeName="x" to="5" dur="1s" max="NUMBERs" min="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate id="a" attributeName="x" from="0" to="NUMBER" dur="NUMBERms" min="NUMBERs" max="NUMBERh" repeatCount="NUMBER" repeatDur="NUMBERs" end="NUMBERs" begin="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform id="a" attributeName="transform" type="rotate" from="0" to="NUMBER NUMBER NUMBER" dur="NUMBERms" min="NUMBERs" max="NUMBERh" repeatCount="NUMBER" repeatDur="NUMBERs" end="NUMBERs" begin="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion id="a" path="M0 0L9 9" dur="NUMBERms" min="NUMBERs" max="NUMBERh" repeatCount="NUMBER" repeatDur="NUMBERs" end="NUMBERs" begin="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><set id="a" attributeName="x" to="5" dur="NUMBERms" min="NUMBERs" max="NUMBERh" repeatCount="NUMBER" repeatDur="NUMBERs" end="NUMBERs" begin="NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate id="a" attributeName="x" from="0" to="NUMBER" dur="NUMBERs" repeatCount="indefinite"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform id="a" attributeName="transform" type="rotate" from="0" to="NUMBER NUMBER NUMBER" dur="NUMBERs" repeatCount="indefinite"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion id="a" path="M0 0L9 9" dur="NUMBERs" repeatCount="indefinite"/></rect>
+svg	<rect width="50" height="50" fill="blue"><set id="a" attributeName="x" to="5" dur="NUMBERs" repeatCount="indefinite"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate id="a" attributeName="x" from="0" to="NUMBER" dur="NUMBER:00:00" repeatCount="NUMBER"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform id="a" attributeName="transform" type="rotate" from="0" to="NUMBER NUMBER NUMBER" dur="NUMBER:00:00" repeatCount="NUMBER"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion id="a" path="M0 0L9 9" dur="NUMBER:00:00" repeatCount="NUMBER"/></rect>
+svg	<rect width="50" height="50" fill="blue"><set id="a" attributeName="x" to="5" dur="NUMBER:00:00" repeatCount="NUMBER"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate id="a" attributeName="x" from="0" to="NUMBER" dur="1s" begin="a.repeat(NUMBER)+NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform id="a" attributeName="transform" type="rotate" from="0" to="NUMBER NUMBER NUMBER" dur="1s" begin="a.repeat(NUMBER)+NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion id="a" path="M0 0L9 9" dur="1s" begin="a.repeat(NUMBER)+NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><set id="a" attributeName="x" to="5" dur="1s" begin="a.repeat(NUMBER)+NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate id="a" attributeName="x" from="0" to="NUMBER" dur="1s" begin="a.end-NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform id="a" attributeName="transform" type="rotate" from="0" to="NUMBER NUMBER NUMBER" dur="1s" begin="a.end-NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion id="a" path="M0 0L9 9" dur="1s" begin="a.end-NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><set id="a" attributeName="x" to="5" dur="1s" begin="a.end-NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate id="a" attributeName="x" from="0" to="NUMBER" dur="1s" repeatCount="NUMBER" accumulate="sum" additive="sum"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform id="a" attributeName="transform" type="rotate" from="0" to="NUMBER NUMBER NUMBER" dur="1s" repeatCount="NUMBER" accumulate="sum" additive="sum"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion id="a" path="M0 0L9 9" dur="1s" repeatCount="NUMBER" accumulate="sum" additive="sum"/></rect>
+svg	<rect width="50" height="50" fill="blue"><set id="a" attributeName="x" to="5" dur="1s" repeatCount="NUMBER" accumulate="sum" additive="sum"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate attributeName="x" values="0;NUMBER;-NUMBER" dur="4s" keyTimes="0;NUMBER;1" begin="-1s"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate attributeName="x" values="0;5;9" dur="4s" calcMode="spline" keyTimes="0;.5;1" keySplines="NUMBER NUMBER NUMBER NUMBER;0 NUMBER 1 1" begin="-1s"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate attributeName="x" values="0;5;9" dur="4s" calcMode="paced" begin="-NUMBERs"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate attributeName="x" values="NUMBER;5;-NUMBER" dur="4s" calcMode="paced" begin="-1s"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate attributeName="x" by="NUMBER" dur="4s" begin="-1s" repeatCount="NUMBER" accumulate="sum"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion values="0,0;NUMBER,NUMBER;5,5" dur="4s" begin="-1s" rotate="NUMBER"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion path="M0 0LNUMBER NUMBERC0 NUMBER 5 5 NUMBER 0" dur="4s" begin="-1s" rotate="auto"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateMotion path="M0 0L9 9" keyPoints="0;NUMBER;1" keyTimes="0;.5;1" calcMode="linear" dur="4s" begin="-1s"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform attributeName="transform" type="scale" values="NUMBER;-NUMBER" dur="4s" begin="-1s" accumulate="sum" repeatCount="NUMBER"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animateTransform attributeName="transform" type="skewX" by="NUMBER" dur="4s" begin="-1s"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate attributeName="stroke-dasharray" values="NUMBER,1;2,NUMBER" dur="4s" begin="-1s"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate attributeName="opacity" from="NUMBER" to="-NUMBER" dur="4s" begin="-1s"/></rect>
+svg	<rect width="50" height="50" fill="blue"><animate attributeName="fill" from="rgb(NUMBER,0,0)" to="hsl(NUMBER 50% 50%)" dur="4s" begin="-1s"/></rect>
+svg	<path d="M0 0L5 5" stroke="red"><animate attributeName="d" from="M0 0LNUMBER NUMBER" to="M0 0L-NUMBER 5" dur="4s" begin="-1s"/></path>
+svg	<polygon points="0,0 5,5 9,0"><animate attributeName="points" from="NUMBER,0 5,5 9,0" to="0,0 5,-NUMBER 9,0" dur="4s" begin="-1s" by="NUMBER"/></polygon>
+svg	<svg viewBox="0 0 9 9" width="50" height="50"><animate attributeName="viewBox" to="NUMBER NUMBER NUMBER NUMBER" dur="4s" begin="-1s"/><rect width="5" height="5"/></svg>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feGaussianBlur stdDeviation="NUMBER NUMBER" edgeMode="wrap"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feGaussianBlur stdDeviation="NUMBER 0"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feOffset dx="NUMBER" dy="-NUMBER"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feMorphology operator="dilate" radius="NUMBER 1"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feMorphology operator="erode" radius="NUMBER"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feTurbulence baseFrequency="NUMBER .1" numOctaves="2"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feTurbulence baseFrequency=".1" numOctaves="NUMBER"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feTurbulence baseFrequency=".1" seed="NUMBER" stitchTiles="stitch"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feTurbulence baseFrequency="NUMBER" numOctaves="NUMBER" seed="NUMBER" stitchTiles="stitch" type="fractalNoise"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feConvolveMatrix order="NUMBER" kernelMatrix="1 1 1 1"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feConvolveMatrix order="2" kernelMatrix="NUMBER 1 -NUMBER 1" divisor="NUMBER" bias="NUMBER"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feConvolveMatrix order="2" kernelMatrix="1 1 1 1" targetX="NUMBER" targetY="NUMBER" edgeMode="wrap"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feConvolveMatrix order="2 NUMBER" kernelMatrix="1 1 1 1" kernelUnitLength="NUMBER"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feDisplacementMap in2="SourceGraphic" scale="NUMBER" xChannelSelector="R"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feComposite in2="SourceGraphic" operator="arithmetic" k1="NUMBER" k2="-NUMBER" k3="NUMBER" k4="NUMBER"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feColorMatrix type="hueRotate" values="NUMBER"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feColorMatrix type="saturate" values="NUMBER"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feColorMatrix values="NUMBER 0 0 0 0 0 NUMBER 0 0 0 0 0 1 0 0 0 0 0 1 NUMBER"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feComponentTransfer><feFuncR type="table" tableValues="NUMBER 0 -NUMBER"/><feFuncG type="gamma" amplitude="NUMBER" exponent="-NUMBER" offset="NUMBER"/><feFuncB type="discrete" tableValues="NUMBER 1"/><feFuncA type="linear" slope="NUMBER" intercept="NUMBER"/></feComponentTransfer></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feDropShadow dx="NUMBER" dy="1" stdDeviation="NUMBER" flood-opacity="NUMBER"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feFlood flood-color="red" x="NUMBER" y="NUMBER" width="NUMBER" height="NUMBER"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feFlood flood-color="red" width="NUMBER%" height="1"/><feTile/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feFlood flood-color="red" x="1" y="1" width="NUMBER" height="NUMBER"/><feTile/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feDiffuseLighting surfaceScale="NUMBER" diffuseConstant="NUMBER" kernelUnitLength="NUMBER"><fePointLight x="NUMBER" y="NUMBER" z="NUMBER"/></feDiffuseLighting></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feSpecularLighting specularExponent="NUMBER" specularConstant="NUMBER"><feSpotLight x="1" y="1" z="NUMBER" pointsAtX="NUMBER" pointsAtZ="NUMBER" specularExponent="NUMBER" limitingConeAngle="NUMBER"/></feSpecularLighting></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feDiffuseLighting><feDistantLight azimuth="NUMBER" elevation="NUMBER"/></feDiffuseLighting></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="0" y="0" width="1" height="1"><feImage href="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" x="NUMBER" width="NUMBER" height="NUMBER"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" x="NUMBER" y="NUMBER" width="NUMBER" height="NUMBER"><feGaussianBlur stdDeviation="2"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<filter id="f" filterUnits="userSpaceOnUse" x="-NUMBER" y="0" width="NUMBER" height="50" primitiveUnits="objectBoundingBox"><feGaussianBlur stdDeviation="NUMBER"/><feOffset dx="NUMBER"/></filter><rect width="50" height="50" filter="url(#f)"/>
+svg	<linearGradient id="g" x1="NUMBER" x2="-NUMBER" gradientTransform="scale(NUMBER)"><stop offset="NUMBER" stop-color="red"/><stop offset="1" stop-opacity="NUMBER"/></linearGradient><rect width="50" height="50" fill="url(#g)" stroke="url(#g)" stroke-width="5"/><text y="20" fill="url(#g)">t</text>
+svg	<radialGradient id="g" cx="NUMBER" r="NUMBER" fx="NUMBER" fr="NUMBER" spreadMethod="repeat"><stop offset="0" stop-color="red"/><stop offset="1"/></radialGradient><rect width="50" height="50" fill="url(#g)" stroke="url(#g)" stroke-width="5"/><text y="20" fill="url(#g)">t</text>
+svg	<radialGradient id="g" r="NUMBER" gradientUnits="userSpaceOnUse" spreadMethod="reflect"><stop offset="0" stop-color="red"/><stop offset="1"/></radialGradient><rect width="50" height="50" fill="url(#g)" stroke="url(#g)" stroke-width="5"/><text y="20" fill="url(#g)">t</text>
+svg	<linearGradient id="g" x2="NUMBER" gradientUnits="userSpaceOnUse" spreadMethod="repeat"><stop offset=".1" stop-color="red"/><stop offset=".2"/></linearGradient><rect width="50" height="50" fill="url(#g)" stroke="url(#g)" stroke-width="5"/><text y="20" fill="url(#g)">t</text>
+svg	<pattern id="g" x="NUMBER" width="NUMBER" height="NUMBER" patternTransform="rotate(NUMBER)"><rect width="5" height="5"/></pattern><rect width="50" height="50" fill="url(#g)" stroke="url(#g)" stroke-width="5"/><text y="20" fill="url(#g)">t</text>
+svg	<pattern id="g" width="5" height="NUMBER" patternUnits="userSpaceOnUse" viewBox="0 0 NUMBER 9"><rect width="5" height="5"/></pattern><rect width="50" height="50" fill="url(#g)" stroke="url(#g)" stroke-width="5"/><text y="20" fill="url(#g)">t</text>
+svg	<pattern id="g" x="NUMBER" y="-NUMBER" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="scale(NUMBER)"><rect width="3" height="3"/></pattern><rect width="50" height="50" fill="url(#g)" stroke="url(#g)" stroke-width="5"/><text y="20" fill="url(#g)">t</text>
+svg	<marker id="m" markerWidth="NUMBER" markerHeight="NUMBER" refX="NUMBER" orient="NUMBER" viewBox="0 0 NUMBER 5"><rect width="5" height="5"/></marker><path d="M0 0L50 50L9 90" stroke="red" marker-start="url(#m)" marker-mid="url(#m)" stroke-width="NUMBER"/>
+svg	<clipPath id="c" clipPathUnits="objectBoundingBox"><rect x="NUMBER" width="NUMBER" height="NUMBER"/></clipPath><rect width="50" height="50" clip-path="url(#c)"/>
+svg	<mask id="c" x="NUMBER" y="NUMBER" width="NUMBER" height="NUMBER"><rect width="5" height="50" fill="white"/></mask><rect width="50" height="50" mask="url(#c)"/>
+svg	<path d="M0 0L50 50" stroke="red" stroke-dasharray="NUMBER 1 NUMBER" stroke-dashoffset="NUMBER" pathLength="NUMBER"/>
+svg	<path d="M0 0A NUMBER NUMBER NUMBER 1 1 50 50z" stroke="red" stroke-miterlimit="NUMBER"/>
+svg	<path d="M0 0Q NUMBER -NUMBER 50 50T NUMBER 9S 5 5 NUMBER NUMBERz" stroke="red" stroke-width="NUMBER" stroke-linejoin="round" stroke-linecap="round"/>
+svg	<text x="NUMBER 5 NUMBER" dy="1 NUMBER" rotate="NUMBER" textLength="NUMBER" lengthAdjust="spacingAndGlyphs" letter-spacing="NUMBER">some</text>
+svg	<path id="p" d="M0 0L50 50"/><text><textPath href="#p" startOffset="NUMBER" textLength="NUMBER">some</textPath></text>
+svg	<path id="p" d="M0 0LNUMBER NUMBER" pathLength="NUMBER"/><text><textPath href="#p" startOffset="NUMBER%">some</textPath></text>
+svg	<image href="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" x="NUMBER" width="NUMBER" height="NUMBER" preserveAspectRatio="xMidYMid slice"/>
+svg	<symbol id="s" viewBox="0 0 NUMBER NUMBER" refX="NUMBER"><rect width="5" height="5"/></symbol><use href="#s" x="NUMBER" width="NUMBER" height="NUMBER"/>
+svg	<foreignObject x="NUMBER" width="NUMBER" height="NUMBER"><p xmlns="http://www.w3.org/1999/xhtml">text</p></foreignObject>
+svg	<ellipse rx="NUMBER" ry="NUMBER" cx="-NUMBER"/><line x2="NUMBER" y2="NUMBER" stroke="red"/><polyline points="0,0 NUMBER,-NUMBER 5"/>
+svg	<g transform="matrix(NUMBER,0,0,NUMBER,NUMBER,1) rotate(NUMBER,NUMBER,1) skewX(NUMBER)"><rect width="5" height="5" stroke="red"/></g>
+svg	<rect width="50" height="50" rx="NUMBER" ry="-NUMBER" stroke="red" stroke-width="NUMBER" vector-effect="non-scaling-stroke"/>
 # What is drawn on a canvas.
 canvas	c.beginPath();c.fillRect(0,0,(NUMBER),(NUMBER))
 canvas	c.beginPath();c.fillRect((NUMBER),(NUMBER),9,9)

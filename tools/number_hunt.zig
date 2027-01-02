@@ -944,6 +944,7 @@ test "the options name sets, files and one task" {
     const only = try parseOptions(a, &.{ "--crane=c", "--out=o", "--only=attributes:77" });
     try testing.expectEqualSlices(Set, &.{.attributes}, only.sets);
     try testing.expectEqual(77, only.only.?[1]);
+    try testing.expect(!only.pairs and (try parseOptions(a, &.{ "--crane=c", "--out=o", "--pairs=1" })).pairs);
     try testing.expectError(error.UnknownSet, parseOptions(a, &.{ "--crane=c", "--out=o", "--sets=call" }));
     try testing.expectError(error.OptionMissing, parseOptions(a, &.{"--crane=c"}));
     try testing.expectError(error.UnknownOption, parseOptions(a, &.{ "--crane=c", "--out=o", "--set=calls" }));
