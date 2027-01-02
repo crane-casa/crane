@@ -11,19 +11,19 @@ pub const Gate = struct {
     open: std.atomic.Value(bool) = .init(false),
     timed_out: std.atomic.Value(bool) = .init(false),
 
-    /// The thread stands when this returns. The gate stays where it is until the thread has gone on.
+    /// The thread stands when this returns; who posts it in another way posts `run` and `drop`. The gate stays where it is until the thread has gone on.
     pub fn hold(self: *Gate, host: *browser_mod.BrowserHost) !void {
         if (!host.post(self, run, drop)) return error.BrowserGone;
         try waitFor(&self.entered);
     }
 
-    fn run(context: ?*anyopaque, _: *browser_mod.Browser) void {
+    pub fn run(context: ?*anyopaque, _: *browser_mod.Browser) void {
         const self: *Gate = @ptrCast(@alignCast(context.?));
         self.entered.store(true, .release);
         waitFor(&self.open) catch self.timed_out.store(true, .release);
     }
 
-    fn drop(context: ?*anyopaque) void {
+    pub fn drop(context: ?*anyopaque) void {
         const self: *Gate = @ptrCast(@alignCast(context.?));
         self.entered.store(true, .release);
     }
