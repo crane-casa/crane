@@ -2415,6 +2415,59 @@ pub const LayoutGenericFamily = enum(u8) { none = 0, serif = 1, sans_serif = 2, 
 
 /// What `font-size-adjust` measures a font by: how high its small letters are, or its capitals; how wide its "0" is, or its U+6C34 (水), or how
 /// high that is.
+/// `text-spacing-trim` (CSS Text 4 8.5); `auto` is `trim_both` ("it should otherwise use trim-both").
+pub const LayoutSpacingTrim = enum(u8) { space_all = 0, normal = 1, space_first = 2, trim_start = 3, trim_both = 4, trim_all = 5 };
+/// The language of a text that has ideographs, as far as it says which of the machine's fonts has them (`FallbackRequest.language`): the fonts for Japanese and for Chinese do not say the same of a bracket's empty
+/// half. `unsaid`: nobody says it, or it is none of these.
+pub const LayoutHan = enum(u8) {
+    unsaid = 0,
+    japanese = 1,
+    simplified = 2,
+    traditional = 3,
+    hong_kong = 4,
+    korean = 5,
+
+    /// That of `language` (BCP 47), as the font files are chosen by it (kit/font_files `Country.of`).
+    pub fn of(language: []const u8) LayoutHan {
+        var parts = std.mem.splitScalar(u8, language, '-');
+        const first = parts.first();
+        if (std.ascii.eqlIgnoreCase(first, "ja")) return .japanese;
+        if (std.ascii.eqlIgnoreCase(first, "ko")) return .korean;
+        // Those of China's languages that have a name of their own.
+        const is_chinese = for ([_][]const u8{ "zh", "yue", "wuu", "cmn", "hak", "nan", "gan", "hsn", "lzh" }) |one| {
+            if (std.ascii.eqlIgnoreCase(first, one)) break true;
+        } else false;
+        if (!is_chinese) return .unsaid;
+        var out: LayoutHan = if (std.ascii.eqlIgnoreCase(first, "yue")) .hong_kong else if (std.ascii.eqlIgnoreCase(first, "lzh")) .traditional else .simplified;
+        while (parts.next()) |part| {
+            if (std.ascii.eqlIgnoreCase(part, "Hans")) return .simplified;
+            if (std.ascii.eqlIgnoreCase(part, "Hant") and out == .simplified) out = .traditional;
+            if (std.ascii.eqlIgnoreCase(part, "TW")) out = .traditional;
+            if (std.ascii.eqlIgnoreCase(part, "HK") or std.ascii.eqlIgnoreCase(part, "MO")) out = .hong_kong;
+        }
+        return out;
+    }
+
+    /// A language that says so.
+    pub fn tag(self: LayoutHan) []const u8 {
+        return switch (self) {
+            .unsaid => "",
+            .japanese => "ja",
+            .simplified => "zh-Hans",
+            .traditional => "zh-Hant",
+            .hong_kong => "zh-HK",
+            .korean => "ko",
+        };
+    }
+};
+
+test "the language of ideographs by its tag" {
+    for ([_]struct { []const u8, LayoutHan }{ .{ "ja", .japanese }, .{ "JA-jp", .japanese }, .{ "zh", .simplified }, .{ "zh-CN", .simplified }, .{ "zh-hans-HK", .simplified }, .{ "zh-Hant", .traditional }, .{ "zh-TW", .traditional }, .{ "zh-HK", .hong_kong }, .{ "zh-Hant-HK", .hong_kong }, .{ "yue", .hong_kong }, .{ "ko-KR", .korean }, .{ "en", .unsaid }, .{ "", .unsaid }, .{ "jav", .unsaid } }) |row| {
+        try std.testing.expectEqual(row[1], LayoutHan.of(row[0]));
+        try std.testing.expectEqual(row[1], LayoutHan.of(row[1].tag()));
+    }
+}
+
 pub const LayoutAutospace = packed struct(u8) { alpha: bool = false, numeric: bool = false, _: u6 = 0 };
 pub const LayoutFontMeasure = enum(u8) { ex_height = 0, cap_height = 1, ch_width = 2, ic_width = 3, ic_height = 4 };
 
@@ -2625,6 +2678,10 @@ pub const LayoutStyle = extern struct {
     line_break_ideographic: bool = false,
     /// `text-autospace` (CSS Text 4 8.4): between an ideograph and a letter of another script, or a digit, is an eighth of an em.
     autospace: LayoutAutospace = .{},
+    /// `text-spacing-trim`: where a mark of Chinese or Japanese loses its empty half (html_layout/trims.zig).
+    spacing_trim: LayoutSpacingTrim = .normal,
+    /// The language of the text, where who measures one that has no box says it; of a box the layout asks when it needs it (`LayoutSource.hanOf`).
+    han: LayoutHan = .unsaid,
     /// `tab-size` (CSS Text 4 4.4): how far one tab stop of the lines of a block container is behind the other, in advances of its space, or in px where `tab_in_px`.
     tab_size: f32 = 8,
     tab_in_px: bool = false,
@@ -3702,6 +3759,8 @@ pub const LayoutSource = extern struct {
     /// stands beside a wide mark (4.1.3), and nowhere else: `LayoutStyle.line_break_ideographic` says it of two values of `line-break` alone. A language that moves is reported from then on
     /// (`invalidateLayout`, .style). Optional: no.
     isIdeographic: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) bool = null,
+    /// Which language with ideographs that is: asked where a text in an installed font has a mark of them with an empty half (CSS Text 4 8.5), and reported from then on as the one above. Optional: nobody says it.
+    hanOf: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutHan = null,
     letterStyle: ?*const fn (context: ?*anyopaque, block: LayoutNode, around: LayoutNode, out: *LayoutStyle) callconv(.c) LayoutNode = null,
     /// What is asked from here on is asked of what stands on the first line in element `holder`, which is the first formatted one of `blocks` too, elements with `LayoutStyle.has_first_line`, the outermost
     /// first (CSS Pseudo 4 2.1). The style of `holder` is that of the line then: its own with what each of their ::first-line says, the backgrounds of the innermost one's among that, and nothing of its box.
@@ -5527,6 +5586,14 @@ pub const FontFeature = extern struct {
 
     /// (No feature has such a name: that is of letters.)
     pub const of_language: u32 = 0;
+    /// (Nor this one:) its text stands on lines that go down, where a feature that moves a letter along its line ("halt", "palt") does nothing, and its like for such lines does ("vhal", "vpal").
+    pub const of_line_down: u32 = 1;
+
+    /// Whether `features` are those of a text on lines that go down.
+    pub fn goDown(features: []const FontFeature) bool {
+        for (features) |feature| if (feature.tag == of_line_down) return true;
+        return false;
+    }
 
     /// The language that `features` say; 0: what the font does for any.
     pub fn languageIn(features: []const FontFeature) u32 {
@@ -5791,6 +5858,11 @@ pub const FontAdvances = struct {
     syllables: ?FontSyllables = null,
     /// A style asks for fractions, and the face has some: a run of digits and strokes is asked of `syllables` too, character by character (src/picture/glyphs/fractions.zig).
     has_fractions: bool = false,
+    /// The marks of Chinese and Japanese that the face can take the empty half of, by their characters, along a line and down one (src/picture/glyphs/halves.zig).
+    halves: []const FontHalf = &.{},
+    halves_down: []const FontHalf = &.{},
+    /// Of a text on lines that go down whose style asks for a feature that moves letters there ("vhal", "vpal"): by their characters how much less than an em each takes where it stands upright.
+    stands: []const FontHalf = &.{},
 
     /// In a page: the face does not have the character.
     pub const absent: u16 = 0xFFFF;
@@ -5801,6 +5873,25 @@ pub const FontAdvances = struct {
         if (top >= self.tops.len or self.tops[top] == 0) return null;
         const units = self.pages[self.tops[top] - 1][character & 0xFF];
         return if (units == absent) null else units;
+    }
+};
+
+/// A mark with an empty half without that: how far it is moved towards the end of its line then, and how much wider it is, both less than nothing or nothing, in 1/2048 em.
+pub const FontHalf = struct {
+    character: u16,
+    moves: i16,
+    narrows: i16,
+
+    /// That of `character` among `all`.
+    pub fn in(all: []const FontHalf, character: u21) ?*const FontHalf {
+        var low: usize = 0;
+        var high = all.len;
+        while (low < high) {
+            const middle = low + (high - low) / 2;
+            if (all[middle].character == character) return &all[middle];
+            if (all[middle].character < character) low = middle + 1 else high = middle;
+        }
+        return null;
     }
 };
 

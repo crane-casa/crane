@@ -215,8 +215,11 @@ tree (`tests/wpt_runner/build_mode.zig` `RunnerBuild`, pinned by its tests):
 - **WPT's own needs reach Crane the way they reach a browser.** The page
   fetches testharness.js from `wpt serve`. At /resources/testharnessreport.js
   the server serves the runner's own report through a config alias, as
-  wptrunner serves its own (environment.py, `get_routes`). A runner refuses a
-  server that serves the stock file. WPT's certificate authority goes in
+  wptrunner serves its own (environment.py, `get_routes`). A runner compares
+  both files with its own, byte for byte, before its first test (GitHub
+  #2667): a standing server that hands out others is ended and another one
+  begun where no runner uses it, and else the runner stops with a line that
+  says so. WPT's certificate authority goes in
   through the console's own `--ca-bundle` option (BrowserConfig.ca_bundle_path),
   and host names resolve through the host's resolver (/etc/hosts, as Safari
   does). testdriver goes the same way (GH #283): at

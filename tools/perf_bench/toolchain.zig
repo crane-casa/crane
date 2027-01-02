@@ -56,7 +56,7 @@ pub const Inputs = struct {
     /// How the tree this perf_bench was built from links its release crane
     /// (`link=`, GitHub #805): "whole-8" is Crane's code optimized as one
     /// program, its machine code made in 8 parts; "plain" is no optimization
-    /// at the link (every target but x86-64 Linux, and a counting console).
+    /// at the link (every target but x86-64 Linux, and a quick build).
     /// Not part of the fingerprint: the commit decides it.
     link: []const u8 = "-",
 };

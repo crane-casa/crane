@@ -1,6 +1,6 @@
 //! `perf_bench count`: the instructions a change adds or takes away, row by
-//! row, between two consoles a lane built for itself - two COUNTING CONSOLES
-//! (journal.zig `counting_console`, GitHub #805) or two release consoles,
+//! row, between two consoles a lane built for itself - two QUICK BUILDS
+//! (journal.zig `quick_build`, GitHub #805) or two release consoles,
 //! never one of each. A lane runs it many times a day: it needs no quiet
 //! host, it takes pages side by side, and it judges nothing. What a change
 //! costs the crane that ships is the cost pair's to say (`perf_bench window`).
@@ -141,7 +141,7 @@ pub fn pinText(arena: Allocator, name: engines.Name, dir: []const u8, modes: []c
         name,
         commit[0..@min(10, commit.len)],
         commit,
-        if (journal.isCountingConsole(o)) journal.counting_console else "release console",
+        if (journal.isQuickBuild(o)) journal.quick_build else "release console",
         o,
         target_cpu orelse return error.BadModes,
         token(build_info, "v8=") orelse "unsaid",
@@ -163,7 +163,7 @@ fn sampleRecord(name: engines.Name, workload: []const u8, instructions: ?u64) jo
         .round = 1,
         .time = "2026-12-22T00:00:00Z",
         .host = .{ .name = "linux-2", .os = "Linux", .arch = "x86_64", .cpu = "AMD", .cores = 32, .memory_bytes = 1 << 37 },
-        .engine = .{ .name = name, .version = "a", .build = journal.counting_console, .binary = "crane", .binary_sha256 = "0", .flags = &.{} },
+        .engine = .{ .name = name, .version = "a", .build = journal.quick_build, .binary = "crane", .binary_sha256 = "0", .flags = &.{} },
         .page = "workloads/a.html",
         .workload = workload,
         .kind = .timed,
@@ -236,17 +236,17 @@ test "a console dir's pin says which kind it is, and is read as one; without its
     defer arena.deinit();
     const a = arena.allocator();
     const release = "optimize=" ++ comptime engines.craneModes(.crane) ++ "\ntarget_cpu=x86_64+sse4_2\n";
-    const counting = "optimize=" ++ engines.counting_modes_prefix ++ comptime engines.craneModes(.crane) ++ "\ntarget_cpu=x86_64+sse4_2\n";
+    const counting = "optimize=" ++ engines.quick_modes_prefix ++ comptime engines.craneModes(.crane) ++ "\ntarget_cpu=x86_64+sse4_2\n";
     const sha = "6472fd2f6472fd2f6472fd2f6472fd2f6472fd2f6472fd2f6472fd2f6472fd2f";
-    const info = "host=linux-2 kind=counting console v8=15.7.112.43 commit=635d7dfd6aabbcc\n";
+    const info = "host=linux-2 kind=quick build v8=15.7.112.43 commit=635d7dfd6aabbcc\n";
     const base = try engines.parsePin(a, try pinText(a, .crane_base, "/bins/base/", counting, info, sha));
-    try testing.expect(base.isCountingConsole());
+    try testing.expect(base.isQuickBuild());
     try testing.expectEqualStrings("/bins/base/crane", base.binary);
     try testing.expectEqualStrings("635d7dfd6a", base.version);
     try testing.expectEqualStrings("15.7.112.43", base.v8.?);
     const tip = try engines.parsePin(a, try pinText(a, .crane, "/bins/tip", release, "commit=95ad361b6 v8=15.7.112.43", sha));
-    try testing.expect(!tip.isCountingConsole());
-    try testing.expectError(error.PinCountingBesideRelease, engines.checkPinSet(&.{ base, tip }, .{}));
+    try testing.expect(!tip.isQuickBuild());
+    try testing.expectError(error.PinQuickBesideRelease, engines.checkPinSet(&.{ base, tip }, .{}));
     try testing.expectError(error.NoCommit, pinText(a, .crane, "/bins/tip", release, "v8=15.7.112.43", sha));
     try testing.expectError(error.BadModes, pinText(a, .crane, "/bins/tip", "target_cpu=x86_64\n", info, sha));
 }
