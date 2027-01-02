@@ -15,6 +15,7 @@ const testing = std.testing;
 const engine = @import("engine");
 const inspector_json = @import("v8").inspector_json;
 const rounds_lib = @import("handle_rounds.zig");
+const instruction_count = @import("instruction_count");
 
 const supported = engine.capabilities.inspector_protocol != .unsupported;
 
@@ -254,4 +255,22 @@ test "what is no message is refused, wherever it ends" {
         "\xf7", // Undefined, which JSON has not.
     };
     for (others) |other| try testing.expectError(error.Malformed, textOf(other));
+}
+
+test "a long text is handed over in a few instructions for each of its characters, by V8 too, in a program that is not optimized (GitHub #2660)" {
+    if (!supported) return error.SkipZigTest;
+    var session: Session = .{};
+    try session.start();
+    defer session.end();
+    const length = 4_000_000;
+    const expression = std.fmt.comptimePrint("'x'.repeat({d})", .{length});
+    _ = try session.read(expression);
+    var counter = try instruction_count.Counter.start();
+    defer counter.deinit();
+    const answer = try session.read(expression);
+    const each = counter.read() / length;
+    try testing.expect(answer.len > length);
+    errdefer std.debug.print("{d} instructions for each character\n", .{each});
+    // V8's list of bytes had them one at a time, each through five calls: some 200.
+    try testing.expect(each <= 100);
 }
