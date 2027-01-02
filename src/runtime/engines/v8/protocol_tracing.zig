@@ -722,7 +722,7 @@ pub fn traceWrapperOf(tracer: *Tracer, instance: *Instance) void {
 }
 
 /// engine.wrapForWalk on V8: the record has a droppable traced reference from the
-/// start (plain_object_wrap.wrapSettled), which the walk traces and V8 asks in a
+/// start (plain_object_wrap.firstRecord), which the walk traces and V8 asks in a
 /// young collection whether the wrapper is an unmodified API object, and keeps it
 /// whatever the binding writes on the wrapper (wrapper_cache.keepByWalk).
 pub fn wrapForWalk(instance: *Instance) engine.Error!void {
@@ -730,7 +730,7 @@ pub fn wrapForWalk(instance: *Instance) engine.Error!void {
     invariant.assert(instance.vtable.counted == null, @src());
     if (wrapper_cache.mainRecordOf(instance) == null) {
         const isolate = ffi.v8_Isolate_GetCurrent() orelse return error.OperationFailed;
-        if (@import("plain_object_wrap.zig").wrapSettled(isolate, instance) == null) ffi.v8_Global_Dispose(try support.relevantWrapperIn(isolate, instance, engine.main_world));
+        if (@import("plain_object_wrap.zig").firstRecord(isolate, instance) == null) ffi.v8_Global_Dispose(try support.relevantWrapperIn(isolate, instance, engine.main_world));
     }
     _ = wrapper_cache.keepByWalk(instance);
 }

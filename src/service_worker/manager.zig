@@ -934,6 +934,18 @@ const Running = struct {
     waiting: std.ArrayListUnmanaged(Manager.ForWorker) = .empty,
 };
 
+/// Who hears of every registration, of whatever storage key: a DevTools session (src/devtools/domains/service_workers.zig; GitHub #2659).
+pub const Watcher = struct {
+    context: *anyopaque,
+    /// These have come, or have gone. Any thread, with the manager's lock held: it asks the manager nothing.
+    changed: *const fn (context: *anyopaque, registrations: []const Notice) void,
+    /// The manager ends, and says nothing more. Without the lock.
+    forgotten: *const fn (context: *anyopaque) void,
+
+    /// BORROWED for the call.
+    pub const Notice = struct { id: u64, scope_url: []const u8, is_gone: bool };
+};
+
 pub const Manager = struct {
     /// A Profile's when its Browser shares one (runtime.BrowserScope
     /// .ScopeOwner; lane conc1 B6a-2, [ruling conc1-51]): one registration
@@ -1053,6 +1065,8 @@ pub const Manager = struct {
     /// The registry's `cookie_subscribed` as `cookie_interest` counts it.
     /// Under the lock.
     cookie_counted: u32 = 0,
+    /// Who hears what comes into the registration map and leaves it (`watch`). Under the lock.
+    watchers: std.ArrayListUnmanaged(Watcher) = .empty,
 
     const PendingFunctional = struct {
         waiter: u64,
@@ -1148,6 +1162,8 @@ pub const Manager = struct {
         // none is still under way on another thread (the listeners' lock).
         if (self.cookie_listeners) |listeners| listeners.stopHearingRegistrations(self);
         self.cookie_listeners = null;
+        while (self.takeWatcher()) |watcher| watcher.forgotten(watcher.context);
+        self.watchers.deinit(self.allocator);
         if (self.job_link) |link| {
             // A manager no Browser ran (a test's): its job thread is ended
             // here. A Browser's was terminated and joined already.
@@ -1292,6 +1308,7 @@ pub const Manager = struct {
             .free_policy = freePolicy,
             .now_ms = nowMs,
             .idle = idle,
+            .registered = registered,
         };
     }
 
@@ -2334,6 +2351,46 @@ pub const Manager = struct {
             return .{ .context = self, .client = environment.id, .handle = handleFetchRoute };
         }
         return null;
+    }
+
+    /// `watcher` hears of every registration that there is, the latest first, also where there is none, and then of each that comes or goes, until
+    /// `unwatch` has returned or it is forgotten.
+    pub fn watch(self: *Manager, watcher: Watcher) Allocator.Error!void {
+        self.lock();
+        defer self.unlock();
+        const all = self.registry.registrations.items;
+        const notices = try self.allocator.alloc(Watcher.Notice, all.len);
+        defer self.allocator.free(notices);
+        for (notices, 0..) |*notice, i| notice.* = noticeOf(all[all.len - 1 - i]);
+        try self.watchers.append(self.allocator, watcher);
+        watcher.changed(watcher.context, notices);
+    }
+
+    /// The watcher whose context is `context` hears nothing more. False: it is none, for it is being told that the manager ends.
+    pub fn unwatch(self: *Manager, context: *const anyopaque) bool {
+        self.lock();
+        defer self.unlock();
+        for (self.watchers.items, 0..) |watcher, i| if (watcher.context == context) {
+            _ = self.watchers.orderedRemove(i);
+            return true;
+        };
+        return false;
+    }
+
+    fn takeWatcher(self: *Manager) ?Watcher {
+        self.lock();
+        defer self.unlock();
+        return self.watchers.pop();
+    }
+
+    fn noticeOf(registration: *const registry_mod.Registration) Watcher.Notice {
+        return .{ .id = registration.id, .scope_url = registration.scope_url, .is_gone = !registration.in_map };
+    }
+
+    /// Effects.registered.
+    fn registered(ctx: *anyopaque, registration: *const registry_mod.Registration) void {
+        const self: *Manager = @ptrCast(@alignCast(ctx));
+        for (self.watchers.items) |watcher| watcher.changed(watcher.context, &.{noticeOf(registration)});
     }
 
     /// How many registrations the registration map holds.

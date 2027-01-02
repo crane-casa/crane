@@ -3327,11 +3327,14 @@ pub fn widthsAs(ctx: *Context, known: Known) Allocator.Error!Intrinsic {
     return widths;
 }
 
-/// Whether box `index`, which is laid out now, has other widths for that than for who is around it: in its own layout a width in percent is one, and a table whose lines go down is no
-/// narrower than its rows, where it is as wide as its ratio makes it for a container that asks how wide its contents are. What is remembered is the answer for that one.
+/// Whether box `index`, which is laid out now, has other widths for that than for who is around it, by the lines that go across in it: in its own layout it is known how wide the room is. A percentage of that is one
+/// then, of its margins and its paddings, which leave so much less of the room along its lines, and where it has a ratio of its width too, which that makes its lines of. (A table whose lines go down is no narrower
+/// than its rows, where it is as wide as its ratio makes it for a container that asks how wide its contents are.) What is remembered is the answer for who is around it, and this one is not kept: else its container
+/// has it as if it was its own, once it is asked after a change (GitHub #1483, #2663).
 fn isOfItsRoom(ctx: *const Context, index: Index) bool {
     const style = ctx.tree.get(index).style;
-    return style.aspect_ratio > 0 and style.width.has_percent and ctx.known.around[0] != null and crossesLines(style) and holdsTable(ctx.tree, index) and !style_mod.holdsWidth(style);
+    if (ctx.known.around[0] == null or !crossesLines(style) or ctx.tree.turnedIn(index) == box_tree.none or style_mod.holdsWidth(style)) return false;
+    return style_mod.hasPercentSides(style) or (style.aspect_ratio > 0 and (style.width.has_percent or style.min_width.has_percent or style.max_width.has_percent));
 }
 
 /// The height of the content box of `index` where that is definite before
@@ -3353,7 +3356,7 @@ fn heightIn(ctx: *const Context, index: Index) ?f64 {
 /// The two heights that the widths of item `index` may be of.
 fn heightsOf(ctx: *const Context, index: Index) box_tree.Item.Heights {
     // (Lines that go down are as long as there is room in what is around them, and in their own layout that is what was offered: turned.zig `widths`.)
-    if (crossesLines(ctx.tree.get(index).style)) return .{ .own = optional(turned.definiteLines(ctx, index)), .passed = optional(turned.roomOf(ctx, index)) };
+    if (crossesLines(ctx.tree.get(index).style)) return .{ .own = optional(turned.definiteLines(ctx, index)), .passed = optional(if (ctx.known.box == index) ctx.known.around[1] else definiteHeight(ctx, ctx.tree.get(index).parent)) };
     const own = optional(definiteHeight(ctx, index));
     // (Nothing in a grid container has a percentage of what is around that.)
     if (grid.isByRoom(ctx.tree.get(index), 1)) return .{ .own = own, .passed = optional(definiteHeight(ctx, ctx.tree.get(index).parent)) };

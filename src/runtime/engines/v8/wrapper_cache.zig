@@ -1353,6 +1353,23 @@ pub fn liveEntryCount() usize {
     return total;
 }
 
+/// Debug builds count one search for a wrapper in the cache `storage` is.
+pub fn countSearch(storage: ?*anyopaque) void {
+    if (comptime builtin.mode != .debug) return;
+    const cache: *WrapperCache = @ptrCast(@alignCast(storage orelse return));
+    cache.searches += 1;
+}
+
+/// `WrapperCache.searches` of the current agent's caches (diagnostics:
+/// `wrapper_searches`); 0 outside Debug.
+pub fn liveSearchCount() u64 {
+    if (comptime builtin.mode != .debug) return 0;
+    const caches = currentCaches() orelse return 0;
+    var total: u64 = 0;
+    for (caches.items) |cache| total += cache.searches;
+    return total;
+}
+
 /// The records of the current agent's caches whose wrapper a collection took
 /// and whose finalizer has not run (diagnostics: `wrapper_cache_pending`).
 pub fn livePendingCount() usize {
@@ -2715,6 +2732,10 @@ pub const WrapperCache = struct {
     /// Tests of a wrap that runs out of memory: the next record comes from a
     /// new chunk whatever the pool has free (`takeFreeRecordsForTest`).
     pool_grows_for_test: bool = false,
+    /// Debug builds: how often the engine was asked whether an object of this
+    /// cache's realm has a wrapper and looked for one (protocol.hasWrapper,
+    /// `countSearch`; GitHub #2653).
+    searches: if (builtin.mode == .debug) u64 else void = if (builtin.mode == .debug) 0 else {},
 
     /// Records whose wrapper a collection took and whose finalizer has not
     /// run (`died` -> `finalizeCollected`): each is out of the map, flagged

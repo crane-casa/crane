@@ -41,8 +41,9 @@ const interfaces = @import("interfaces");
 const page_url = "https://example.test/abort1.html";
 
 /// The script that aborts the agent's running script - itself - and then
-/// spins until the termination reaches it.
-const abort_then_spin = "abortAgent(); for (;;) {}";
+/// spins until the termination reaches it. (A call hears of it as it begins; an
+/// empty loop goes on for some hundred million instructions first.)
+const abort_then_spin = "abortAgent(); for (;;) (() => {})();";
 
 const Reports = struct {
     count: usize = 0,

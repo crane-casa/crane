@@ -388,6 +388,15 @@ test "what is in a drawing that is a size container has its size from that one o
     try testing.expectEqualStrings("s=0:0,0,100,50 s=0:0,0,100,50 f=0:0,0,80,30 d=0:0,0,50,10 1", out.buffered());
 }
 
+test "a margin of less than nothing behind a break that is asked for is kept: what it has over the top of its sheet is at the end of the one before (CSS Fragmentation 3 5.2, as in Chrome 160)" {
+    const before = "<div t=e style=\"height:20px\"></div>";
+    try expect(before ++ "<div t=a style=\"break-before:page;margin-top:-30px;height:10px\"></div>", "e=0:0,0,200,20 a=0:0,70,200,10 2");
+    try expect(before ++ "<div t=a style=\"break-before:page;margin-top:-30px;height:50px\"></div><div t=b style=\"height:10px\"></div>", "e=0:0,0,200,20 a=0:0,70,200,30 a=1:0,0,200,20 b=1:0,20,200,10 2");
+    try expect(before ++ "<div t=o style=\"break-before:page;margin-top:-30px\"><div t=a style=\"height:10px\"></div><div t=b style=\"height:30px\"></div></div>", "e=0:0,0,200,20 o=0:0,70,200,30 a=0:0,70,200,10 b=0:0,80,200,20 o=1:0,0,200,10 b=1:0,0,200,10 2");
+    // In columns it is above its own.
+    try expect("<div style=\"height:50px\"></div><div style=\"columns:2;column-gap:0;column-fill:auto;height:40px\"><div t=a style=\"height:20px\"></div><div t=b style=\"break-before:column;margin-top:-30px;height:10px\"></div></div>", "a=0:0,50,100,20 b=0:100,20,100,10 1");
+}
+
 test "the header of a table is on each sheet that the table goes on on" {
     const style = "style=\"padding:0;height:30px\"";
     const table = "<table t=t style=\"border-spacing:0;width:100px\"><thead t=h><tr><td style=\"padding:0;height:20px\"></td></tr></thead><tbody>" ++
@@ -435,11 +444,11 @@ test "a formula is on one sheet, with all that is in it, and one that is higher 
     try expect(before ++ "<math t=m display=block><mspace t=a width=10px height=150px></mspace></math>" ++ after, "d=0:0,0,200,70 m=1:0,0,200,100 a=1:95,0,10,100 m=2:0,0,200,50 a=2:95,0,10,50 e=2:0,50,200,10 3");
 }
 
-test "a footer of a table that has no rows of its own" {
+test "a footer of a table that has no rows of its own is read behind what is in it, and is over what is too high for a sheet" {
     const before = "<div style=\"display:table;width:100px\"><div style=\"display:table-footer-group;break-inside:avoid\"><div t=f style=\"height:20px\"></div></div><div t=a style=\"contain:size;height:";
-    try expect(before ++ "150px\"></div><div t=b style=\"height:10px\"></div></div>", "f=1:0,60,100,20 f=0:0,80,100,20 a=0:0,0,100,100 a=1:0,0,100,50 b=1:0,50,100,10 2");
+    try expect(before ++ "150px\"></div><div t=b style=\"height:10px\"></div></div>", "a=0:0,0,100,100 a=1:0,0,100,50 b=1:0,50,100,10 f=1:0,60,100,20 f=0:0,80,100,20 2");
     // What is behind it has no room above the footer.
-    try expect(before ++ "185px\"></div><div t=b style=\"height:10px\"></div></div>", "f=2:0,10,100,20 f=0:0,80,100,20 f=1:0,80,100,20 a=0:0,0,100,100 a=1:0,0,100,85 b=2:0,0,100,10 3");
+    try expect(before ++ "185px\"></div><div t=b style=\"height:10px\"></div></div>", "a=0:0,0,100,100 a=1:0,0,100,85 b=2:0,0,100,10 f=2:0,10,100,20 f=0:0,80,100,20 f=1:0,80,100,20 3");
 }
 
 test "a link is all of its boxes, with what stands on its lines, and its place is the first of them" {
@@ -504,6 +513,16 @@ test "an item with a margin of less than nothing below it goes over the end of i
     const row = "<div style=\"display:grid;grid-template-rows:50px\"><div style=\"display:flex;flex-direction:column\"><div t=a style=\"height:70px;margin-bottom:-40px\"></div></div></div>";
     try expect(row ++ "<div t=b style=\"height:10px\"></div>", "b=0:0,50,200,10 a=0:0,0,200,70 1");
     try expect("<div style=\"height:70px\"></div>" ++ row ++ "<div t=b style=\"height:10px\"></div>", "b=1:0,20,200,10 a=0:0,70,200,30 a=1:0,0,200,40 2");
+}
+
+test "a line that is higher than a sheet goes on on the next one, and the one below it begins where it ends (CSS Fragmentation 3 4.4, as in Chrome 160)" {
+    // (The letters are black, which is `a`'s colour here.)
+    const high = "font-size:60px;line-height:200px";
+    try expect("<div t=a></div><div style=\"" ++ high ++ "\">X<br>X</div>", "a=0:0,70,60,30 a=1:0,0,60,30 a=2:0,70,60,30 a=3:0,0,60,30 4");
+    try expect("<div t=a></div><div style=\"" ++ high ++ "\"><span>X<br>X</span></div>", "a=0:0,70,60,30 a=1:0,0,60,30 a=2:0,70,60,30 a=3:0,0,60,30 4");
+    // What is beside a high box on its line, and what is on the lines below.
+    try expect("<div t=a></div><div>X<span t=b style=\"display:inline-block;width:20px;height:150px\"></span><br>X</div>", "a=1:0,42,10,10 b=0:10,0,20,100 b=1:10,0,20,50 a=1:0,52,10,10 2");
+    try expect("<div t=a></div><div style=\"line-height:30px\">X<br><span style=\"line-height:150px\">X</span><br>X</div>", "a=0:0,10,10,10 a=1:0,70,10,10 a=2:0,60,10,10 3");
 }
 
 test "what goes over the end of a box that nobody parts is on the sheets that it comes to, and nothing is there of what a box clips" {

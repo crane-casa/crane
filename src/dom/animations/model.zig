@@ -9,6 +9,9 @@
 //!     by - never a root;
 //!   - an effect's animation, a timeline's document: back links, BORROWED and
 //!     generation-checked.
+//! A transition that no script has been handed has no wrapper, no edge and no keep (`Animation.is_unseen`): it is the registry's, which frees it and its
+//! effect once it is over, and `css_transitions.show` gives it all three before anybody gets it.
+//!
 //! An animation keeps itself alive (engine.keepPlatformObjectAlive, counted
 //! once by `kept`) while it has work the engine cannot see: a pending task,
 //! a queued finish notification or event, a running timeline it advances
@@ -18,6 +21,7 @@
 //!
 //! Spec: https://drafts.csswg.org/web-animations-1/#animations
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const Longhand = @import("css").properties.Longhand;
 const runtime = @import("runtime");
@@ -396,8 +400,13 @@ pub const Animation = struct {
     finish_serial: u32 = 0,
     /// Events queued for this animation and not dispatched yet.
     queued_events: u32 = 0,
-    /// One keepPlatformObjectAlive of this model's own.
+    /// One keepPlatformObjectAlive of this model's own; of one that is unseen, that it has work still.
     kept: bool = false,
+    /// A transition that no script has been handed yet, nor its effect (css_transitions.show): neither has a wrapper, and the registry frees them
+    /// (`Registry.letGoOfThoseOver`).
+    is_unseen: bool = false,
+    /// Unseen, and in the registry's list of those that have no work any more.
+    is_over: bool = false,
     /// A frame has found nothing to do for it, and will not while nothing is given to it: time alone does not move it, and all that it had
     /// to tell is told (`isAtRest`). Whatever it is given wakes it (`registry.wake`).
     rests: bool = false,
@@ -417,7 +426,8 @@ pub const Animation = struct {
     /// owner's edges went with its wrapper (`owner_live` false).
     pub fn deinit(self: *Animation, owner_live: bool) void {
         // The index may have its effect, which a script can hold for longer (as `Effect.setTarget`).
-        if (self.effect != null) if (registry.of(self.instance.ctx)) |own| own.targets.moved();
+        // (Nobody holds that of one that is unseen: it goes with it, and the index asks of each whether it is there.)
+        if (self.effect != null and !self.is_unseen) if (registry.of(self.instance.ctx)) |own| own.targets.moved();
         self.ready.deinit(self.instance, owner_live);
         self.finished.deinit(self.instance, owner_live);
         if (self.id.len != 0) self.allocator.free(self.id);
@@ -764,15 +774,60 @@ pub const Animation = struct {
     // 4.5.8 Playing
     // ------------------------------------------------------------------
 
+    /// What the constructor (6.4) and `play` leave of an unseen animation with `new_timeline`, a document's, and `new_effect`: it waits for the next frame at its start. Each
+    /// step of those tells everybody of it, which nobody has heard of (GitHub #1543). Where its end is there too (`endTime` 0, GitHub #2639), it is finished from here on, as
+    /// one that has run: that frame has its events and takes it from the running ones.
+    pub fn beginUnseen(self: *Animation, new_timeline: *runtime.Instance, new_effect: *Effect) void {
+        invariant.assert(self.is_unseen and new_effect.animation == null, @src());
+        self.timeline = Link.to(new_timeline);
+        self.effect = Link.to(new_effect.instance);
+        new_effect.animation = Link.to(self.instance);
+        self.hold_time = 0;
+        self.previous_current_time = 0;
+        self.ready.status = .pending;
+        self.pending_play = true;
+        if (comptime builtin.mode == .debug) self.assertPlayed();
+        self.settle();
+    }
+
+    /// `beginUnseen` leaves what the steps themselves leave, whatever the times of the effect are, whose end may be where it begins (GitHub #2639): they are done beside it, on a copy
+    /// of which nobody hears, for each transition of a Debug build.
+    fn assertPlayed(self: *const Animation) void {
+        var played = self.*;
+        played.hold_time = null;
+        played.previous_current_time = null;
+        played.pending_play = false;
+        _ = played.stateAtItsEnd(false);
+        invariant.assert(played.playTimes(true) catch false, @src());
+        played.pending_play = true;
+        const state = played.stateAtItsEnd(false);
+        invariant.assert(state == self.playState(), @src());
+        inline for (.{ "hold_time", "start_time", "previous_current_time", "pending_play", "pending_pause", "pending_playback_rate", "auto_align", "holds_sought", "attached" }) |name|
+            invariant.assert(std.meta.eql(@field(played, name), @field(self, name)), @src());
+    }
+
     pub fn play(self: *Animation, auto_rewind: bool) error{InvalidStateError}!void {
         try self.playSteps(auto_rewind);
         self.settle();
     }
 
     fn playSteps(self: *Animation, auto_rewind: bool) error{InvalidStateError}!void {
+        const has_pending_ready_promise = self.hasPendingTask();
+        // 1-10.
+        if (!try self.playTimes(auto_rewind)) return;
+        // 11.
+        if (!has_pending_ready_promise) self.ready.replace(self.instance, .pending);
+        // 12. The pending play task runs when the animation is ready: at its
+        // document for timing's next "update animations and send events".
+        self.pending_play = true;
+        // 13.
+        self.updateFinishedState(false, false);
+    }
+
+    /// Steps 1 to 10 of `play`, which move its times and tell nobody. Whether the others follow.
+    fn playTimes(self: *Animation, auto_rewind: bool) error{InvalidStateError}!bool {
         // 1-3.
         const aborted_pause = self.pending_pause;
-        var has_pending_ready_promise = false;
         var seek_time: ?f64 = null;
         const current = self.currentTime();
         const rate = self.effectivePlaybackRate();
@@ -804,17 +859,9 @@ pub const Animation = struct {
         if (self.hasPendingTask()) {
             self.pending_play = false;
             self.pending_pause = false;
-            has_pending_ready_promise = true;
         }
         // 10.
-        if (self.hold_time == null and seek_time == null and !aborted_pause and self.pending_playback_rate == null and !(on_progress and self.start_time == null)) return;
-        // 11.
-        if (!has_pending_ready_promise) self.ready.replace(self.instance, .pending);
-        // 12. The pending play task runs when the animation is ready: at its
-        // document for timing's next "update animations and send events".
-        self.pending_play = true;
-        // 13.
-        self.updateFinishedState(false, false);
+        return !(self.hold_time == null and seek_time == null and !aborted_pause and self.pending_playback_rate == null and !(on_progress and self.start_time == null));
     }
 
     // ------------------------------------------------------------------
@@ -927,6 +974,11 @@ pub const Animation = struct {
     /// Steps 1 to 4, alone where nobody is told of the end yet (css_events.
     /// `waitsToBeSeen`): the current time goes no further than that. Whether it is there.
     pub fn holdAtItsEnd(self: *Animation, did_seek: bool) bool {
+        return self.stateAtItsEnd(did_seek) == .finished;
+    }
+
+    /// `holdAtItsEnd`, and the play state that it is in then.
+    pub fn stateAtItsEnd(self: *Animation, did_seek: bool) PlayState {
         // 1.
         const unconstrained = if (did_seek) self.currentTime() else self.currentTimeIgnoringHold();
         // 2.
@@ -953,7 +1005,7 @@ pub const Animation = struct {
         // 3.
         self.previous_current_time = self.currentTime();
         // 4.
-        return self.playState() == .finished;
+        return self.playState();
     }
 
     fn queueFinishNotification(self: *Animation) void {
@@ -1182,6 +1234,11 @@ pub const Animation = struct {
     /// still are those of the last frame. (One that is over and fills, or is
     /// paused, was a change in each frame that its page had for another reason.)
     pub fn timeMoved(self: *Animation) void {
+        self.timeMovedIn(self.playState());
+    }
+
+    /// `timeMoved` of one that is in `state`.
+    pub fn timeMovedIn(self: *Animation, state: PlayState) void {
         if (self.effectModel()) |effect| {
             const place = effect.place();
             if (!place.eql(effect.seen_at)) {
@@ -1190,7 +1247,7 @@ pub const Animation = struct {
                 registry.targetMoves(effect, .time);
             } else if (registry.of(self.instance.ctx)) |own| @import("effect_stack.zig").assertIndexed(own, self, effect);
         }
-        self.attend();
+        self.attendIn(state);
     }
 
     /// Whether time alone moves nothing of it, and it has nothing to do or to tell: it is over, stands or has not been started. It has been
@@ -1220,9 +1277,15 @@ pub const Animation = struct {
 
     /// The frames it needs, and whether it stays alive.
     pub fn attend(self: *Animation) void {
+        self.attendIn(self.playState());
+    }
+
+    /// `play_state`: the one that it is in.
+    fn attendIn(self: *Animation, play_state: PlayState) void {
+        if (comptime builtin.mode == .debug) invariant.assert(play_state == self.playState(), @src());
         const on_progress = self.isOnProgress();
-        const running = self.playState() == .running and !on_progress;
-        const needs_frame = self.waitsForFrame();
+        const running = play_state == .running and !on_progress;
+        const needs_frame = if (on_progress) self.waitsForFrame() else self.queued_events > 0 or self.hasPendingTask() or running;
         const document = self.documentForTiming();
         if (needs_frame) if (document) |d| registry.requestFrameFor(d);
         // A CSS animation that lost its owning element takes its place in
@@ -1236,11 +1299,16 @@ pub const Animation = struct {
         // for a task that it can do: the timeline may stay inactive for good.)
         const keep = (if (on_progress) needs_frame else self.hasPendingTask()) or self.queued_events > 0 or self.finish_queued or
             (running and document != null) or
-            (self.isRelevant() and self.targetConnected()) or
             @import("css_transitions.zig").isRunningMember(self) or
             @import("css_animations.zig").isListedMember(self) or
+            (self.isRelevant() and self.targetConnected()) or
             // And while the page has to hear of it yet (css_events.State.waits).
             (if (self.css) |state| state.waits else false);
+        if (self.is_unseen) {
+            self.kept = keep;
+            if (!keep) registry.isOver(self);
+            return;
+        }
         if (keep == self.kept) return;
         if (!self.instance.ctx.hasEngine()) return;
         // A keep the engine could not record is not taken (lane traceerr1):
@@ -1265,6 +1333,7 @@ pub const Animation = struct {
         }
         if (!self.kept) return;
         self.kept = false;
+        if (self.is_unseen) return;
         if (self.instance.ctx.hasEngine()) engine.releasePlatformObject(self.instance);
     }
 

@@ -58,7 +58,8 @@
 //!   reason: server_share.zig; 0: as many as there are).
 //! - `--first=page` - A page under the WPT root that each new browser opens
 //!   before the files, in no journal and no report: what files that are asked
-//!   again are given, never a run whose numbers count (docs/wpt.md, "Asked
+//!   again are given, and each repetition of a `--repeat` series, never a run
+//!   whose numbers count (docs/wpt.md, "Asked
 //!   Again").
 //! - `--handle-baseline=path` - The bug-finding runner's per-file V8 handle
 //!   caps (handle_gate.zig; default tools/wpt_handle_leaks_baseline.txt from
@@ -157,7 +158,7 @@ const wpt_options = @import("wpt_options");
 /// product with detection added, which never is.
 const runner_build: build_mode.RunnerBuild = if (wpt_options.production) .production else .bug_finding;
 /// The build every journal record this process writes names (journal.Build).
-const journal_build: journal.Build = if (wpt_options.production) .production else .bug_finding;
+const journal_build: journal.Build = if (!wpt_options.production) .bug_finding else if (wpt_options.quick) .quick else .production;
 const clock = @import("clock");
 const host = @import("host");
 /// The JavaScript engine, for its diagnostics tier only: the runner prints what
@@ -1615,7 +1616,7 @@ const WaitingForFile = struct {
     }
 };
 
-/// The host's directory for file_lock's holder notes, made if missing; null
+/// The host's directory for file_lock's holder notes, and for who uses a test server (`WptServer.startForUse`), made if missing; null
 /// when it cannot be (the lock works without notes).
 fn openLockNotes(io: std.Io) ?std.Io.Dir {
     const path = "/tmp/crane-wpt-file-locks";
@@ -1931,7 +1932,7 @@ fn run(init: std.process.Init) !u8 {
             build_mode.displayName(wpt_options.c_libraries_mode),
         });
         switch (runner_build) {
-            .production => print("{s}: the PRODUCTION run - Crane's production configuration, the release console's ({s}; the console's platform graph): published and timed\n", .{ runner_build.binaryName(), wpt_options.modes }),
+            .production => if (wpt_options.quick) print("{s}: a run of a QUICK BUILD ({s}): for the answers of a change, never published or timed\n", .{ runner_build.binaryName(), wpt_options.modes }) else print("{s}: the PRODUCTION run - Crane's production configuration, the release console's ({s}; the console's platform graph): published and timed\n", .{ runner_build.binaryName(), wpt_options.modes }),
             .bug_finding => {
                 print("{s}: the BUG-FINDING run ({s}; the console's platform graph, poison-on-free{s}): never published or timed\n", .{
                     runner_build.binaryName(),
@@ -2078,10 +2079,9 @@ fn run(init: std.process.Init) !u8 {
     // which is what keeps a restart from fighting over the ports.
     const server = try wpt_server.WptServer.init(allocator, options.wpt_root);
     defer server.deinit();
-    try server.start();
-    // The page fetches the runner's testharnessreport.js from it
-    // (wpt_server.zig `report_js`): refuse one that serves the stock file.
-    try server.requireRunnerReport();
+    const server_locks = openLockNotes(host.io());
+    defer if (server_locks) |dir| dir.close(host.io());
+    try server.startForUse(server_locks);
     const base_url = try server.getBaseUrl(allocator);
     defer allocator.free(base_url);
     print("\nwpt serve {s} at {s} (TLS on :{d})\n", .{
@@ -2255,6 +2255,8 @@ const Shard = struct {
     self_exe: []const u8,
     /// Whether that is this very runner, and not a repeat series' other one.
     this_runner: bool,
+    /// Whether that other one opens a first page (`--first`) too.
+    knows_first_page: bool = false,
     worklist_path: []const u8,
     journal_path: []const u8,
     /// Shard-local order, so `paths[i]` is the test at local index `i`.
@@ -2316,6 +2318,7 @@ fn runShard(allocator: std.mem.Allocator, shard: Shard) !void {
             .output_dir = options.output_dir,
             .heartbeat = heartbeat_path,
             .this_runner = shard.this_runner,
+            .knows_first_page = shard.knows_first_page,
         });
 
         print("{s}running tests {d}..{d}\n", .{ shard.label orelse "--> ", next, total });
@@ -2432,7 +2435,7 @@ fn runShard(allocator: std.mem.Allocator, shard: Shard) !void {
 }
 
 /// What `--capabilities` prints: the options a sweep script may rely on.
-const capabilities = "shared-queue stop-file resume files-per-runner handle-baseline server-places first-page";
+const capabilities = "shared-queue stop-file resume files-per-runner handle-baseline server-places first-page" ++ (if (wpt_options.quick) " quick-build" else "");
 
 /// The exit status of a run its `--stop-file` stopped with files left: what
 /// finished is journalled, and `--resume` runs the rest.
@@ -2612,10 +2615,9 @@ fn supervise(
     // mid-run would orphan the server it was holding.
     const server = try wpt_server.WptServer.init(allocator, options.wpt_root);
     defer server.deinit();
-    try server.start();
-    // The page fetches the runner's testharnessreport.js from it
-    // (wpt_server.zig `report_js`): refuse one that serves the stock file.
-    try server.requireRunnerReport();
+    const server_locks = openLockNotes(host.io());
+    defer if (server_locks) |dir| dir.close(host.io());
+    try server.startForUse(server_locks);
     const base_url = try server.getBaseUrl(allocator);
     defer allocator.free(base_url);
     print("\nwpt serve {s} at {s} (TLS on :{d})\n", .{
@@ -2814,6 +2816,19 @@ fn superviseRepeat(
     options: Options,
     discovery: DiscoveryResult,
 ) !u8 {
+    // A page that only one of two runners opens first would make the other
+    // one's rates wrong, and nothing in the tally would say so.
+    if (options.first_page != null) if (options.repeat_with) |other| {
+        const asked = std.process.run(allocator, io, .{ .argv = &.{ other, "--capabilities" } }) catch null;
+        defer if (asked) |r| {
+            allocator.free(r.stdout);
+            allocator.free(r.stderr);
+        };
+        if (!(if (asked) |r| repeat.opensFirstPage(r.stdout) or repeat.opensFirstPage(r.stderr) else false)) {
+            print("wpt_runner: --first: {s} is from before that option, and the two would not be asked the same\n", .{other});
+            return 2;
+        }
+    };
     // Absolute paths throughout: `--repeat-with`'s runner runs from its own
     // root (repeat.runnerRoot), not from here.
     host.cwd().createDirPath(host.io(), options.output_dir) catch |err| switch (err) {
@@ -2846,10 +2861,9 @@ fn superviseRepeat(
 
     const server = try wpt_server.WptServer.init(allocator, options.wpt_root);
     defer server.deinit();
-    try server.start();
-    // The page fetches the runner's testharnessreport.js from it
-    // (wpt_server.zig `report_js`): refuse one that serves the stock file.
-    try server.requireRunnerReport();
+    const server_locks = openLockNotes(host.io());
+    defer if (server_locks) |dir| dir.close(host.io());
+    try server.startForUse(server_locks);
 
     const alternating = options.repeat_with != null;
     const runs = repeat.totalRuns(options.repeat, alternating);
@@ -2913,6 +2927,7 @@ fn superviseRepeat(
                 .options = &run_options,
                 .self_exe = exe,
                 .this_runner = side == .this,
+                .knows_first_page = side == .with and options.first_page != null,
                 .worklist_path = worklist_path,
                 .journal_path = run_journal,
                 .paths = paths,

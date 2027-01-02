@@ -145,6 +145,7 @@ fn forms(comptime list: []const u8) Forms {
 const code_of_type = struct {
     const count = 1;
     const nothing = 2;
+    const array = 11;
     const metadata = 16;
     const structure_name = 19;
     const function = 21;
@@ -477,6 +478,8 @@ pub const Checker = struct {
     /// The code of each type, and what the functions' are made of: the result and the parameters.
     codes: std.ArrayList(u8) = .empty,
     signatures: std.AutoHashMapUnmanaged(u64, []const u64) = .empty,
+    /// What each array is of.
+    elements: std.AutoHashMapUnmanaged(u64, u64) = .empty,
     /// The functions with a body, in the order of the bodies, and the bodies.
     bodies: std.ArrayList(u32) = .empty,
     places_of_bodies: std.ArrayList(Items.Block) = .empty,
@@ -934,6 +937,12 @@ pub const Checker = struct {
                 continue;
             }
             if (!inFile(&types, record, numbers)) return .{ "a type that is not known", i };
+            // An array without a length, for one that another part has (`arrayOf`).
+            if (numbers.part) |part| if (i < part.types.len and part.types[i] >= self.types.items.len) {
+                if (record.code != code_of_type.array or values[0] != 0 or values[1] != part.types[i] - self.types.items.len) return .{ "a type is another", i };
+                i += 1;
+                continue;
+            };
             // Whether it takes more, and what it returns.
             if (record.code == code_of_type.function and values.len < 2) return .{ "a type that is not known", i };
             if (!try self.same(&self.types, if (numbers.part) |part| placeOf(part.types, i) else null, hashOf(record.code, std.mem.sliceAsBytes(values)))) return .{ "a type is another", i };
@@ -941,6 +950,7 @@ pub const Checker = struct {
                 if (!isLikeFirst(self.types.items, self.alike.types)) return .{ "a type is said to be another", i };
                 try self.codes.append(arena, @intCast(record.code));
                 if (record.code == code_of_type.function) try self.signatures.put(arena, i, try arena.dupe(u64, values[1..]));
+                if (record.code == code_of_type.array) try self.elements.put(arena, i, values[1]);
             }
             i += 1;
         }
@@ -1047,7 +1057,7 @@ pub const Checker = struct {
         const form = Named.form(record.code);
         const values = record.values;
         if (values.len != form.len) return .{ "a record of another length", i };
-        values[Named.type_at] = numbers.inFile('t', values[Named.type_at]) orelse return .{ "a type of nothing", i };
+        values[Named.type_at] = numbers.inFile('t', values[Named.type_at]) orelse self.arrayOf(form, values, numbers, i) orelse return .{ "a type of nothing", i };
         if (form.attributes_at) |at| values[at] = numbers.inFile('a', values[at]) orelse return .{ "attributes of nothing", i };
         // The value of a variable is one more than its number, and 0 for none.
         if (form.value_at) |at| {
@@ -1104,6 +1114,17 @@ pub const Checker = struct {
             if (is.kind == .function) try self.own_bodies.append(arena, @intCast(of));
         } else if (self.isToCopy(of)) return .{ "one that is to be copied is there without its body or its value", i };
         return null;
+    }
+
+    /// The file's type of variable `i` of a part, which declares it as an array without a length: how long it is says the
+    /// part that defines it (split.zig, `Choice.lengths`). Null where it is no array of that, or defined here.
+    fn arrayOf(self: *const Checker, form: Named.Record, values: []const u64, numbers: Numbers, i: usize) ?u64 {
+        const part = numbers.part orelse return null;
+        const of = placeOf(part.globals, i);
+        if (form.kind != .variable or values[form.value_at.?] != 0 or values[Named.type_at] >= part.types.len or of >= self.named.items.len) return null;
+        const was = self.named.items[of];
+        const element = self.elements.get(was.type) orelse return null;
+        return if (was.defined and part.types[@intCast(values[Named.type_at])] == self.types.items.len + element) was.type else null;
     }
 
     /// Why a part's record `is` cannot stand for the file's `was`; null when it can. `visible`: another
