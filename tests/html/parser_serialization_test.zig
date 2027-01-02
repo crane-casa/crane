@@ -3,6 +3,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
+const instruction_count = @import("instruction_count");
 const testing = std.testing;
 
 test "XML template serialization carries its namespace into content and releases strings" {
@@ -68,4 +69,37 @@ test "XML serialization scopes generated prefixes and frees them" {
     var serialized = try interfaces.Element.get_outerHTML(root);
     defer serialized.deinit(testing.allocator);
     try testing.expectEqualStrings("<r><a xmlns:ns1=\"urn:x\" ns1:x=\"1\"/><b xmlns:ns2=\"urn:x\" ns2:x=\"1\"/></r>", serialized.asSlice());
+}
+
+/// The instructions that it takes to write an element with `count` declarations of a prefix and as many children that use one of them.
+fn costOfPrefixes(count: usize) !u64 {
+    var context = try runtime.ContextData.init(testing.allocator, .{});
+    defer context.deinit();
+    const document = try interfaces.Document.call_constructor(&context);
+    defer interfaces.Document.deinit(document);
+    const c = runtime.DOMString.initInterned("c");
+    const root = try interfaces.Document.call_createElementNS(document, null, runtime.DOMString.initInterned("r"), .{ .was_passed = false, .value = undefined });
+    defer dom.node_creation.destroyUninserted(root);
+    for (0..count) |i| {
+        var name: [20]u8 = undefined;
+        try interfaces.Element.call_setAttributeNS(root, runtime.DOMString.initInterned("http://www.w3.org/2000/xmlns/"), runtime.DOMString.initInterned(try std.fmt.bufPrint(&name, "xmlns:p{d}", .{i})), .{ .domstring = c });
+        _ = try interfaces.Node.call_appendChild(root, try interfaces.Document.call_createElementNS(document, c, runtime.DOMString.initInterned("p0:e"), .{ .was_passed = false, .value = undefined }));
+    }
+    const write = struct {
+        fn write(element: *runtime.Instance) void {
+            var said = interfaces.Element.get_outerHTML(element) catch @panic("not written");
+            defer said.deinit(testing.allocator);
+            if (!std.mem.endsWith(u8, said.asSlice(), "<p0:e/></r>")) @panic("another end");
+        }
+    }.write;
+    return instruction_count.perCall(1, 3, write, .{root});
+}
+
+test "what XML serialization takes grows with the prefixes, not with them times each other" {
+    interfaces.process_hooks.startHooksForTest();
+    runtime.initializeRuntime(testing.allocator);
+    defer runtime.deinitializeRuntime();
+    // (Four times is what it is; each of them held against all others is sixteen, and then once more against the ones behind it.)
+    const some = try costOfPrefixes(100);
+    try testing.expect(try costOfPrefixes(400) < 7 * some);
 }
