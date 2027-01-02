@@ -19,3 +19,15 @@ pub fn percentOf(report: []const u8) ?f64 {
     const end = std.mem.indexOf(u8, report, " percent of the counts ") orelse return null;
     return std.fmt.parseFloat(f64, report[0..end]) catch null;
 }
+
+/// How much of what it does most the training page has lost that lost the most, in percent; null
+/// where the report says nothing of pages.
+pub fn pageOf(report: []const u8) ?f64 {
+    _ = report;
+    return null;
+}
+
+/// Whether the profile is to be recorded again, by what the report says.
+pub fn isDue(report: []const u8) bool {
+    return (percentOf(report) orelse return false) < least_percent;
+}

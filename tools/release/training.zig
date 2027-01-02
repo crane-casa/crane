@@ -250,7 +250,8 @@ const Visit = struct {
 
 /// The group that the counters of a job's process go to; null: they are not
 /// kept. A page's are its group's already when the list has it run again.
-fn countedIn(job: Job) ?[]const u8 {
+fn countedIn(arena: Allocator, job: Job) Allocator.Error!?[]const u8 {
+    _ = arena;
     if (!std.mem.eql(u8, job.group, lists)) return job.group;
     return if (frontOf(job.what) != null) start_group else null;
 }
@@ -291,7 +292,7 @@ const Runner = struct {
         // called.
         const listed = std.mem.eql(u8, job.group, lists);
         const starts: []const []const u8 = if (listed) try self.callsOf(arena, job.what, if (job.kind == .session) 60_000 else 3_000) else &.{self.options.program};
-        const group = countedIn(job);
+        const group = try countedIn(arena, job);
         const err_path = try std.fmt.allocPrint(arena, "{s}/{d}.err", .{ self.options.work, i });
         defer Io.Dir.cwd().deleteFile(self.io, err_path) catch {};
         switch (job.kind) {
@@ -917,9 +918,11 @@ test "a page of any length, and one that ends with an error" {
     var runner: Runner = .{ .gpa = testing.allocator, .io = testing.io, .options = .{ .program = "", .commit = "", .fw_matrix = "", .frameworks_dir = "", .pages = "", .wpt = "", .work = path, .at_once = 1, .environ = &environ } };
     const out = try std.fs.path.join(arena, &.{ path, "out" });
     const err = try std.fs.path.join(arena, &.{ path, "err" });
-    try testing.expectEqual(0, try runner.finish(arena, &.{ "/bin/sh", "-c", "i=0; while [ $i -lt 5000 ]; do echo \"line $i of what a long page prints on its standard output\"; i=$((i+1)); done; echo \"$CRANE_COUNTERS\" >&2" }, "wpt", out, err));
+    try testing.expectEqual(0, try runner.finish(arena, &.{ "/bin/sh", "-c", "i=0; while [ $i -lt 5000 ]; do echo \"line $i of what a long page prints on its standard output\"; i=$((i+1)); done; echo \"$CRANE_COUNTERS\" >&2" }, "wpt/dom/a b.html", out, err));
     try testing.expect((try dir.dir.readFileAlloc(testing.io, "out", arena, .unlimited)).len > 200_000);
-    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "{s}/wpt\n", .{path}), try dir.dir.readFileAlloc(testing.io, "err", arena, .unlimited));
+    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "{s}/wpt/dom/a b.html\n", .{path}), try dir.dir.readFileAlloc(testing.io, "err", arena, .unlimited));
+    // It is there before the program is.
+    try dir.dir.access(testing.io, "wpt/dom/a b.html", .{});
     try testing.expectEqual(7, try runner.finish(arena, &.{ "/bin/sh", "-c", "echo x; exit 7" }, null, null, err));
     try testing.expectEqual(255, try runner.finish(arena, &.{ "/bin/sh", "-c", "kill -9 $$" }, null, null, err));
 }
@@ -961,12 +964,17 @@ test "the list has a run for each of the first uses, and one for each training p
 }
 
 test "what a program does before its first page is in the counts too, and no page is there twice" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
     const open: @FieldType(Job, "kind") = .{ .open = "about:blank" };
     for ([_][]const u8{ "at-rest", "first-open", "first-markdown", "client-blank", "visit-first", "leave-first" }) |what|
-        try testing.expectEqualStrings("start", countedIn(.{ .group = lists, .what = what, .kind = open }).?);
+        try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "start/{s}", .{what}), (try countedIn(arena, .{ .group = lists, .what = what, .kind = open })).?);
     for ([_][]const u8{ "net.html", "session-shop.html", "dump-markdown" }) |what|
-        try testing.expectEqual(null, countedIn(.{ .group = lists, .what = what, .kind = open }));
-    try testing.expectEqualStrings("own", countedIn(.{ .group = "own", .what = "net.html", .kind = open }).?);
+        try testing.expectEqual(null, try countedIn(arena, .{ .group = lists, .what = what, .kind = open }));
+    try testing.expectEqualStrings("own/net.html", (try countedIn(arena, .{ .group = "own", .what = "net.html", .kind = open })).?);
+    // A name that leads out of the group's directory is its own file's, whatever a list says.
+    try testing.expectEqualStrings("wpt/dom/x.html?a=b", (try countedIn(arena, .{ .group = "wpt", .what = "dom/x.html?a=b", .kind = open })).?);
 }
 
 test "a snapshot's first element of a role" {

@@ -284,6 +284,26 @@ pub const Profile = struct {
     /// which there were: a release is divided by that (tools/llvm_parts/what_runs.zig, GitHub
     /// #2039). The program that was counted was divided by the same, where it was divided.
     seen: what_runs.Seen = .{},
+    /// What each training page did most. None in a profile from before January 2027.
+    pages: []const Page = &.{},
+};
+
+/// What one process of the recording did most (`Share.least` of it, or more).
+pub const Page = struct {
+    /// The page's group and its own name: `own/events.html`.
+    name: []const u8,
+    shares: []const Share,
+};
+
+/// A function's part of what a page did.
+pub const Share = struct {
+    /// Which of the profile's functions.
+    function: u32,
+    /// In millionths of all that the page's blocks were passed.
+    millionths: u32,
+
+    /// Less than this nobody writes down.
+    const least = 2000;
 };
 
 const first_line = "crane counted profile 1";
@@ -420,6 +440,11 @@ pub const Fit = struct {
     /// The functions that it has no longer as they were counted, those with the
     /// most counts first, up to `named`.
     gone: []const Counted = &.{},
+    /// How many training pages say what they did most, and how much of that each has lost, in
+    /// percent, the least first.
+    pages: []const Lost = &.{},
+
+    pub const Lost = struct { percent: f64, page: []const u8 };
 
     /// How many of them a report names.
     pub const named = 10;
@@ -1221,11 +1246,12 @@ fn merge(arena: Allocator, io: Io, args: []const []const u8, directories: []cons
     const runs: by_use.Runs = if (option(args, "lists")) |path| try runsIn(arena, io, path) else .{};
     const list = try by_use.listOf(arena, &functions, runs);
     var tally: Tally = try .init(arena, program);
+    var ran: std.ArrayList(Ran) = .empty;
     for (directories) |arg| {
         const colon = std.mem.lastIndexOfScalar(u8, arg, ':');
         const path = arg[0 .. colon orelse arg.len];
         const weight = if (colon) |at| std.fmt.parseFloat(f64, arg[at + 1 ..]) catch fail("{s}: not a weight", .{arg}) else 1;
-        const found = try addDirectory(arena, io, path, program, &tally, weight);
+        const found = try addDirectory(arena, io, path, program, &tally, weight, &ran);
         std.debug.print("counted_profile: {s}: {d} processes\n", .{ path, found });
         if (found == 0) fail("{s}: no process of this program left its counters there", .{path});
     }
@@ -1278,7 +1304,8 @@ fn whatRuns(arena: Allocator, index: what_runs.Index, counted: []const Counted, 
 
 /// All that the directory `path` holds of the program's processes counts for
 /// `weight`, each process for as much as any other. Says how many they were.
-fn addDirectory(arena: Allocator, io: Io, path: []const u8, program: Program, tally: *Tally, weight: f64) !usize {
+fn addDirectory(arena: Allocator, io: Io, path: []const u8, program: Program, tally: *Tally, weight: f64, ran: *std.ArrayList(Ran)) !usize {
+    _ = ran;
     var dir = Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| fail("{s}: {t}", .{ path, err });
     defer dir.close(io);
     var alone: Tally = try .init(arena, program);
@@ -1295,6 +1322,15 @@ fn addDirectory(arena: Allocator, io: Io, path: []const u8, program: Program, ta
     const scale = weight * 1e12 / @as(f64, @floatFromInt(found));
     for (tally.sums, alone.sums) |*sum, part| sum.* += part * scale;
     return found;
+}
+
+/// A process of the recording, and what it did most, by the numbers of the program's functions.
+const Ran = struct { page: []const u8, shares: []const Share };
+
+/// The processes that ran as pages of the profile.
+fn pagesOf(arena: Allocator, program: Program, counted: []const Counted, ran: []const Ran) Allocator.Error![]const Page {
+    _ = .{ arena, program, counted, ran };
+    return &.{};
 }
 
 /// What a program has of its profile. Less than `least` percent of the counts
@@ -1418,6 +1454,23 @@ test "a profile's list of what runs when stands behind its counts, and one witho
     try testing.expectError(error.BadLine, parseProfile(arena, try std.mem.concat(arena, u8, &.{ out.written(), "some\tfree\n" })));
 }
 
+test "a profile says what each page did most, and one from before says nothing of it" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    for ([_][]const by_use.Listed{ &.{}, &.{.{ .use = .start, .name = "same", .rank = 0, .of = 1 }} }) |list| {
+        var with = small;
+        with.by_use = list;
+        with.pages = &.{ .{ .name = "own/events.html", .shares = &.{ .{ .function = 3, .millionths = 110_000 }, .{ .function = 0, .millionths = 2000 } } }, .{ .name = "wpt/dom/a b.html", .shares = &.{} } };
+        var out: Io.Writer.Allocating = .init(arena);
+        try writeProfile(&out.writer, with);
+        try testing.expectEqualDeep(with, try parseProfile(arena, out.written()));
+        // A function that the profile does not have, a number too few, and a page too few.
+        for ([_][2][]const u8{ .{ " 3:110000", " 4:110000" }, .{ " 3:110000", " 3" }, .{ "pages: 2\n", "pages: 3\n" } }) |wrong|
+            try testing.expectError(error.BadLine, parseProfile(arena, try std.mem.replaceOwned(u8, arena, out.written(), wrong[0], wrong[1])));
+    }
+}
+
 test "a profile's list of the functions that run stands at its end, with another list before it and without" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
@@ -1536,6 +1589,44 @@ test "what is left of a profile: neither the functions that are gone nor those o
     try testing.expectEqualStrings("gone", less.gone[1].bare);
     try testing.expectApproxEqAbs(100.0 * 18.0 / 2118.0, less.percent(), 0.0001);
     try testing.expectEqual(0, (Fit{}).percent());
+}
+
+test "what each page has lost is the functions that are gone, and the one that lost the most says when to record again" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    var with = small;
+    const gone: u32 = for (small.functions, 0..) |f, i| (if (std.mem.eql(u8, f.bare, "gone")) break @intCast(i)) else unreachable;
+    const same: u32 = for (small.functions, 0..) |f, i| (if (std.mem.eql(u8, f.bare, "same")) break @intCast(i)) else unreachable;
+    with.pages = &.{
+        .{ .name = "own/events.html", .shares = &.{ .{ .function = gone, .millionths = 110_000 }, .{ .function = same, .millionths = 500_000 }, .{ .function = gone, .millionths = 31_000 } } },
+        .{ .name = "own/forms.html", .shares = &.{.{ .function = same, .millionths = 900_000 }} },
+        .{ .name = "wpt/dom/a.html", .shares = &.{.{ .function = gone, .millionths = 23_000 }} },
+    };
+    const fitted = try fit(arena, with, &try functionsNamed(arena, &.{ "same", "end__struct_1", "end__struct_2" }));
+    const refused: std.StringHashMapUnmanaged(void) = .empty;
+    const kept = try measure(arena, with, fitted, &refused);
+    try testing.expectEqual(3, kept.pages.len);
+    try testing.expectEqualStrings("own/events.html", kept.pages[2].page);
+    try testing.expectApproxEqAbs(14.1, kept.pages[2].percent, 0.0001);
+    try testing.expectApproxEqAbs(2.3, kept.pages[1].percent, 0.0001);
+
+    // Nearly all of the counts are there, and one page has lost what it did most.
+    for ([_]struct { f64, bool }{ .{ 14.1, true }, .{ 10, true }, .{ 9.9, false } }) |most| {
+        const fits: Fit = .{ .functions = 4, .functions_kept = 4, .counts = 1000, .counts_kept = 980, .pages = &.{ .{ .percent = 0, .page = "own/forms.html" }, .{ .percent = 2.3, .page = "wpt/dom/a.html" }, .{ .percent = most[0], .page = "own/events.html" } } };
+        const text = try reportText(arena, with, fits, counted_bar.least_percent);
+        try testing.expect(std.mem.find(u8, text, try std.fmt.allocPrint(arena, "\nthe training page that has lost the most: {d:.1} percent of what it does, own/events.html; the middle one of 3: 2.3 percent\n", .{most[0]})) != null);
+        try testing.expectEqual(most[0], counted_bar.pageOf(text).?);
+        try testing.expectEqual(most[1], counted_bar.isDue(text));
+        try testing.expectEqual(@as(Age, if (most[1]) .too_old else .fits), ageOf(text));
+        try testing.expectEqual(98, counted_bar.percentOf(text).?);
+    }
+    // A profile that says nothing of pages is asked for its counts alone.
+    const old = try reportText(arena, small, .{ .functions = 4, .functions_kept = 4, .counts = 1000, .counts_kept = 970 }, counted_bar.least_percent);
+    try testing.expectEqual(null, counted_bar.pageOf(old));
+    try testing.expect(!counted_bar.isDue(old));
+    try testing.expect(counted_bar.isDue(try reportText(arena, small, .{ .functions = 4, .functions_kept = 4, .counts = 1000, .counts_kept = 969 }, counted_bar.least_percent)));
+    try testing.expect(!counted_bar.isDue("no counted profile: none has been recorded for x86_64-macos yet (GitHub #790)\n"));
 }
 
 test "the optimizer names the functions whose counts it refuses" {
@@ -1717,6 +1808,48 @@ test "the counters of two processes are added up, each counting for as much as t
     try testing.expectEqualSlices(u64, &.{ 250, 1000 }, counted[1].counts);
 }
 
+test "each process below a group's directory is a page by its folder's name, with what it did most" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const io = testing.io;
+    const address = 0x212340;
+    var records: [3]FunctionData = undefined;
+    for (&records, [_][]const u8{ "hot", "ld-temp.o;step__anon_12", "of_the_engine" }, 0..) |*record, name, i| {
+        record.* = std.mem.zeroes(FunctionData);
+        record.name = keyOf(name);
+        record.shape = 100 + i;
+        record.counters_len = 1;
+        record.counters = @as(i64, @intCast(address + i * 8)) - @as(i64, @intCast(address + 3 * 8 + i * @sizeOf(FunctionData)));
+    }
+    const program = try readProgram(arena, try programFile(arena, .elf, address, 3, &records));
+    var dir = testing.tmpDir(.{ .iterate = true });
+    defer dir.cleanup();
+    const file = try arena.alloc(u8, 4096);
+    for ([_][]const u8{ "todomvc/81-0-64.counters", "wpt/dom/a.html/82-0-64.counters", "wpt/dom/a.html/83-0-64.counters", "wpt/dom/b.html/84-0-64.counters" }, [_][3]u64{ .{ 900_000, 99_000, 1000 }, .{ 0, 4_000_000, 1_000_000 }, .{ 7, 0, 0 }, .{ 5_000_000, 9999, 0 } }) |name, counters| {
+        @memset(file, 0);
+        for (counters, 0..) |c, i| std.mem.writeInt(u64, file[64 + i * 8 ..][0..8], c, .little);
+        try dir.dir.createDirPath(io, std.fs.path.dirname(name).?);
+        try dir.dir.writeFile(io, .{ .sub_path = name, .data = file });
+    }
+    const path = try dir.dir.realPathFileAlloc(io, ".", arena);
+    var tally: Tally = try .init(arena, program);
+    var ran: std.ArrayList(Ran) = .empty;
+    // The one that did nothing is no page.
+    try testing.expectEqual(1, try addDirectory(arena, io, try std.fs.path.join(arena, &.{ path, "todomvc" }), program, &tally, 1, &ran));
+    try testing.expectEqual(2, try addDirectory(arena, io, try std.fs.path.join(arena, &.{ path, "wpt" }), program, &tally, 1, &ran));
+    const functions = try functionsNamed(arena, &.{ "hot", "step__anon_12" });
+    const counted = try tally.functionsOf(arena, program, &functions);
+    const pages = try pagesOf(arena, program, counted, ran.items);
+    try testing.expectEqualDeep(@as([]const Page, &.{
+        .{ .name = "todomvc/81", .shares = &.{ .{ .function = 0, .millionths = 900_000 }, .{ .function = 1, .millionths = 99_000 } } },
+        // What the engine's adapter did is none of the compiler's functions.
+        .{ .name = "wpt/dom/a.html", .shares = &.{.{ .function = 1, .millionths = 800_000 }} },
+        // A five hundredth is the least that is written down.
+        .{ .name = "wpt/dom/b.html", .shares = &.{.{ .function = 0, .millionths = 998_004 }} },
+    }), pages);
+}
+
 test "a file that is no recording program is refused" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
@@ -1747,10 +1880,10 @@ test "a link that wrote Mach-O objects ends with one error of its own, and any o
     try testing.expect(!beside.isAll(1));
 }
 
-test "a build says that its profile is too old when less than nine of ten counts fit (GitHub #1703)" {
+test "a build says that its profile is too old when three in a hundred of its counts are gone (GitHub #1703, #2680)" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
-    for ([_]struct { u64, Age }{ .{ 805, .too_old }, .{ 899, .too_old }, .{ 900, .fits }, .{ 1000, .fits } }) |c| {
+    for ([_]struct { u64, Age }{ .{ 805, .too_old }, .{ 969, .too_old }, .{ 970, .fits }, .{ 1000, .fits } }) |c| {
         const kept: Fit = .{ .functions = 4, .functions_kept = 3, .counts = 1000, .counts_kept = c[0], .gone = &.{} };
         const text = try reportText(state.allocator(), small, kept, counted_bar.least_percent);
         try testing.expectEqual(c[1], ageOf(text));
