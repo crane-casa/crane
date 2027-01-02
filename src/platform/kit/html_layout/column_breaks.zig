@@ -547,6 +547,31 @@ pub const Runner = struct {
         }
     }
 
+    /// Something in row `unit`, which begins at `here` and ends at `end`, may stick out of a column: that is of the height of the row, and the items that are as high as it go on for so much less. Where the row ends then.
+    /// (So in Chrome 160. The row is as high as it says in all its columns together, in Firefox 162 and Safari 27.3 too.)
+    fn shrinkRow(self: *Runner, unit: *const Unit, here: Place, end: Place) Allocator.Error!Place {
+        var over: f64 = 0;
+        for (try self.lowsOf(unit, here, end), here.column..) |low, column| {
+            const height = self.heightAt(.{ .row = here.row, .column = @intCast(column) });
+            if (height != inf) over += @max(0, low - height);
+        }
+        if (over <= tiny) return end;
+        const units = self.list.units.items;
+        var out = here;
+        for (self.list.flows.items[unit.link..][0..unit.count], unit.link..) |*flow, n| {
+            if (flow.end.column > here.column and units[flow.first].kind == .begin) {
+                const rest = &units[self.list.restOf(flow.first)];
+                if (rest.kind == .rest and rest.most == null) {
+                    const taken = self.takenOf(flow.first, self.ends[self.list.restOf(flow.first)]);
+                    const whole = if (flow.least > 0) flow.least else rest.margin;
+                    try self.stretch(@intCast(n), @max(tiny, whole - over) - taken);
+                }
+            }
+            out = out.later(flow.end);
+        }
+        return out;
+    }
+
     /// How far down row `unit` goes in each column from that of `here` to the one before that of `end`: to the end of the column, or as far as an item in it does. (One without an end, in what a box
     /// clips, has nothing but these.)
     fn lowsOf(self: *const Runner, unit: *const Unit, here: Place, end: Place) Allocator.Error![]f64 {
@@ -1418,6 +1443,7 @@ const Walk = struct {
                 return self.endColumn(.{ .here = here, .choice = choice, .lack = all.lack });
             }
         }
+        if (unit.how == .row and all.end.column != here.column) all.end = try runner.shrinkRow(unit, here, all.end);
         const goes_on = all.end.column != here.column;
         if (unit.how == .row and goes_on) try runner.stretchRow(unit, all.end);
         runner.places[self.i] = here;

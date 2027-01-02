@@ -10116,3 +10116,66 @@ test "the columns of a fieldset with a height of 0 are as high as those of one w
         },
     });
 }
+
+test "what sticks out of a column in one item of a row is of the height of that, and the others go on for so much less (CSS Fragmentation 3 4.4, GitHub #1603)" {
+    // Chrome 160, but for a piece of no height that the row and its other items have in the next column there: here these are as high as the row in the first one, as in Firefox 162. The `clientHeight` of the row, and of a table that has only that, is as high as the row is without columns in all three browsers: 30 and not 32. Safari 27.3 parts the cell with the padding, and the picture, at the end
+    // of the column; Firefox 162 parts no table, and has what sticks out of a flex container twice, as it was here.
+    try test_page.expectPieces(&.{
+        .{
+            .what = "alone",
+            .page =
+            \\<div t=c style="columns:3;column-gap:0;width:300px;height:28px;column-fill:auto"><table t=t style="border-spacing:0"><tr t=r><td t=x style="padding:0;padding:15px"></td><td t=y style="padding:0;">A</td></tr></table></div>
+            ,
+            .browser = "c=0,0,300,28 | t=0,0,40,30 | r=0,0,40,30 | x=0,0,30,30 | y=30,0,10,30",
+        },
+        .{
+            .what = "a row below",
+            .page =
+            \\<div t=c style="columns:3;column-gap:0;width:300px;height:28px;column-fill:auto"><table t=t style="border-spacing:0"><tr t=r><td t=x style="padding:0;padding:15px"></td><td t=y style="padding:0;">A</td></tr><tr t=q><td t=z style="padding:0;">B</td><td t=w style="padding:0;">B</td></tr></table></div>
+            ,
+            .browser = "c=0,0,300,28 | t=0,0,40,30 + 100,0,40,10 | r=0,0,40,30 | x=0,0,30,30 | y=30,0,10,30 | q=100,0,40,10 | z=100,0,30,10 | w=130,0,10,10",
+        },
+        .{
+            .what = "padding 20",
+            .page =
+            \\<div t=c style="columns:3;column-gap:0;width:300px;height:28px;column-fill:auto"><table t=t style="border-spacing:0"><tr t=r><td t=x style="padding:0;padding:20px"></td><td t=y style="padding:0;">A</td></tr><tr t=q><td t=z style="padding:0;">B</td></tr></table></div>
+            ,
+            .browser = "c=0,0,300,28 | t=0,0,50,40 + 100,0,50,10 | r=0,0,50,40 | x=0,0,40,40 | y=40,0,10,40 | q=100,0,50,10 | z=100,0,40,10",
+        },
+        .{
+            .what = "a picture of 30",
+            .page =
+            \\<div t=c style="columns:3;column-gap:0;width:300px;height:28px;column-fill:auto"><table t=t style="border-spacing:0"><tr t=r><td t=x style="padding:0;"><canvas width=10 height=30 style="display:block"></canvas></td><td t=y style="padding:0;">A</td></tr><tr t=q><td t=z style="padding:0;">B</td></tr></table></div>
+            ,
+            .browser = "c=0,0,300,28 | t=0,0,20,30 + 100,0,20,10 | r=0,0,20,30 | x=0,0,10,30 | y=10,0,10,30 | q=100,0,20,10 | z=100,0,10,10",
+        },
+        .{
+            .what = "a picture of 30, four lines",
+            .page =
+            \\<div t=c style="columns:3;column-gap:0;width:300px;height:28px;column-fill:auto"><table t=t style="border-spacing:0"><tr t=r><td t=x style="padding:0;"><canvas width=10 height=30 style="display:block"></canvas></td><td t=y style="padding:0;">A<br>A<br>A<br>A</td></tr><tr t=q><td t=z style="padding:0;">B</td></tr></table></div>
+            ,
+            .browser = "c=0,0,300,28 | t=0,0,20,30 + 100,0,20,28 + 200,0,20,10 | r=0,0,20,30 + 100,0,20,20 | x=0,0,10,30 + 100,0,10,20 | y=10,0,10,28 + 110,0,10,20 | q=200,0,20,10 | z=200,0,10,10",
+        },
+        .{
+            .what = "a height of 30",
+            .page =
+            \\<div t=c style="columns:3;column-gap:0;width:300px;height:28px;column-fill:auto"><table t=t style="border-spacing:0"><tr t=r><td t=x style="padding:0;height:30px"></td><td t=y style="padding:0;">A</td></tr><tr t=q><td t=z style="padding:0;">B</td></tr></table></div>
+            ,
+            .browser = "c=0,0,300,28 | t=0,0,20,28 + 100,0,20,12 | r=0,0,20,28 + 100,0,20,2 | x=0,0,10,28 + 100,0,10,2 | y=10,0,10,28 + 110,0,10,2 | q=100,2,20,10 | z=100,2,10,10",
+        },
+        .{
+            .what = "flex: a picture of 30",
+            .page =
+            \\<div t=c style="columns:3;column-gap:0;width:300px;height:28px;column-fill:auto"><div t=r style="display:flex"><div t=x><canvas width=10 height=30 style="display:block"></canvas></div><div t=y>A</div></div><div t=z>B</div></div>
+            ,
+            .browser = "c=0,0,300,28 | r=0,0,100,30 | x=0,0,10,30 | y=10,0,10,30 | z=100,0,100,10",
+        },
+        .{
+            .what = "grid: a picture of 30",
+            .page =
+            \\<div t=c style="columns:3;column-gap:0;width:300px;height:28px;column-fill:auto"><div t=r style="display:grid;grid-template-columns:50px 50px"><div t=x><canvas width=10 height=30 style="display:block"></canvas></div><div t=y>A</div></div><div t=z>B</div></div>
+            ,
+            .browser = "c=0,0,300,28 | r=0,0,100,30 | x=0,0,50,30 | y=50,0,50,30 | z=100,0,100,10",
+        },
+    });
+}
