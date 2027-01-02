@@ -28,6 +28,8 @@
 const std = @import("std");
 const codegen = @import("codegen");
 const Model = @import("number_hunt_model").Model;
+const watch = @import("number_hunt/watch.zig");
+const End = watch.End;
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -467,16 +469,6 @@ const Site = struct {
 // The hunt
 // ============================================================================
 
-const End = union(enum) {
-    /// Every task of its share was done.
-    done,
-    /// What ended the crane: the line that says it, or the signal.
-    ended: []const u8,
-    hangs,
-    /// It took more than `Options.memory_mb`.
-    memory,
-};
-
 const Task = struct { number: u32, name: []const u8 };
 
 const Finding = struct { set: Set, task: ?Task, end: End, again: ?End = null };
@@ -545,7 +537,7 @@ const Hunt = struct {
                 if (self.open.len == 0) self.open = try kept.dupe(u8, turn.open);
                 if (turn.ran.len != 0) try self.ran.append(kept, try kept.dupe(u8, turn.ran));
                 if (turn.end != .done) {
-                    const finding: Finding = .{ .set = self.set, .task = if (turn.last) |last| .{ .number = last.number, .name = try kept.dupe(u8, last.name) } else null, .end = try copied(kept, turn.end), .again = if (again) |end| try copied(kept, end) else null };
+                    const finding: Finding = .{ .set = self.set, .task = if (turn.last) |last| .{ .number = last.number, .name = try kept.dupe(u8, last.name) } else null, .end = try turn.end.copy(kept), .again = if (again) |end| try end.copy(kept) else null };
                     try self.findings.append(kept, finding);
                     var line: [512]u8 = undefined;
                     var w: Io.Writer = .fixed(&line);
@@ -629,10 +621,6 @@ const Hunt = struct {
         }
     }
 
-    fn copied(arena: Allocator, end: End) Allocator.Error!End {
-        return if (end == .ended) .{ .ended = try arena.dupe(u8, end.ended) } else end;
-    }
-
     /// How many ms a page waits for a promise of a task. A client waits for its answer, however long: the tool gives up first.
     fn patience(self: *const Hunt) u32 {
         return if (self.set.asksAnother()) 3_600_000 else if (self.set.hasSteps()) 250 else 30;
@@ -676,7 +664,7 @@ const Hunt = struct {
                 client = try self.crane(arena, client_profile, try std.fmt.allocPrint(arena, "{s}/client-{d}.log", .{ self.options.out, share }), url.written());
             };
             // What it said comes before how it ended: an ended one says no more.
-            const over = exitOf(&child);
+            const over = watch.exitOf(&child);
             const new = try site.linesFrom(arena, lines);
             lines += new.len;
             var is_done = false;
@@ -689,17 +677,17 @@ const Hunt = struct {
             if (over) |code| {
                 status = code;
                 const log = Io.Dir.cwd().readFileAlloc(io, log_path, arena, .limited(64 << 20)) catch "";
-                turn.end = .{ .ended = causeOf(log) orelse try std.fmt.allocPrint(arena, "status {d}", .{code}) };
+                turn.end = .{ .ended = watch.causeOf(log) orelse try std.fmt.allocPrint(arena, "status {d}", .{code}) };
                 break;
             }
             // The program that serves WebDriver goes on when the browser that it drives has ended, and says so (src/webdriver/child.zig `sayItsEnd`).
             if (self.set == .webdriver) if (try self.saidInLog(log_path, "the browser ended by itself")) {
                 try Io.sleep(io, .fromMilliseconds(200), .awake);
                 const log = Io.Dir.cwd().readFileAlloc(io, log_path, arena, .limited(64 << 20)) catch "";
-                turn.end = .{ .ended = causeOf(log) orelse "it ended by itself" };
+                turn.end = .{ .ended = watch.causeOf(log) orelse "it ended by itself" };
                 break;
             };
-            if (memoryOf(io, child.id.?) > self.options.memory_mb) {
+            if (watch.memoryOf(io, child.id.?) > self.options.memory_mb) {
                 turn.end = .memory;
                 break;
             }
@@ -717,50 +705,12 @@ const Hunt = struct {
     }
 };
 
-/// What `child` ended with, a signal as a shell has it (128 and more); null while it runs.
-fn exitOf(child: *std.process.Child) ?u32 {
-    var status: c_int = undefined;
-    if (std.c.waitpid(child.id.?, &status, std.posix.W.NOHANG) == 0) return null;
-    const bits: u32 = @bitCast(status);
-    return if (std.posix.W.IFEXITED(bits)) std.posix.W.EXITSTATUS(bits) else 128 + @as(u32, @backingInt(std.posix.W.TERMSIG(bits)));
-}
-
-/// How many MB of memory process `id` has; 0 where no `/proc` says it.
-fn memoryOf(io: Io, id: std.posix.pid_t) u64 {
-    var name: [64]u8 = undefined;
-    var text: [256]u8 = undefined;
-    const statm = Io.Dir.cwd().readFile(io, std.fmt.bufPrint(&name, "/proc/{d}/statm", .{id}) catch return 0, &text) catch return 0;
-    var words = std.mem.tokenizeScalar(u8, statm, ' ');
-    _ = words.next();
-    const pages = std.fmt.parseInt(u64, words.next() orelse return 0, 10) catch return 0;
-    return pages * std.heap.pageSize() >> 20;
-}
-
-/// The line of `log` that says why the crane ended.
-fn causeOf(log: []const u8) ?[]const u8 {
-    for ([_][]const u8{ "panic: ", "Fatal error", "Check failed", "AddressSanitizer", "SIGSEGV", "SIGBUS", "SIGILL" }) |mark| {
-        const at = std.mem.indexOf(u8, log, mark) orelse continue;
-        const end = std.mem.indexOfScalarPos(u8, log, at, '\n') orelse log.len;
-        return std.mem.trimEnd(u8, log[at..end], " \r");
-    }
-    return null;
-}
-
 /// Where the crane whose log this is listens for a client, once the whole line is there.
 fn addressIn(log: []const u8) ?[]const u8 {
     const words = "DevTools listening on ";
     const start = (std.mem.indexOf(u8, log, words) orelse return null) + words.len;
     const end = std.mem.indexOfScalarPos(u8, log, start, '\n') orelse return null;
     return std.mem.trimEnd(u8, log[start..end], "\r");
-}
-
-fn writeEnd(w: *Io.Writer, end: End) Io.Writer.Error!void {
-    switch (end) {
-        .done => try w.writeAll("goes on"),
-        .ended => |cause| try w.print("ended: {s}", .{cause}),
-        .hangs => try w.writeAll("hangs"),
-        .memory => try w.writeAll("too much memory"),
-    }
 }
 
 /// What the pages of a set said at their end, `ran <n> threw <m>` and under it how often each error was thrown: all of them together, and the errors that were thrown most. A call that throws at its first argument
@@ -794,10 +744,10 @@ fn writeFinding(w: *Io.Writer, finding: *const Finding) Io.Writer.Error!void {
     try w.print("{t}", .{finding.set});
     if (finding.task) |task| try w.print(":{d} {s}", .{ task.number, task.name }) else try w.writeAll(" before its first task");
     try w.writeAll(" | ");
-    try writeEnd(w, finding.end);
+    try finding.end.write(w);
     if (finding.again) |again| {
         try w.writeAll(" | alone: ");
-        try writeEnd(w, again);
+        try again.write(w);
     }
 }
 
@@ -920,9 +870,9 @@ test "a finding says the task, how it ended there and how it did alone" {
     var buffer: [256]u8 = undefined;
     var w: Io.Writer = .fixed(&buffer);
     const log = "DevTools listening on ws://127.0.0.1:1/x\nCrane crashed unexpectedly!\nCause:      panic: integer overflow\nmore\n";
-    try writeFinding(&w, &.{ .set = .calls, .task = .{ .number = 17, .name = "Jar.set of jar with 1e+300" }, .end = .{ .ended = causeOf(log).? }, .again = .done });
+    try writeFinding(&w, &.{ .set = .calls, .task = .{ .number = 17, .name = "Jar.set of jar with 1e+300" }, .end = .{ .ended = watch.causeOf(log).? }, .again = .done });
     try testing.expectEqualStrings("calls:17 Jar.set of jar with 1e+300 | ended: panic: integer overflow | alone: goes on", w.buffered());
-    try testing.expectEqual(null, causeOf("DevTools listening on ws://127.0.0.1:1/x\n"));
+    try testing.expectEqual(null, watch.causeOf("DevTools listening on ws://127.0.0.1:1/x\n"));
 }
 
 test "what was thrown is counted over all pages, the most first" {
