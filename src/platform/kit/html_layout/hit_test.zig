@@ -341,14 +341,15 @@ noinline fn besideItem(tree: *const Tree, frame: fragments.Frame, reader: Reader
     return true;
 }
 
-/// Whether a part of `pixel` is in `rect`, which is from `origin`. Nothing is in one of no size.
+/// Whether a part of `pixel` is in `rect`, which is from `origin`. Nothing is in one of no size, nor in one whose size is too little to add to where it is, which ends where it begins (as
+/// hit_map.zig `Area.isEmpty` has it).
 ///
 /// (How far down first: nearly all boxes of a page are above the pixel or below it, and each is asked.)
 fn isIn(rect: platform.Rect, origin: platform.Point, pixel: platform.Rect) bool {
     const y = origin.y + rect.y;
     if (pixel.y >= y + rect.height or endOf(pixel.y, pixel.height) < y) return false;
     const x = origin.x + rect.x;
-    return pixel.x < x + rect.width and endOf(pixel.x, pixel.width) >= x and rect.width > 0 and rect.height > 0;
+    return pixel.x < x + rect.width and endOf(pixel.x, pixel.width) >= x and x + rect.width > x and y + rect.height > y;
 }
 
 /// The last place on one axis that is in a pixel which is `size` large and begins at `from`.
