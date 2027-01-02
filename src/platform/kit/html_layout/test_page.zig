@@ -641,7 +641,10 @@ pub const Style = struct {
             return;
         }
         if (eql(u8, name, "border")) return @memset(&out.border, try pixels(firstWord(value)));
-        if (eql(u8, name, "display")) out.display = try display(value) else if (eql(u8, name, "position")) out.position = try keyword(LayoutStyle.Position, value) else if (eql(u8, name, "float")) out.float = try keyword(LayoutStyle.Float, value) else if (eql(u8, name, "clear")) out.clear = try keyword(LayoutStyle.Clear, value) else if (eql(u8, name, "box-sizing")) out.box_sizing = try keyword(LayoutStyle.BoxSizing, value) else if (eql(u8, name, "overflow")) {
+        if (eql(u8, name, "display")) {
+            out.is_webkit_box = eql(u8, value, "-webkit-box");
+            out.display = try display(if (out.is_webkit_box) "flex" else value);
+        } else if (eql(u8, name, "position")) out.position = try keyword(LayoutStyle.Position, value) else if (eql(u8, name, "float")) out.float = try keyword(LayoutStyle.Float, value) else if (eql(u8, name, "clear")) out.clear = try keyword(LayoutStyle.Clear, value) else if (eql(u8, name, "box-sizing")) out.box_sizing = try keyword(LayoutStyle.BoxSizing, value) else if (eql(u8, name, "overflow")) {
             out.overflow_x = try keyword(LayoutStyle.Overflow, value);
             out.overflow_y = out.overflow_x;
         } else if (eql(u8, name, "overflow-x")) out.overflow_x = try keyword(LayoutStyle.Overflow, value) else if (eql(u8, name, "overflow-y")) out.overflow_y = try keyword(LayoutStyle.Overflow, value) else if (eql(u8, name, "direction")) out.direction = try keyword(LayoutStyle.Direction, value) else if (eql(u8, name, "visibility")) out.visibility = try keyword(platform.LayoutStyle.BoxVisibility, value) else if (eql(u8, name, "text-align")) {

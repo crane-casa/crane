@@ -102,5 +102,10 @@ test "r3: combined computed values round-trip through the cascade" {
 }
 
 test "r3: combining under every allocation failure" {
-    try sweep("r3_interpolation_test", allCases, .{});
+    // (A sweep for each. One of them all goes through the first ones again for each allocation of the later ones, and asks no more.)
+    inline for (cases) |c| try sweep("r3_interpolation_test", struct {
+        fn one(allocator: Allocator) !void {
+            try combined(allocator, c[0], c[1], c[2], c[3], c[4], c[5]);
+        }
+    }.one, .{});
 }

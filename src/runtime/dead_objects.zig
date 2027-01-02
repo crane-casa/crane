@@ -28,6 +28,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const rows_by_name = @import("rows_by_name.zig");
 const Context = @import("context.zig").Context;
 const DeadObjectStorage = @import("dead_storage.zig").DeadObjectStorage;
 const Instance = @import("instance.zig").Instance;
@@ -54,12 +55,9 @@ const small = [_][]const u8{
 /// for one that is not there.
 pub fn placeOf(comptime name: []const u8, comptime State: type) u8 {
     comptime {
-        for (interfaces, 1..) |kept, place| {
-            if (!std.mem.eql(u8, kept, name)) continue;
-            if (@import("plain_end_of.zig").endsPlainlyOf(State) == null) @compileError(name ++ " is in dead_objects.interfaces, and a level of its State does not say that its objects can end with nothing to do (plain_end_of.zig)");
-            return place;
-        }
-        return 0;
+        const place = rows_by_name.placeOf(interfaces, name) orelse return 0;
+        if (@import("plain_end_of.zig").endsPlainlyOf(State) == null) @compileError(name ++ " is in dead_objects.interfaces, and a level of its State does not say that its objects can end with nothing to do (plain_end_of.zig)");
+        return place + 1;
     }
 }
 
@@ -81,10 +79,7 @@ pub const lone = [_][]const u8{
 };
 
 pub fn isLone(comptime name: []const u8) bool {
-    comptime {
-        for (lone) |one| if (std.mem.eql(u8, one, name)) return true;
-        return false;
-    }
+    return rows_by_name.has(lone, name);
 }
 
 /// A realm's: made at the first death of an object of one of the interfaces, and gone with the realm.

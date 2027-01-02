@@ -34,8 +34,9 @@ pub const State = struct {
     owning_element: ?model.Link = null,
     /// The owning pseudo-element's selector ("::before"), "" for none.
     pseudo: []u8 = &.{},
-    /// animationName / transitionProperty. OWNED.
-    name: []u8 = &.{},
+    /// animationName / transitionProperty. OWNED, but where it is a property's name, which Crane has.
+    name: []const u8 = &.{},
+    name_is_constant: bool = false,
     previous_phase: Phase = .idle,
     previous_iteration: ?f64 = null,
     /// The active time, with a fill of both, when the animation was canceled
@@ -58,25 +59,36 @@ pub const State = struct {
 pub fn destroy(allocator: Allocator, state: *State) void {
     if (state.transition) |transition| transition.destroy(allocator);
     if (state.css_animation) |css_animation| css_animation.destroy(allocator);
-    if (state.name.len != 0) allocator.free(state.name);
+    if (state.name.len != 0 and !state.name_is_constant) allocator.free(state.name);
     if (state.pseudo.len != 0) allocator.free(state.pseudo);
     allocator.destroy(state);
 }
 
+pub const Name = union(enum) {
+    /// Copied.
+    text: []const u8,
+    /// Of Crane's own, for as long as it runs.
+    constant: []const u8,
+};
+
 /// Make `animation` - a CSSAnimation or CSSTransition - one of `kind`,
 /// owned by `element` (and `pseudo`), named `name`.
-pub fn attach(animation: *model.Animation, kind: Kind, element: ?*runtime.Instance, pseudo: []const u8, name: []const u8) !void {
+pub fn attach(animation: *model.Animation, kind: Kind, element: ?*runtime.Instance, pseudo: []const u8, name: Name) !void {
     const allocator = animation.allocator;
     const state = try allocator.create(State);
     errdefer allocator.destroy(state);
-    const owned_name = try allocator.dupe(u8, name);
-    errdefer allocator.free(owned_name);
+    const own_name = switch (name) {
+        .text => |text| try allocator.dupe(u8, text),
+        .constant => |text| text,
+    };
+    errdefer if (name == .text) allocator.free(own_name);
     const owned_pseudo = try allocator.dupe(u8, pseudo);
     state.* = .{
         .kind = kind,
         .owning_element = if (element) |e| model.Link.to(e) else null,
         .pseudo = owned_pseudo,
-        .name = owned_name,
+        .name = own_name,
+        .name_is_constant = name == .constant,
     };
     if (animation.css) |old| {
         // A second attach keeps the transition's or animation's own values.
@@ -206,24 +218,31 @@ fn currentPhase(animation: *const model.Animation, state: *const State, of_effec
 /// seen where its element is, and an animation of a script tells everything at once.
 ///
 /// `at`: what `ask` says of it now.
-pub fn waitsToBeSeen(animation: *const model.Animation, at: ?timing_mod.Computed) bool {
+/// `row`: what is known of what is around the one before, null for who asks of one alone.
+fn waitsToBeSeen(animation: *const model.Animation, at: ?timing_mod.Computed, row: ?*Around) bool {
     const state = animation.css orelse return false;
     const element = (state.owning_element orelse return false).get() orelse return false;
     // (Where the element is, is looked at only when there is something to tell.)
-    return hasNews(animation, state, at) and isSkipped(element);
+    return hasNews(animation, state, at) and isSkipped(element, row);
 }
 
 /// Whether nobody sees `element` for being in what an element around it skips. One that has left the document with that element is skipped no more, though the two
 /// are as they were: it is seen by nobody again, and what waited for that waited for ever.
-fn isSkipped(element: *runtime.Instance) bool {
+fn isSkipped(element: *runtime.Instance, row: ?*Around) bool {
     const node = @import("../instance_bridge.zig").getNodeBase(element) orelse return false;
-    return node.is_connected and @import("../style/content_visibility.zig").isInSkipped(element, .any);
+    if (!node.is_connected) return false;
+    return if (row) |around| around.skips(element) else content_visibility.isInSkipped(element, .any);
 }
 
+const content_visibility = @import("../style/content_visibility.zig");
+pub const Around = content_visibility.Around;
+
 /// `waitsToBeSeen`, kept for `Animation.attend`.
-pub fn noteWaits(animation: *model.Animation, at: ?timing_mod.Computed) bool {
+pub fn noteWaits(animation: *model.Animation, at: ?timing_mod.Computed, row: *Around) bool {
     const state = animation.css orelse return false;
-    state.waits = waitsToBeSeen(animation, at);
+    // (One that a script has in hand may run some when it is told of.)
+    if (!animation.is_unseen) row.forget();
+    state.waits = waitsToBeSeen(animation, at, if (animation.is_unseen) row else null);
     return state.waits;
 }
 
@@ -231,7 +250,7 @@ pub fn noteWaits(animation: *model.Animation, at: ?timing_mod.Computed) bool {
 pub fn isToTell(animation: *const model.Animation) bool {
     const state = animation.css orelse return false;
     const element = (state.owning_element orelse return false).get() orelse return false;
-    return hasNews(animation, state, ask(animation)) and !isSkipped(element);
+    return hasNews(animation, state, ask(animation)) and !isSkipped(element, null);
 }
 
 /// Whether `update` has an event to queue, but that of a cancel, or `finished` is to be resolved.
@@ -376,5 +395,5 @@ fn queueAt(animation: *model.Animation, state: *const State, target: *runtime.In
     // "The amount of time the animation has been running, in seconds": no text says what it is on a timeline that the scrolling drives, of which nothing is in seconds. It is
     // how many percent of the timeline here, as in Firefox 162. (Chrome 160 has a thousandth of a part of that, and Safari 27.3 0.)
     const elapsed = if (animation.isOnProgress()) elapsed_ms else elapsed_ms / 1000;
-    registry.queueStyleEvent(animation, state.kind, event_type, state.name, state.pseudo, elapsed, target, scheduled);
+    registry.queueStyleEvent(animation, state.kind, event_type, if (state.name_is_constant) .{ .constant = state.name } else .{ .text = state.name }, state.pseudo, elapsed, target, scheduled);
 }
