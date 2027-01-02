@@ -8,13 +8,14 @@
 const std = @import("std");
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
+const random_pages = @import("random_pages_and_copies.zig");
 
 const a = std.testing.allocator;
 
 const random_page =
     \\{ let seed = @SEED@; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; }, one = (list) => list[next(list.length)];
-    \\const frame = () => { const f = document.createElement('iframe'); f.style.width = '600px'; document.body.append(f); return f.contentWindow; };
-    \\const own = frame(), other = frame(), doc = own.document, parts = ['::before', '::after', '::marker'];
+    \\const frame = (id) => { const f = document.createElement('iframe'); f.id = id; f.style.width = '600px'; document.body.append(f); return f.contentWindow; };
+    \\const own = frame('own'), other = frame('other'), doc = own.document, parts = ['::before', '::after', '::marker'];
     \\// The rows have the names x, y and z, and what is around them a, b, c and d. (Most pages name some of those only where a scope begins or ends.)
     \\const rowName = () => one(['.x', '.y', '.z', 'li', '.x.y', '.x', '.row']), around = () => one(['.a', '.b', '.c', '.d', '#one', '#two', 'ul', '[data-q]']);
     \\const start = () => one([around, around, around, () => around() + ' ' + around(), () => around() + ' > ' + around(), () => around() + ', ' + around(), () => `:is(${around()}, ${around()})`, () => 'section' + around().replace('ul', ''), () => around() + ':has(.y)'])();
@@ -39,30 +40,13 @@ const random_page =
     \\const all = (of) => [...of.querySelectorAll('html, body, section, ul, li, i')];
     \\const read = (view) => all(view.document).map((e) => { const s = view.getComputedStyle(e); return [e.localName + '.' + e.className, s.order, s.color, s.content, ...parts.map((p) => { const q = view.getComputedStyle(e, p); return [q.content, q.color, q.order]; })].join(); });
     \\globalThis.last = []; globalThis.step = () => { last = []; for (let k = 1 + next(3); k > 0; k--) { const at = next(change.length); last.push(at); change[at](); switch (next(4)) { case 0: doc.body.offsetHeight; break; case 1: { const e = some('li'); if (e) own.getComputedStyle(e, one(parts)).content; break; } } } if (next(2)) doc.body.offsetHeight; };
-    \\globalThis.holds = () => { const kept = read(own), copy = doc.documentElement.cloneNode(true), to = other.document; to.replaceChild(copy, to.documentElement); if (next(2)) to.body.offsetHeight; const anew = read(other);
-    \\  if (kept.length !== anew.length) return `${kept.length} elements, and ${anew.length} in the copy`; const at = kept.findIndex((k, i) => k !== anew[i]); return at < 0 ? 'ok' : `${at}: ${kept[at]} FOR ${anew[at]} after ${last.join(' and ')} IN ${doc.documentElement.outerHTML.replace(many, '').slice(0, 6000)}`; };
+    \\globalThis.copies = () => { const copy = doc.documentElement.cloneNode(true), to = other.document; to.replaceChild(copy, to.documentElement); if (next(2)) to.body.offsetHeight; };
+    \\globalThis.told = () => `after ${last.join(' and ')} IN ${doc.documentElement.outerHTML.replace(many, '').slice(0, 6000)}`;
     \\doc.body.offsetHeight; read(own); }
 ;
 
 fn asInACopy() !void {
-    var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x2266);
-    for (0..6) |_| {
-        const seed = prng.random().int(u31) | 1;
-        errdefer std.debug.print("a random page of seed {d}\n", .{seed});
-        const page = try helpers.Page.open();
-        defer page.close();
-        var number: [16]u8 = undefined;
-        const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
-        defer a.free(script);
-        try page.run(script);
-        for (0..12) |round| {
-            errdefer std.debug.print("round {d}\n", .{round});
-            try page.run("step();");
-            const said = try page.evaluate("holds()");
-            defer a.free(said);
-            try std.testing.expectEqualStrings("ok", said);
-        }
-    }
+    try random_pages.hold(.{ .script = random_page, .salt = 0x2266, .pages = 4, .steps = 12, .every = 1, .pseudos = &.{ null, "before", "after", "marker" } });
 }
 
 test "on random pages of like rows with rules for their pseudo-elements in scopes every style after a change is the one that a copy of the page has" {

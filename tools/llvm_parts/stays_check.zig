@@ -218,7 +218,7 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
 
 /// A compiler that ends in the middle of its work, as one does by a fault of its own: who asked has the
 /// program all the same. One that ends at an edit is followed by another, and nobody hears of it. Where
-/// each one ends that makes the machine code itself, LLVM makes it, and says so.
+/// each one ends that makes the machine code itself, the other linker has the program, and a line says so.
 fn endsItself(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []const []const u8, patches: bool, said: *std.ArrayList(u8)) !?[]const u8 {
     const stay_in = try std.fs.path.join(arena, &.{ work, "ends" });
     try Io.Dir.cwd().createDirPath(io, stay_in);
@@ -257,7 +257,7 @@ fn endsItself(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv
             if (!std.mem.eql(u8, patched.text, whole.text)) return try std.fmt.allocPrint(arena, "{s}: the program says \"{s}\", and one from nothing \"{s}\"", .{ case.said, patched.text, whole.text });
             // (The first is linked twice, and says that.)
             if (case.ends == .at_an_edit and patched.words.len != 0) return try std.fmt.allocPrint(arena, "{s}: who waits hears of it: {s}", .{ case.said, patched.words });
-            if (case.ends == .always and (std.mem.count(u8, patched.words, "\n") != 1 or std.mem.indexOf(u8, patched.words, "LLVM makes it") == null)) return try std.fmt.allocPrint(arena, "{s}: who waits does not hear in one line that LLVM made it: {s}", .{ case.said, patched.words });
+            if (case.ends == .always and (std.mem.count(u8, patched.words, "\n") != 1 or std.mem.indexOf(u8, patched.words, "the other linker makes it") == null)) return try std.fmt.allocPrint(arena, "{s}: who waits does not hear in one line that it was made from nothing: {s}", .{ case.said, patched.words });
         } else {
             const stayed = try ask(arena, io, tool, work, options, &own, try std.fmt.allocPrint(arena, "ends-stayed-{d}", .{number}), .{ .stay_in = stay_in }) orelse return try std.fmt.allocPrint(arena, "{s}: no program", .{case.said});
             const fresh = (try ask(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "ends-fresh-{d}", .{number}), .{})).?;
