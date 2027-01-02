@@ -10404,15 +10404,17 @@ test "what has no room at the top of a column begins in the next one of the cont
             ,
             .browser = "c=0,0,200,100 | y=0,0,100,70 | i=0,70,100,30 + 100,0,100,90 | x=0,70,20,30 | l=100,0,20,90 | e=100,90,100,10 + 200,0,100,90",
         },
+        // Chrome 160 parts `z` as well, once `x` is parted: 40,70,20,30 + 60,70,20,30. In Firefox 162 none of the two is, and the first column of `c` has nothing of them: 100,0,20,60 and 120,0,20,60. In Safari 27.3 none is either, and
+        // both begin above the second column, over its edge: 100,-30,20,60 and 120,-30,20,60. Here `z` is whole, for there is another place for a break, before it (CSS Fragmentation 3 4.4).
         .{
-            .what = "a whole box after a parted one: as in Firefox, where Chrome parts the second one too",
+            .what = "a whole box after a parted one",
             .page =
             \\<div t=c style="columns:2;column-fill:auto;column-gap:0;width:200px;height:100px"><div t=y style="height:70px;contain:size"></div><div t=i style="break-before:avoid;columns:5;column-fill:auto;column-gap:0"><div t=x style="height:60px;break-inside:avoid"></div><div t=z style="height:60px;break-inside:avoid"></div></div><div t=e style="height:100px"></div></div>
             ,
             .browser = "c=0,0,200,100 | y=0,0,100,70 | i=0,70,100,30 + 100,0,100,60 | x=0,70,20,30 + 20,70,20,30 | z=100,0,20,60 | e=100,60,100,40 + 200,0,100,60",
         },
         .{
-            .what = "a fieldset with a height that has only a legend, as the last thing (Firefox 162 gave no answer within a minute)",
+            .what = "a fieldset with a height that has only a legend, as the last thing",
             .page =
             \\<div t=c style="columns:2;column-gap:0;width:200px;height:100px;column-fill:auto"><div t=y style="height:50px"></div><div t=i style="columns:2;column-gap:0;height:50px;column-fill:auto"><div t=x style="height:50px"></div><fieldset t=z style="margin:0;border:0;padding:0;height:20px"><legend t=l style="padding:0">A</legend></fieldset></div></div>
             ,
