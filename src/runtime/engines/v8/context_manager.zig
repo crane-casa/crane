@@ -2027,6 +2027,8 @@ fn agentHostStateOf(agent: ?*runtime.Agent) ?*anyopaque {
     return @ptrCast(record.host_state orelse return null);
 }
 
+pub fn queueIsHosts(_: *protocol_agents.AgentRecord) void {}
+
 /// The agent whose isolate is current, by the name that its host has for it.
 fn currentAgent() ?*runtime.Agent {
     return protocol_agents.nameOf(v8.v8_Isolate_GetCurrent() orelse return null);
