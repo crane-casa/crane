@@ -134,6 +134,10 @@ fn isHeldList(path: []const u8) bool {
     } else false;
 }
 
+fn isLauncher(path: []const u8) bool {
+    return std.mem.startsWith(u8, path, "tools/test_launcher/") and std.mem.endsWith(u8, path, ".zig");
+}
+
 /// The jobs of a change. The ones that take longest are first: they begin first where not all find room.
 fn plan(arena: Allocator, change: Change) ![]const Check {
     var out: std.ArrayList(Check) = .empty;
@@ -178,6 +182,11 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
         try command.appendSlice(arena, " -Dlaunch-seed=random -j4 --summary line");
         try out.append(arena, .{ .name = "lists", .kind = .build, .command = command.items });
     }
+    // The launcher repeats every program's tests but its own.
+    for (change.paths) |p| if (isLauncher(p)) {
+        try out.append(arena, .{ .name = "launcher", .kind = .build, .command = "zig build test-launcher -j4 --summary line" });
+        break;
+    };
     const only_documents = for (change.paths) |p| {
         if (!reaches.isDocument(p)) break false;
     } else true;
@@ -204,7 +213,8 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
     }
     if (apart.items.len > 0) try out.append(arena, .{ .name = "repeated", .kind = .repeated, .files = apart.items, .command = try std.fmt.allocPrint(arena, "zig build {s} -j4 --summary line", .{try verifyWords(arena, apart.items, change.touched)}) });
     // A test that never ends is no reason to wait for it fifteen times.
-    if (change.red_tests.len > 0) try out.append(arena, .{ .name = "red", .kind = .red, .command = try std.fmt.allocPrint(arena, "zig build {s} -Dlaunch-timeout=60 -j4 --summary line", .{try verifyWords(arena, change.red_tests, change.red_touched)}) });
+    const of_red = if (change.red_tests.len > 0) try std.fmt.allocPrint(arena, " {s} -Dlaunch-timeout=60", .{try verifyWords(arena, change.red_tests, change.red_touched)}) else "";
+    if (of_red.len > 0 or change.red_launcher) try out.append(arena, .{ .name = "red", .kind = .red, .command = try std.fmt.allocPrint(arena, "zig build{s}{s} -j4 --summary line", .{ of_red, if (change.red_launcher) " test-launcher" else "" }) });
     return out.items;
 }
 
@@ -257,6 +267,17 @@ fn differences(arena: Allocator, files: []const []const u8, names: []const []con
 fn turned(arena: Allocator, red: []const results.Failure, passed: []const []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     for (red) |f| if (f.kind == .@"test") for (f.names) |name| for (passed) |p| if (std.mem.eql(u8, p, name)) try addOnce(arena, &out, name);
+    return out.items;
+}
+
+/// `passed`, and those of the tests in `found` that the launcher's files have at the tip: its own run there has all of them, and
+/// where one fails the whole proof does.
+fn withLauncher(r: *const Run, tip: []const u8, paths: []const []const u8, found: []const results.Failure, passed: []const []const u8) ![]const []const u8 {
+    var titles: std.array_hash_map.String(void) = .empty;
+    for (paths) |p| if (isLauncher(p)) for (try r.titles(tip, p)) |title| try titles.put(r.arena, title, {});
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.appendSlice(r.arena, passed);
+    for (found) |f| if (f.kind == .@"test") for (f.names) |name| if (titles.contains(titleOf(name))) try out.append(r.arena, name);
     return out.items;
 }
 
@@ -548,10 +569,12 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
             const is_own = for (change.paths) |own| {
                 if (std.mem.eql(u8, own, p)) break true;
             } else false;
-            if (is_own and reaches.mayHoldTests(p) and (try r.titles(red.?, p)).len > 0) try red_tests.append(arena, p);
+            if (!is_own) continue;
+            if (isLauncher(p) and (try r.titles(red.?, p)).len > 0) change.red_launcher = true;
+            if (reaches.mayHoldTests(p) and (try r.titles(red.?, p)).len > 0) try red_tests.append(arena, p);
         }
         change.red_tests = red_tests.items;
-        if (red_tests.items.len == 0) return refuse(r, "at {s} no test differs from {s}'s: commit the failing test before the repair", .{ rev, below.name });
+        if (red_tests.items.len == 0 and !change.red_launcher) return refuse(r, "at {s} no test differs from {s}'s: commit the failing test before the repair", .{ rev, below.name });
     } else if (code != null and options.no_red == null)
         return refuse(r, "{s} changed, and no failing test is named: --red=<the commit that has the test and not the repair>, or --no-red=<why nothing could fail>", .{code.?});
 
@@ -657,7 +680,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
             try r.say("== {s}: it ran at {s}{s}, not at {s}: {s}", .{ a.check.name, job.?.commit[0..9], if (job.?.clean) "" else " with changes", a.ask.commit[0..9], try logOf(r, a) });
             bad += 1;
         } else if (a.check.kind == .red) {
-            turned_names = try turned(arena, found, passed);
+            turned_names = try turned(arena, found, if (change.red_launcher) try withLauncher(r, tip, change.paths, found, passed) else passed);
             if (turned_names.len > 0) continue;
             bad += 1;
             try r.say("== red: at {s} no test failed that passes now: {s}", .{ a.ask.commit[0..9], try logOf(r, a) });
