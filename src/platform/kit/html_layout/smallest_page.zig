@@ -92,6 +92,17 @@ pub fn changeOf(old: *const Node, new: *const Node) ?platform.InvalidationReason
     return if (!std.meta.eql(old.natural, new.natural)) .attribute else null;
 }
 
+/// Whether one of `reports` tells that node `id`, which is `node` now, may be another one: for a pseudo-element its element's does.
+pub fn isTold(reports: []const Report, node: *const Node, id: u64) bool {
+    const of_element = switch (node.kind) {
+        .element, .text, .document, .none => false,
+        else => true,
+    };
+    return for (reports) |report| {
+        if (report.reason != .transform and (report.node == id or of_element and report.node == node.parent)) break true;
+    } else false;
+}
+
 pub const Pages = struct {
     kept: std.heap.ArenaAllocator,
     /// For one try.
@@ -115,11 +126,8 @@ pub const Pages = struct {
         const allocator = self.kept.allocator();
         var unsaid: std.ArrayList(u64) = .empty;
         if (self.steps.len != 0) for (self.steps[self.steps.len - 1].nodes, 1..) |*old, id| {
-            if (old.freed or changeOf(old, &tree.nodes.items[id - 1]) == null) continue;
-            const is_told = for (reports) |report| {
-                if (report.node == id and report.reason != .transform) break true;
-            } else false;
-            if (!is_told) try unsaid.append(allocator, id);
+            const new = &tree.nodes.items[id - 1];
+            if (!old.freed and changeOf(old, new) != null and !isTold(reports, new, id)) try unsaid.append(allocator, id);
         };
         const top_layer = try allocator.dupe(u64, tree.top_layer.items);
         const step: Step = .{ .nodes = try copyNodes(allocator, tree.nodes.items), .top_layer = top_layer, .top_layer_read = top_layer, .reports = try allocator.dupe(Report, reports), .unsaid = unsaid.items, .moves = tree.revision_value != self.revision };
@@ -342,7 +350,7 @@ pub const Pages = struct {
     pub fn print(self: *const Pages) void {
         std.debug.print("THE SMALLEST PAGE, after {d} tries\n", .{self.tries});
         for (self.steps, 0..) |*step, n| {
-            std.debug.print("-- step {d}, top layer {any}, read {d}, told of:", .{ n, step.top_layer, step.read });
+            std.debug.print("-- step {d}, top layer {any}, read {d}, nobody told of {any}, told of:", .{ n, step.top_layer, step.read, step.unsaid });
             for (step.reports) |report| std.debug.print(" {t} {d} {d};", .{ report.reason, report.node, report.child });
             std.debug.print("\n", .{});
             printNode(step, 1, 0);

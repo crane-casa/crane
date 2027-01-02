@@ -131,6 +131,23 @@ pub fn definiteLines(ctx: *const block.Context, index: Index) ?f64 {
     return @max(0, height - percentSides(ctx.tree, index, if (ctx.sides.box == index) ctx.sides.of else ctx.known.around[0] orelse 0)[1]);
 }
 
+/// The room that `widths` has the lines of box `index` in, where nothing says how long they are, for what it answers is kept by that; null where nobody knows it. In its own layout its margins and its paddings in
+/// percent are of what it is in, and leave so much less; who is around it has them for nothing. (So a box may have two widths here too, and be as wide as an item was before a change; GitHub #1483.)
+pub fn roomOf(ctx: *const block.Context, index: Index) ?f64 {
+    if (ctx.known.box != index) return block.definiteHeight(ctx, ctx.tree.get(index).parent);
+    const style = ctx.tree.get(index).style;
+    const basis = ctx.known.around[0] orelse 0;
+    if (basis == 0 or !style_mod.hasPercentSides(style)) return ctx.known.around[1];
+    const taken = sidesAlong(style, basis) - sidesAlong(style, 0);
+    // (Less than nothing is no room that anybody has.)
+    return if (ctx.known.around[1]) |room| room - taken else if (taken == 0) null else -@abs(taken);
+}
+
+fn sidesAlong(style: *const platform.LayoutStyle, basis: f64) f64 {
+    const margins, const pad = .{ style_mod.margins(style, basis), style_mod.paddings(style, basis) };
+    return (margins[top] orelse 0) + (margins[bottom] orelse 0) + pad[top] + pad[bottom];
+}
+
 /// What a grid asks of a box that is to stand by one of its lines: which one, of the box when its content box is `width` wide.
 pub const Asked = struct { baseline: box_tree.AskedBaseline, width: f64 };
 

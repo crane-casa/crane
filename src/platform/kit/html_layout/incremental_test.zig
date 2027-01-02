@@ -323,10 +323,7 @@ pub const Fixture = struct {
         }
         for (nodes.items[0..@min(nodes.items.len, old.items.len)], old.items[0..@min(nodes.items.len, old.items.len)], 1..) |*node, *was, id| {
             if (node.freed or std.mem.indexOfScalar(u64, step.unsaid, id) != null) continue;
-            const is_told = for (step.reports) |report| {
-                if (report.node == id and report.reason != .transform) break true;
-            } else false;
-            if (!is_told) if (smallest_page.changeOf(was, node)) |reason| {
+            if (!smallest_page.isTold(step.reports, node, id)) if (smallest_page.changeOf(was, node)) |reason| {
                 self.tree.touch();
                 _ = self.layout.invalidate(TestTree.document, .{ .id = id }, reason, .none);
             };
@@ -8783,4 +8780,12 @@ test "a fuzz round that once differed (version 47): a table with a padding in pe
 test "a fuzz round that once differed (version 47): an element of a drawing kept a name to what is in it, which a layout knew only of one that had no box before (GitHub #2648)" {
     var asked: usize = 0;
     try fuzzRoundWith(0xb5846f878ab9c39c, 47, .{ .anchors = &asked, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 26): an item whose lines cross those of its column was asked how wide it is in its own layout, where its padding in percent is known, and that was kept for its container (GitHub #1483)" {
+    try fuzzRoundWith(0x1e6443225d4c4abc, 26, .{ .changes = 1 });
+}
+
+test "a fuzz round that once differed (version 27): a collapsed item got higher at the width that its strut is of, and not at the one that it is laid out at, and its container did not hear of it (GitHub #1483)" {
+    try fuzzRoundWith(0xf4631a96f294581, 27, .{ .changes = 1 });
 }
