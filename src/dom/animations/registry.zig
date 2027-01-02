@@ -29,6 +29,7 @@ const bridge = @import("../instance_bridge.zig");
 const update_the_rendering = @import("../update_the_rendering.zig");
 const fire_event = @import("../fire_event.zig");
 const event_path = @import("../event_path.zig");
+const css_transitions = @import("css_transitions.zig");
 const event_construction = @import("../event_construction.zig");
 const work_counts = @import("../work_counts.zig");
 const refcount = @import("../refcount.zig");
@@ -65,6 +66,15 @@ pub const QueuedEvent = struct {
     sequence: u64,
     /// Queue order, for a stable sort.
     order: u64,
+
+    /// Whether a listener may be there for it now.
+    fn mayBeHeard(self: *const QueuedEvent) bool {
+        const target = self.target.get() orelse return false;
+        return switch (self.event) {
+            .of_style => |*of_style| of_style.mayBeHeard(target),
+            .playback => |*playback| event_path.mayBeHeard(target, playback.event_type),
+        };
+    }
 
     fn release(self: *QueuedEvent) void {
         self.dropEvent();
@@ -119,19 +129,21 @@ const StyleEvent = struct {
     /// One of the names of css_events.updateAt's tables.
     event_type: []const u8,
     elapsed: f64,
-    /// The animation's or the property's name, and the pseudo-element's behind it.
-    names: []u8,
+    /// The animation's or the property's name, and the pseudo-element's behind it. OWNED, but for the name of a property alone.
+    names: []const u8,
     name_len: usize,
+    is_constant: bool,
     moment: ?performance_timeline.Moment,
 
     fn free(self: *StyleEvent) void {
-        self.allocator.free(self.names);
+        if (!self.is_constant) self.allocator.free(self.names);
         self.names = &.{};
     }
 
     /// CSS Animations 1 4.2 and CSS Transitions 1 6.2: every animation and transition event "Bubbles: Yes", "Cancelable: No".
     fn make(self: *const StyleEvent, animation: *runtime.Instance) ?*runtime.Instance {
         const realm = animation.ctx;
+        css_transitions.show(hooks.animationOf(animation) orelse return null) catch return null;
         const type_string = runtime.DOMString.initInterned(self.event_type);
         const name = runtime.DOMString.initInterned(self.names[0..self.name_len]);
         const pseudo = runtime.DOMString.initInterned(self.names[self.name_len..]);
@@ -225,6 +237,9 @@ pub const Registry = struct {
     /// fills for as long as its element has it, and each frame of any other of the tab went over all of them (GitHub #1655).
     awake: std.ArrayListUnmanaged(Link) = .empty,
     next_listed: u64 = 1,
+    /// The transitions that are over, and that no script was ever handed (`model.Animation.is_unseen`): they and their effects are freed once nobody has one in
+    /// hand (`letGoOfThoseOver`).
+    over: std.ArrayListUnmanaged(Link) = .empty,
     /// Retire dead links once the list doubles since the last pass.
     retire_at: usize = 64,
     documents: std.ArrayListUnmanaged(DocumentEntry) = .empty,
@@ -276,6 +291,7 @@ pub const Registry = struct {
         self.documents.deinit(self.allocator);
         self.animations.deinit(self.allocator);
         self.awake.deinit(self.allocator);
+        self.over.deinit(self.allocator);
         self.progress.deinit(self.allocator);
         self.targets.deinit(self.allocator);
         self.* = .{ .allocator = self.allocator };
@@ -295,10 +311,12 @@ pub const Registry = struct {
                 animation.queued_events = 0;
                 animation.letGo();
                 animation.in_awake = false;
+                if (animation.is_unseen) free(animation);
             }
         }
         self.animations.clearAndFree(self.allocator);
         self.awake.clearAndFree(self.allocator);
+        self.over.clearAndFree(self.allocator);
         self.progress.clearAndFree(self.allocator);
         self.targets.deinit(self.allocator);
         self.values_revision +%= 1;
@@ -323,8 +341,35 @@ pub const Registry = struct {
             if (hooks.animationOf(instance)) |animation| {
                 self.tellWatcher(animation);
                 animation.letGo();
+                if (animation.is_unseen) free(animation);
             }
         }
+    }
+
+    /// The unseen ones that have nothing more to do go, with their effects. For who has none of them in hand: a frame that has told of its animations, and the
+    /// beginning of a style change event where many wait (css_transitions.begin), as where no frame comes.
+    pub fn letGoOfThoseOver(self: *Registry) void {
+        if (self.over.items.len == 0) return;
+        // (A tree that goes with the last of them may end others.)
+        var going = self.over;
+        self.over = .empty;
+        defer going.deinit(self.allocator);
+        for (going.items) |link| {
+            const animation = hooks.animationOf(link.get() orelse continue) orelse continue;
+            animation.is_over = false;
+            if (animation.is_unseen and !animation.kept) free(animation);
+        }
+    }
+
+    /// An unseen animation and its effect.
+    fn free(animation: *model.Animation) void {
+        work_counts.add(.transitions_unseen);
+        const instance = animation.instance;
+        const effect = if (animation.effect) |link| link.get() else null;
+        const ended = runtime.SlabAllocator.generationOf(instance);
+        instance.releaseIfUnwrapped(ended);
+        invariant.assert(runtime.SlabAllocator.generationOf(instance) != ended, @src());
+        if (effect) |own| own.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(own));
     }
 
     // inline: a test of one word wherever an animation is given something, and nearly always that is all.
@@ -566,6 +611,14 @@ pub fn register(animation: *model.Animation) void {
     wake(animation);
 }
 
+/// `animation`, which is unseen, has nothing more to do: it goes when nobody has it in hand.
+pub fn isOver(animation: *model.Animation) void {
+    if (animation.is_over) return;
+    const registry = of(animation.instance.ctx) orelse return;
+    registry.over.append(registry.allocator, Link.to(animation.instance)) catch return;
+    animation.is_over = true;
+}
+
 /// The document's animation time (4.3.1, 6.13): what its document timelines'
 /// current time is measured from. Null while the document is not fully
 /// active (an inactive timeline). Before the document's first update it is
@@ -784,6 +837,8 @@ pub fn mayBeSeen(document: *runtime.Instance) void {
 pub fn queuePlaybackEvent(animation: *model.Animation, event_type: []const u8, current_time: ?f64, timeline_time: ?f64, scheduled: ?f64) void {
     const realm = animation.instance.ctx;
     if (!realm.hasEngine()) return;
+    // Its target is the animation. One that no script has been handed has no listener, and gets none before this is sent, but of an event sent before.
+    if (animation.is_unseen and animation.queued_events == 0) return;
     queue(animation, .{ .playback = .{
         .event_type = event_type,
         .current_time = current_time,
@@ -796,18 +851,23 @@ pub fn queuePlaybackEvent(animation: *model.Animation, event_type: []const u8, c
 /// Queue the AnimationEvent or TransitionEvent `event_type` for `target`, reporting on `animation`, whose name - or whose property's -
 /// is `name`, and whose pseudo-element is `pseudo`. The caller settles the animation next, which lives for as long as it has an
 /// event queued.
-pub fn queueStyleEvent(animation: *model.Animation, kind: @import("css_events.zig").Kind, event_type: []const u8, name: []const u8, pseudo: []const u8, elapsed: f64, target: *runtime.Instance, scheduled: ?f64) void {
+pub fn queueStyleEvent(animation: *model.Animation, kind: @import("css_events.zig").Kind, event_type: []const u8, name: @import("css_events.zig").Name, pseudo: []const u8, elapsed: f64, target: *runtime.Instance, scheduled: ?f64) void {
     const realm = animation.instance.ctx;
     if (!realm.hasEngine()) return;
     const allocator = animation.allocator;
-    const names = std.mem.concat(allocator, u8, &.{ name, pseudo }) catch return;
+    const is_constant = name == .constant and pseudo.len == 0;
+    const text = switch (name) {
+        inline else => |text| text,
+    };
+    const names = if (is_constant) text else std.mem.concat(allocator, u8, &.{ text, pseudo }) catch return;
     queue(animation, .{ .of_style = .{
         .allocator = allocator,
         .kind = kind,
         .event_type = event_type,
         .elapsed = elapsed,
         .names = names,
-        .name_len = name.len,
+        .name_len = text.len,
+        .is_constant = is_constant,
         .moment = performance_timeline.momentNow(realm),
     } }, target, scheduled);
 }
@@ -898,13 +958,16 @@ const EventTask = struct {
     }
 };
 
+/// Release one queued event, for which its animation stayed.
+fn letGo(queued: *QueuedEvent) void {
+    const animation_instance = queued.animation.get();
+    queued.release();
+    if (animation_instance) |instance| if (hooks.animationOf(instance)) |animation| animation.attend();
+}
+
 /// Dispatch one queued event at its target, then release it.
 fn dispatch(queued: *QueuedEvent) void {
-    defer {
-        const animation_instance = queued.animation.get();
-        queued.release();
-        if (animation_instance) |instance| if (hooks.animationOf(instance)) |animation| animation.attend();
-    }
+    defer letGo(queued);
     const target = queued.target.get() orelse return;
     switch (queued.event) {
         .of_style => |*of_style| {
@@ -973,16 +1036,18 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
     var snapshot = registry.awakeTimedBy(document) catch return;
     defer snapshot.deinit(registry.allocator);
     var some_wait = false;
+    var around: @import("css_events.zig").Around = .{};
     for (snapshot.items) |link| {
         const instance = link.get() orelse continue;
         const animation = hooks.animationOf(instance) orelse continue;
         if (animation.documentForTiming() != document) continue;
         animation.alignStart();
         animation.runPendingTasks();
-        const is_finished = animation.holdAtItsEnd(false);
+        const state = animation.stateAtItsEnd(false);
+        const is_finished = state == .finished;
         // (Nothing moves its time from here on.)
         const at = if (animation.css != null) @import("css_events.zig").ask(animation) else null;
-        if (@import("css_events.zig").noteWaits(animation, at)) {
+        if (@import("css_events.zig").noteWaits(animation, at, &around)) {
             some_wait = true;
             animation.settle();
             continue;
@@ -991,10 +1056,11 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
         if (animation.css != null) {
             // CSS Transitions 1 section 5: a finished transition moves to
             // the completed transitions before its events are fired.
-            @import("css_transitions.zig").completeIfFinished(animation);
+            css_transitions.completeIfFinished(animation, is_finished);
             @import("css_events.zig").updateAt(animation, at);
         }
-        animation.timeMoved();
+        // (Nobody has one in hand that is unseen, so it is as it was found.)
+        if (animation.is_unseen) animation.timeMovedIn(state) else animation.timeMoved();
         if (is_finished) looksForReplaced(registry);
         animation.rests = animation.isAtRest();
     }
@@ -1006,6 +1072,7 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
     if (realm.hasEngine()) if (realm.agent) |agent| engine.performMicrotaskCheckpoint(agent) catch {};
     // 4-7.
     sendEvents(document);
+    registry.letGoOfThoseOver();
 }
 
 /// HTML update the rendering step 16, after the style update (the step's
@@ -1039,6 +1106,11 @@ fn commitWhatWaits(document: *runtime.Instance, which: Look) void {
     defer snapshot.deinit(registry.allocator);
     // (The styles are those of now: one that waited may be seen, and tells in the next frame.)
     const waited = if (registry.entryFor(document)) |entry| entry.some_wait else false;
+    // (Each that begins tells of that, and that it runs: of a thousand the list is made once, and not copied each time that it is full.)
+    var begins: usize = 0;
+    for (snapshot.items) |link| begins += @intFromBool((hooks.animationOf(link.get() orelse continue) orelse continue).pending_play);
+    if (begins > 1) if (registry.entryFor(document)) |entry| entry.events.ensureUnusedCapacity(registry.allocator, 2 * begins) catch {};
+    var around: @import("css_events.zig").Around = .{};
     for (snapshot.items) |link| {
         const instance = link.get() orelse continue;
         const animation = hooks.animationOf(instance) orelse continue;
@@ -1062,7 +1134,7 @@ fn commitWhatWaits(document: *runtime.Instance, which: Look) void {
         // change when the start time is set, PendingAnimations::Update).
         if (animation.css != null) {
             const at = @import("css_events.zig").ask(animation);
-            if (@import("css_events.zig").noteWaits(animation, at)) {
+            if (@import("css_events.zig").noteWaits(animation, at, &around)) {
                 if (registry.entryFor(document)) |entry| entry.some_wait = true;
             } else @import("css_events.zig").updateAt(animation, at);
         }
@@ -1088,7 +1160,7 @@ pub fn sweep(document: *runtime.Instance) void {
         if (animation.rests and animation.kept and animation.documentForTiming() == document) animation.attend();
     }
     entry.replaces = true;
-    @import("css_transitions.zig").sweep(document);
+    css_transitions.sweep(document);
     @import("css_animations.zig").sweep(document);
 }
 
@@ -1131,6 +1203,15 @@ fn sendEvents(document: *runtime.Instance) void {
         for (events.items[next..]) |*queued| queued.release();
         events.deinit(registry.allocator);
     }
+    // (Where nobody hears any of them no script runs between two, and nobody can tell their order, which a tree is asked for of every two: GitHub #1543.)
+    for (events.items) |*queued| {
+        if (queued.mayBeHeard()) break;
+    } else while (next < events.items.len) {
+        const queued = &events.items[next];
+        next += 1;
+        letGo(queued);
+    }
+    if (next == events.items.len) return;
     // 6. A stable sort: scheduled event time (unresolved first), then
     // composite order.
     onePositionEach(registry.allocator, events.items);
@@ -1273,7 +1354,7 @@ pub fn compositeOrderLessThan(_: void, a: *model.Animation, b: *model.Animation)
     switch (ca) {
         // CSS Transitions 2 4.1: two owned CSS transitions by owning element,
         // tree order, transition generation and property name.
-        0 => if (@import("css_transitions.zig").compositeLessThan(a, b)) |less| return less,
+        0 => if (css_transitions.compositeLessThan(a, b)) |less| return less,
         // CSS Animations 2 2.2: two owned CSS animations by owning element,
         // tree order and animation-name position.
         1 => if (@import("css_animations.zig").compositeLessThan(a, b)) |less| return less,
@@ -1371,6 +1452,7 @@ pub fn relevantAnimations(realm: runtime.Context, context: anytype, comptime mat
             const effect = animation.effectModel() orelse continue;
             if (!matches(context, effect)) continue;
             if (!animation.isRelevant()) continue;
+            try css_transitions.show(animation);
             try found.append(allocator, animation);
         }
     }

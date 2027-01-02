@@ -10,6 +10,9 @@
 //! sanitizer (engine_build.zig `addSanitizerTestPrograms`). It loads four
 //! bytes from an odd address: in Crane's own code, or inside a function that a
 //! V8 header defines.
+//!
+//! The programs of a Debug build, the tests' among them, share a wrapper that is
+//! optimized (GitHub #2660), and every check is in it all the same.
 
 const std = @import("std");
 const programs = @import("header_check_programs");
@@ -52,4 +55,18 @@ test "the bug-finding build names undefined behaviour in Crane's own C++" {
 
 test "the bug-finding build names undefined behaviour in a V8 header's code" {
     try testing.expectEqual(Outcome{ .exit = stopped, .named = true }, try run(programs.bug_finding, "header"));
+}
+
+test "the programs of a Debug build name undefined behaviour in Crane's own C++ and in a V8 header's code, though that is optimized" {
+    try testing.expectEqual(Outcome{ .exit = stopped, .named = true }, try run(programs.debug_programs, "own"));
+    try testing.expectEqual(Outcome{ .exit = stopped, .named = true }, try run(programs.debug_programs, "header"));
+}
+
+test "the programs of a Debug build stop at a failed assertion, Crane's own C++'s and the C++ library's" {
+    try testing.expectEqual(Outcome{ .exit = stopped, .named = false }, try run(programs.debug_programs, "assertion"));
+    try testing.expectEqual(Outcome{ .exit = stopped, .named = false }, try run(programs.debug_programs, "library"));
+}
+
+test "each function of the C++ in a Debug program has a frame of its own, one that ends with a call too" {
+    try testing.expectEqual(Outcome{ .exit = ran, .named = false }, try run(programs.debug_programs, "frames"));
 }

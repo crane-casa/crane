@@ -345,21 +345,12 @@ test "unavailable scalar opacity retries on the predecessor with all allocation 
     try testing.checkAllAllocationFailures(testing.allocator, scalarRetry, .{});
 }
 
-fn allocationFailure(allocator: Allocator) !void {
-    try scalarRetry(allocator);
-    for (valid_cases) |case| try accepted(allocator, case);
-    try accepted(allocator, .{ .input = "inset(0 round 1px 2px / 3px 4px)", .specified = "inset(0px round 1px 2px / 3px 4px)", .computed = "inset(0px round 1px 2px / 3px 4px)" });
-    try rejected(allocator, "inset(1px round 2px) trailing", false);
-    try rejected(allocator, "xywh(1px 2px 3px 4px round 5px) border-box", false);
-    try quirks(allocator);
-    try ownedComputation(allocator);
-    try inheritance(allocator);
-    try inheritedAfterSources(allocator);
-    try computedPercentages(allocator);
-    try declarations(allocator);
-    try unavailableGeometry(allocator);
-}
-
 test "object view box releases every allocation failure across parse compute inherit and retry" {
-    try testing.checkAllAllocationFailures(testing.allocator, allocationFailure, .{});
+    // (A sweep for each. One of them all goes through the first ones again for each allocation of the later ones, and asks no more.)
+    const all = testing.checkAllAllocationFailures;
+    for (valid_cases) |case| try all(testing.allocator, accepted, .{case});
+    try all(testing.allocator, accepted, .{.{ .input = "inset(0 round 1px 2px / 3px 4px)", .specified = "inset(0px round 1px 2px / 3px 4px)", .computed = "inset(0px round 1px 2px / 3px 4px)" }});
+    try all(testing.allocator, rejected, .{ "inset(1px round 2px) trailing", false });
+    try all(testing.allocator, rejected, .{ "xywh(1px 2px 3px 4px round 5px) border-box", false });
+    inline for (.{ scalarRetry, quirks, ownedComputation, inheritance, inheritedAfterSources, computedPercentages, declarations, unavailableGeometry }) |part| try all(testing.allocator, part, .{});
 }

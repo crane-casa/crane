@@ -346,16 +346,17 @@ pub fn internElementName(namespace: ?[]const u8, prefix: ?[]const u8, local_name
 /// (nsHtml5TreeBuilder.cpp startTag).
 pub const tree_tag_names: []const []const u8 = blk: {
     @setEvalBranchQuota(1_000_000);
-    const all = html_tag_names ++ svg_tag_names ++ mathml_tag_names;
-    var out: [all.len][]const u8 = undefined;
-    var count: usize = 0;
-    for (all) |name| {
-        for (out[0..count]) |seen| {
-            if (std.mem.eql(u8, seen, name)) break;
-        } else {
-            out[count] = name;
-            count += 1;
-        }
+    // (Each list names an element once, or its hash would not compile. The
+    // others' hashes are asked, and not every name before: half a second of
+    // the compiler's, GitHub #2611.)
+    var out: [html_tag_names.len + svg_tag_names.len + mathml_tag_names.len][]const u8 = undefined;
+    out[0..html_tag_names.len].* = html_tag_names;
+    var count: usize = html_tag_names.len;
+    for (svg_tag_names ++ mathml_tag_names, 0..) |name, i| {
+        if (html_element_names.index.get(name) != null) continue;
+        if (i >= svg_tag_names.len and svg_element_names.index.get(name) != null) continue;
+        out[count] = name;
+        count += 1;
     }
     const final = out[0..count].*;
     break :blk &final;

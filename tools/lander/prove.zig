@@ -30,8 +30,9 @@
 //!
 //! Where the change reaches web tests (tools/merge_gate_ab_dirs.txt), the plan of them stands at the start, and --web= says
 //! which folders ran beside main and what they said. Fewer than the plan, or none, need --web-less=<why>, which whoever reads the
-//! round hears with it: the whole comparison runs only when it has landed. Both sides of it
-//! are the programs that ship, never a quick build's (docs/building.md).
+//! round hears with it: the whole comparison runs only when it has landed. A change of what makes a page's picture has folders of
+//! reference tests in its plan as well, and --reference= says of them what --web= says of the script tests.
+//! Both sides of either are the programs that ship, never a quick build's (docs/building.md).
 //!
 //! It is a ticket and no proof: the round before a landing checks everything again.
 //!
@@ -63,7 +64,9 @@ pub const Options = struct {
     rides: bool = false,
     /// Which web tests ran beside main and what they said.
     web: []const u8 = "",
-    /// Why they are fewer than the plan's, or none.
+    /// Which reference tests, and what they said.
+    reference: []const u8 = "",
+    /// Why either kind is fewer than the plan's, or none.
     web_less: []const u8 = "",
 };
 
@@ -91,6 +94,8 @@ pub const Change = struct {
     tests: []const []const u8 = &.{},
     /// Of those, the ones that differ from main's at the commit of the failing test already.
     red_tests: []const []const u8 = &.{},
+    /// Whether a test of the launcher (tools/test_launcher/), which cannot repeat its own, differs there too.
+    red_launcher: bool = false,
     /// Which tests of these files are new or changed themselves, at the tip and at that commit; null where the
     /// build of the commit does not know -Dverify-touched.
     touched: ?[]const u8 = null,
@@ -131,6 +136,10 @@ fn isHeldList(path: []const u8) bool {
     return for (held_lists) |l| {
         if (std.mem.eql(u8, l, path)) break true;
     } else false;
+}
+
+fn isLauncher(path: []const u8) bool {
+    return std.mem.startsWith(u8, path, "tools/test_launcher/") and std.mem.endsWith(u8, path, ".zig");
 }
 
 /// The jobs of a change. The ones that take longest are first: they begin first where not all find room.
@@ -177,6 +186,11 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
         try command.appendSlice(arena, " -Dlaunch-seed=random -j4 --summary line");
         try out.append(arena, .{ .name = "lists", .kind = .build, .command = command.items });
     }
+    // The launcher repeats every program's tests but its own.
+    for (change.paths) |p| if (isLauncher(p)) {
+        try out.append(arena, .{ .name = "launcher", .kind = .build, .command = "zig build test-launcher -j4 --summary line" });
+        break;
+    };
     const only_documents = for (change.paths) |p| {
         if (!reaches.isDocument(p)) break false;
     } else true;
@@ -203,7 +217,8 @@ fn plan(arena: Allocator, change: Change) ![]const Check {
     }
     if (apart.items.len > 0) try out.append(arena, .{ .name = "repeated", .kind = .repeated, .files = apart.items, .command = try std.fmt.allocPrint(arena, "zig build {s} -j4 --summary line", .{try verifyWords(arena, apart.items, change.touched)}) });
     // A test that never ends is no reason to wait for it fifteen times.
-    if (change.red_tests.len > 0) try out.append(arena, .{ .name = "red", .kind = .red, .command = try std.fmt.allocPrint(arena, "zig build {s} -Dlaunch-timeout=60 -j4 --summary line", .{try verifyWords(arena, change.red_tests, change.red_touched)}) });
+    const of_red = if (change.red_tests.len > 0) try std.fmt.allocPrint(arena, " {s} -Dlaunch-timeout=60", .{try verifyWords(arena, change.red_tests, change.red_touched)}) else "";
+    if (of_red.len > 0 or change.red_launcher) try out.append(arena, .{ .name = "red", .kind = .red, .command = try std.fmt.allocPrint(arena, "zig build{s}{s} -j4 --summary line", .{ of_red, if (change.red_launcher) " test-launcher" else "" }) });
     return out.items;
 }
 
@@ -256,6 +271,17 @@ fn differences(arena: Allocator, files: []const []const u8, names: []const []con
 fn turned(arena: Allocator, red: []const results.Failure, passed: []const []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     for (red) |f| if (f.kind == .@"test") for (f.names) |name| for (passed) |p| if (std.mem.eql(u8, p, name)) try addOnce(arena, &out, name);
+    return out.items;
+}
+
+/// `passed`, and those of the tests in `found` that the launcher's files have at the tip: its own run there has all of them, and
+/// where one fails the whole proof does.
+fn withLauncher(r: *const Run, tip: []const u8, paths: []const []const u8, found: []const results.Failure, passed: []const []const u8) ![]const []const u8 {
+    var titles: std.array_hash_map.String(void) = .empty;
+    for (paths) |p| if (isLauncher(p)) for (try r.titles(tip, p)) |title| try titles.put(r.arena, title, {});
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.appendSlice(r.arena, passed);
+    for (found) |f| if (f.kind == .@"test") for (f.names) |name| if (titles.contains(titleOf(name))) try out.append(r.arena, name);
     return out.items;
 }
 
@@ -373,13 +399,63 @@ const WebPlan = struct {
 
 /// The plan for a change's files below src/, or null where no web test reaches them.
 fn webPlan(r: *const Run, base: []const u8, paths: []const []const u8) !?WebPlan {
+    return planOf(r, base, paths, .scripts);
+}
+
+/// Where a page's picture is made: a reference test compares two of them, and no script test sees what it sees. On the night of
+/// January 1, 2027 a change of how a font's letters are measured ran 881 files of script tests in the folders of its plan and lost
+/// nothing; 55 reference tests of the same folders failed behind main (GitHub #2657).
+const drawn = [_][]const u8{
+    "src/picture/**",
+    "src/css/**",
+    "src/dom/style/**",
+    "src/dom/layout_*",
+    "src/dom/*_paint.zig",
+    "src/dom/box_*",
+    "src/dom/canvas_*",
+    "src/dom/clip_shapes.zig",
+    "src/dom/context_canvas.zig",
+    "src/dom/svg_picture.zig",
+    "src/dom/view_transition_pictures.zig",
+    "src/dom/float_shapes.zig",
+    "src/dom/font_palettes.zig",
+    "src/dom/kept_drawing.zig",
+    "src/dom/embedded_rendering.zig",
+    "src/platform/kit/html_layout/**",
+    "src/platform/kit/sfnt/**",
+    "src/platform/kit/font_files/**",
+    "src/platform/kit/image_*/**",
+    "src/platform/adapters/*/fonts.zig",
+};
+
+fn isDrawn(path: []const u8) bool {
+    return for (drawn) |pattern| {
+        if (cost_rows.globMatch(pattern, path)) break true;
+    } else false;
+}
+
+/// The same for the reference tests, by the same map: its folders that have some of those that main passes.
+fn referencePlan(r: *const Run, base: []const u8, paths: []const []const u8) !?WebPlan {
+    var of_pictures: std.ArrayList([]const u8) = .empty;
+    for (paths) |p| if (isDrawn(p)) try of_pictures.append(r.arena, p);
+    var plan_ = (try planOf(r, base, of_pictures.items, .references)) orelse return null;
+    if (plan_.is_whole) return plan_;
+    const list = (try r.git.run(r.arena, &.{ "show", try std.fmt.allocPrint(r.arena, "{s}:tests/wpt_reference_guard.txt", .{base}) })) orelse return null;
+    var has: std.ArrayList([]const u8) = .empty;
+    for (plan_.dirs) |dir| if (std.mem.find(u8, list, try std.fmt.allocPrint(r.arena, "\n/{s}/", .{dir})) != null) try has.append(r.arena, dir);
+    if (has.items.len == 0) return null;
+    plan_.dirs = has.items;
+    return plan_;
+}
+
+fn planOf(r: *const Run, base: []const u8, paths: []const []const u8, kind: enum { scripts, references }) !?WebPlan {
     const text = (try r.git.run(r.arena, &.{ "show", try std.fmt.allocPrint(r.arena, "{s}:tools/merge_gate_ab_dirs.txt", .{base}) })) orelse return null;
     var problem: ab_dirs.Problem = undefined;
     const map = try ab_dirs.parseMap(r.arena, text, &problem);
     var code: std.ArrayList([]const u8) = .empty;
     for (paths) |p| if (std.mem.startsWith(u8, p, "src/") and !std.mem.endsWith(u8, p, ".md") and !std.mem.endsWith(u8, p, "_test.zig")) try code.append(r.arena, p);
     const plan_ = try ab_dirs.plan(r.arena, map, code.items, null);
-    if (!plan_.required()) return null;
+    if (!plan_.required() or (kind == .references and !plan_.wide and plan_.dirs.len == 0)) return null;
     // The first file that says so stands for the others.
     const hit = for (plan_.hits) |h| {
         if (if (plan_.wide) h.reach == .wide else if (plan_.dirs.len > 0) h.reach == .dirs else h.reach == .sample) break h.path;
@@ -547,10 +623,12 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
             const is_own = for (change.paths) |own| {
                 if (std.mem.eql(u8, own, p)) break true;
             } else false;
-            if (is_own and reaches.mayHoldTests(p) and (try r.titles(red.?, p)).len > 0) try red_tests.append(arena, p);
+            if (!is_own) continue;
+            if (isLauncher(p) and (try r.titles(red.?, p)).len > 0) change.red_launcher = true;
+            if (reaches.mayHoldTests(p) and (try r.titles(red.?, p)).len > 0) try red_tests.append(arena, p);
         }
         change.red_tests = red_tests.items;
-        if (red_tests.items.len == 0) return refuse(r, "at {s} no test differs from {s}'s: commit the failing test before the repair", .{ rev, below.name });
+        if (red_tests.items.len == 0 and !change.red_launcher) return refuse(r, "at {s} no test differs from {s}'s: commit the failing test before the repair", .{ rev, below.name });
     } else if (code != null and options.no_red == null)
         return refuse(r, "{s} changed, and no failing test is named: --red=<the commit that has the test and not the repair>, or --no-red=<why nothing could fail>", .{code.?});
 
@@ -564,8 +642,9 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     }
 
     // A quick build (docs/building.md) answers who made the change, between two edits. What is handed in was said by the programs that ship.
-    for ([_][]const u8{ "quick build", "quick-build", "quick-release", "quick runner" }) |word| if (std.ascii.findIgnoreCase(options.web, word) != null or std.ascii.findIgnoreCase(options.web_less, word) != null)
-        return refuse(r, "--web= says what a comparison with a quick build said (\"{s}\"): a comparison that is handed in has the program that ships on both sides", .{word});
+    for ([_][]const u8{ options.web, options.reference, options.web_less }, [_][]const u8{ "web", "reference", "web-less" }) |said, option|
+        for ([_][]const u8{ "quick build", "quick-build", "quick-release", "quick runner" }) |word| if (std.ascii.findIgnoreCase(said, word) != null)
+            return refuse(r, "--{s}= says what a comparison with a quick build said (\"{s}\"): a comparison that is handed in has the program that ships on both sides", .{ option, word });
     // Which web tests the change has to run beside main, before anything else of it begins; whoever hands it in says what they said.
     var web = options.web;
     if (try webPlan(r, base, change.paths)) |plan_| {
@@ -578,6 +657,21 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
             web = if (options.web.len > 0) try std.fmt.allocPrint(arena, "{s}; fewer than the plan, without {s}: {s}", .{ options.web, lacking, options.web_less }) else try std.fmt.allocPrint(arena, "none ran, and the plan has {s}: {s}", .{ lacking, options.web_less });
         }
     }
+
+    if (try referencePlan(r, base, change.paths)) |plan_| {
+        const has = if (plan_.is_whole) "the whole list" else try std.mem.join(arena, ", ", plan_.dirs);
+        const others = if (plan_.others > 0) try std.fmt.allocPrint(arena, " and {d} more", .{plan_.others}) else "";
+        try r.say("the reference tests that this change reaches: {s} ({s}{s})", .{ has, plan_.path, others });
+        const lacking = try plan_.lacking(arena, options.reference);
+        if (options.message != null and lacking.len > 0 and options.web_less.len == 0) return refuse(r, "--reference names no run of {s}: --reference='<the folders whose reference tests ran, and what they said>', and where fewer ran than the plan has, --web-less='<why>'", .{lacking});
+        const what = if (lacking.len == 0)
+            options.reference
+        else if (options.reference.len > 0)
+            try std.fmt.allocPrint(arena, "{s}; fewer than the plan, without {s}: {s}", .{ options.reference, lacking, options.web_less })
+        else
+            try std.fmt.allocPrint(arena, "none ran, and the plan has {s}: {s}", .{ lacking, options.web_less });
+        web = try std.fmt.allocPrint(arena, "{s}{s}reference tests: {s}", .{ web, if (web.len > 0) "; " else "", what });
+    } else if (options.reference.len > 0) web = try std.fmt.allocPrint(arena, "{s}{s}reference tests: {s}", .{ web, if (web.len > 0) "; " else "", options.reference });
 
     if (options.rides) {
         const file = options.message orelse return refuse(r, "--rides hands in: it needs --message=<file>", .{});
@@ -659,7 +753,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
             try r.say("== {s}: it ran at {s}{s}, not at {s}: {s}", .{ a.check.name, job.?.commit[0..9], if (job.?.clean) "" else " with changes", a.ask.commit[0..9], try logOf(r, a) });
             bad += 1;
         } else if (a.check.kind == .red) {
-            turned_names = try turned(arena, found, passed);
+            turned_names = try turned(arena, found, if (change.red_launcher) try withLauncher(r, tip, change.paths, found, passed) else passed);
             if (turned_names.len > 0) continue;
             bad += 1;
             try r.say("== red: at {s} no test failed that passes now: {s}", .{ a.ask.commit[0..9], try logOf(r, a) });
@@ -899,6 +993,50 @@ test "a change's jobs come from its files" {
         try testing.expect(std.mem.find(u8, list[2].command, "-Dtest-filter='ab_dirs.test.*'") != null and std.mem.find(u8, list[2].command, "-Dtest-filter='config.test.*'") != null);
     }
     try testing.expectEqualStrings("tests-html check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/platform/kit/html_layout/block.zig"} })));
+}
+
+test "the launcher's own tests run by a step of theirs, at the tip and at the commit of the failing one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    try lane.repository.do(&.{ "switch", "-q", "-C", "lane/x", "main" });
+    try lane.write("tools/test_launcher/order.zig", "test \"a note is kept\" {}\n");
+    lane.red = try lane.repository.commit("red", 1_700_000_200);
+    try lane.write("tools/test_launcher/order.zig", "// repaired\ntest \"a note is kept\" {}\n");
+    lane.tip = try lane.repository.commit("green", 1_700_000_300);
+    const fails = "test\n+- test-launcher\n   +- run test test_launcher 3 pass, 1 fail (4 total)\nerror: 'order.test.a note is kept' failed:\n       expected 1, found 2\nfailed command: x";
+    var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{
+        .{ .name = "launcher", .log = try lane.log(lane.tip, 0, "") },
+        .{ .name = "check", .log = try lane.log(lane.tip, 0, "") },
+        .{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, fails) },
+    } };
+    defer fake.deinit();
+    try testing.expectEqual(0, try lane.prove_(&fake, .{ .red = "HEAD~1", .message = try lane.message() }));
+    try lane.expectSaid("is handed in: 3 jobs passed, 0 tests repeated, 1 seen to fail at ");
+    for (fake.started.items) |j| if (std.mem.eql(u8, j.name, "launcher") or std.mem.eql(u8, j.name, "red")) try testing.expectEqualStrings("zig build test-launcher -j4 --summary line", j.command);
+    // One that fails there and is no test of the change says nothing of it.
+    fake.ends = &.{.{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, "test\n+- run test test_launcher 3 pass, 1 fail (4 total)\nerror: 'order.test.another' failed:\nfailed command: x") }};
+    try lane.write("tools/test_launcher/order.zig", "// repaired twice\ntest \"a note is kept\" {}\n");
+    lane.tip = try lane.repository.commit("green again", 1_700_000_400);
+    try testing.expect(try lane.prove_(&fake, .{ .red = "HEAD~2" }) != 0);
+}
+
+test "a test of the launcher beside one of a directory: one command has both at the commit of the failing one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const both = try plan(arena, .{
+        .paths = &.{ "tests/dom/node_test.zig", "tools/test_launcher/order.zig" },
+        .tests = &.{"tests/dom/node_test.zig"},
+        .red_tests = &.{"tests/dom/node_test.zig"},
+        .red_launcher = true,
+    });
+    try testing.expectEqualStrings("tests-dom launcher check red", try listOf(arena, both));
+    try testing.expectEqualStrings("zig build test-verify -Dverify-files=tests/dom/node_test.zig -Dlaunch-timeout=60 test-launcher -j4 --summary line", both[3].command);
 }
 
 test "a changed test is repeated by the command that makes its program, and by one of its own where no directory of the change does" {
@@ -1445,8 +1583,8 @@ test "the plan of the web tests stands at the start, and whoever ran fewer says 
         if (case.plan) |plan_| try lane.expectSaid(plan_) else try testing.expect(std.mem.find(u8, lane.text.written(), "web tests") == null);
         const begun = fake.started.items.len;
         // What a quick build said is no answer, whatever the change reaches.
-        for ([_][]const u8{ "the whole list: nothing lost, quick build against main", "A QUICK BUILD'S A/B: nothing lost", "-Dquick-release on both sides, nothing" }) |quick| for ([_]Options{ .{ .web = quick }, .{ .web_less = quick } }) |said| {
-            try testing.expectEqual(1, try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = said.web, .web_less = said.web_less }));
+        for ([_][]const u8{ "the whole list: nothing lost, quick build against main", "A QUICK BUILD'S A/B: nothing lost", "-Dquick-release on both sides, nothing" }) |quick| for ([_]Options{ .{ .web = quick }, .{ .reference = quick }, .{ .web_less = quick } }) |said| {
+            try testing.expectEqual(1, try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = said.web, .reference = said.reference, .web_less = said.web_less }));
             try testing.expectEqual(begun, fake.started.items.len);
             try lane.expectSaid("a comparison that is handed in has the program that ships on both sides");
         };
@@ -1463,6 +1601,63 @@ test "the plan of the web tests stands at the start, and whoever ran fewer says 
             try testing.expectEqual(0, ended);
             try lane.expectSaid(" is handed in");
             const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/w{d}.json", .{ lane.settings.ready, i }), arena, .unlimited);
+            try testing.expectEqualStrings(say.paper, (try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).web);
+        }
+    }
+}
+
+test "a change that reaches what is drawn has folders of reference tests in its plan too, and a hand-in says what both kinds said" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    const r = &lane.repository;
+    try r.do(&.{ "switch", "-q", "main" });
+    try lane.write("tools/merge_gate_ab_dirs.txt", "src/csp/**\tcss/css-text/\twhy\nsrc/picture/print/**\tfetch/api/\twhy\nsrc/picture/**\tcss/css-text/,fetch/api/\twhy\nsrc/**\t*\twhy\n");
+    try lane.write("tests/wpt_reference_guard.txt", "# 2 tests\n/css/css-text/a.html\n/svg/b.html\tempty\n");
+    _ = try r.commit("the map", 1_700_000_250);
+    const plan_ = "the reference tests that this change reaches: css/css-text (src/picture/a.zig)";
+    const scripts = "css/css-text, fetch/api: nothing lost";
+    const Say = struct { web: []const u8 = scripts, reference: []const u8 = "", less: []const u8 = "", lacks: ?[]const u8 = null, paper: []const u8 = "" };
+    const Case = struct { path: []const u8, plan: ?[]const u8, says: []const Say };
+    for ([_]Case{
+        .{ .path = "src/picture/a.zig", .plan = plan_, .says = &.{
+            .{ .lacks = "css/css-text" },
+            .{ .reference = "css/css-text/text-spacing-trim: none lost", .lacks = "css/css-text" },
+            .{ .reference = "css/css-text/: none lost", .paper = scripts ++ "; reference tests: css/css-text/: none lost" },
+            .{ .less = "no letter moves", .paper = scripts ++ "; reference tests: none ran, and the plan has css/css-text: no letter moves" },
+            .{ .reference = "12 tests: none lost", .less = "no letter moves", .paper = scripts ++ "; reference tests: 12 tests: none lost; fewer than the plan, without css/css-text: no letter moves" },
+        } },
+        .{ .path = "src/dom/style/engine.zig", .plan = "the reference tests that this change reaches: the whole list (src/dom/style/engine.zig)", .says = &.{
+            .{ .web = "the whole list: nothing lost", .reference = "css: none lost", .lacks = "the whole list" },
+            .{ .web = "the whole list: nothing lost", .reference = "the whole list: none lost", .paper = "the whole list: nothing lost; reference tests: the whole list: none lost" },
+        } },
+        // What its folders have are script tests alone.
+        .{ .path = "src/picture/print/a.zig", .plan = null, .says = &.{.{ .web = "fetch/api: nothing lost", .paper = "fetch/api: nothing lost" }} },
+        // It draws nothing.
+        .{ .path = "src/csp/a.zig", .plan = null, .says = &.{.{ .web = "css/css-text: nothing lost", .paper = "css/css-text: nothing lost" }} },
+    }, 0..) |case, i| {
+        try r.do(&.{ "switch", "-q", "-c", try std.fmt.allocPrint(arena, "lane/r{d}", .{i}), "main" });
+        try lane.write(case.path, "x\n");
+        lane.tip = try r.commit("a change", 1_700_000_300 + @as(i64, @intCast(i)));
+        const message = try lane.message();
+        var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{} };
+        defer fake.deinit();
+        _ = try lane.prove_(&fake, .{ .no_red = "x" });
+        if (case.plan) |words| try lane.expectSaid(words) else try testing.expect(std.mem.find(u8, lane.text.written(), "reference tests") == null);
+        for (case.says) |say| {
+            errdefer std.debug.print("{s}, --web='{s}' --reference='{s}' --web-less='{s}':\n{s}\n", .{ case.path, say.web, say.reference, say.less, lane.text.written() });
+            const ended = try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = say.web, .reference = say.reference, .web_less = say.less });
+            if (say.lacks) |lacks| {
+                try testing.expectEqual(1, ended);
+                try lane.expectSaid(try std.fmt.allocPrint(arena, "--reference names no run of {s}", .{lacks}));
+                continue;
+            }
+            try testing.expectEqual(0, ended);
+            const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/r{d}.json", .{ lane.settings.ready, i }), arena, .unlimited);
             try testing.expectEqualStrings(say.paper, (try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).web);
         }
     }

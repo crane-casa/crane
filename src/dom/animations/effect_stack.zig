@@ -106,6 +106,8 @@ pub const TargetIndex = struct {
         since: u64 = 0,
         /// The part of `made_from` that the time does not move from one frame of an effect to the next.
         set: u64 = 0,
+        /// Whether none of the effects that it had last makes anything of a box (`makesNothing`): so it is where there are none.
+        made_nothing: bool = true,
         kept: Kept = .{},
 
         fn deinit(self: *Stack, allocator: Allocator) void {
@@ -262,8 +264,8 @@ fn applies(registry: *registry_mod.Registry, animation: *model.Animation, effect
         // to and including the committing animation, which counts even when
         // removed - with the endpoint-inclusive active interval.
         if (animation != commit.animation and registry_mod.compositeOrderLessThan({}, commit.animation, animation)) return false;
-        if (animation.replace_state == .removed and animation != commit.animation) return false;
-        return effect.computedWith(true).active_time != null;
+        if (animation == commit.animation) return effect.computedWith(true).active_time != null;
+        // (The stack that is copied is one of effects that are in effect, 5.4.2: one below that is over and keeps no value is not there at its end either.)
     }
     if (animation.replace_state == .removed) return false;
     return effect.isInEffect();
@@ -374,7 +376,34 @@ fn stackMoves(registry: *const registry_mod.Registry, key: TargetIndex.Key, stac
     stack.made_from = made.all;
     stack.set = made.set;
     stack.since = registry.values_revision;
-    layoutHears(key, stack.effects.items, if (has_moved_alone) movedBy(key, stack.effects.items) else .boxes);
+    // (Nor where those that came, went or were given something are on a color alone: GitHub #1543. Of an element: what is in a pseudo-element of a view transition, and takes a value from it,
+    // the style of the element does not say.)
+    const makes_nothing = key.pseudo == 0 and makesNothing(stack.effects.items) and !holdsSize(key);
+    layoutHears(key, stack.effects.items, if (has_moved_alone or makes_nothing and stack.made_nothing) movedBy(key, stack.effects.items) else .boxes);
+    stack.made_nothing = makes_nothing;
+}
+
+/// The last effect of `key`'s target has gone from `stack`.
+fn stackGoes(key: TargetIndex.Key, stack: *TargetIndex.Stack) void {
+    layoutHears(key, &.{}, if (stack.made_nothing) madeElsewhere(key, .nothing, false) else .boxes);
+    stack.made_nothing = true;
+}
+
+/// Whether `key`'s element is a size container, or may be one. The style of its `::before` and its `::after` is made with its own, and waits for its size: a layout that had no word of it
+/// would meet them too late (GitHub #2639).
+fn holdsSize(key: TargetIndex.Key) bool {
+    const link: Link = .{ .instance = @ptrFromInt(key.address), .generation = key.generation };
+    const state = element_style.existingOf(link.get() orelse return true) orelse return true;
+    const cached = if (state.cached) |*its| its else return true;
+    return css.container_values.sizeType(cached.style.get(.container_type)) != null;
+}
+
+/// Whether `effects` are on properties alone that make nothing of a box, neither by their values nor because an effect is on them (`Effect.Layer`).
+fn makesNothing(effects: []const Link) bool {
+    return for (effects) |link| {
+        const made = madeBy(hooks.effectOf(link.get() orelse return false) orelse return false);
+        if (made.boxes or made.places or made.stacks or made.fades or made.holds()) break false;
+    } else true;
 }
 
 /// What the time of `effects`, all those of `key`'s target, moves for a layout from one frame of them to the next. Nobody reads the
@@ -395,7 +424,11 @@ fn movedBy(key: TargetIndex.Key, effects: []const Link) layout_source.Made {
         is_one_picture = is_one_picture or made.stacks;
     }
     // (Nothing that has a box is in a pseudo-element, and takes a value from it.)
-    if (!is_of_element) return out;
+    return if (is_of_element) madeElsewhere(key, out, is_one_picture) else out;
+}
+
+/// `out`, what the values on `key`'s target make of its own box, or what they make of more than that: of the boxes of its children.
+fn madeElsewhere(key: TargetIndex.Key, out: layout_source.Made, is_one_picture: bool) layout_source.Made {
     // Not where another element's box is made from the same value, or what is in this one is flat by it and in space without it.
     const link: Link = .{ .instance = @ptrFromInt(key.address), .generation = key.generation };
     const state = element_style.existingOf(link.get() orelse return out) orelse return .boxes;
@@ -434,7 +467,7 @@ fn current(registry: *registry_mod.Registry) ?*TargetIndex {
     }
     // Before those that no effect targets any more leave it.
     var gone = index.map.iterator();
-    while (gone.next()) |entry| if (entry.value_ptr.effects.items.len == 0) layoutHears(entry.key_ptr.*, &.{}, .boxes);
+    while (gone.next()) |entry| if (entry.value_ptr.effects.items.len == 0) stackGoes(entry.key_ptr.*, entry.value_ptr);
     index.finish(registry.allocator, {}, linkLessThan) catch return null;
     var stacks = index.map.iterator();
     while (stacks.next()) |entry| stackMoves(registry, entry.key_ptr.*, entry.value_ptr);
@@ -478,8 +511,8 @@ fn buildGiven(registry: *registry_mod.Registry, index: *TargetIndex) Allocator.E
         }
         const stack = index.map.getPtr(key) orelse continue;
         if (stack.effects.items.len == 0) {
+            stackGoes(key, stack);
             index.drop(registry.allocator, key);
-            layoutHears(key, &.{}, .boxes);
             continue;
         }
         if (stack.effects.items.len > 1) sorting.stable(model.Link, stack.effects.items, {}, linkLessThan);
@@ -1042,6 +1075,26 @@ pub fn standsAlone(l: Longhand) bool {
     return stands_alone.contains(l);
 }
 
+/// Whether a transition of `l` from one value that is known to another may be kept. Its color as well: what an element has of that is `currentcolor` still in its
+/// computed style, and its children are made with the style that the transition gives it. (Not where the colors are the reader's own, which go before it.)
+fn isKeptOf(base: *const ComputedStyle, l: Longhand) bool {
+    return stands_alone.contains(l) or (l == .color and !base.flags.forced_colors_active);
+}
+
+/// Whether the effects on (element, `pseudo`) are transitions alone between two values that are known: there is no text in their keyframes that may read a custom property.
+pub fn readNothing(element: *runtime.Instance, pseudo: ?[]const u8) bool {
+    for (effectsOf(element, pseudo) orelse return true) |link| {
+        const effect = liveEffect(link) orelse continue;
+        if (samePseudo(effect, pseudo) and ownValues(effect) == null) return false;
+    }
+    return true;
+}
+
+/// The two values of `effect`, the effect of a transition with the keyframes that this was made with.
+fn ownValues(effect: *const model.Effect) ?@import("css_transitions.zig").OwnValues {
+    return @import("css_transitions.zig").ownLonghandValues(effect.animationModel() orelse return null, effect);
+}
+
 /// The computed keyframes of `element`'s effects are about to be computed over `base`, its style without them, and are kept from there on
 /// where a style may be made of them again. `has_important`: a rule of the element has an important declaration, which goes before them.
 pub fn keep(element: *runtime.Instance, base: *const ComputedStyle, has_important: bool) void {
@@ -1052,6 +1105,10 @@ pub fn keep(element: *runtime.Instance, base: *const ComputedStyle, has_importan
     for (stack.effects.items) |link| {
         const effect = liveEffect(link) orelse return;
         if (effect.pseudo != null) return;
+        if (ownValues(effect)) |own| {
+            if (!isKeptOf(base, base.physical(own.longhand))) return;
+            continue;
+        }
         for (effect.keyframes.frames.items) |*frame| {
             // (Its place says where it is in a timeline that may have another size.)
             if (frame.range != null) return;
@@ -1091,8 +1148,57 @@ pub fn moved(allocator: Allocator, element: *runtime.Instance, base: *const Comp
     const stack = (current(registry) orelse return null).map.getPtr(keyOf(element)) orelse return null;
     const kept = &stack.kept;
     if (kept.open or kept.base != base or kept.at != at or kept.set != stack.set or at == 0) return null;
+    const style = (try madeOf(allocator, stack, base)) orelse return null;
+    kept.at = component(element, null);
+    return style;
+}
+
+/// The style that `element`'s effects give it over `base`, its style without them, as the first of them begins (`keep` has looked at them): of transitions alone,
+/// whose two values are known, and where no other value hangs on theirs. Null where the cascade says it (GitHub #1543).
+pub fn ownStyle(allocator: Allocator, element: *runtime.Instance, base: *const ComputedStyle) Allocator.Error!?*ComputedStyle {
+    const registry = registry_mod.of(element.ctx) orelse return null;
+    const stack = (current(registry) orelse return null).map.getPtr(keyOf(element)) orelse return null;
+    if (!stack.kept.open) return null;
+    var gives = false;
+    for (stack.effects.items) |link| {
+        const effect = liveEffect(link) orelse return null;
+        if (ownValues(effect) == null) return null;
+        gives = gives or effect.isInEffect();
+    }
+    return if (gives) madeOf(allocator, stack, base) else null;
+}
+
+/// Whether `effects` are transitions of their element alone, each of which puts a value of its own in the place of what was there: as they are made.
+fn areTransitions(effects: []const Link) bool {
+    return for (effects) |link| {
+        const effect = liveEffect(link) orelse break false;
+        const own = ownValues(effect) orelse break false;
+        if (effect.composite != .replace or effect.iteration_accumulate or levelOf(effect) != .transitions) break false;
+        if (own.longhand == .overlay or interpolation.animationType(own.longhand) == .not_animatable) break false;
+    } else true;
+}
+
+/// `base` with what the effects of `stack` make now of the values that are kept of them. OWNED.
+fn madeOf(allocator: Allocator, stack: *const TargetIndex.Stack, base: *const ComputedStyle) Allocator.Error!?*ComputedStyle {
+    const kept = &stack.kept;
     const style = try base.clone(base.allocator);
     errdefer style.destroy();
+    if (areTransitions(stack.effects.items)) {
+        for (stack.effects.items) |link| {
+            const effect = liveEffect(link).?;
+            const timing = effect.computed();
+            if (timing.progress == null) continue;
+            const own = ownValues(effect).?;
+            const longhand = base.physical(own.longhand);
+            const keyframes = keyframesOf(&own);
+            const place: Place = .{ .effect = effect, .timing = timing, .commit = null };
+            const value = try place.valueOf(allocator, longhand, &keyframes, base.get(longhand)) orelse continue;
+            try style.set(longhand, try interpolation.clampFinal(allocator, longhand, value));
+            css.cascade.noteEffectOn(style, longhand);
+        }
+        work_counts.add(.styles_moved);
+        return style;
+    }
     for ([_]Level{ .animations, .transitions }) |level| {
         var composited: Composited = .empty;
         defer releaseAll(allocator, &composited);
@@ -1102,10 +1208,11 @@ pub fn moved(allocator: Allocator, element: *runtime.Instance, base: *const Comp
             const timing = effect.computed();
             if (timing.progress == null) continue;
             const place: Place = .{ .effect = effect, .timing = timing, .commit = null };
-            if (effect.keyframes.frames.items.len == 2) if (effect.animationModel()) |animation| if (@import("css_transitions.zig").ownLonghandValues(animation, effect)) |own| {
-                try applyOwnTransition(allocator, place, base, base.physical(own.longhand), own.start, own.end, .late, &composited);
+            if (ownValues(effect)) |own| {
+                const longhand = base.physical(own.longhand);
+                try applyOwnTransition(allocator, place, base, longhand, own.start, own.end, if (isEarly(longhand)) .early else .late, &composited);
                 continue;
-            };
+            }
             var values: std.ArrayListUnmanaged(ComputedValue) = .empty;
             defer values.deinit(allocator);
             for (kept.values.items) |one| if (one.effect == effect.instance) try values.append(allocator, one.value);
@@ -1121,7 +1228,6 @@ pub fn moved(allocator: Allocator, element: *runtime.Instance, base: *const Comp
             css.cascade.noteEffectOn(style, l);
         }
     }
-    kept.at = component(element, null);
     work_counts.add(.styles_moved);
     return style;
 }
@@ -1248,8 +1354,20 @@ const Place = struct {
 
     /// The effect value of `longhand`, made of `keyframes`, takes the place of the value so far (5.3.4).
     fn composite(self: *const Place, allocator: Allocator, longhand: Longhand, keyframes: []const PK, underlying: Value, composited: *Composited) Allocator.Error!void {
+        const result = try self.valueOf(allocator, longhand, keyframes, underlying) orelse return;
+        const slot = composited.getOrPut(allocator, longhand) catch |err| {
+            result.release();
+            return err;
+        };
+        if (slot.found_existing) slot.value_ptr.release();
+        slot.value_ptr.* = result;
+        if (self.commit) |c| if (self.effect.animationModel() == c.animation) try c.targeted.put(c.allocator, longhand, {});
+    }
+
+    /// The effect value of `longhand` (5.3.4). OWNED; null where it has none.
+    fn valueOf(self: *const Place, allocator: Allocator, longhand: Longhand, keyframes: []const PK, underlying: Value) Allocator.Error!?Value {
         const ops: ValueOps = .{ .allocator = allocator, .longhand = longhand };
-        const result = try effect_values.effectValue(Value, ops, keyframes, .{
+        return effect_values.effectValue(Value, ops, keyframes, .{
             .progress = self.timing.progress,
             .current_iteration = self.timing.current_iteration orelse 0,
             .before_flag = self.timing.before_flag,
@@ -1260,14 +1378,7 @@ const Place = struct {
                 .accumulate => .accumulate,
             },
             .iteration_accumulate = self.effect.iteration_accumulate,
-        }, underlying) orelse return;
-        const slot = composited.getOrPut(allocator, longhand) catch |err| {
-            result.release();
-            return err;
-        };
-        if (slot.found_existing) slot.value_ptr.release();
-        slot.value_ptr.* = result;
-        if (self.commit) |c| if (self.effect.animationModel() == c.animation) try c.targeted.put(c.allocator, longhand, {});
+        }, underlying);
     }
 };
 
@@ -1279,15 +1390,16 @@ fn applyOwnTransition(allocator: Allocator, place: Place, base: *const ComputedS
     if (interpolation.animationType(longhand) == .not_animatable or isEarly(longhand) != (round == .early)) return;
     // As for any effect (applyEffect): what is on top is moved by a transition of the property itself alone.
     if (longhand == .overlay and !@import("css_transitions.zig").isOwnTransitionOf(place.effect, longhand)) return;
-    const frames = place.effect.keyframes.frames.items[0..2];
-    var keyframes: [2]PK = undefined;
-    for (&keyframes, frames, [_]Value{ start, end }) |*keyframe, *frame, value| keyframe.* = .{
-        .offset = frame.computed_offset,
-        .easing = if (frame.easing.value != null) &frame.easing else null,
-        .composite = null,
-        .value = value,
-    };
+    const keyframes = keyframesOf(&.{ .longhand = longhand, .start = start, .end = end });
     try place.composite(allocator, longhand, &keyframes, composited.get(longhand) orelse base.get(longhand), composited);
+}
+
+/// The keyframes of a transition: at the two ends, and without an easing.
+fn keyframesOf(own: *const @import("css_transitions.zig").OwnValues) [2]PK {
+    return .{
+        .{ .offset = 0, .easing = null, .composite = null, .value = own.start },
+        .{ .offset = 1, .easing = null, .composite = null, .value = own.end },
+    };
 }
 
 /// The effect value of each longhand that `computed_values`, the computed keyframes of `place`'s effect, have.
@@ -1357,8 +1469,7 @@ fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const Compute
     const place: Place = .{ .effect = effect, .timing = timing, .commit = commit };
     // A CSS transition's keyframes are its start and end values themselves, not their serialized text
     // (css_transitions.ownLonghandValues): there is nothing to compute.
-    if (effect.keyframes.frames.items.len == 2) if (effect.animationModel()) |animation| if (@import("css_transitions.zig").ownLonghandValues(animation, effect)) |own|
-        return applyOwnTransition(allocator, place, base, base.physical(own.longhand), own.start, own.end, round, composited);
+    if (ownValues(effect)) |own| return applyOwnTransition(allocator, place, base, base.physical(own.longhand), own.start, own.end, round, composited);
     // 5.3.3: the computed keyframes.
     var computed_values: std.ArrayListUnmanaged(ComputedValue) = .empty;
     defer {

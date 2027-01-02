@@ -20,6 +20,8 @@
 //             x86-64 processors and finds little. On January 1, 2027 those of the Macs and of arm64
 //             Linux were so for half a day: their hosts stood nearly idle meanwhile, one check looked at
 //             sixty landings at once, and what had landed wrong lay on main the longer
+//   nights    behind: on the night's commit alone; a nightly waits for it. What it finds is told, with the
+//             landing that it came with, and not taken out
 //   apart     a landing whose work is speed or memory is measured by itself
 //   minutes   its job's limit
 //
@@ -96,6 +98,9 @@
     },
     .{ .name = "test262", .command = "zig build test262 -Dtest262 -j2 --summary line", .stands = .behind, .within = 12, .twice = true, .when = .{ .paths = .{ "src/runtime/**", "src/html/microtask*", "src/html/module_script.zig", "build.zig.zon", "tools/test262/**" } }, .minutes = 120 },
 
+    // The tests of random pages, each with three hundred new seeds. `tests` runs them with one: on January 1, 2027 a page that ends the browser
+    // passed every check, and 600 seeds found it in the evening (GitHub #2639).
+    .{ .name = "seeds", .program = "seeds", .system = .macos, .stands = .behind, .within = 12, .nights = true, .minutes = 300 },
     .{ .name = "tests-mac", .command = "zig build test -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j7 --summary line", .retry = "zig build crane-check lints check-src-tests -j4 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 150 },
     .{ .name = "browser-mac", .command = "zig build test-browser -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 90 },
     .{ .name = "repeated-mac", .command = "zig build test-verify -Dverify-files={tests} -j5 --summary line", .when = .tests, .system = .macos, .stands = .behind, .within = 5, .minutes = 120 },
@@ -122,6 +127,10 @@
     .{ .name = "tests-arm", .command = "zig build test -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j8 --summary line", .retry = "zig build crane-check lints check-src-tests -j4 --summary line", .system = .linuxarm, .stands = .behind, .within = 5, .minutes = 120 },
     // Crane with every page in its one process, as iOS and a program that it is built into have it (GitHub #2149).
     .{ .name = "one-process", .command = "zig build test -Dplatform-without=page_processes -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j8 --summary line", .retry = "zig build check-tests -Dplatform-without=page_processes -Dstrip-tests -j4 --summary line", .system = .linuxarm, .stands = .behind, .within = 5, .minutes = 120 },
+    // The second run of tests/devtools, with a process for each page, leaves out the tests that never ask whether pages have one (GitHub #2662).
+    // Here nobody is left out, and a test that never asked and does not pass fails the run: then the leaving out is wrong.
+    // Without a seed: both runs have the one that is made of the program then. With `random` each has its own, and the first says nothing to the second.
+    .{ .name = "devtools-all", .command = "zig build test-launch -Dspec=devtools -Dpage-processes-all -Dstrip-tests -j2 --summary line", .system = .linuxarm, .stands = .behind, .within = 24, .daily = true, .minutes = 90 },
     .{
         // Every number that a page or a client can give, made extreme (tools/number_hunt.zig): which one ends the browser, stands still or takes
         // more than 4 GB. The limit is long, for beside other work a select with 65,536 options takes half a minute.

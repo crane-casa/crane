@@ -62,9 +62,10 @@ const alphabet = std.base64.standard_alphabet_chars;
 /// The two characters of each twelve bits.
 const pairs: [1 << 12][2]u8 = blk: {
     @setEvalBranchQuota(10_000);
-    var made: [1 << 12][2]u8 = undefined;
-    for (&made, 0..) |*pair, bits| pair.* = .{ alphabet[bits >> 6], alphabet[bits & 63] };
-    break :blk made;
+    // Each pair as one number: the compiler goes through the whole of an array of arrays for each one that is put into it (0.6 s, GitHub #2611).
+    var made: [1 << 12]u16 = undefined;
+    for (&made, 0..) |*pair, bits| pair.* = @bitCast([2]u8{ alphabet[bits >> 6], alphabet[bits & 63] });
+    break :blk @bitCast(made);
 };
 
 /// Infra "forgiving-base64 decode": the bytes `data` encodes, or

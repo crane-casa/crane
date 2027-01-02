@@ -110,23 +110,24 @@ test "GH784: a record's byte keeps a large share to within an eighth, never more
 
 test "GH784: dropping large results makes the engine collect" {
     // The page changes between two searches: each looks for its nodes and has an array of its own.
-    try expectCollected("for (let i = 0; i < 200; i++) { document.body.id = i; document.querySelectorAll('b'); } 'ok'", .full);
+    try expectCollected("for (let i = 0; i < 100; i++) { document.body.id = i; document.querySelectorAll('*'); } 'ok'", .full);
 }
 
 test "GH784: the large results of different searches that are dropped go" {
     // Nothing changes, and no search is one of the last few hundred: a document keeps the last answer for a text
     // (selector.answer, GitHub #2354), whose nodes are the lists' alone. The texts fill V8's young generation, so a small collection may come first.
-    try expectCollected("globalThis.asked ??= 0; for (let i = 0; i < 200; i++) document.querySelectorAll(`b:not(.x${asked++})`); 'ok'", .any);
+    try expectCollected("globalThis.asked ??= 0; for (let i = 0; i < 100; i++) document.querySelectorAll(`*,x${asked++}`); 'ok'", .any);
 }
 
-/// Results of 1,000 nodes, each of a search that no other was like and dropped at once, 200 to a run of `drop`: 8 KB of
+/// Results of 1,000 nodes, each of a search that no other was like and dropped at once, 100 to a run of `drop`: 8 KB of
 /// addresses and a few hundred bytes of V8's own heap each. V8 collects for
 /// memory that an embedder tells it once its limit is passed by a margin
 /// (heap.cc Heap::UpdateExternalMemory, AllocationLimitOvershotByLargeMargin),
-/// so the page goes on until it has, and no further than the 288 MB that
-/// 12,000 results kept when nobody told it (24 bytes for a node then). It
-/// was told of 98 MB when it did, of 131: the newest 32 MB may wait
-/// (runtime.gc.ExternalMemory.untold_most).
+/// and a buffer that the page keeps is most of that from the start, though it
+/// is no reason to collect by itself. So the page goes on until V8 has, and no
+/// further than 96 MB. It was told of 36 MB when it did, of 70: the newest 32
+/// may wait (runtime.gc.ExternalMemory.untold_most). Of half of what the lists
+/// have it would hear too little in 96.
 /// `.any`: until a collection of any kind has ended some of them.
 fn expectCollected(drop: []const u8, which: enum { full, any }) !void {
     var page = try fixture.Page.make();
@@ -134,13 +135,14 @@ fn expectCollected(drop: []const u8, which: enum { full, any }) !void {
     try fixture.ok(page.realm, make_nodes);
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return error.NoIsolate;
 
-    const most = 288 * 1000 * 1000 / (nodes * address_bytes);
+    try fixture.ok(page.realm, "globalThis.ballast = new ArrayBuffer(48e6); 'ok'");
+    const most = 96 * 1000 * 1000 / (nodes * address_bytes);
     const before = fullCollections(isolate);
     var results: usize = 0;
     var live: u64 = 0;
     var told: u64 = 0;
     var gone = false;
-    while (fullCollections(isolate) == before and results < most) : (results += 200) {
+    while (fullCollections(isolate) == before and results < most) : (results += 100) {
         const now = ffi.v8_Debug_WrappedInstanceBytes(isolate, false);
         gone = now + 100 * address_bytes * nodes < live;
         if (which == .any and gone) break;
@@ -151,6 +153,6 @@ fn expectCollected(drop: []const u8, which: enum { full, any }) !void {
     const ran = fullCollections(isolate) - before;
     std.debug.print("GH784: {d} dropped results of 1,000 nodes: V8 ran {d} full collections, {d} B were behind live wrappers and {d} B told\n", .{ results, ran, live, told });
     // V8 heard of them: all but what may wait.
-    try testing.expect(told + runtime.gc.ExternalMemory.untold_most + 200 * 2 * address_bytes * nodes >= live);
+    try testing.expect(told + runtime.gc.ExternalMemory.untold_most + 100 * 2 * address_bytes * nodes >= live);
     try testing.expect(ran >= 1 or (which == .any and gone));
 }

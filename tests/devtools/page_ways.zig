@@ -14,7 +14,7 @@ pub const Way = enum {
 /// The way of the fixtures that can have both, where their test names none: in processes with -Dpage-processes (tests/AGENTS.md
 /// "The variants"). A test that asks its own Browser something is skipped there (`inside`).
 pub fn ofFixtures() Way {
-    return if (@import("root").pages_have_processes and platform.capabilities.page_processes != .unsupported) .processes else .threads;
+    return if (platform.capabilities.page_processes != .unsupported and @import("root").pagesHaveProcesses()) .processes else .threads;
 }
 
 /// The Browser that the pages are in, for a test that looks into it.

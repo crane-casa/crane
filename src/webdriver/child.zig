@@ -372,6 +372,14 @@ pub fn processOf(browser: *const Browser) i64 {
     return Child.of(browser.context).process.id;
 }
 
+/// Whether that browser has ended: nothing comes from it any more. (One that is killed may answer a last command while the system ends it.)
+pub fn hasEnded(browser: *const Browser) bool {
+    const self: *Child = .of(browser.context);
+    self.acquire();
+    defer self.release();
+    return self.is_over;
+}
+
 // ------------------------------------------------------------------------------------------- tests
 
 const testing = std.testing;
