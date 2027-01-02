@@ -50,6 +50,7 @@ const css_events = @import("css_events.zig");
 const keyframes_mod = @import("keyframes.zig");
 const easing_mod = @import("easing.zig");
 const effect_stack = @import("effect_stack.zig");
+const sorting = @import("sorting");
 const element_style = @import("../style/element_style.zig");
 const instance_bridge = @import("../instance_bridge.zig");
 const NodeBase = @import("../node_base.zig").NodeBase;
@@ -970,7 +971,13 @@ const Run = struct {
             owned.deinit(self.allocator);
         }
         for (customs) |n| try owned.append(self.allocator, try self.allocator.dupe(u8, n));
+        // (By their names, as the longhands are in their own order: how they were found hangs on what runs elsewhere.)
+        sorting.stable([]u8, owned.items, {}, nameLessThan);
         for (owned.items) |n| try self.property(.{ .custom = n });
+    }
+
+    fn nameLessThan(_: void, a: []u8, b: []u8) bool {
+        return std.mem.lessThan(u8, a, b);
     }
 
     fn addName(self: *Run, name: []const u8, seen: *std.EnumSet(Longhand), customs: *std.ArrayListUnmanaged([]const u8)) Allocator.Error!void {
