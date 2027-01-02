@@ -67,7 +67,10 @@ pub const script =
     \\      case 15: case 16: {
     \\        const how = pick(['finish', 'cancel', 'pause', 'play', 'reverse', 'time', 'rate', 'short', 'target', 'commit', 'effect']), at = pick([0, 1e3, 5e4, 1e5, -1, 1e9]), which = r(3);
     \\        const does = { finish: (a) => a.finish(), cancel: (a) => a.cancel(), pause: (a) => a.pause(), play: (a) => a.play(), reverse: (a) => a.reverse(), time: (a) => { a.currentTime = at; }, rate: (a) => { a.playbackRate = at ? -1 : 2; }, short: (a) => a.effect.updateTiming({ duration: 0 }), target: (a) => { a.effect.target = null; }, commit: (a) => a.commitStyles(), effect: (a) => { a.effect = null; } }[how];
-    \\        return [where + `animations from ${which} on: ${how} ${at}`, () => { for (const { box } of three) for (const a of box.getAnimations({ subtree: true }).slice(which)) try { does(a); } catch {} }];
+    \\        return [where + `animations from ${which} on: ${how} ${at}`, () => {
+    \\          // (Each of the three has its styles brought up to date before and behind it: commitStyles() does so for all of them in the middle.)
+    \\          three.map(say); const lists = three.map(({ box }) => box.getAnimations({ subtree: true }).slice(which)); for (const list of lists) for (const a of list) try { does(a); } catch {} three.map(say);
+    \\        }];
     \\      }
     \\      case 17: return [where + 'lists', () => same('the animations', three.map(({ box }) => box.getAnimations({ subtree: true }).map(told).join('\n')))];
     \\    }

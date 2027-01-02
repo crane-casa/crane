@@ -770,8 +770,39 @@ fn begin(element: *runtime.Instance, pseudo: ?[]const u8, event: Event, changed:
     const lists = Lists.of(event.after);
     // Nothing to start, nothing running or completed: no property can move.
     const quiet = if (existing) |set| set.running.items.len == 0 and set.completed.items.len == 0 else true;
-    if (quiet and (before == event.after or !lists.mayStart())) return null;
+    if (quiet and (!lists.mayStart() or before == event.after and !anyAbove(element, pseudo))) return null;
     return .{ .allocator = allocator, .element = element, .pseudo = pseudo, .event = event, .before = before, .lists = lists, .quiet = quiet };
+}
+
+/// Goes over the transitions of the elements above an element, or a pseudo-element, on the elements themselves.
+const TransitionsAbove = struct {
+    at: ?*runtime.Instance,
+    of_one: usize = 0,
+
+    fn of(element: *runtime.Instance, pseudo: ?[]const u8) TransitionsAbove {
+        const registry = registry_mod.of(element.ctx) orelse return .{ .at = null };
+        if (registry.animations.items.len == 0) return .{ .at = null };
+        return .{ .at = if (pseudo != null) element else flatTreeParentElement(element) };
+    }
+
+    fn next(self: *TransitionsAbove) ?*const Transition {
+        while (self.at) |one| {
+            if (setOf(one)) |set| while (self.of_one < set.running.items.len) {
+                const link = set.running.items[self.of_one];
+                self.of_one += 1;
+                const transition = transitionOf(hooks.animationOf(link.get() orelse continue) orelse continue) orelse continue;
+                if (transition.pseudo == null) return transition;
+            };
+            self.at = flatTreeParentElement(one);
+            self.of_one = 0;
+        }
+        return null;
+    }
+};
+
+fn anyAbove(element: *runtime.Instance, pseudo: ?[]const u8) bool {
+    var above: TransitionsAbove = .of(element, pseudo);
+    return above.next() != null;
 }
 
 /// Whether an element with this style may begin a transition at a style change event.
@@ -828,15 +859,22 @@ const Run = struct {
     /// (nsTransitionManager::DoUpdateTransitions, Servo_ComputedValues_ShouldTransition).
     fn addMoved(self: *Run, seen: *std.EnumSet(Longhand), customs: *std.ArrayListUnmanaged([]const u8)) Allocator.Error!void {
         const before, const after = .{ self.before, self.event.after };
-        if (before == after) return;
         var moved: std.EnumSet(Longhand) = .empty;
+        var names: std.ArrayList([]const u8) = .empty;
+        defer names.deinit(self.allocator);
+        // What a transition above is on stands where it was as that begins, and goes somewhere else (`Made`).
+        var above: TransitionsAbove = .of(self.element, self.pseudo);
+        while (above.next()) |transition| switch (transition.property) {
+            .longhand => |l| if (l.inherited()) moved.insert(l),
+            .custom => |n| if ((PropertyRef{ .custom = n }).inherited(after)) try names.append(self.allocator, n),
+        };
         inline for (0..css.computed_style.groups.count) |g| {
             const a, const b = .{ before.slots[g], after.slots[g] };
             if (a != b) for (comptime css.computed_style.groups.members(g), 0..) |l, i| {
                 if (!css.computed_style.identical(a[i], b[i]) and css.interpolation.animationType(l) != .not_animatable) moved.insert(l);
             };
         }
-        const customs_moved = (before.custom != after.custom or before.custom_own != after.custom_own or before.registered != after.registered) and coversCustom(after);
+        const customs_moved = (names.items.len != 0 or before.custom != after.custom or before.custom_own != after.custom_own or before.registered != after.registered) and coversCustom(after);
         if (moved.eql(.empty) and !customs_moved) return;
         for (0..self.lists.propertyCount()) |i| switch (self.lists.propertyItem(i) orelse continue) {
             .keyword => |k| if (k == .all) {
@@ -847,8 +885,6 @@ const Run = struct {
                     try addCustomsOf(self.allocator, customs, &.{ before, after });
                     continue;
                 }
-                var names: std.ArrayList([]const u8) = .empty;
-                defer names.deinit(self.allocator);
                 try css.custom_reads.namesDiffering(self.allocator, before.custom, after.custom, &names);
                 try css.custom_reads.namesDiffering(self.allocator, before.custom_own, after.custom_own, &names);
                 for (names.items) |n| try addCustom(self.allocator, customs, n);
