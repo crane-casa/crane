@@ -306,6 +306,44 @@ test "a library's C code calls a function that the program hides, and hands over
     try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "{d} 999\n", .{sum}), ran.stdout);
 }
 
+test "a library for a C program is made in parts by what runs, and the program is as with the whole one (GitHub #2671)" {
+    if (program.len == 0) return error.SkipZigTest;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    var said: [2][]const u8 = undefined;
+    var names: [2][]const u8 = undefined;
+    for ([_][]const u8{ fixtures.counted_embedder, fixtures.counted_embedder_of_parts }, &said, &names) |path, *text, *seen| {
+        const ran = try std.process.run(arena, testing.io, .{ .argv = &.{path} });
+        try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, ran.term);
+        text.* = ran.stdout;
+        // What the program has for others: of the library what it exports, whatever one part has of another's.
+        const file = try std.Io.Dir.cwd().readFileAllocOptions(testing.io, path, arena, .limited(16 << 20), .@"8", null);
+        seen.* = try symbols.plainOf(arena, file);
+        try testing.expectEqualStrings("counted_asked counted_sum counted_unasked ", try symbols.definedIn(arena, file, &.{ "counted_asked", "counted_sum", "counted_unasked" }));
+    }
+    try testing.expectEqualStrings(said[0], said[1]);
+    try testing.expect(std.mem.endsWith(u8, said[1], " 2\n"));
+    try testing.expectEqualStrings(names[0], names[1]);
+    // What runs in three pieces, and three parts that do not.
+    try testing.expectEqual(@as(usize, 6), try objectsIn(try read(arena, fixtures.counted_embedded)));
+}
+
+/// How many objects a library's archive has in it.
+fn objectsIn(archive: []const u8) !usize {
+    var at: usize = "!<arch>\n".len;
+    var count: usize = 0;
+    while (at + 60 <= archive.len) {
+        const size = try std.fmt.parseInt(usize, std.mem.trim(u8, archive[at + 48 ..][0..10], " "), 10);
+        var member = archive[at + 60 ..][0..size];
+        // A longer name stands before the member, and says its own length.
+        if (std.mem.cutPrefix(u8, archive[at..][0..16], "#1/")) |length| member = member[try std.fmt.parseInt(usize, std.mem.trim(u8, length, " "), 10)..];
+        for ([_][]const u8{ std.elf.MAGIC, "\xcf\xfa\xed\xfe" }) |magic| count += @intFromBool(std.mem.startsWith(u8, member, magic));
+        at += 60 + size + (size & 1);
+    }
+    return count;
+}
+
 test "what a program runs until it rests stands in front, then what it runs with a page (GitHub #1704)" {
     // A Mac's program is laid out by another linker.
     if (program.len == 0 or @import("builtin").os.tag != .linux) return error.SkipZigTest;

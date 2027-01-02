@@ -131,6 +131,8 @@ test "each thing is in one part and declared in the others, and nothing else is 
                     if (v.name.len > 0) try testing.expectEqualStrings(v.name, p.name) else try testing.expect(std.mem.startsWith(u8, p.name, "__llvmsplit_unnamed"));
                     // Its type.
                     try testing.expectEqual(v.fields[0], p.fields[0]);
+                    const visibility: usize = if (p.kind == module_code.function) split.function_field.visibility else split.variable_field.visibility;
+                    const preemption: usize = if (p.kind == module_code.function) split.function_field.preemption else split.variable_field.preemption;
                     if (!Read.isDefined(v)) {
                         try testing.expectEqualSlices(u64, v.fields, p.fields);
                         continue;
@@ -142,8 +144,10 @@ test "each thing is in one part and declared in the others, and nothing else is 
                         try testing.expect(local and builtin.object_format == .macho);
                         try testing.expectEqualSlices(u64, v.fields[0..3], p.fields[0..3]);
                     } else if (local or !defined) try testing.expectEqual(@as(u64, linkage.external), Read.linkageOf(p)) else try testing.expectEqual(Read.linkageOf(v), Read.linkageOf(p));
-                    const visibility: usize = if (p.kind == module_code.function) split.function_field.visibility else split.variable_field.visibility;
-                    if (local) try testing.expectEqual(@as(u64, split.hidden), p.fields[visibility - 2]);
+                    // Hidden where it is; and the other parts know that it is the program's own, and do not
+                    // ask LLVM to write its name into their objects, used or not.
+                    if (local) try testing.expectEqual(@as(u64, if (defined) split.hidden else 0), p.fields[visibility - 2]);
+                    if (local) try testing.expectEqual(@as(u64, split.dso_local), p.fields[preemption - 2]);
                     if (defined and v.kind == module_code.function) {
                         try testing.expectEqualSlices(u8, whole.bodies.items[body], part.bodies.items[next[number]]);
                         next[number] += 1;
@@ -315,7 +319,7 @@ test "a Mach-O program's parts know the values of its own constants, and an ELF 
             for ((try Read.of(arena, text)).values.items) |v| for (&defines, &knows, [_][]const u8{ "text.one", "text.two", "table.of.distances" }) |*d, *k, name| if (std.mem.eql(u8, v.name, name)) {
                 d.* += @intFromBool(Read.isDefined(v));
                 k.* += @intFromBool(Read.isKnown(v));
-                try testing.expectEqual(@as(u64, split.hidden), v.fields[split.variable_field.visibility - 2]);
+                try testing.expectEqual(@as(u64, if (Read.isDefined(v)) split.hidden else 0), v.fields[split.variable_field.visibility - 2]);
             };
         }
         try testing.expectEqual([_]usize{ 1, 1, 1 }, defines);
