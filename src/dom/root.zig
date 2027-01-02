@@ -393,6 +393,7 @@ pub const kept_media = @import("kept_media.zig");
 /// What few Documents set, made on first use (lane perf2 batch 7).
 pub const document_rare_data = @import("document_rare_data.zig");
 pub const heading_offsets = @import("heading_offsets.zig");
+pub const editors_seen = @import("editors_seen.zig");
 /// DocumentOrShadowRoot's fullscreen, pointer lock and Picture-in-Picture
 /// elements: the document's, retargeted against each scope (lane perf2 batch 8).
 pub const designated_elements = @import("designated_elements.zig");

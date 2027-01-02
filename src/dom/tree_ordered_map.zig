@@ -1904,7 +1904,17 @@ pub const QueryStats = struct {
     /// querySelectorAll calls that did, and there were no more
     /// (`many_below`).
     walked_first: usize = 0,
+    /// The elements that were asked whether they are an editor's, for a node in them or for themselves
+    /// (html/execcommand/common.zig `editingHostOf`).
+    editor_looks: usize = 0,
 };
+
+/// Debug builds: `looks` elements of `document` were asked that (`QueryStats.editor_looks`).
+pub fn noteEditorLooks(document: *runtime.Instance, looks: usize) void {
+    if (builtin.mode != .debug) return;
+    const caches = queryCaches(document) orelse return;
+    caches.stats.editor_looks += looks;
+}
 
 /// Debug builds: a list of `document`'s was made with `judged`, a descendant_elements.Judged (`QueryStats.list_names`).
 pub fn noteListNames(document: *runtime.Instance, judged: anytype) void {

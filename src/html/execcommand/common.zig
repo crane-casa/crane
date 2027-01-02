@@ -28,10 +28,9 @@ const history = @import("html_core").editing.history;
 
 pub const Instance = runtime.Instance;
 const DOMString = runtime.DOMString;
+const NodeBase = dom.NodeBase;
 
 pub const html_namespace = "http://www.w3.org/1999/xhtml";
-const svg_namespace = "http://www.w3.org/2000/svg";
-const mathml_namespace = "http://www.w3.org/1998/Math/MathML";
 
 /// A boundary point: (node, offset).
 pub const Point = struct {
@@ -881,14 +880,6 @@ pub fn isHtmlElement(node: *Instance) !bool {
     return namespace != null and std.mem.eql(u8, namespace.?.asSlice(), html_namespace);
 }
 
-fn isElementInNamespaceNamed(node: *Instance, namespace_uri: []const u8, name: []const u8) !bool {
-    if (!isElement(node)) return false;
-    var namespace = try interfaces.Element.get_namespaceURI(node);
-    defer if (namespace) |*n| n.deinit(node.ctx.allocator);
-    if (namespace == null or !std.mem.eql(u8, namespace.?.asSlice(), namespace_uri)) return false;
-    return try localNameIs(node, name);
-}
-
 /// Whether `node`'s local name is exactly `name`.
 pub fn localNameIs(node: *Instance, name: []const u8) !bool {
     if (!isElement(node)) return false;
@@ -1001,11 +992,19 @@ pub fn isSingleLineContainer(node: *Instance) !bool {
 // Editing hosts and editability
 // ============================================================================
 
+/// Debug builds: how many elements were asked whether they are an editor's, for a test to count.
+fn countLooks(node: *Instance, looks: usize) void {
+    if (@import("builtin").mode != .debug) return;
+    const base = dom.instance_bridge.getNodeBase(node) orelse return;
+    dom.tree_ordered_map.noteEditorLooks((base.documentBase() orelse return).registeredInstance() orelse return, looks);
+}
+
 /// HTML "editing host": an HTML element whose contenteditable is in the
 /// true or plaintext-only state, or an HTML element child of a document
 /// whose design mode is on.
 pub fn isEditingHost(node: *Instance) !bool {
     if (!try isHtmlElement(node)) return false;
+    countLooks(node, 1);
     var state = try interfaces.HTMLElement.get_contentEditable(node);
     defer state.deinit(node.ctx.allocator);
     const value = state.asSlice();
@@ -1063,47 +1062,84 @@ fn insideRichlyEditableContent(node: *Instance) !bool {
     }
 }
 
-/// Whether an element's contenteditable attribute is in the false state.
-fn contentEditableIsFalse(node: *Instance) !bool {
-    if (!try isHtmlElement(node)) return false;
-    var state = try interfaces.HTMLElement.get_contentEditable(node);
-    defer state.deinit(node.ctx.allocator);
-    return std.mem.eql(u8, state.asSlice(), "false");
+/// What `node`'s contenteditable attribute says (HTML 6.8.1), in no string that somebody has to free.
+const Editable = enum { inherit, yes, plaintext_only, no };
+
+const editable_attribute: dom.attribute_names.NameSet = .of(&.{"contenteditable"});
+
+fn editableOf(node: *const NodeBase) Editable {
+    if (!dom.element_data.mayHaveNamed(node, &editable_attribute)) return .inherit;
+    const data = dom.element_data.ofNode(node) orelse return .inherit;
+    const value = data.findValue(null, "contenteditable") orelse return .inherit;
+    if (value.len == 0 or std.ascii.eqlIgnoreCase(value, "true")) return .yes;
+    if (std.ascii.eqlIgnoreCase(value, "plaintext-only")) return .plaintext_only;
+    return if (std.ascii.eqlIgnoreCase(value, "false")) .no else .inherit;
 }
 
+fn isHtmlNode(node: *const NodeBase) bool {
+    return if (dom.element_data.ofNode(node)) |data| data.name.isHtml() else false;
+}
+
+/// `isEditingHost` of a node.
+fn hosts(node: *const NodeBase) bool {
+    if (!isHtmlNode(node)) return false;
+    switch (editableOf(node)) {
+        .yes, .plaintext_only => return true,
+        .inherit, .no => {},
+    }
+    const above = node.parent_node orelse return false;
+    if (above.node_type != NodeBase.DOCUMENT_NODE) return false;
+    var mode = interfaces.Document.get_designMode(above.instance()) catch return false;
+    defer mode.deinit(above.instance().ctx.allocator);
+    return std.mem.eql(u8, mode.asSlice(), "on");
+}
+
+/// The editing host that `node`, which is none itself, is editable in: the nearest one around it, where nothing on the way up to it is not "editable". Null: it is not.
+///
 /// "editable": a node that is not an editing host, has no contenteditable
 /// in the false state, whose parent is an editing host or editable, and
 /// which is an HTML element, an svg or math element, or a non-element whose
 /// parent is an HTML element.
-pub fn isEditable(node: *Instance) !bool {
-    if (try isEditingHost(node)) return false;
-    // Each node's own part, on the way up to the first editing host: a loop,
-    // no frame for each ancestor (GitHub #796).
+///
+/// Each node's own part, on the way up to the first editing host: a loop,
+/// no frame for each ancestor (GitHub #796). Whether a link can have the focus
+/// asks this for each link of a page, so a document that never had an editor is
+/// not walked at all (dom.editors_seen), and the walk in any other reads two
+/// words of an element (GitHub #2637).
+fn hostAround(node: *NodeBase) ?*NodeBase {
+    if (!dom.editors_seen.seen(node)) return null;
+    var looks: usize = 0;
+    defer if (@import("builtin").mode == .debug) countLooks(node.instance(), looks);
     var at = node;
     while (true) {
-        if (try contentEditableIsFalse(at)) return false;
-        const p = (try parent(at)) orelse return false;
-        const kind_is_editable = (try isHtmlElement(at)) or
-            (try isElementInNamespaceNamed(at, svg_namespace, "svg")) or
-            (try isElementInNamespaceNamed(at, mathml_namespace, "math")) or
-            (!isElement(at) and try isHtmlElement(p));
-        if (!kind_is_editable) return false;
-        if (try isEditingHost(p)) return true;
-        at = p;
+        looks += 1;
+        const is_html = isHtmlNode(at);
+        if (is_html and editableOf(at) == .no) return null;
+        const above = at.parent_node orelse return null;
+        const may_be_edited = is_html or if (dom.element_data.ofNode(at)) |data|
+            data.name.is(.svg, "svg") or data.name.is(.mathml, "math")
+        else
+            isHtmlNode(above);
+        if (!may_be_edited) return null;
+        if (hosts(above)) return above;
+        at = above;
     }
+}
+
+/// Whether `node` is "editable" (`hostAround`): an editing host is not.
+pub fn isEditable(node: *Instance) !bool {
+    const base = dom.instance_bridge.getNodeBase(node) orelse return false;
+    return !hosts(base) and hostAround(base) != null;
 }
 
 /// "editing host of" `node`: null when node is neither editable nor an
 /// editing host, node itself when it is an editing host, else its nearest
 /// editing host ancestor.
 pub fn editingHostOf(node: *Instance) !?*Instance {
-    if (try isEditingHost(node)) return node;
-    if (!try isEditable(node)) return null;
-    var current = try parent(node);
-    while (current) |c| : (current = try parent(c)) {
-        if (try isEditingHost(c)) return c;
-    }
-    return null;
+    const base = dom.instance_bridge.getNodeBase(node) orelse return null;
+    if (!dom.editors_seen.seen(base)) return null;
+    if (hosts(base)) return node;
+    return if (hostAround(base)) |host| host.instance() else null;
 }
 
 /// Whether the active range begins in an editing host in the plaintext-only
