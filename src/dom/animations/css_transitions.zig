@@ -182,6 +182,18 @@ fn valueIn(style: *const ComputedStyle, property: PropertyRef) TransitionValue {
     };
 }
 
+/// Whether the value of `property` is the same in both.
+fn sameIn(a: *const ComputedStyle, b: *const ComputedStyle, property: PropertyRef) bool {
+    switch (property) {
+        .longhand => |l| if (l.logical() == null) {
+            const place = css.computed_style.groups.location[@backingInt(l)];
+            if (a.slots[place.group] == b.slots[place.group]) return true;
+        },
+        .custom => if (a.custom == b.custom and a.custom_own == b.custom_own and a.registered == b.registered) return true,
+    }
+    return valueIn(a, property).eql(valueIn(b, property));
+}
+
 // ============================================================================
 // The transition's own state, and the element's sets
 // ============================================================================
@@ -665,12 +677,15 @@ const Made = struct {
     fn of(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, p: PropertyRef, since: Since) Made {
         var made: Made = .{ .own = valueIn(style, p), .after = valueIn(style, p) };
         var all_new = true;
+        // (Whose `own` is: most of what is below has what it inherits from the one above it at one place in memory.)
+        var below = style;
         var at = if (pseudo != null) element else flatTreeParentElement(element);
         while (at) |one| : (at = flatTreeParentElement(one)) {
             const state = element_style.existingOf(one) orelse break;
             const cached = if (state.cached) |*c| c else break;
             // (From here up it is another one: that of the element below is its own.)
-            if (!valueIn(cached.style, p).eql(made.own)) break;
+            if (!sameIn(cached.style, below, p)) break;
+            below = cached.style;
             const base = cached.base orelse continue;
             const own = valueIn(base, p);
             const transition = if (setOf(one)) |set| (if (runningFor(set, null, p)) |animation| transitionOf(animation) else null) else null;
@@ -679,6 +694,7 @@ const Made = struct {
             made.is_of_above = true;
             all_new = all_new and if (transition) |its| since.isBefore(its) else false;
             made.own = own;
+            below = base;
             if (all_new) made.after = own;
         }
         return made;
