@@ -10,9 +10,13 @@
 //!
 //! A short list, which nearly every list an engine sorts for a page is - a
 //! line's boxes, an element's declarations, a request's headers - is sorted here
-//! by insertion, which needs room for one item. A longer one goes to the same
-//! standard sort as before, in a function of its own, so that its buffer is on
-//! the stack only where the sort outweighs the fill.
+//! by insertion, which needs room for one item. A longer one whose equal items
+//! keep their order goes to `long_sort.zig`, one sort for the items of every list,
+//! which is told how large one is and how two of them compare: the standard sort
+//! was made anew for each of a hundred lists, and was 2 MB of the program (GitHub
+//! #2005). One whose equal items may come in any order goes to the same standard
+//! sort as before, in a function of its own, so that its buffer is on the stack
+//! only where the sort outweighs the fill.
 //!
 //! Every module of src/ imports this one (build.zig, where it imports
 //! `invariant`), and `zig build lint-sorts` fails on the standard library's
@@ -21,9 +25,10 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const long_sort = @import("long_sort.zig");
 
-/// The longest list `stable` sorts by insertion. Beyond it the block sort's
-/// n log n wins over insertion's n^2 / 4 moves, its fill included.
+/// The longest list `stable` sorts by insertion. Beyond it the n log n of a merge
+/// wins over insertion's n^2 / 4 moves, the fill of its buffer included.
 pub const stable_short = 32;
 
 /// The longest list `unstable` sorts by insertion: std.sort.pdq's own bound, so
@@ -101,7 +106,17 @@ inline fn less(comptime T: type, context: anytype, comptime lessThan: fn (@TypeO
 }
 
 noinline fn stableLong(comptime T: type, items: []T, context: anytype, comptime lessThan: fn (@TypeOf(context), lhs: T, rhs: T) bool) void {
-    std.sort.block(T, items, context, lessThan);
+    if (@sizeOf(T) == 0) return;
+    comptime std.debug.assert(@sizeOf(T) <= long_sort.largest and @alignOf(T) <= long_sort.alignment);
+    const kept = context;
+    const Order = struct {
+        fn isLess(of: *const anyopaque, lhs: *const anyopaque, rhs: *const anyopaque) bool {
+            const its: *const @TypeOf(context) = @ptrCast(@alignCast(of));
+            const one: *const T, const other: *const T = .{ @ptrCast(@alignCast(lhs)), @ptrCast(@alignCast(rhs)) };
+            return less(T, its.*, lessThan, one.*, other.*);
+        }
+    };
+    long_sort.sort(.{ .items = @ptrCast(items.ptr), .size = @sizeOf(T), .context = @ptrCast(&kept), .isLess = Order.isLess }, items.len);
 }
 
 noinline fn unstableLong(comptime T: type, items: []T, context: anytype, comptime lessThan: fn (@TypeOf(context), lhs: T, rhs: T) bool) void {

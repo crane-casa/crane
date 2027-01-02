@@ -6,10 +6,11 @@
 //! (std.sort.pdq) a stack of ranges: a safe build, which the release crane is,
 //! fills both with 0xAA on every call, for a list of one item too
 //! (docs/lessons/performance-std-mem-sort-fills-512-elements-of-t-on-every-call-in-releasesafe.md).
-//! src/base/sorting.zig sorts a short list by insertion instead and gives a
-//! longer one to the same standard sorts: `sorting.stable`, `sorting.unstable`
-//! and `sorting.unstableContext` answer what those do, so no site has a reason
-//! to call them itself.
+//! src/base/sorting.zig sorts a short list by insertion instead. A longer one
+//! goes to src/base/long_sort.zig, one sort for all lists (GitHub #2005), or to
+//! `std.sort.pdq` where equal items may come in any order: `sorting.stable`,
+//! `sorting.unstable` and `sorting.unstableContext` answer what the standard
+//! sorts do, so no site has a reason to call them itself.
 //!
 //! What is flagged, in src/**/*.zig through std.zig.Tokenizer (so comments and
 //! string literals never are): the names below read through the namespace that
