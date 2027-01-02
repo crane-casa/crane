@@ -1151,7 +1151,8 @@ pub fn reportOf(
         .wrong_build = wrongBuild(production, .production) + wrongBuild(bug_finding, .bug_finding),
         .handle = handle,
         .handle_baseline_path = handle_baseline_path,
-        .production_rungs = production.heap_rungs,
+        // (The production run's browser is a program of its own since GitHub #2040, and its records name none.)
+        .production_rungs = if (production.heap_rungs.named == 0) null else production.heap_rungs,
         .bug_finding_rungs = bug_finding.heap_rungs,
     };
 }
@@ -1677,6 +1678,14 @@ test "the heap rung gate reads the journals: every record a runner wrote names i
     const production_below = try reportOf(arena, &production_fell, &full, &.{}, .{}, null, "");
     try testing.expect(!production_below.gatePassed());
     try testing.expect(std.mem.indexOf(u8, try reportText(production_below, &buf), "unexpected rungs 1") != null);
+
+    // A production run that names none at all drives a browser outside, and is as good.
+    const outside = try runOfJournal(arena,
+        \\{"index":0,"path":"dom/a.html","status":"OK","passed":1,"build":"production"}
+        \\{"index":1,"path":"dom/b.html","status":"ERROR","build":"production"}
+        \\{"index":2,"path":"dom/c.html","status":"TIMEOUT","build":"production","message":"supervisor killed a child that made no progress for 60000ms"}
+    );
+    try testing.expect((try reportOf(arena, &outside, &full, &.{}, .{}, null, "")).gatePassed());
 
     // The gate reads the journals whether or not a log was given.
     const no_log = try reportOf(arena, &production, &unread, &.{}, null, null, "");
