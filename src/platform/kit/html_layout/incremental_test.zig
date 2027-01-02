@@ -8874,3 +8874,34 @@ test "an item whose lines cross those of its container, with a ratio and a large
         try f.expectWhole();
     }
 }
+
+test "a fuzz round that once differed (version 53): two positioned boxes of one legend in columns went there in another order than they have in the document, and the one behind was cut (GitHub #2677)" {
+    var asked: usize = 0;
+    try fuzzRoundWith(0x26787012ed85cf4c, 53, .{ .marks = true, .changes = 40, .anchors = &asked });
+}
+
+test "a fuzz round that once differed (version 37): the room of a legend was taken twice off a fieldset that contains its size and is only given another height (GitHub #2678)" {
+    try fuzzRoundWith(0xe24bd7f30b4edc17, 37, .{ .marks = true, .changes = 40 });
+}
+
+test "a fieldset that contains its size holds what is in it below its legend, as an item that is given its height as well (GitHub #2678)" {
+    for ([_]bool{ false, true }) |is_item| {
+        errdefer std.debug.print("an item: {}\n", .{is_item});
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const outer = try f.tree.element(body, "div", if (is_item) flexbox(.row) else test_tree.block());
+        var of_size = sized(test_tree.block(), 100, null);
+        of_size.display.inner = .flow_root;
+        of_size.size_containment = .size;
+        of_size.min_height = LayoutLength.fixed(30);
+        const fieldset = try f.tree.element(outer, "fieldset", of_size);
+        const legend = try f.tree.element(fieldset, "legend", test_tree.block());
+        _ = try f.tree.text(legend, "X");
+        _ = try f.tree.element(fieldset, "p", sized(test_tree.block(), 10, 15));
+        try f.start();
+        try testing.expectEqual(@as(f64, 30), (try f.rect(fieldset)).height);
+        // (10 px of the legend, and 15.)
+        try testing.expectEqual(@as(usize, 0), f.doc().tree.content_ends.count());
+    }
+}
