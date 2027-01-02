@@ -178,7 +178,7 @@ test "Page.stopLoading is answered while the page stands, and is carried out onc
     try testing.expectEqualStrings("load,pageshow,behind,fetch TypeError", try logged(tab, "fetch TypeError"));
     _ = try tab.ok("Debugger.disable", .{});
     // In a loop without end: nothing of the page's is ended but by the client.
-    const loops = try tab.tell("Runtime.evaluate", .{ .expression = "for (;;);" });
+    const loops = try tab.tell("Runtime.evaluate", .{ .expression = "for (;;) (() => 0)();" });
     _ = try tab.ok("Page.stopLoading", .{});
     _ = try tab.ok("Runtime.terminateExecution", .{});
     _ = try tab.answerAt(loops);

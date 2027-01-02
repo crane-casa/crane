@@ -36,7 +36,7 @@ const pages = [_]events.Page{
         \\  if (how == '?answers') return e.respondWith(new Response('the worker'));
         \\  if (how == '?waits') e.respondWith(new Promise(() => {}));
         \\  if (how) said.postMessage(how);
-        \\  if (how == '?spins') for (;;);
+        \\  if (how == '?spins') for (;;) (() => 0)();
         \\};
         ,
         "Content-Type: text/javascript\r\n",

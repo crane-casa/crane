@@ -295,7 +295,7 @@ test "a context keeps its renderer while a tab not made yet waits for it: the la
     const spin_id = f.client.next_id;
     f.client.next_id += 1;
     var spin_buffer: [256]u8 = undefined;
-    try f.client.sendText(try std.fmt.bufPrint(&spin_buffer, "{{\"id\":{d},\"method\":\"Runtime.evaluate\",\"params\":{{\"expression\":\"for (;;) {{}}\"}},\"sessionId\":\"{s}\"}}", .{ spin_id, busy_session }));
+    try f.client.sendText(try std.fmt.bufPrint(&spin_buffer, "{{\"id\":{d},\"method\":\"Runtime.evaluate\",\"params\":{{\"expression\":\"for (;;) (() => 0)();\"}},\"sessionId\":\"{s}\"}}", .{ spin_id, busy_session }));
     const pending = try f.newTab(context, "about:blank");
     defer testing.allocator.free(pending);
     // Closing the busy tab stops its script (GH #130) and removes its

@@ -8,7 +8,9 @@
 //!   answered, so its load event never fires.
 //! - `/stream.html?<name>`: the same, logging to the console every 1 ms - an
 //!   event stream, as a busy page's network and console traffic is.
-//! - `/loop.html`: a script that never returns.
+//! - `/loop.html`: a script that never returns: it stands in a request of its
+//!   own, `/script`, which is answered once the test says so (`letScriptGo`),
+//!   and then in a loop. `/loop.html?now`: in the loop at once.
 //! - `/hang?<name>`: no answer at all - the connection stays open, the
 //!   request in flight, until the site stops (a main resource held this way
 //!   never commits).
@@ -18,7 +20,7 @@ const Allocator = std.mem.Allocator;
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
 pub const ok_html = "<!doctype html><title>ok</title><p>ok";
-pub const loop_html = "<!doctype html><title>loop</title><p>loop<script>while (true) {}</script>";
+pub const loop_html = "<!doctype html><title>loop</title><p>loop<script>if (!location.search) { const request = new XMLHttpRequest(); request.open('GET', '/script', false); request.send(); } while (true) {}</script>";
 
 pub const Site = struct {
     allocator: Allocator,
@@ -27,6 +29,8 @@ pub const Site = struct {
     active: std.atomic.Value(u32) = .init(0),
     /// The site is stopping: every held answer ends.
     stopping: std.atomic.Value(bool) = .init(false),
+    /// `/script` is answered from now on.
+    script_goes: std.atomic.Value(bool) = .init(false),
 
     pub fn start(allocator: Allocator) !*Site {
         const self = try allocator.create(Site);
@@ -69,6 +73,11 @@ pub const Site = struct {
         self.answer(stream) catch {};
     }
 
+    /// The script of `/loop.html` comes to its loop.
+    pub fn letScriptGo(self: *Site) void {
+        self.script_goes.store(true, .release);
+    }
+
     /// Hold until the site stops.
     fn hold(self: *Site) void {
         while (!self.stopping.load(.acquire)) std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
@@ -87,9 +96,13 @@ pub const Site = struct {
         const path = if (query_at) |q| target[0..q] else target;
         const name = if (query_at) |q| target[q + 1 ..] else "";
         if (std.mem.eql(u8, path, "/hang")) return self.hold();
+        const is_script = std.mem.eql(u8, path, "/script");
+        while (is_script and !self.script_goes.load(.acquire) and !self.stopping.load(.acquire)) std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
         var body_buffer: [512]u8 = undefined;
         const body: ?[]const u8 = if (std.mem.eql(u8, path, "/ok.html"))
             ok_html
+        else if (is_script)
+            ""
         else if (std.mem.eql(u8, path, "/loop.html"))
             loop_html
         else if (std.mem.eql(u8, path, "/held.html"))

@@ -15,6 +15,7 @@
 //   when      always (the default), tests (some test is new or changed), or the paths that it is for
 //   daily     behind: once a day, on the commit that a nightly would be made from. Nothing waits for it:
 //             that commit is proven without it, and main does not go back for what it finds
+//   from      of a daily one: the hour, Eastern Time, before which it does not begin
 //   twice     behind: at noon, on main's newest commit, and on the night's; a nightly waits for it.
 //             What it finds is taken out, and main does not go back for it. For a check that takes
 //             x86-64 processors and finds little. On January 1, 2027 those of the Macs and of arm64
@@ -36,10 +37,12 @@
 .{
     .{
         .name = "tests",
-        .command = "zig build test -Dtools-tests=false -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j24 --maxrss 50000000000 --summary line",
-        // A program is an analysis of some 3 GB and sixteen parts of 0.2, and beside them a thousand small files of C: ten at a time kept 4 to 6
-        // of 32 processors busy, for 23 to 31 minutes. Each says that it may hold 6.3 GB (build.zig `compileInParts`): 50 GB
-        // are seven side by side. With 24 they were three, and the last six minutes of a round waited for them; the whole job held 16 GB.
+        .command = "zig build test -Dtools-tests=false -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j48 --maxrss 70000000000 --summary line",
+        // A program is an analysis of some 3 GB and 64 parts of 0.2, and beside them a thousand small files of C: ten at a time kept 4 to 6
+        // of 32 processors busy, for 23 to 31 minutes. Each analysis says that it may hold 4.4 GB, and one 6.3 (build.zig `compileInParts`):
+        // 70 GB are all fifteen side by side, and more than that gives nothing. The whole job holds half of it at the most. So
+        // the memory is what limits it, and -j only has to be larger: where that is reached Zig's build runner makes the next step itself, in the
+        // loop that lets the others go, and they wait until it is over (GitHub #2668).
         // The new and changed tests ten times, and by themselves. A job of its own built their programs once more: 8.8 hours in a day.
         .also = "test-verify -Dverify-files={tests} -Dverify-touched={touched}",
         .retry = "zig build crane-check lints check-src-tests -j4 --summary line",
@@ -163,6 +166,11 @@
         .daily = true,
         .minutes = 150,
     },
+    // How often each function runs, for the optimizer of what ships (GitHub #2680): where the last counts no longer fit, they are made anew,
+    // checked beside the old ones, published and pinned by a landing, before eight, when the night's commit is chosen. It blames nobody and
+    // never fails: what it has to say is said to the integrator. In the morning the day's round of the performance suite has the cycles.
+    .{ .name = "profile", .program = "profile", .stands = .behind, .within = 24, .daily = true, .from = 17, .minutes = 200 },
+    .{ .name = "profile-after", .program = "profile-after", .stands = .behind, .within = 24, .daily = true, .from = 7, .minutes = 10 },
     .{ .name = "instructions", .program = "instructions", .retry_program = "instructions-row", .apart = true, .stands = .behind, .within = 5, .minutes = 240 },
     .{ .name = "memory", .program = "memory", .retry_program = "memory-row", .apart = true, .system = .macos, .stands = .behind, .within = 5, .minutes = 240 },
 }

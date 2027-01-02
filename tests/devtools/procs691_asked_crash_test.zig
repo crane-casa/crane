@@ -90,7 +90,7 @@ test "a page whose script never ends crashes at its client's word" {
     try page.go("/page");
     _ = try Tab.browser(&fx).ok("Target.setDiscoverTargets", .{ .discover = true });
     const from = fx.rec.log.items.len;
-    const hung = try page.tell("Runtime.evaluate", .{ .expression = "const began = new XMLHttpRequest(); began.open('GET', '/began', false); began.send(); for (;;);" });
+    const hung = try page.tell("Runtime.evaluate", .{ .expression = "const began = new XMLHttpRequest(); began.open('GET', '/began', false); began.send(); for (;;) (() => 0)();" });
     if (!fx.site.awaitAsked("/began")) return error.TheScriptNeverBegan;
     _ = try ways[0].ask(page);
     try ways[0].expectTold(&fx, page.target, from);

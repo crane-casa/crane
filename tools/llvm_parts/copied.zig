@@ -226,6 +226,11 @@ pub fn writeLine(w: *std.Io.Writer, name: []const u8, end: []const u8) std.Io.Wr
     try w.print("{s}{s},{s}\n", .{ name, end, attribute });
 }
 
+/// The same for one that LLVM is to make small.
+pub fn writeSmall(w: *std.Io.Writer, name: []const u8, end: []const u8) std.Io.Writer.Error!void {
+    try w.print("{s}{s},minsize\n", .{ name, end });
+}
+
 /// LLVM's list of the functions of `code`, a file of the compiler's for LLVM, that are among
 /// `functions`: a line for each, its name and the attribute with a comma between them.
 ///

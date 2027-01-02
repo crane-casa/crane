@@ -3963,6 +3963,7 @@ pub const BoxToPaint = extern struct {
         /// The mask of one piece of a box that is in several, on the sheet that its `group_end` has left open (CSS Masking 1 7.7: a mask is placed as a background is, `box-decoration-break` and all).
         mask = 11,
         /// Of an element's box on paper (`printList`), with that of each block and picture on the lines of an inline box: where it leads to, and what its place is called. Nothing is seen of that.
+        /// Where it `begins`, `whole` is around what is seen of the box on the sheets: who follows a link finds it there, wherever a transform has it.
         link = 12,
         /// The outer shadows of a part of a table, which are around all of it, where the rest of it is seen behind its cells alone (`shadow_apart`).
         shadow = 13,

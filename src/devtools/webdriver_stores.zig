@@ -4,6 +4,8 @@
 //!
 //! One command of the client's is two questions to the page then, by the same id: what it is about (`begin`), and, where the browser has changed something, whether the
 //! page has heard of that (`next`), which the client's next command may ask the page for. The client hears the last answer alone.
+//!
+//! WebDriver BiDi's permissions.setPermission (`Crane.bidiCommand`) is Set Permission for an origin that it names itself.
 
 const std = @import("std");
 const json = std.json;
@@ -15,13 +17,15 @@ const json_rpc = @import("json_rpc.zig");
 const params_reader = @import("params.zig");
 const state_commands = @import("webdriver_remote").state_commands;
 const Command = @import("webdriver_remote").Command;
+const bidi = @import("webdriver_remote").bidi;
 const method = @import("domains/crane_webdriver.zig").method;
+const bidi_method = @import("domains/crane_webdriver.zig").bidi_method;
 
 /// A command of a session, `id`, that has begun.
 pub const Begun = struct {
     id: i64,
     command: Command,
-    /// A cookie's name, and the body of the request. OWNED.
+    /// A cookie's name, or the origin of a permission that the client has named, and the body of the request. OWNED.
     name: []u8,
     body: []u8,
     /// What the client hears once the page has heard of what has changed. OWNED. Null: the page has not said yet what it is about.
@@ -35,8 +39,21 @@ pub const Begun = struct {
 /// Whether the browser has to do with `said`, a command that the page of `session_id` is to answer. Then it is OWNED, and `message`, in `arena`, is what the page is
 /// asked first.
 pub fn begin(allocator: Allocator, arena: Allocator, said: *const json_rpc.Command, message: *[]const u8) Allocator.Error!?Begun {
-    if (!std.mem.eql(u8, said.method, method) or said.params != .object) return null;
+    if (said.params != .object) return null;
     const params = said.params.object;
+    if (std.mem.eql(u8, said.method, bidi_method)) {
+        if (!std.mem.eql(u8, textOf(params, "method"), "permissions.setPermission")) return null;
+        const body = params.get("params") orelse return null;
+        // (One without an origin is the page's to refuse.)
+        const origin = if (body == .object) bidi.originOf(textOf(body.object, "origin")) else "";
+        if (origin.len == 0) return null;
+        // What the page has queued by now it does first, as with Set Permission.
+        message.* = try asking(arena, said.id, said.session_id, .settle, "", false, .null);
+        const name = try allocator.dupe(u8, origin);
+        errdefer allocator.free(name);
+        return .{ .id = said.id, .command = .set_permission, .name = name, .body = try json.Stringify.valueAlloc(allocator, body, .{}) };
+    }
+    if (!std.mem.eql(u8, said.method, method)) return null;
     const command = std.meta.stringToEnum(Command, textOf(params, "command")) orelse return null;
     const question: Command = switch (command) {
         .get_all_cookies, .get_named_cookie, .add_cookie, .delete_cookie, .delete_all_cookies, .set_storage_access => .cookie_scope,
@@ -69,15 +86,15 @@ pub fn next(begun: *Begun, allocator: Allocator, arena: Allocator, profile: *bro
     const value = if (result == .object) result.object.get("value") orelse return .as_said else return .as_said;
     const body = json.parseFromSliceLeaky(json.Value, arena, begun.body, .{}) catch return .as_said;
     if (begun.command == .set_permission) {
-        if (value != .string) return .as_said;
+        const key = if (begun.name.len != 0) begun.name else if (value == .string) value.string else return .as_said;
         const wanted = switch (state_commands.WantedPermission.of(body)) {
             .wanted => |its| its,
             .failure => |failure| return .{ .result = try failed(arena, failure) },
         };
         const store = profile.scope.of(permissions.BrowserStore) catch return error.OutOfMemory;
-        (store.set(value.string, wanted.descriptor, wanted.state) catch return error.OutOfMemory).release();
+        (store.set(key, wanted.descriptor, wanted.state) catch return error.OutOfMemory).release();
         begun.answer = try allocator.dupe(u8, "{\"value\":null}");
-        return .{ .ask = try asking(arena, begun.id, session_id, .permission_heard, value.string, false, .null) };
+        return .{ .ask = try asking(arena, begun.id, session_id, .permission_heard, key, false, .null) };
     }
     const scope = params_reader.read(state_commands.CookieScope, arena, value) catch return .as_said;
     const which: state_commands.CookieCommand = switch (begun.command) {

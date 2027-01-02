@@ -80,9 +80,9 @@ test "what a page has committed as it goes is kept, whether or not the browser h
         .{ "in pagehide", "frame(`openDb(name).then(db => { addEventListener('pagehide', () => { const [t, s] = begin(db); three(s); t.commit(); }); say(); });`)", "3 3 0" },
         .{ "in pagehide, without commit()", "frame(`openDb(name).then(db => { addEventListener('pagehide', () => { three(begin(db)[1]); }); say(); });`)", "0 0 0" },
         .{ "a worker that closes itself in the task of commit()", "worker(`openDb(name).then(db => { const [t, s] = begin(db); three(s); t.commit(); postMessage('go'); close(); });`)", "3 3 0" },
-        .{ "a worker that is ended in the task of commit()", "worker(`openDb(name).then(db => { const [t, s] = begin(db); three(s); t.commit(); postMessage('go'); for (;;); });`)", "3 3 0" },
-        .{ "a worker that is ended before commit()", "worker(`openDb(name).then(db => { three(begin(db)[1]); postMessage('go'); for (;;); });`)", "0 0 0" },
-        .{ "a worker's upgrade that is ended behind commit()", "worker(`openDb(name, q => { three(q.transaction.objectStore('s')); q.transaction.commit(); postMessage('go'); for (;;); });`)", "3 3 0" },
+        .{ "a worker that is ended in the task of commit()", "worker(`openDb(name).then(db => { const [t, s] = begin(db); three(s); t.commit(); postMessage('go'); for (;;) (() => 0)(); });`)", "3 3 0" },
+        .{ "a worker that is ended before commit()", "worker(`openDb(name).then(db => { three(begin(db)[1]); postMessage('go'); for (;;) (() => 0)(); });`)", "0 0 0" },
+        .{ "a worker's upgrade that is ended behind commit()", "worker(`openDb(name, q => { three(q.transaction.objectStore('s')); q.transaction.commit(); postMessage('go'); for (;;) (() => 0)(); });`)", "3 3 0" },
     }) |case| {
         const what, const code, const want = case;
         testing.expectEqualStrings(want, try page.says(try page.format("(async () => {{ const all = new Set(); for (let i = 0; i < 4; i++) all.add(await {s}); return [...all].join(' or '); }})()", .{code}))) catch {
