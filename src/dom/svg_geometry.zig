@@ -633,7 +633,8 @@ pub const Drawing = struct {
 
     /// `begin` for a picture of `svg`, the root of a file of its own, as large as `size`.
     ///
-    /// `is_image`: it is a picture in a page, which is as large as its place says: one with a width and a height and no `viewBox` has one that is as large as these. (No text says so, and Chrome, Firefox and
+    /// `is_image`: it is a picture in a page, which is as large as its place says: one with a width and a height and no `viewBox` has one that is as large as these, and `none` for
+    /// its `preserveAspectRatio`: it is stretched to its place. (No text says so, and Chrome, Firefox and
     /// Safari do it: SVGSVGElement::CurrentViewBoxRect, SVGSVGElement::GetViewBoxTransform with ShouldSynthesizeViewBox, RenderSVGViewportContainer; read for the rule. An `<object>` shows a document, which has
     /// none.)
     pub fn beginFile(allocator: Allocator, svg: *NodeBase, size: [2]f64, is_image: bool, host: *const Host) Error!?*Drawing {
@@ -657,6 +658,11 @@ pub const Drawing = struct {
         // (Of what the root shows: all of its `viewBox`, or as many pixels as its place has.)
         const whole: Rect = if (all.width > 0 and all.height > 0) all else .{ .width = self.place.width, .height = self.place.height };
         return .{ .x = whole.x + whole.width * part.x / 100, .y = whole.y + whole.height * part.y / 100, .width = whole.width * part.width / 100, .height = whole.height * part.height / 100 };
+    }
+
+    fn hasViewBox(node: *NodeBase) bool {
+        const box = svg_reflection.viewBox(node.instance(), .animated);
+        return box.width > 0 and box.height > 0;
     }
 
     /// Whether anything is drawn of what is in `node`, an svg element: "a value of zero disables rendering of the element" (8.6).
@@ -1560,8 +1566,10 @@ pub const Drawing = struct {
     pub fn viewBoxOf(self: *const Drawing, node: *NodeBase, width: f64, height: f64) Matrix {
         const view: svg_view.View = (if (node == self.svg) self.view else null) orelse .{};
         const box = self.boxOfView(node);
+        // (`none` for the `viewBox` of a picture that has none of its own.)
+        const is_own = node == self.svg and view.box == null and self.own_box.width > 0 and self.own_box.height > 0 and !hasViewBox(node);
         const matrix: Matrix = if (box.width > 0 and box.height > 0 and width > 0 and height > 0)
-            fitted(view.ratio orelse svg_reflection.preserveAspectRatio(node.instance(), .animated), box, width, height)
+            fitted(view.ratio orelse if (is_own) .{ .@"align" = .none, .meet_or_slice = .meet } else svg_reflection.preserveAspectRatio(node.instance(), .animated), box, width, height)
         else
             .identity;
         return if (view.transform) |more| matrix.multiply(more) else matrix;
