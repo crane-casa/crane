@@ -123,6 +123,9 @@
     .{ .name = "tests-arm", .command = "zig build test -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j8 --summary line", .retry = "zig build crane-check lints check-src-tests -j4 --summary line", .system = .linuxarm, .stands = .behind, .within = 5, .minutes = 120 },
     // Crane with every page in its one process, as iOS and a program that it is built into have it (GitHub #2149).
     .{ .name = "one-process", .command = "zig build test -Dplatform-without=page_processes -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j8 --summary line", .retry = "zig build check-tests -Dplatform-without=page_processes -Dstrip-tests -j4 --summary line", .system = .linuxarm, .stands = .behind, .within = 5, .minutes = 120 },
+    // The second run of tests/devtools, with a process for each page, leaves out the tests that never ask whether pages have one (GitHub #2662).
+    // Here nobody is left out, and a test that never asked and does not pass fails the run: then the leaving out is wrong.
+    .{ .name = "devtools-all", .command = "zig build test-launch -Dspec=devtools -Dpage-processes-all -Dstrip-tests -Dlaunch-seed=random -j2 --summary line", .system = .linuxarm, .stands = .behind, .within = 24, .daily = true, .minutes = 90 },
     .{
         // Every number that a page or a client can give, made extreme (tools/number_hunt.zig): which one ends the browser, stands still or takes
         // more than 4 GB. The limit is long, for beside other work a select with 65,536 options takes half a minute.
