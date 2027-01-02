@@ -10067,3 +10067,52 @@ test "a column ends between the padding of a fieldset and its border, which are 
         },
     });
 }
+
+test "the columns of a fieldset with a height of 0 are as high as those of one without a height (HTML 15.3.12, GitHub #1603)" {
+    // Chrome 160 takes a height of 0 for none there, and its numbers are these. Firefox 162 has them but for "30 in a fieldset, height 0", which is in thirty pieces of 1 px there, and Safari 27.3 but for the last one, which it has in three
+    // pieces, and for a float that is no legend. In a `<div>` of no height the columns are 1 px high in Chrome, Firefox and Crane, and as high as without one in Safari.
+    try test_page.expectPieces(&.{
+        .{
+            .what = "legend floats, no height",
+            .page =
+            \\<fieldset t=f style="margin:0 2px;border:2px solid;padding:3.5px 7.5px 6.25px;display:flow-root;columns:60px;column-gap:0;width:200px"><legend t=l style="padding:0 2px;float:left;border:5px solid"></legend></fieldset>
+            ,
+            .browser = "f=2,0,219,23.75 | l=11.5,5.5,14,10",
+        },
+        .{
+            .what = "legend floats, height 0",
+            .page =
+            \\<fieldset t=f style="margin:0 2px;border:2px solid;padding:3.5px 7.5px 6.25px;display:flow-root;height:0;columns:60px;column-gap:0;width:200px"><legend t=l style="padding:0 2px;float:left;border:5px solid"></legend></fieldset>
+            ,
+            .browser = "f=2,0,219,13.75 | l=11.5,5.5,14,10",
+        },
+        .{
+            .what = "a div floats, height 0",
+            .page =
+            \\<fieldset t=f style="margin:0 2px;border:2px solid;padding:3.5px 7.5px 6.25px;display:flow-root;height:0;columns:60px;column-gap:0;width:200px"><div t=l style="float:left;border:5px solid"></div></fieldset>
+            ,
+            .browser = "f=2,0,219,13.75 | l=11.5,5.5,10,10",
+        },
+        .{
+            .what = "30 in a fieldset, height 0",
+            .page =
+            \\<fieldset t=f style="margin:0 2px;border:2px solid;padding:3.5px 7.5px 6.25px;display:flow-root;height:0;columns:60px;column-gap:0;width:200px"><div t=l style="height:30px"></div></fieldset>
+            ,
+            .browser = "f=2,0,219,13.75 | l=11.5,5.5,66.667,10 + 78.167,5.5,66.667,10 + 144.833,5.5,66.667,10",
+        },
+        .{
+            .what = "30 in a fieldset, height 10",
+            .page =
+            \\<fieldset t=f style="margin:0 2px;border:2px solid;padding:3.5px 7.5px 6.25px;display:flow-root;height:10px;columns:60px;column-gap:0;width:200px"><div t=l style="height:30px"></div></fieldset>
+            ,
+            .browser = "f=2,0,219,23.75 | l=11.5,5.5,66.667,10 + 78.167,5.5,66.667,10 + 144.833,5.5,66.667,10",
+        },
+        .{
+            .what = "fieldset in a fieldset, height 0",
+            .page =
+            \\<fieldset t=f style="margin:0 2px;border:2px solid;padding:3.5px 7.5px 6.25px;display:flow-root;height:0;columns:60px;column-gap:0;width:200px"><fieldset t=l style="margin:0 2px;border:2px solid;padding:3.5px 7.5px 6.25px;display:flow-root"></fieldset></fieldset>
+            ,
+            .browser = "f=2,0,219,13.75 | l=13.5,5.5,62.667,13.75",
+        },
+    });
+}
