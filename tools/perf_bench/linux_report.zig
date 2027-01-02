@@ -121,7 +121,7 @@ const measures = std.enums.values(Measure);
 /// pairs read. Null where the test has no such figure - a page left alone has
 /// no time - or it is nothing at all.
 fn figure(c: *const Cell, m: Measure) ?f64 {
-    if (c.ok == 0) return null;
+    if (c.ok == 0 or startMadeLonger(c)) return null;
     const v: f64 = switch (m) {
         .time => c.time_ms orelse return null,
         .memory => @floatFromInt(c.footprint orelse return null),
@@ -129,6 +129,20 @@ fn figure(c: *const Cell, m: Measure) ?f64 {
         .cycles => c.cycles_per_sample orelse return null,
     };
     return if (v > 0) v else null;
+}
+
+/// The rounds of the Linux series whose runner held the rows of all rounds
+/// before while it started the browsers (GitHub #2711). A start is a fork of the
+/// runner, which copies the page tables of what it holds: each start of each
+/// browser was 20 ms longer in round 28L, 40 in 35L, and nothing says how much of
+/// one. Round 33L timed every browser on every page, for which it read no rows.
+/// From 36L on the runner gives them back first (runner.zig `Before`).
+const rounds_of_longer_starts = [_]u32{ 28, 29, 30, 31, 32, 34, 35 };
+
+fn startMadeLonger(c: *const Cell) bool {
+    // The weeks on a Mac have rounds of their own.
+    if (c.kind != .startup or std.mem.startsWith(u8, c.host.os, "macOS")) return false;
+    return std.mem.indexOfScalar(u32, &rounds_of_longer_starts, c.round) != null;
 }
 
 /// How many calls one repeat of the test makes: `figure` over it is one
@@ -521,6 +535,14 @@ const Page = struct {
         const values = try p.arena.alloc(f64, set.len);
         for (set, values) |t, *v| v.* = p.value(m, engine, t) orelse 0;
         return whole(p.arena, m, values);
+    }
+
+    /// Whether `round` has a start of Crane that its runner made longer.
+    fn startsLonger(p: *const Page, round: u32) bool {
+        const rows = p.rows.of.getPtr(.{ .round = round, .engine = .crane }) orelse return false;
+        var it = rows.valueIterator();
+        while (it.next()) |c| if (startMadeLonger(c.*)) return true;
+        return false;
     }
 
     fn shows(p: *const Page, engine: EngineName) bool {
@@ -1256,6 +1278,10 @@ fn writeDays(w: W, p: *const Page, s: *const Series, m: Measure) !void {
         1 => try w.writeAll(" One more is left out: what its page does was changed between two rounds."),
         else => |left| try w.print(" {d} more are left out: what their pages do was changed between two rounds.", .{left}),
     }
+    if (m == .time) for (s.rounds) |r| if (p.startsLonger(r.round)) {
+        try w.writeAll(" The start of the browser is not in it: on some days the measuring program added up to 40 ms to it.");
+        break;
+    };
     // Where the series began, while a bar for it would reach over the chart.
     if (first.day < slots[0].?.day and first.crane.get(m) > top) {
         try w.print(" On {s} it was ", .{try dayText(p.arena, first.day, Civil.of(first.day).y != Civil.of(latest.day).y)});
@@ -1624,6 +1650,7 @@ fn writeBehind(w: W, p: *const Page, m: Measure) anyerror!void {
 /// page reads did not move during a repeat (Crane's moves in steps of 125 us).
 fn why(cell: ?*const Cell, m: Measure) []const u8 {
     const c = cell orelse return "not run";
+    if (startMadeLonger(c)) return "not comparable";
     if (c.ok > 0) return if (m == .time and c.time_ms != null) "too short" else "no result";
     return switch (c.failure orelse return "no result") {
         .ok => "no result",
@@ -2160,6 +2187,7 @@ fn writeMethod(w: W, p: *const Page) !void {
     const all = if (p.engines.len > 2) try std.fmt.allocPrint(arena, "all {s} browsers", .{try countWord(arena, p.engines.len)}) else "both browsers";
     try w.print("<li><strong>Wall time</strong>, <strong>instructions</strong> and <strong>CPU cycles</strong> add up the tests that {s} finished. Every process of a browser counts.</li>\n<li><strong>Memory</strong> is what all processes of the browser hold when the test ends, shared program files left out.</li>\n", .{all});
     try writeFrom(w, p);
+    if (p.startsLonger(p.round)) try w.writeAll("<li>The start of a browser is in no sum of this round: the measuring program made it up to 40 ms longer.</li>\n");
     if (countedOf(p, p.round)) |share| try w.print("<li>Crane is built with a count of how often each part of its code runs: {d} of each 100 counts fitted this round&rsquo;s.</li>\n", .{whole100(share)});
     if (p.shows(.lightpanda)) try w.writeAll("<li>Lightpanda decodes no images and lays nothing out. Its short bars there are work that it leaves out.</li>\n");
     if (p.anyCell(.chrome)) |c| if (hasFlag(c, "--no-sandbox")) try w.writeAll("<li>Chrome runs with <code>--no-sandbox</code>, because the machine lets no other program make the namespaces that its sandbox needs. Firefox needs no such flag.</li>\n");

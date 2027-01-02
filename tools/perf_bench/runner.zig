@@ -203,6 +203,11 @@ pub fn mergeJournals(arena: Allocator, parts: []const []const u8, pages: []const
 }
 
 /// The rows of the rounds before this one, and the memory that they are in.
+/// The run gives it back once it has its plan, before it starts an engine
+/// (GitHub #2711): a start is a fork of the runner (std's `spawn`), which copies
+/// the page tables of all that the runner holds, and the launch is timed from
+/// before it. With the 200 MB of journals of 21 rounds read, each start of each
+/// browser was some 40 ms longer, and a little more with every round.
 pub const Before = struct {
     records: []const journal.Record,
     memory: *std.heap.ArenaAllocator,
@@ -1009,7 +1014,14 @@ pub const Runner = struct {
         self.journal_writer = self.journal_file.writer(self.io, &self.journal_buf);
         var plan_arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer plan_arena.deinit();
-        if (self.config.before) |before| try self.planRound(plan_arena.allocator(), before.records);
+        if (self.config.before) |before| {
+            defer {
+                before.memory.deinit();
+                before.memory.* = .init(before.memory.child_allocator);
+                self.config.before = null;
+            }
+            try self.planRound(plan_arena.allocator(), before.records);
+        }
         defer self.config.standing = &.{};
         var shared: Shared = .{};
         self.shared = &shared;
