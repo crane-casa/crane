@@ -155,6 +155,12 @@ pub const DocumentState = struct {
     }
 };
 
+/// The most nodes that the use elements of one document make together. (TODO: nobody counts them yet.)
+pub const most_instances = 1_000_000;
+
+/// A test's own `most_instances` for `document`.
+pub fn limitInstances(_: *Instance, _: usize) void {}
+
 /// The bit that `id` chooses of the document's word of the IDs that its use elements name (NodeBase.DocumentBits.use_ids).
 pub inline fn bitOf(id: ValueId) u32 {
     return @as(u32, 1) << @truncate(@backingInt(id));
