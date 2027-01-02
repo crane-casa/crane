@@ -232,7 +232,8 @@ test "a Crane that has every page in its one process is tested behind main" {
     // On Linux for every landing, on macOS for the commit of each night.
     var on_linux: usize = 0;
     var on_macos: usize = 0;
-    for (table) |c| if (std.mem.find(u8, c.command, " -Dplatform-without=page_processes ") != null) {
+    for (table) |c| if (std.mem.startsWith(u8, c.name, "one-process") and !std.mem.startsWith(u8, c.name, "one-process-starts")) {
+        try testing.expect(std.mem.find(u8, c.command, " -Dplatform-without=page_processes ") != null);
         try testing.expect(std.mem.startsWith(u8, c.command, "zig build test ") and c.stands == .behind and c.when == .always);
         // A test that does not compile there has no name: who is asked again compiles them all.
         try testing.expect(std.mem.startsWith(u8, c.retry.?, "zig build check-tests -Dplatform-without=page_processes "));
@@ -241,6 +242,17 @@ test "a Crane that has every page in its one process is tested behind main" {
     };
     try testing.expectEqual(1, on_linux);
     try testing.expectEqual(1, on_macos);
+}
+
+test "the release that has every page in its one process is made once a day on each system, and answers its smoke" {
+    // Its tests are a Debug build's. What an embedder ships is this one, and nobody made it (GitHub #2149).
+    var on: [2]usize = .{ 0, 0 };
+    for (table) |c| if (std.mem.startsWith(u8, c.name, "one-process-starts")) {
+        try testing.expect(std.mem.startsWith(u8, c.command, "zig build crane-release crane-smoke ") and std.mem.find(u8, c.command, " -Dplatform-without=page_processes ") != null);
+        try testing.expect(c.stands == .behind and c.daily and c.when == .always and c.system != .linux);
+        on[@intFromBool(c.system == .macos)] += 1;
+    };
+    try testing.expectEqual([2]usize{ 1, 1 }, on);
 }
 
 test "the browser is given extreme numbers once a day" {
