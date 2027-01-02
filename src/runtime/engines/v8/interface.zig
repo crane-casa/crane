@@ -2777,6 +2777,27 @@ pub fn isOnGlobalChain(comptime name: []const u8) bool {
     }
 }
 
+/// The current context, taken where a path of an indexed read uses it - wrapping or
+/// converting an item, or the realm of an error - and not for an index past
+/// the end, which answers kNo. Owned: v8_Isolate_GetCurrentContext allocates a
+/// Global per call. (Not in `V8Interface`: a type in there that needs nothing of
+/// its interface has the name of the interface that the compiler came to first,
+/// another one in each program and after many a change.)
+const CurrentContext = struct {
+    isolate: *v8.Isolate,
+    owned: ?*v8.Context = null,
+
+    fn get(self: *@This()) ?*v8.Context {
+        if (self.owned == null) self.owned = v8.v8_Isolate_GetCurrentContext(self.isolate);
+        return self.owned;
+    }
+
+    fn release(self: *@This()) void {
+        if (self.owned) |c| v8.v8_Context_Dispose(c);
+        self.owned = null;
+    }
+};
+
 pub fn V8Interface(comptime Interface: type) type {
     // Validate interface type at compile time
     const iface_info = @typeInfo(Interface);
@@ -6088,24 +6109,6 @@ pub fn V8Interface(comptime Interface: type) type {
         noinline fn indexedPropertyGetterSteps(index: u32, info: *const v8.PropertyCallbackInfo) v8.Intercepted {
             const indexed_getter = @field(Interface, indexed_getter_name.?);
             const isolate = info.getIsolate();
-            // The current context, taken where a path uses it - wrapping or
-            // converting an item, or the realm of an error - and not for an
-            // index past the end, which answers kNo. Owned:
-            // v8_Isolate_GetCurrentContext allocates a Global per call.
-            const CurrentContext = struct {
-                isolate: *v8.Isolate,
-                owned: ?*v8.Context = null,
-
-                fn get(self: *@This()) ?*v8.Context {
-                    if (self.owned == null) self.owned = v8.v8_Isolate_GetCurrentContext(self.isolate);
-                    return self.owned;
-                }
-
-                fn release(self: *@This()) void {
-                    if (self.owned) |c| v8.v8_Context_Dispose(c);
-                    self.owned = null;
-                }
-            };
             var current_context: CurrentContext = .{ .isolate = isolate };
             defer current_context.release();
 

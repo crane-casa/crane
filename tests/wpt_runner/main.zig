@@ -1770,7 +1770,7 @@ fn flushOutput() void {
 /// of a baseline, and it is what lets a CI job go red. Returning an error from
 /// main would do it too, but it would print a stack trace, and a run that
 /// correctly detected a regression is not a crash.
-pub fn main(init: std.process.Init) !void {
+pub fn main(init: @import("error_order").Before(std.process.Init)) !void {
     // The main thread's alternate signal stack, for the life of the process
     // (platform 6.4): std_options sets std's own off.
     _ = @import("platform").attachSignalStack();
