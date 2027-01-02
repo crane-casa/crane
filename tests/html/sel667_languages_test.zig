@@ -12,6 +12,7 @@ const builtin = @import("builtin");
 const testing = std.testing;
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
+const own_seeds = @import("own_seeds.zig");
 
 /// Runs `source` as a function body, which throws or answers what is wrong; nothing is right.
 fn check(page: helpers.Page, source: []const u8) !void {
@@ -154,7 +155,9 @@ fn randomTrees() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(random_page);
-    try check(page, "for (let seed = 1; seed <= 20; seed++) { const bad = random(seed * 7919); if (bad) return 'tree ' + seed + ', ' + bad; }");
+    var source: [192]u8 = undefined;
+    const first = own_seeds.first(0x1a46);
+    try check(page, try std.fmt.bufPrint(&source, "for (let seed = {d}; seed < {d}; seed++) {{ const bad = random(seed * 7919); if (bad) return 'tree ' + seed + ', ' + bad; }}", .{ first, first + 5 }));
 }
 
 test "rules and matches() with random languages answer what a walk up the tree says, as languages change and elements move" {

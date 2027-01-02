@@ -1242,6 +1242,12 @@ const appearance_disabling: LonghandSet = blk: {
     break :blk set;
 };
 
+/// An effect gives `l` a value in `style`, which is made without a cascade of that (effect_stack.zig `moved`): the value is the page's then, as one that an effect gives in the cascade is
+/// (`Builder.declares`), and what it says of a control's look too. A button is drawn by its style for as long as the green of a class that it has lost fades.
+pub fn noteEffectOn(style: *ComputedStyle, l: Longhand) void {
+    if (appearance_disabling.contains(l) and style.keyword(.appearance) != .none) style.flags.has_own_look = true;
+}
+
 /// What chooses the font of an element, beside its size: computed with that
 /// where it is declared (`Builder.ensureFontSize`), for a length in ex, cap or
 /// ch is made of it (CSS Values 4 6.1.1): what puts the axes of a variable font

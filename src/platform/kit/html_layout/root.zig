@@ -2190,6 +2190,7 @@ test {
     _ = @import("inline.zig");
     _ = @import("layout_test.zig");
     _ = @import("incremental_test.zig");
+    _ = @import("smallest_page.zig");
     _ = @import("depth_test.zig");
     _ = @import("scroll_test.zig");
     _ = @import("anchors_test.zig");

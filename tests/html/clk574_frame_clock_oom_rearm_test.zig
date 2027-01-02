@@ -362,7 +362,7 @@ test "clk574: while memory stays out the loop retries the frame clock once per r
     const waiting: give_up.Deadline = .default();
     while (waiting.on("a span with a second try of the frame clock")) {
         turns = try loop_settle.turnsWithin(fixture.browser, exhausted_span_ms);
-        if (turns >= 2 or !event_loop.hasPendingWork()) break;
+        if ((turns >= 2 and fixture.injector.induced) or !event_loop.hasPendingWork()) break;
     }
     const still_waiting = frames.waitingCallbacks() != 0;
     const pending_work = event_loop.hasPendingWork();
@@ -446,9 +446,18 @@ test "evt657 open request: while memory stays out, a request that is open turns 
 
     fixture.injector.arm(.from, 0);
     const while_open = try loop_settle.turnsWithin(fixture.browser, exhausted_span_ms);
+    // What ends is taken when the network's threads have brought it, which on a loaded machine is not in this span or the next (GitHub #2643): the
+    // span counts that begins when taking it has failed once.
+    fixture.injector.arm(.from, 0);
     try held.answer();
-    const once_ended = try loop_settle.turnsWithin(fixture.browser, exhausted_span_ms);
-    if (!fixture.injector.disarm()) return error.NothingFailed;
+    const ending: give_up.Deadline = .default();
+    var before_it: u64 = 0;
+    while (!fixture.injector.induced) {
+        if (!ending.on("the end of the request to be taken without memory")) return error.NothingFailed;
+        before_it = @max(before_it, try loop_settle.turnsWithin(fixture.browser, exhausted_span_ms));
+    }
+    const once_ended = @max(before_it, try loop_settle.turnsWithin(fixture.browser, exhausted_span_ms));
+    _ = fixture.injector.disarm();
     // A frame's interval is 16 ms; with room for the loop's other wake-ups.
     const most = 2 * (exhausted_span_ms / 16) + 10;
     if (while_open > 20 or once_ended > most) {

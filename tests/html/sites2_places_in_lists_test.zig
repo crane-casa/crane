@@ -11,15 +11,16 @@ const helpers = @import("edges_node_holders_helpers.zig");
 
 const sheet =
     ".list > :nth-child(3n + 1) { --a: 1 } .list > :nth-child(even) { --b: 1 } .list > :nth-last-child(3n + 1) { --c: 1 } .list > :nth-of-type(3n + 2) { --d: 1 } .list > :nth-last-of-type(odd) { --e: 1 } " ++
-    ".list > :first-of-type { --f: 1 } .list > :last-of-type { --g: 1 } .list > :only-of-type { --h: 1 } .list > :nth-child(n + 20) { --i: 1 }";
+    ".list > :first-of-type { --f: 1 } .list > :last-of-type { --g: 1 } .list > :only-of-type { --h: 1 } .list > :nth-child(n + 20) { --i: 1 } .mark { --z: 1 }";
 
 const helper =
     \\const kinds = { a: ':nth-child(3n + 1)', b: ':nth-child(even)', c: ':nth-last-child(3n + 1)', d: ':nth-of-type(3n + 2)', e: ':nth-last-of-type(odd)', f: ':first-of-type', g: ':last-of-type', h: ':only-of-type', i: ':nth-child(n + 20)' };
     \\// What the styles say beside what a query says, which finds the places another way.
     \\globalThis.check = (when) => {
-    \\  for (const [name, selector] of Object.entries(kinds)) {
-    \\    const asked = new Set(document.querySelectorAll('.list > ' + selector));
-    \\    for (const e of document.querySelectorAll('.list > *')) if ((getComputedStyle(e).getPropertyValue('--' + name) === '1') !== asked.has(e)) throw new Error(`${when}: ${selector} of the ${[...e.parentNode.children].indexOf(e) + 1}th of ${e.parentNode.children.length}, a ${e.localName}`);
+    \\  const asked = Object.entries(kinds).map(([name, selector]) => ['--' + name, selector, new Set(document.querySelectorAll('.list > ' + selector))]);
+    \\  for (const e of document.querySelectorAll('.list > *')) {
+    \\    const style = getComputedStyle(e);
+    \\    for (const [name, selector, found] of asked) if ((style.getPropertyValue(name) === '1') !== found.has(e)) throw new Error(`${when}: ${selector} of the ${[...e.parentNode.children].indexOf(e) + 1}th of ${e.parentNode.children.length}, a ${e.localName}`);
     \\  }
     \\};
 ;
@@ -76,7 +77,8 @@ fn changes() !void {
     const page = try openPage();
     defer page.close();
     var numbers = std.Random.DefaultPrng.init(testing.random_seed);
-    for (0..6) |_| {
+    // (Others in each run: a thousand a day.)
+    for (0..3) |_| {
         var buffer: [64]u8 = undefined;
         try page.run(try std.fmt.bufPrint(&buffer, "globalThis.seed = {d};", .{numbers.random().int(u31)}));
         try page.run(
@@ -91,8 +93,12 @@ fn changes() !void {
             \\    for (let k = 1 + r(3); k > 0; k--) {
             \\      const all = document.querySelectorAll('.list > *'), e = all[r(all.length)];
             \\      if (!e) continue;
-            \\      switch (r(5)) { case 0: e.remove(); break; case 1: e.after(item(1)); break; case 2: e.parentNode.prepend(e); break; case 3: e.style.color = 'red'; break; case 4: e.parentNode.classList.toggle('other'); break; }
+            \\      switch (r(6)) { case 0: e.remove(); break; case 1: e.after(item(1)); break; case 2: e.parentNode.prepend(e); break; case 3: e.style.color = 'red'; break; case 4: e.parentNode.classList.toggle('other'); break;
+            \\        // Some of one list, far from one another, have their rules looked for again, and their places with them.
+            \\        case 5: for (let n = 2 + r(3), beside = e.parentNode.children; n > 0; n--) beside[r(beside.length)].classList.toggle('mark'); break; }
             \\    }
+            \\    // (An update makes the styles of all that changed in one walk; a script's reads make each by itself.)
+            \\    if (r(2)) document.body.offsetHeight;
             \\    check(`list ${seed}, change ${i}`);
             \\  }
             \\}

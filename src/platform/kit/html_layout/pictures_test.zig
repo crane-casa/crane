@@ -161,3 +161,34 @@ test "the pictures of a marker beside its item make the first line of that as hi
     try testing.expectEqual(@as(f64, 20), (try f.rect(li)).height);
     try testing.expectEqual(@as(usize, 0), f.doc().tree.markers.count());
 }
+
+test "a marker that has its item's own letters is none beside it, whether the source names it or not (GitHub #2644)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var item = test_tree.block();
+    item.display.list_item = true;
+    const li = try f.tree.element(body, "li", item);
+    const text = try f.tree.text(li, "XX");
+    try f.start();
+    const height = (try f.rect(li)).height;
+    // A rule for another item came: from here on the source names this one's marker too, and nobody says so, for nothing of it is another.
+    var beside = test_tree.inlineBox();
+    beside.list_style_position = .outside;
+    const marker = try f.tree.pseudo(li, .marker, "", beside);
+    f.tree.at(text).text = "XX XX";
+    f.mutated(text, .text);
+    try f.expectWhole();
+    try testing.expectEqual(@as(usize, 0), f.doc().tree.markers.count());
+    try testing.expectEqual(height, (try f.rect(li)).height);
+    // One of its own letters is one, until the item has the same.
+    f.tree.at(marker).style.font_size = 40;
+    f.restyled(li);
+    try f.expectWhole();
+    try testing.expectEqual(@as(usize, 1), f.doc().tree.markers.count());
+    try testing.expect((try f.rect(li)).height > height + 20);
+    f.tree.at(li).style.font_size = 40;
+    f.restyled(li);
+    try f.expectWhole();
+    try testing.expectEqual(@as(usize, 0), f.doc().tree.markers.count());
+}

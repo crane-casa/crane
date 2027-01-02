@@ -1118,6 +1118,7 @@ pub fn moved(allocator: Allocator, element: *runtime.Instance, base: *const Comp
         for (composited.keys(), composited.values()) |l, v| {
             v.retain();
             try style.set(l, try interpolation.clampFinal(allocator, l, v));
+            css.cascade.noteEffectOn(style, l);
         }
     }
     kept.at = component(element, null);
