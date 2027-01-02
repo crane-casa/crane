@@ -2539,11 +2539,13 @@ const Pass = struct {
         const node = if (first == none) 0 else tree.get(first).node.id;
         if (tree.has_turned) {
             if (node != tree.lines_of.node) return error.Whole;
+            // (The first turned box may have come in this pass, behind the body's new style, which nobody looked at then: `checkPage`.)
+            if (first != none) tree.lines_of.body.direction = tree.get(first).style.direction;
         } else {
             tree.lines_of.node = node;
             tree.lines_of.body = if (first == none) .{} else .of(tree.get(first).style);
-            if (tree.get(tree.root).style.direction != tree.principalBy(first).direction) return error.Whole;
         }
+        if (tree.get(tree.root).style.direction != tree.principalBy(first).direction) return error.Whole;
         const before = tree.viewport_body;
         const now = fragments.bodyOfViewport(tree);
         if (now == before) return;

@@ -40,9 +40,11 @@ pub const Marks = struct {
         const at: dl.Point = .{ .x = number(what.box.x), .y = number(what.box.y) };
         const box: dl.Rect = .of(at.x, at.y, number(what.box.width), number(what.box.height));
         if (what.begins and is_page) {
-            if (attribute(element, "id")) |id| if (id.len != 0) try to.place(id, at);
-            if (data.name.is(.html, "a")) if (attribute(element, "name")) |name| if (name.len != 0) try to.place(name, at);
-            if (levelOf(data.name)) |level| try self.heading(element, level, at);
+            // (Where it is seen: a transform may have it on another sheet.)
+            const seen: dl.Point = .{ .x = number(what.whole.x), .y = number(what.whole.y) };
+            if (attribute(element, "id")) |id| if (id.len != 0) try to.place(id, seen);
+            if (data.name.is(.html, "a")) if (attribute(element, "name")) |name| if (name.len != 0) try to.place(name, seen);
+            if (levelOf(data.name)) |level| try self.heading(element, level, seen);
         }
         if (box.width <= 0 or box.height <= 0) return;
         const is_link = data.name.is(.html, "a") or data.name.is(.html, "area") or data.name.is(.svg, "a");
