@@ -172,7 +172,7 @@ LLVM works in one thread in the second and the third step. On Linux it begins wi
 
 The linker can do the third and the fourth as one step, and did: it held the whole program beside what its eight threads needed. The parts are those that it would make ([`tools/llvm_parts/cut.zig`](../tools/llvm_parts/cut.zig)), and LLVM is told the same of each, so nothing about the program changes. A test makes a small program both ways and compares the two files (`tests/release/counted_profile_test.zig`): it fails when a new version of LLVM divides a program in another way or has a new word for something. A program for macOS is divided by the places of its functions, so that they stand in the program as before; the linker made it in one part, because Mach-O objects cannot say all that the parts have to know of each other, and the tool says it for them.
 
-The library (`crane-lib-release`) and a counting console have no third and no fourth step: LLVM makes their machine code in the second.
+The library (`crane-lib-release`) has no third and no fourth step: LLVM makes its machine code in the second. A quick build (below) has none either.
 
 In billion instructions and GB for each process, with a counted profile that fits 97 percent of the counts, December 31, 2026. A release in one part is main's of that day, whose profile fitted 87 percent, so it is a little larger than it had to be:
 
@@ -190,6 +190,43 @@ In billion instructions and GB for each process, with a counted profile that fit
 `crane-webdriver` has no browser in it (GitHub #2610): it starts a `crane` for each session, the one beside it or that of `--crane=<path>`, and drives it over its DevTools pipe ([docs/devtools.md](devtools.md)), as chromedriver, geckodriver and safaridriver drive theirs. From an empty cache it is built in two minutes, with 0.8 GB in the largest process, and is a program of 1 MB. So whoever needs both builds `crane-release crane-webdriver-release`, and the browser that WebDriver drives is the one that ships. Until January 1, 2027 it was a browser of its own, which took as long as the release.
 
 **Where no program may start another one** (`-Dplatform-without=page_processes`, and iOS) `crane-webdriver` has the browser in it, with every session in the one process, by the same code of a session (`src/webdriver/in_process.zig`). A program that has Crane built in takes that module for a WebDriver server of its own. Such a build of it is as large as the browser and is made in one compile.
+
+### A quick build
+
+A release after a change of one line is all of the work above once more: what runs is optimized as one program, so a change anywhere in it is a change of all of it. `-Dquick-release` makes a program for an answer and not to ship: does the web test pass, does the change cost instructions.
+
+```bash
+zig build crane-release -j2 -Dquick-release          # zig-out/quick/crane, and crane.modes beside it
+zig build wpt-runner -j2 -Dquick-release             # zig-out/quick/wpt_runner
+zig build crane-webdriver-release -j2 -Dquick-release  # zig-out/quick/crane-webdriver, which starts the crane beside it
+```
+
+It is the release's source in the release's modes: every assertion and every check is in it, its C libraries and V8 are the same. Three things are not: LLVM's second optimization of what runs as one program together with the engine adapter, the counted profile, and debug information. In their place LLVM gets the program in 128 parts (`-Dquick-parts`), and each part once, by itself. The object of a part is kept under the sum of what the part is, so the next build makes only the parts that are others than before.
+
+How much that is, is how little a change reaches ([`split.zig`](../tools/llvm_parts/split.zig), `Choice.ofKept`):
+
+- A function is in the part of the file that it is in, whoever calls it. A call from one part to another stays a call, except that each part has a body of its own of a function of 12 instructions or less. That is the trade: with more of them the program is faster, and a change of one reaches more parts.
+- The number in the name of a generic function's copy does not say where in the source its checks stand, nor how many others there are like it ([`names.zig`](../tools/llvm_parts/names.zig)). One line more in a file changes the part that has the texts of its checks, and none of those that call it.
+- The values of errors come from a list ([`src/base/error_order.zig`](../src/base/error_order.zig)), and no part says how long an array of another part is.
+
+What no name can hide is a field more in a large structure: what reads the fields behind it is other code.
+
+In billion instructions of all processes together, January 1, 2027, with `-j4`:
+
+| | macOS arm64 | Linux x86_64 |
+| :--- | ---: | ---: |
+| crane from nothing, with the C libraries | 6,331 | 6,611 |
+| after one changed line in `src/dom/mutation.zig` | 980 | 929 |
+| after one changed function | 848 | 806 |
+| the first web tests' runner of the same tree after it | 3,828 | 3,685 |
+
+After a change it holds 3.2 GB at most, in the one process of the analysis, which is most of what is left of the work.
+
+`-Dkept-objects=<directory>` keeps the objects in one place for all trees of a machine, those of the Debug programs that are made in parts too ("A Debug build in parts", above): a part that one tree has made is there for the others. On an arm64 Mac a second tree of the same source took all 128 objects of a quick crane, and all 64 of a Debug one. What no build took for a week is deleted there, and what was taken the longest ago where the directory has more than 16 GB (`-Dkept-objects-gb`). A quick build is made for the processor of what ships, `-Dcpu` says otherwise, so the objects of one machine are right on every other one of its system and can be copied there.
+
+**It is for the answers of a change, and for nothing else.** It runs about a quarter more instructions than the release, and not evenly: read a count of it beside another quick build ([performance.md](performance.md), "Counting a change of your own"). It says what it is in `crane.modes` (`quick build, never a release`), in the web tests' journal (`"build":"quick"`) and in a freeze's BUILD_INFO (`kind=quick build`), and what publishes, times or proves takes the release's builds alone: the results page, `perf_bench`'s windows and reports, the release tool, the merge gate. `wpt_ab` takes its runner only with `--quick`, and runs what it lost again with main's quick build (`--quick-base`) before anybody believes it.
+
+**What its web tests are worth.** On January 1, 2027, on Linux x86_64, every script test that Crane runs was asked with both runners of one tree, 30,428 files. Six subtests in three files differed, each by chance: they passed in three more runs on both sides. A tree that had two past losses in it again, beside one without them, lost the same four subtests with both, and no other. The runner does not see the reference tests, in which two pages are drawn and their pictures compared: those are the web tests' own runner's, which drives `zig-out/quick/crane-webdriver` and the `crane` beside it. All 29,416 of them ended with the quick programs as with the release's, test by test.
 
 ## Getting V8
 
@@ -235,7 +272,7 @@ zig build check-crane-whole -j2      # that program's compile alone, as one piec
 zig build crane-release -j2          # the release CLI: ReleaseSafe, debug information kept (and crane.dSYM on macOS)
 zig build crane-release crane-smoke -j2  # and starts it as its users do: a page, evaluations as Puppeteer and an MCP client send them, Ctrl-C; one line, crane-smoke: PASS or FAIL
 zig build crane-release -j2 -Dcounted-profile=none  # without the count of how often each block of Crane runs: either side of a comparison of two builds (docs/releasing.md, "The counted profile")
-zig build crane-release -j2 -Dcounting-console  # zig-out/counting/crane, to count a change of your own with: never a release (docs/performance.md, "Counting a change of your own")
+zig build crane-release -j2 -Dquick-release  # zig-out/quick/crane, for an answer and never to ship: a tenth of the work after a change ("A quick build", above)
 zig build build-cost -j2 -- --build=crane -- zig build crane -j2  # what a build held in memory at one moment, and the work it took ("What a step may hold", above)
 zig build check-release-linkage -j2  # the release CLI loads only the system's libraries (with -Dtarget=<arch>-linux-gnu.2.31: and needs no newer glibc)
 zig build crane-release -j2 -Dstrip-programs  # without debug information, for a machine that only runs it ("A crash of a stripped program", below)

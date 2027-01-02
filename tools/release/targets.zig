@@ -188,7 +188,7 @@ pub fn channelOf(tag: []const u8) ?Channel {
 
 /// Why the crane whose modes file says `modes` is not what a release or a
 /// nightly packages, or null. The release build's modes begin with its root's;
-/// a counting console's begin with its own name (tests/wpt_runner/
+/// a quick build's begin with its own name (tests/wpt_runner/
 /// build_mode.zig `describe`, GitHub #805).
 pub fn modesProblem(modes: []const u8) ?[]const u8 {
     if (std.mem.startsWith(u8, modes, "optimize=root ReleaseSafe, Crane modules ReleaseSafe, ")) return null;

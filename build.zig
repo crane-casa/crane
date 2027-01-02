@@ -1654,11 +1654,11 @@ fn makeWithLlvm(b: *std.Build) void {
 /// Has every Debug program with the whole browser in it that LLVM makes - on x86-64
 /// one with the thread checker or without debug information - made in `parts` parts
 /// (tools/llvm_parts/program_in_parts.zig): the analysis ends before LLVM begins, and
-/// LLVM gets a part at a time. Read once every step exists, and after every check of
+/// LLVM gets a part at a time, whose object is in `kept`, or null in this tree's own cache. Read once every step exists, and after every check of
 /// the programs' modules: it changes what they are made from. Fails `check` with the names
 /// of the programs that say in their own code where the startup data is
 /// (src/runtime/engine_startup_of_tests.zig); the engine adapter's own tests may.
-fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath, tool: *std.Build.Step.Compile, parts: u32, stay: bool, check: *std.Build.Step) void {
+fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath, tool: *std.Build.Step.Compile, parts: u32, kept: *const program_in_parts.Programs, stay: bool, check: *std.Build.Step) void {
     const makers = startupDataMakers(b, startup_inputs);
     var programs: std.ArrayList(*std.Build.Step.Compile) = .empty;
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
@@ -1682,7 +1682,7 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
     const bare: Memory = .{ .analysis = 6_300_000_000, .of_four = 4_000_000_000, .of_many = 900_000_000 };
     const with_names: Memory = .{ .analysis = 8_000_000_000, .of_four = 6_100_000_000, .of_many = 1_800_000_000 };
     const thread_checked: Memory = .{ .analysis = 8_000_000_000, .of_four = 5_800_000_000, .of_many = 1_800_000_000 };
-    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = tool, .parts = parts };
+    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = tool, .parts = parts, .kept = kept.kept, .kept_gb = kept.kept_gb };
     var waiting: std.ArrayList(u8) = .empty;
     for (programs.items) |program| {
         const root = program.root_module;
@@ -1701,7 +1701,7 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
 }
 
 /// Has every release that LLVM makes at its compile and not at its link - the library, a
-/// counting console - analysed and optimized by processes of their own too: they have the
+/// quick build - analysed and optimized by processes of their own too: they have the
 /// modules of those that `addProgram` makes so, whose functions of `callconv(hot)` are left to
 /// LLVM (`ModuleConfig.copied_by_llvm`). Read when `compileInParts` is, for its reasons.
 fn compileReleasesApart(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, copied: *const std.AutoHashMapUnmanaged(*std.Build.Module, void), releases: *const program_in_parts.Programs) void {
@@ -1714,8 +1714,15 @@ fn compileReleasesApart(b: *std.Build, graph: *ModuleGraph, engine: *const engin
         if (program.generated_bin == .none or !engine.isLinkedInto(root)) continue;
         if (copied.contains(graph.moduleAt(root, "src/base/invariant.zig") orelse continue)) programs.append(b.allocator, program) catch @panic("OOM");
     }
-    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = releases.tool, .parts = 1, .analysis_memory = releases.analysis_memory, .llvm_memory = releases.llvm_memory };
-    for (programs.items) |program| _ = made.make(program);
+    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = releases.tool, .parts = 1, .analysis_memory = releases.analysis_memory, .llvm_memory = releases.llvm_memory, .kept = releases.kept, .kept_gb = releases.kept_gb };
+    for (programs.items) |program| {
+        // One with debug information - the library, which ships - is in one part, as an embedder's linker gets it.
+        made.kept_parts = if (program.root_module.strip == true) releases.kept_parts else 1;
+        // However small they are: what is in a part is what a change has made again.
+        made.least = if (made.kept_parts > 1) 1 else null;
+        if (made.kept_parts > 1) made.llvm_memory = 1_700_000_000;
+        _ = made.make(program);
+    }
 }
 
 /// Whether LLVM makes the code of `program`, a Debug one with the whole browser in it.
@@ -4248,7 +4255,13 @@ fn crashReportModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
 }
 
 pub fn build(b: *std.Build) void {
-    const target = b.standardTargetOptions(.{});
+    // Before the target, which follows it (build_mode.zig `defaultTarget`).
+    const quick_release = b.option(
+        bool,
+        "quick-release",
+        "Build crane-release, wpt-runner and crane-webdriver-release QUICKLY, for an answer and never to ship: the release's own source, modes and checks, but LLVM optimizes the program in many parts, each by itself, and keeps the object of each, so that after a change only the parts with the change are made again: a tenth of the work of a release. It runs a quarter more instructions than the release, and has no counted profile and no debug information. Without -Dcpu it is made for the processor of what ships, on every machine. The programs are in zig-out/quick/, each says what it is (crane.modes, the web tests' journal), and everything that publishes, times or proves refuses it (docs/building.md, \"A quick build\")",
+    ) orelse b.option(bool, "counting-console", "The name that -Dquick-release had until January 2027") orelse false;
+    const target = b.standardTargetOptions(.{ .default_target = runner_build_mode.defaultTarget(quick_release) });
     const optimize = b.standardOptimizeOption(.{});
 
     // The build's JavaScript engine: -Dengine, and with it every option the
@@ -7369,19 +7382,17 @@ pub fn build(b: *std.Build) void {
     // performance suite's crane_fast) and the modes file below names what was
     // built (lane norepl1: the release crane is what the merge smoke proves
     // and what the performance suite times, [ruling norepl1-1]).
-    // `-Dcounting-console` makes it a counting console instead: the same code
-    // without link-time optimization or debug information, for a lane's own
-    // counts and nothing else (GitHub #805, build_mode.zig
-    // `countingConsole`). Its modes file names it, it is installed in a
-    // directory of its own, zig-out/counting/, never where the release crane
+    // `-Dquick-release` makes it a quick build instead: the same code in parts
+    // without link-time optimization or debug information, for the answers of
+    // a change and nothing else (GitHub #805, #2201, build_mode.zig
+    // `quickBuild`). Its modes file names it, it is installed in a
+    // directory of its own, zig-out/quick/, never where the release crane
     // goes, and its compile has a name of its own, so that what a build host
     // learned of the release build's memory stays the release build's.
-    const counting_console = b.option(
-        bool,
-        "counting-console",
-        "crane-release builds a COUNTING CONSOLE, zig-out/counting/crane: the release crane's code without link-time optimization or debug information, in a fraction of the time, to count a change's instructions between two builds of your own. Never a release, a cost pair, a smoke or a published number: crane.modes names it, and the tools refuse it by that name",
-    ) orelse false;
-    const crane_release_modes = if (counting_console) runner_build_mode.countingConsole(production_build.modes) else production_build.modes;
+    releases.kept_parts = b.option(u32, "quick-parts", "In how many parts LLVM gets such a program (default 128; 1: in one)") orelse 128;
+    releases.kept = if (b.option([]const u8, "kept-objects", "Where the objects of a program in parts are kept, a quick build's and a Debug one's, for every tree of this machine (default: in this tree's own cache)")) |path| .{ .cwd_relative = path } else null;
+    releases.kept_gb = b.option(u16, "kept-objects-gb", "How many GB of objects that directory holds at most: above it those go that no build took for the longest time (default 16)");
+    const crane_release_modes = if (quick_release) runner_build_mode.quickBuild(production_build.modes) else production_build.modes;
     const crash_handler_release_mod = b.createModule(.{
         .root_source_file = b.path("tools/crash_handler.zig"),
         .target = target,
@@ -7391,7 +7402,7 @@ pub fn build(b: *std.Build) void {
     // setting, build_mode.zig `linkTimeOptimization` (addWptRunner reads it too,
     // and checkLinkedC holds both to it).
     const crane_release = addProgram(b, &engine, .{
-        .name = if (counting_console) "crane-counting" else channel.binaryName(),
+        .name = if (quick_release) "crane-quick" else channel.binaryName(),
         .modes = crane_release_modes,
         .link = engineRequest(crane_release_modes),
         .apart = &releases,
@@ -7404,7 +7415,7 @@ pub fn build(b: *std.Build) void {
             .optimize = crane_release_modes.root,
             .sanitize_c = crane_release_modes.sanitize_c,
             // Its modules follow their root in this.
-            .strip = crane_release_modes.counting_console or strip_programs,
+            .strip = crane_release_modes.quick or strip_programs,
             .imports = &.{
                 errorOrder(b, target, crane_release_modes.crane_modules),
                 .{ .name = "engine", .module = production_graph.engine },
@@ -7425,11 +7436,12 @@ pub fn build(b: *std.Build) void {
     platform_build.linkArtifact(crane_release_exe.root_module, target);
 
     // crane-webdriver as it ships: a small program, in the release crane's modes, that drives the crane beside it.
-    const webdriver_release = b.addExecutable(.{ .name = "crane-webdriver", .root_module = webdriverProgram(b, target, production_build.modes.root, strip_programs, &production_graph, one_process) });
-    if (one_process) engine.link(b, webdriver_release.root_module, engineRequest(production_build.modes));
+    const webdriver_release = b.addExecutable(.{ .name = "crane-webdriver", .root_module = webdriverProgram(b, target, crane_release_modes.root, crane_release_modes.quick or strip_programs, &production_graph, one_process) });
+    if (one_process) engine.link(b, webdriver_release.root_module, engineRequest(crane_release_modes));
     platform_build.linkArtifact(webdriver_release.root_module, target);
+    const quick_dir: std.Build.InstallDir = .{ .custom = "quick" };
     const webdriver_release_step = b.step("crane-webdriver-release", "Build the WebDriver server as the release crane is built (zig-out/bin/crane-webdriver); it starts the crane beside it");
-    webdriver_release_step.dependOn(&b.addInstallArtifact(webdriver_release, .{}).step);
+    webdriver_release_step.dependOn(&b.addInstallArtifact(webdriver_release, .{ .dest_dir = if (quick_release) .{ .override = quick_dir } else .default }).step);
 
     // The program that a counted profile is recorded in, from the release
     // crane's own compile: zig-out/recording/crane, and the names of its
@@ -7445,13 +7457,12 @@ pub fn build(b: *std.Build) void {
         recording_step.dependOn(&b.addInstallFileWithDir(recording.names, recording_dir, "crane.names").step);
         if (recording.divided_by) |profile| recording_step.dependOn(&b.addInstallFileWithDir(profile, recording_dir, "crane.divided-by").step);
         recording_step.dependOn(&b.addInstallArtifact(counted_profile_tool, .{ .dest_dir = .{ .override = recording_dir } }).step);
-    } else recording_step.dependOn(&b.addFail("recording-crane: the release crane is not optimized as one program for this target, or is a counting console; there is no counted profile of it").step);
+    } else recording_step.dependOn(&b.addFail("recording-crane: the release crane is not optimized as one program for this target, or is a quick build; there is no counted profile of it").step);
 
-    const counting_dir: std.Build.InstallDir = .{ .custom = "counting" };
     // What ships is the linked program with what its linker cannot do.
     const crane_release_program = platform_build.finished(b, crane_release_exe);
-    const install_crane_release = b.addInstallFileWithDir(crane_release_program, if (counting_console) counting_dir else .bin, channel.binaryName());
-    if (!counting_console) platform_build.installDebugInfo(b, crane_release_exe, &install_crane_release.step);
+    const install_crane_release = b.addInstallFileWithDir(crane_release_program, if (quick_release) quick_dir else .bin, channel.binaryName());
+    if (!quick_release) platform_build.installDebugInfo(b, crane_release_exe, &install_crane_release.step);
     // The release crane names its build beside itself, zig-out/bin/
     // <binary>.modes (build_mode.zig `writeModesFile`): its modes and the CPU
     // its code is for (-Dcpu, or the build host's when none is given), in a
@@ -7466,7 +7477,7 @@ pub fn build(b: *std.Build) void {
         runner_build_mode.writeModesFile(&modes_text.writer, crane_release_modes, target.result.cpu, runner_build_mode.cpuIsNative(target.query)) catch @panic("OOM");
         const modes_name = b.fmt("{s}.modes", .{channel.binaryName()});
         const modes_file = b.addWriteFiles().add(modes_name, modes_text.written());
-        install_crane_release.step.dependOn(&b.addInstallFileWithDir(modes_file, if (counting_console) counting_dir else .bin, modes_name).step);
+        install_crane_release.step.dependOn(&b.addInstallFileWithDir(modes_file, if (quick_release) quick_dir else .bin, modes_name).step);
     }
 
     // The pictures of strangers with some of their bytes changed (tools/damaged_pictures.zig; GitHub #1584), through the
@@ -7529,8 +7540,8 @@ pub fn build(b: *std.Build) void {
     // (`<binary>.counted`), where the daily performance report and the
     // nightly's notes find it. The named step fails when that is too little.
     const check_counted_step = b.step("check-counted-profile", "Fail when the release crane has no counted profile, or too much of Crane has changed since it was recorded (docs/releasing.md, \"The counted profile\")");
-    const counted_report = crane_release.counted orelse b.addWriteFiles().add("crane.counted", b.fmt("no counted profile: {s}\n", .{if (why_uncounted.len > 0) why_uncounted else "a counting console has none"}));
-    crane_release_step.dependOn(&b.addInstallFileWithDir(counted_report, if (counting_console) counting_dir else .bin, b.fmt("{s}.counted", .{channel.binaryName()})).step);
+    const counted_report = crane_release.counted orelse b.addWriteFiles().add("crane.counted", b.fmt("no counted profile: {s}\n", .{if (why_uncounted.len > 0) why_uncounted else "a quick build has none"}));
+    crane_release_step.dependOn(&b.addInstallFileWithDir(counted_report, if (quick_release) quick_dir else .bin, b.fmt("{s}.counted", .{channel.binaryName()})).step);
     for ([_]struct { *std.Build.Step, []const []const u8 }{ .{ crane_release_step, &.{"--warn=true"} }, .{ check_counted_step, &.{} } }) |asked| {
         const step, const how = asked;
         const check = b.addRunArtifact(counted_profile_tool);
@@ -8183,18 +8194,19 @@ pub fn build(b: *std.Build) void {
     ) orelse false;
 
     // The PRODUCTION run has no browser in it (GitHub #2040): it drives the release crane beside it, the program that ships, over its DevTools pipe. So the
-    // step makes both, and where crane-release has just been made it takes seconds. Nothing runs so where no program may start another one.
-    const wpt_runner_step = b.step("wpt-runner", "Build wpt_runner, the PRODUCTION WPT runner, and the crane of crane-release, which it drives (both in zig-out/bin: keep them together); pair with -j2");
+    // step makes both, and where crane-release has just been made it takes seconds. Nothing runs so where no program may start another one. What a run is -
+    // production's, or a quick build's for -Dquick-release - the crane beside it says (crane.modes), and the runner is the same program for both.
+    const wpt_runner_step = b.step("wpt-runner", "Build wpt_runner, the PRODUCTION WPT runner, and the crane of crane-release, which it drives (crane, crane.modes and the runner in zig-out/bin, for a quick build in zig-out/quick: keep them together); pair with -j2");
     const wpt_runner_installs: ?[2]*std.Build.Step = if (one_process) null else installs: {
-        const runner = b.addExecutable(.{ .name = runner_build_mode.RunnerBuild.production.binaryName(), .root_module = wptRunnerProgram(b, production_build, production_graph, target, poisoning_module, strip_programs, channel.binaryName()) });
+        const runner = b.addExecutable(.{ .name = runner_build_mode.RunnerBuild.production.binaryName(), .root_module = wptRunnerProgram(b, production_build, production_graph, target, poisoning_module, crane_release_modes.quick or strip_programs, channel.binaryName()) });
         platform_build.linkArtifact(runner.root_module, target);
         const check = b.addExecutable(.{ .name = "wpt_runner_check", .root_module = wptRunnerProgram(b, production_build, production_graph, target, poisoning_module, null, channel.binaryName()) });
         platform_build.addStandIns(b, check.root_module, target);
         check_target_step.dependOn(&check.step);
         crane_check_step.dependOn(&check.step);
-        const install = b.addInstallArtifact(runner, .{});
+        const install = b.addInstallArtifact(runner, .{ .dest_dir = if (quick_release) .{ .override = quick_dir } else .default });
         b.getInstallStep().dependOn(&install.step);
-        b.step("wpt-runner-exe", "Build only zig-out/bin/wpt_runner, for a crane that is there already").dependOn(&install.step);
+        b.step("wpt-runner-exe", "Build only wpt_runner, for a crane that is there already").dependOn(&install.step);
         break :installs .{ &install.step, &install_crane_release.step };
     };
     if (wpt_runner_installs) |both| {
@@ -8304,7 +8316,7 @@ pub fn build(b: *std.Build) void {
     // Add run step for WPT runner
     // From where it is installed, for crane lies beside it there.
     const run_wpt = std.Build.Step.Run.create(b, "run wpt_runner");
-    run_wpt.addFileArg(.{ .relative = .{ .base = .install_bin, .sub_path = comptime runner_build_mode.RunnerBuild.production.binaryName() } });
+    run_wpt.addFileArg(.{ .relative = .{ .base = if (quick_release) .install_prefix else .install_bin, .sub_path = if (quick_release) "quick/" ++ comptime runner_build_mode.RunnerBuild.production.binaryName() else comptime runner_build_mode.RunnerBuild.production.binaryName() } });
     run_wpt.step.dependOn(wpt_runner_step);
 
     // Pass build options as command-line arguments
@@ -11361,7 +11373,7 @@ pub fn build(b: *std.Build) void {
     makeWithLlvm(b);
     compileReleasesApart(b, &module_graph, &engine, &copied_by_llvm, &releases);
     if (llvm_parts > 0) {
-        compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts, programs_stay, llvm_parts_check);
+        compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts, &releases, programs_stay, llvm_parts_check);
         checkNoneIsWhole(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_check);
     }
     claimMemory(b, &module_graph, &engine, engine_startup_inputs.items);

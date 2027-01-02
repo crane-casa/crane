@@ -17,6 +17,9 @@
 //! in the first part, and what one part alone uses is private to it (split.zig, `Choice`). A
 //! profile that does not say it leaves the program in one part.
 //!
+//! A release in several parts without `--runs` is one of parts that are kept: each is optimized by itself and
+//! once (split.zig, `Choice.ofKept`).
+//!
 //! `--names`: a sum of the name of each function that a release has, for the recording of a profile
 //! (what_runs.zig, `Seen.known`).
 //!
@@ -46,7 +49,7 @@
 //! program too, and puts a change into the program that it made before; and a file of the build at the
 //! place where such programs read it (patched.zig).
 //!
-//!   llvm_parts object [--copied=<file>] --kept=<directory> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>... -cflags <argument of clang>...
+//!   llvm_parts object [--copied=<file>] --kept=<directory> [--most=<GB>] --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>... -cflags <argument of clang>...
 //!
 //! One part through LLVM. The object is kept in the directory under a name that is made
 //! of the part's sum, the arguments and the compiler, and taken from there the next
@@ -54,6 +57,9 @@
 //! each analysis writes its parts in a place of their own. So a change of the source
 //! that changes nothing in the program - a comment, a test, a function that this program
 //! does not have - costs its analysis alone.
+//!
+//! Where the caches are and where the tree is says nothing of the object. So the directory may be one
+//! for all trees of a machine (build.zig, -Dkept-objects), on another disk than the cache too.
 //!
 //!   llvm_parts optimized --copied=<file> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> clang <argument>...
 //!
@@ -152,6 +158,7 @@ pub fn main(init: std.process.Init) !void {
     var data: std.ArrayList([]const u8) = .empty;
     var least: usize = default_least;
     var kept: ?[]const u8 = null;
+    var most: u64 = most_kept;
     var object_path: ?[]const u8 = null;
     while (args.next()) |a| {
         if (std.mem.eql(u8, a, "--")) {
@@ -198,6 +205,9 @@ pub fn main(init: std.process.Init) !void {
             try programs.append(arena, a["--program=".len..]);
         } else if (std.mem.startsWith(u8, a, "--least=")) {
             least = @max(1, std.fmt.parseInt(usize, a["--least=".len..], 10) catch fail("{s} is no number", .{a}));
+        } else if (std.mem.startsWith(u8, a, "--most=")) {
+            const gb = std.fmt.parseInt(u16, a["--most=".len..], 10) catch fail("{s}: no number of GB", .{a});
+            most = @as(u64, gb) << 30;
         } else if (std.mem.startsWith(u8, a, "--kept=")) {
             kept = a["--kept=".len..];
         } else if (std.mem.startsWith(u8, a, "--copied=")) {
@@ -261,9 +271,9 @@ pub fn main(init: std.process.Init) !void {
     if (parts.items.len == 0 or sums.items.len != parts.items.len or (lists.items.len != 0 and lists.items.len != parts.items.len) or argv.items.len < 2) fail("usage: llvm_parts --inputs=<file> (--part=<file> --sum=<file>)... -- <zig> <build-exe|test> <argument>...", .{});
 
     if (object) {
-        if (parts.items.len != 1 or lists.items.len > 1 or directory == null or kept == null or object_path == null) fail("usage: llvm_parts object [--copied=<file>] --kept=<directory> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>... -cflags <argument of clang>...", .{});
+        if (parts.items.len != 1 or lists.items.len > 1 or directory == null or kept == null or object_path == null) fail("usage: llvm_parts object [--copied=<file>] --kept=<directory> [--most=<GB>] --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>... -cflags <argument of clang>...", .{});
         const sum = try Io.Dir.cwd().readFileAlloc(io, sums.items[0], arena, .limited(1024));
-        return compilePart(arena, io, sum, try std.fs.path.join(arena, &.{ directory.?, parts.items[0] }), if (lists.items.len > 0) lists.items[0] else null, object_path.?, kept.?, argv.items);
+        return compilePart(arena, io, sum, try std.fs.path.join(arena, &.{ directory.?, parts.items[0] }), if (lists.items.len > 0) lists.items[0] else null, object_path.?, kept.?, most, argv.items);
     }
     if (optimized) {
         if (parts.items.len != 1 or lists.items.len != 1 or directory == null or object_path == null) fail("usage: llvm_parts optimized --copied=<file> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> clang <argument>...", .{});
@@ -309,7 +319,8 @@ pub fn main(init: std.process.Init) !void {
     // is recorded in it says by those names what runs.
     if (worth > 1 or (lists.items.len > 0 and !as_it_is)) {
         const file = if (lines_only) try bitstream.padded(arena, text) else padded;
-        var splitter = split.Splitter.init(arena, file, worth, if (lists.items.len > 0) .ofRelease(functions.items, if (runs) |*of| of else null, linked_names) else .{}) catch |err| fail(refused, .{err});
+        const choice: split.Choice = if (lists.items.len == 0) .{} else if (runs == null and worth > 1) .ofKept(functions.items) else .ofRelease(functions.items, if (runs) |*of| of else null, linked_names);
+        var splitter = split.Splitter.init(arena, file, worth, choice) catch |err| fail(refused, .{err});
         // What it made of the file that the same compiler gave before.
         var known: ?Known = if (stayed) |answer| try .read(arena, io, answer.base, try sumOfTool(arena, io), worth) else null;
         var checker: check.Checker = .init(std.heap.smp_allocator, file, try splitter.namesOfAll(), splitter.alike);
@@ -496,23 +507,58 @@ const default_least = 1 << 20;
 
 /// Gives `part` to LLVM as `argv` says, or takes what it made of the same bytes before. `sum`:
 /// of the part's bytes. `list`: the file of the functions that LLVM copies into their callers.
-fn compilePart(arena: Allocator, io: Io, sum: []const u8, part: []const u8, list: ?[]const u8, out: []const u8, kept: []const u8, argv: []const []const u8) !void {
+fn compilePart(arena: Allocator, io: Io, sum: []const u8, part: []const u8, list: ?[]const u8, out: []const u8, kept: []const u8, most: u64, argv: []const []const u8) !void {
     // Its place is another one each time, and says nothing of what is in it.
     const of = if (list) |path| &sumOf(try std.mem.concat(arena, u8, &.{ sum, try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 30)) })) else sum;
-    const known = try std.fmt.allocPrint(arena, "{s}/{s}.o", .{ kept, try nameOf(arena, io, of, argv) });
+    const known = try std.fmt.allocPrint(arena, "{s}/{s}.o", .{ kept, try nameOf(arena, io, of, try withoutPlaces(arena, argv)) });
     try Io.Dir.cwd().createDirPath(io, kept);
     // The build gives a step the same place for the same inputs, so it may be here from
     // another time. It is a kept one's second name then: it goes, and is not written to.
     Io.Dir.cwd().deleteFile(io, out) catch |err| if (err != error.FileNotFound) return err;
-    if (Io.Dir.cwd().hardLink(known, .cwd(), out, io, .{})) |_| return else |err| if (err != error.FileNotFound) return err;
+    if (giveAnotherName(arena, io, known, out)) |_| return else |err| if (err != error.FileNotFound) return err;
     const told: []const []const u8 = if (list) |path| &.{ "-mllvm", try std.mem.concat(arena, u8, &.{ copied.option, path }) } else &.{};
     const command = try std.mem.concat(arena, []const u8, &.{ argv, told, &.{ "--", part, try std.fmt.allocPrint(arena, "-femit-bin={s}", .{out}) } });
     var child = try std.process.spawn(io, .{ .argv = command });
     const term = try child.wait(io);
     if (term != .exited or term.exited != 0) fail("LLVM made nothing of {s}: {f}", .{ part, term });
     // One file under two names. Another build may have made it meanwhile.
-    Io.Dir.cwd().hardLink(out, .cwd(), known, io, .{}) catch |err| if (err != error.PathAlreadyExists) return err;
-    try dropUnused(io, kept, .now(io, .real));
+    giveAnotherName(arena, io, out, known) catch |err| if (err != error.PathAlreadyExists) return err;
+    try dropUnused(arena, io, kept, .now(io, .real), most);
+}
+
+/// `argv` without the directories of this tree and of its caches.
+fn withoutPlaces(arena: Allocator, argv: []const []const u8) ![]const []const u8 {
+    var left: std.ArrayList([]const u8) = .empty;
+    var i: usize = 0;
+    while (i < argv.len) : (i += 1) {
+        for ([_][]const u8{ "--cache-dir", "--global-cache-dir", "--build-root", "--zig-lib-dir" }) |place| {
+            if (std.mem.eql(u8, argv[i], place)) break;
+        } else {
+            try left.append(arena, argv[i]);
+            continue;
+        }
+        i += 1;
+    }
+    return left.items;
+}
+
+/// `to` is the file `from` too, or where the two are on different disks a copy of it, which is there whole or not at all.
+fn giveAnotherName(arena: Allocator, io: Io, from: []const u8, to: []const u8) !void {
+    Io.Dir.cwd().hardLink(from, .cwd(), to, io, .{}) catch |err| {
+        if (err != error.CrossDevice) return err;
+        try copyTo(arena, io, from, to);
+    };
+}
+
+fn copyTo(arena: Allocator, io: Io, from: []const u8, to: []const u8) !void {
+    const text = try Io.Dir.cwd().readFileAlloc(io, from, arena, .limited(4 << 30));
+    var own: [8]u8 = undefined;
+    io.random(&own);
+    const beside = try std.fmt.allocPrint(arena, "{s}.{x}", .{ to, own });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = beside, .data = text });
+    try Io.Dir.rename(.cwd(), beside, .cwd(), to, io);
+    // A second name is noted by the system (`dropUnused`), a copy is not.
+    Io.Dir.cwd().setTimestampsNow(io, from, .{}) catch |err| if (err != error.FileNotFound) return err;
 }
 
 /// Has LLVM optimize `code` as `argv` says, clang's arguments. `list`: the file of the functions
@@ -538,19 +584,49 @@ fn writeQuoted(w: *std.Io.Writer, argument: []const u8) !void {
 /// a hundred megabytes each.
 const kept_for = 7 * std.time.ns_per_day;
 
-/// Drops the objects of `directory` that no build took for that long. Each time gives one
-/// a second name, and the system notes when a file's names change.
-fn dropUnused(io: Io, directory: []const u8, now: Io.Timestamp) !void {
+/// How many bytes of objects a directory holds at most, without `--most`: those of some hundred changes of a program in parts.
+/// It may be that of all trees of a machine (build.zig, -Dkept-objects and -Dkept-objects-gb).
+const most_kept = 16 << 30;
+
+/// One of the objects of a directory, and when a build took it last.
+const Object = struct {
+    name: []const u8,
+    size: u64,
+    taken: Io.Timestamp,
+
+    fn isBefore(_: void, a: Object, b: Object) bool {
+        return a.taken.nanoseconds < b.taken.nanoseconds;
+    }
+};
+
+/// Brings `objects` into the order in which they were taken, and returns how many of the first go: those that no build took
+/// for so long (`kept_for`), and where the others are more than `most` bytes, so many that a quarter of that is free again.
+fn countUnused(objects: []Object, now: Io.Timestamp, most: u64) usize {
+    std.mem.sortUnstable(Object, objects, {}, Object.isBefore);
+    var held: u64 = 0;
+    for (objects) |o| held += o.size;
+    const is_full = held > most;
+    for (objects, 0..) |o, i| {
+        if (now.nanoseconds - o.taken.nanoseconds < kept_for and (!is_full or held <= most * 3 / 4)) return i;
+        held -= o.size;
+    }
+    return objects.len;
+}
+
+/// Drops them. Each time that a build takes one it gets a second name, and the system notes when a file's names change.
+fn dropUnused(arena: Allocator, io: Io, directory: []const u8, now: Io.Timestamp, most: u64) !void {
     var dir = try Io.Dir.cwd().openDir(io, directory, .{ .iterate = true });
     defer dir.close(io);
+    var objects: std.ArrayList(Object) = .empty;
     var it = dir.iterate();
     while (try it.next(io)) |entry| {
-        if (!std.mem.endsWith(u8, entry.name, ".o")) continue;
+        // And what a copy left that was ended before it had its name (`giveAnotherName`).
+        if (!std.mem.endsWith(u8, entry.name, ".o") and std.mem.find(u8, entry.name, ".o.") == null) continue;
         // Another build may be at this too.
-        const taken = (dir.statFile(io, entry.name, .{}) catch |err| if (err == error.FileNotFound) continue else return err).ctime;
-        if (now.nanoseconds - taken.nanoseconds < kept_for) continue;
-        dir.deleteFile(io, entry.name) catch |err| if (err != error.FileNotFound) return err;
+        const is = dir.statFile(io, entry.name, .{}) catch |err| if (err == error.FileNotFound) continue else return err;
+        try objects.append(arena, .{ .name = try arena.dupe(u8, entry.name), .size = is.size, .taken = is.ctime });
     }
+    for (objects.items[0..countUnused(objects.items, now, most)]) |o| dir.deleteFile(io, o.name) catch |err| if (err != error.FileNotFound) return err;
 }
 
 /// Compares the last of `programs` with the objects that it was linked of; or, with
@@ -795,6 +871,21 @@ fn rule(arena: Allocator, inputs: []const []const u8) ![]const u8 {
     return text.written();
 }
 
+test "an object is known by what LLVM was told, wherever the tree and its caches are" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const io = std.testing.io;
+    const zig = try std.process.executablePathAlloc(io, arena);
+    const told = [_][]const u8{ zig, "build-obj", "-fstrip", "--cache-dir", "/a/cache", "--global-cache-dir", "/g", "--build-root", "/a", "--zig-lib-dir", "/z", "-cflags", "-O3" };
+    var there = told;
+    there[4] = "/b/cache";
+    there[8] = "/b";
+    try std.testing.expectEqualStrings(try nameOf(arena, io, "sum", try withoutPlaces(arena, &told)), try nameOf(arena, io, "sum", try withoutPlaces(arena, &there)));
+    there[12] = "-O2";
+    try std.testing.expect(!std.mem.eql(u8, try nameOf(arena, io, "sum", try withoutPlaces(arena, &told)), try nameOf(arena, io, "sum", try withoutPlaces(arena, &there))));
+}
+
 test {
     _ = @import("parts_test.zig");
     _ = @import("names_test.zig");
@@ -819,6 +910,7 @@ test {
     _ = @import("archive.zig");
     _ = @import("aliases.zig");
     _ = @import("sums.zig");
+    _ = @import("processor.zig");
     _ = @import("known.zig");
     _ = copied;
     _ = what_runs;
@@ -901,15 +993,58 @@ test "an object goes that no build took for a week, and nothing else" {
     const io = testing.io;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-    for ([_][]const u8{ "a.o", "b.o", "notes" }) |name| try tmp.dir.writeFile(io, .{ .sub_path = name, .data = "x" });
+    for ([_][]const u8{ "a.o", "b.o", "b.o.0f3a", "notes" }) |name| try tmp.dir.writeFile(io, .{ .sub_path = name, .data = "x" });
     const path = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
     defer testing.allocator.free(path);
     const now: Io.Timestamp = .now(io, .real);
-    try dropUnused(io, path, .{ .nanoseconds = now.nanoseconds + kept_for - std.time.ns_per_hour });
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try dropUnused(arena.allocator(), io, path, .{ .nanoseconds = now.nanoseconds + kept_for - std.time.ns_per_hour }, most_kept);
     try tmp.dir.access(io, "a.o", .{});
     try tmp.dir.access(io, "b.o", .{});
-    try dropUnused(io, path, .{ .nanoseconds = now.nanoseconds + kept_for + std.time.ns_per_hour });
+    try dropUnused(arena.allocator(), io, path, .{ .nanoseconds = now.nanoseconds + kept_for + std.time.ns_per_hour }, most_kept);
     try testing.expectError(error.FileNotFound, tmp.dir.access(io, "a.o", .{}));
     try testing.expectError(error.FileNotFound, tmp.dir.access(io, "b.o", .{}));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "b.o.0f3a", .{}));
     try tmp.dir.access(io, "notes", .{});
+}
+
+test "an object that is copied to another disk was taken then, and its directory knows it" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const here = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    try tmp.dir.writeFile(io, .{ .sub_path = "kept.o", .data = "x" });
+    const long_ago: Io.Timestamp = .{ .nanoseconds = 1000 * std.time.ns_per_s };
+    try tmp.dir.setTimestamps(io, "kept.o", .{ .modify_timestamp = .{ .new = long_ago } });
+    try copyTo(arena, io, try std.fs.path.join(arena, &.{ here, "kept.o" }), try std.fs.path.join(arena, &.{ here, "own.o" }));
+    try testing.expect((try tmp.dir.statFile(io, "kept.o", .{})).mtime.nanoseconds > long_ago.nanoseconds);
+    try testing.expectEqualStrings("x", try tmp.dir.readFileAlloc(io, "own.o", arena, .limited(16)));
+}
+
+test "where a directory has more objects than it may hold, those go that were taken the longest ago" {
+    const now: Io.Timestamp = .{ .nanoseconds = 100 * kept_for };
+    const ago = struct {
+        fn ago(of: Io.Timestamp, hours: i96) Io.Timestamp {
+            return .{ .nanoseconds = of.nanoseconds - hours * std.time.ns_per_hour };
+        }
+    }.ago;
+    var objects = [_]Object{
+        .{ .name = "of today", .size = 30, .taken = ago(now, 1) },
+        .{ .name = "of yesterday", .size = 40, .taken = ago(now, 25) },
+        .{ .name = "of last month", .size = 5, .taken = ago(now, 700) },
+        .{ .name = "of the day before", .size = 20, .taken = ago(now, 49) },
+    };
+    // None is too many, and one is too old.
+    try testing.expectEqual(1, countUnused(&objects, now, 95));
+    try testing.expectEqualStrings("of last month", objects[0].name);
+    // A byte too many: a quarter of the room is free after it.
+    try testing.expectEqual(2, countUnused(&objects, now, 94));
+    try testing.expectEqualStrings("of the day before", objects[1].name);
+    try testing.expectEqual(3, countUnused(&objects, now, 50));
+    try testing.expectEqual(4, countUnused(&objects, now, 20));
+    try testing.expectEqual(0, countUnused(&.{}, now, 0));
 }

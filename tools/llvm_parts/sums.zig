@@ -213,7 +213,11 @@ pub const Sums = struct {
         const values = fields[1..];
         values[0] = sumOfText(5, s.nameOf(id));
         values[1] = 0;
-        try next.one(.type, &values[split.type_field]);
+        // Where no part says the length of another's array (split.zig, `Choice.lengths`), what it has in it says that.
+        const element = if (s.lengths or n.kind != .variable or n.part == split.everywhere or n.part == split.nowhere) split.nowhere else s.arrays_of.items[try firstOf(s.alike.types, values[split.type_field])];
+        if (element != split.nowhere) {
+            values[split.type_field] = sum(2, &.{ records.type_code.array, 0, try self.ofType(element, depth + 1) });
+        } else try next.one(.type, &values[split.type_field]);
         switch (n.kind) {
             .function => try next.one(.attributes, &values[split.function_field.attributes]),
             // One without a name is in each part that names it, with its value.
