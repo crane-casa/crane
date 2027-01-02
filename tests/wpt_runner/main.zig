@@ -161,8 +161,6 @@ const wpt_options = @import("wpt_options");
 /// alone is published and timed - or `wpt_runner_bug_finding`, the same
 /// product with detection added, which never is.
 const runner_build: build_mode.RunnerBuild = if (wpt_options.production) .production else .bug_finding;
-/// The build every journal record this process writes names (journal.Build).
-const journal_build: journal.Build = if (wpt_options.production) .production else .bug_finding;
 const clock = @import("clock");
 const host = @import("host");
 /// The JavaScript engine, for its diagnostics tier only: the runner prints what
@@ -190,6 +188,32 @@ fn drivenProgram(allocator: std.mem.Allocator) !?[]u8 {
     const itself = try std.process.executablePathAlloc(host.io(), allocator);
     defer allocator.free(itself);
     return try std.fs.path.join(allocator, &.{ std.fs.path.dirname(itself) orelse ".", wpt_options.browser_program });
+}
+
+/// What `options.build` is, and the words of the crane that this runner drives for how it is made, in `said`: the crane.modes beside that says both, for this program
+/// is the same one beside a quick build's (docs/building.md). Null: the run is none, and why has been said.
+fn buildOfRun(allocator: std.mem.Allocator, said: []u8) !?struct { journal.Build, []const u8 } {
+    const program = try drivenProgram(allocator) orelse return .{ .bug_finding, wpt_options.modes };
+    defer allocator.free(program);
+    const path = try std.fmt.allocPrint(allocator, "{s}.modes", .{program});
+    defer allocator.free(path);
+    const text = host.cwd().readFile(host.io(), path, said) catch {
+        print("{s}: nothing says what {s} is: crane-release writes {s} beside it, so keep the three together\n", .{ runner_build.binaryName(), program, path });
+        return null;
+    };
+    const build: journal.Build = switch (build_mode.drivenBy(text) orelse {
+        print("{s}: {s} does not say what {s} is\n", .{ runner_build.binaryName(), path, program });
+        return null;
+    }) {
+        .ships => .production,
+        .quick => .quick,
+        .development => {
+            print("{s}: {s} is a development build: this run is for crane-release's, and wpt_runner_bug_finding looks for bugs\n", .{ runner_build.binaryName(), program });
+            return null;
+        },
+    };
+    const line = text[0 .. std.mem.findScalar(u8, text, '\n') orelse text.len];
+    return .{ build, std.mem.cutPrefix(u8, line, "optimize=") orelse line };
 }
 
 /// The process of the browser in this program (crane.Process).
@@ -934,7 +958,7 @@ pub fn executeTests(
         null;
     defer if (run_journal) |*j| j.deinit();
     if (run_journal) |*j| {
-        j.build = journal_build;
+        j.build = options.build;
         j.server_places = options.server_places;
     }
 
@@ -1373,7 +1397,8 @@ const SelfStall = struct {
     /// Files in the run: a mark at or past this index is the teardown, which
     /// is no file's TIMEOUT.
     files: usize,
-    /// The run's places at the test server, for the record.
+    /// The run's build and its places at the test server, for the record.
+    build: journal.Build,
     server_places: u32,
     journal_buf: [std.Io.Dir.max_path_bytes + 1]u8 = undefined,
     journal_len: usize = 0,
@@ -1401,7 +1426,7 @@ const SelfStall = struct {
             .path = w.currentLabel(),
             .status = .timeout,
             .message = message,
-            .build = journal_build,
+            .build = self.build,
             .server_places = self.server_places,
         }) catch return;
         const path: [*:0]const u8 = @ptrCast(self.journal_buf[0..self.journal_len :0].ptr);
@@ -1948,10 +1973,17 @@ fn run(init: std.process.Init) !u8 {
         options.child_environ = &child_environ.?;
     }
 
+    var said_of_crane: [1024]u8 = undefined;
+    options.build, const made_as = try buildOfRun(allocator, &said_of_crane) orelse return 2;
+    if (options.published and options.build == .quick) {
+        print("{s}: --published, and the crane is a quick build's ({s}): its results are for who made the change\n", .{ runner_build.binaryName(), made_as });
+        return 2;
+    }
+
     // What a sweep script asks before it relies on the shared queue: a frozen
     // runner from before it rejects the option (exit 2) and is run the old way.
     if (options.capabilities) {
-        print("wpt_runner capabilities: {s}\n", .{capabilities});
+        print("wpt_runner capabilities: {s}{s}\n", .{ capabilities, if (options.build == .quick) " quick-build" else "" });
         return 0;
     }
 
@@ -1970,7 +2002,10 @@ fn run(init: std.process.Init) !u8 {
             build_mode.displayName(wpt_options.c_libraries_mode),
         });
         switch (runner_build) {
-            .production => print("{s}: the PRODUCTION run - the crane beside it, a program of its own, in the configuration that ships ({s}): published and timed\n", .{ runner_build.binaryName(), wpt_options.modes }),
+            .production => if (options.build == .quick)
+                print("{s}: a run of a QUICK BUILD, the crane beside it ({s}): for the answers of a change, never published or timed\n", .{ runner_build.binaryName(), made_as })
+            else
+                print("{s}: the PRODUCTION run - the crane beside it, a program of its own, in the configuration that ships ({s}): published and timed\n", .{ runner_build.binaryName(), made_as }),
             .bug_finding => {
                 print("{s}: the BUG-FINDING run ({s}; the console's platform graph, poison-on-free{s}): never published or timed\n", .{
                     runner_build.binaryName(),
@@ -2143,7 +2178,7 @@ fn run(init: std.process.Init) !u8 {
     // Nobody supervises this process, so nobody else can end it: give it the
     // deadline a supervisor gives its child, on a thread of its own. It stays
     // up through teardown and the report, which are unbounded too.
-    var self_stall: SelfStall = .{ .files = discovery.test_files.items.len, .server_places = options.server_places };
+    var self_stall: SelfStall = .{ .files = discovery.test_files.items.len, .build = options.build, .server_places = options.server_places };
     const self_journal = try options.journalPath(allocator);
     defer if (self_journal) |p| allocator.free(p);
     if (self_journal) |p| self_stall.setJournal(p);
@@ -2423,7 +2458,7 @@ fn runShard(allocator: std.mem.Allocator, shard: Shard) !void {
 
             var j = try journal.Journal.append(allocator, shard.journal_path);
             defer j.deinit();
-            j.build = journal_build;
+            j.build = shard.options.build;
             j.server_places = shard.options.server_places;
             const message = try std.fmt.allocPrint(
                 allocator,
@@ -2471,7 +2506,7 @@ fn runShard(allocator: std.mem.Allocator, shard: Shard) !void {
 
         var j = try journal.Journal.append(allocator, shard.journal_path);
         defer j.deinit();
-        j.build = journal_build;
+        j.build = shard.options.build;
         j.server_places = shard.options.server_places;
         const message = try std.fmt.allocPrint(allocator, "process terminated: {any}", .{term});
         defer allocator.free(message);
@@ -2484,7 +2519,7 @@ fn runShard(allocator: std.mem.Allocator, shard: Shard) !void {
     }
 }
 
-/// What `--capabilities` prints: the options a sweep script may rely on.
+/// What `--capabilities` prints: the options a sweep script may rely on, and behind them `quick-build` where the crane that it drives is a quick build's.
 const capabilities = "shared-queue stop-file resume files-per-runner handle-baseline server-places first-page" ++ if (wpt_options.production) " drives-crane published" else "";
 
 /// The exit status of a run its `--stop-file` stopped with files left: what
@@ -2597,9 +2632,9 @@ fn runQueue(
         .stall_limit_ms = options.stall_limit_ms,
         .launcher = .{ .context = &launcher, .run = QueueLauncher.run },
         .reporter = .{ .write = printText },
-        .build = journal_build,
+        .build = options.build,
     });
-    const counts = try work_queue.writeMerged(allocator, options.output_dir, paths.len, journal_path, journal_build, options.server_places);
+    const counts = try work_queue.writeMerged(allocator, options.output_dir, paths.len, journal_path, options.build, options.server_places);
     if (counts.duplicates > 0) print("\nSupervisor: WARNING: {d} record(s) of files already journalled; the first record of each file stands\n", .{counts.duplicates});
     if (outcome == .finished and counts.missing > 0) print("\nSupervisor: WARNING: {d} file(s) of the worklist have no record\n", .{counts.missing});
     return outcome;
@@ -2811,7 +2846,7 @@ fn retryFailures(
     }
     if (skipped > 0) print("\nSkipping the retry of {d} files whose result matches the baseline journal\n", .{skipped});
     if (paths.items.len == 0) {
-        if (skipped > 0) try rewriteJournal(allocator, journal_path, log.records);
+        if (skipped > 0) try rewriteJournal(allocator, options.build, journal_path, log.records);
         return .finished;
     }
 
@@ -2838,20 +2873,20 @@ fn retryFailures(
     defer retried.deinit();
     try journal.annotateRetries(allocator, log.records, retried.records);
 
-    try rewriteJournal(allocator, journal_path, log.records);
+    try rewriteJournal(allocator, options.build, journal_path, log.records);
     return .finished;
 }
 
 /// Rewrite the run's journal with the retries (and skip markers) attached:
 /// written whole beside it, then renamed over it, so a reader sees the old
 /// journal or the new one and never half of either.
-fn rewriteJournal(allocator: std.mem.Allocator, journal_path: []const u8, records: []const journal.Record) !void {
+fn rewriteJournal(allocator: std.mem.Allocator, build: journal.Build, journal_path: []const u8, records: []const journal.Record) !void {
     const tmp_path = try std.fmt.allocPrint(allocator, "{s}.retry-tmp", .{journal_path});
     defer allocator.free(tmp_path);
     {
         var out = try journal.Journal.create(allocator, tmp_path);
         defer out.deinit();
-        out.build = journal_build;
+        out.build = build;
         for (records) |rec| try out.record(rec);
     }
     try host.cwd().rename(tmp_path, host.cwd(), journal_path, host.io());

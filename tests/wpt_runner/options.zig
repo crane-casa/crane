@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const config = @import("config.zig");
+const Build = @import("journal.zig").Build;
 const server_share = @import("server_share.zig");
 const stall_watchdog = @import("stall_watchdog.zig");
 
@@ -24,6 +25,8 @@ pub const Options = struct {
     /// turned on (runner_allocator.addLibcScribble). Set by main.zig, never
     /// parsed; borrowed.
     child_environ: ?*const std.process.Environ.Map = null,
+    /// What every journal record names (journal.Build): this program's own build, or the one of the crane that it drives. Set by main.zig, never parsed.
+    build: Build = .production,
     /// Verbose output (default: true, use --quiet to disable)
     verbose: bool = true,
     /// Number of parallel runners: 0 means "one per core", null means the flag

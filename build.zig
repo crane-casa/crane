@@ -7339,6 +7339,14 @@ pub fn build(b: *std.Build) void {
     platform_build.installDebugInfo(b, crane_exe, &install_crane_exe.step);
     browser_step.dependOn(&install_crane_exe.step);
 
+    // What it is, for a release build may have said that there before it.
+    {
+        var modes_text: std.Io.Writer.Allocating = .init(b.allocator);
+        runner_build_mode.writeDevelopmentModesFile(&modes_text.writer, optimize, target.result.cpu, runner_build_mode.cpuIsNative(target.query)) catch @panic("OOM");
+        const modes_name = b.fmt("{s}.modes", .{channel.binaryName()});
+        install_crane_exe.step.dependOn(&b.addInstallBinFile(b.addWriteFiles().add(modes_name, modes_text.written()), modes_name).step);
+    }
+
     const crane_step = b.step("crane", "Build Crane headless browser CLI (zig-out/bin/crane)");
     crane_step.dependOn(&install_crane_exe.step);
 

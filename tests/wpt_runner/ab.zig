@@ -107,6 +107,7 @@ const host = @import("host");
 const common = @import("window_common");
 const journal = @import("journal.zig");
 const build_compare = @import("build_compare.zig");
+const build_mode = @import("build_mode.zig");
 const server_share = @import("server_share.zig");
 
 const Allocator = std.mem.Allocator;
@@ -887,12 +888,13 @@ pub fn writeCrashes(w: *Io.Writer, step: []const u8, crashes: []const FoundCrash
 /// step. Every other file it lists is checked too (window_common
 /// sumsProblem): the snapshot file beside a runner from before GitHub #211.
 /// A runner that drives a `crane` (GitHub #2040, `drives_crane`) needs that
-/// beside it, and the two are the side.
+/// beside it, with the crane.modes that says what it is, and the two are the side.
 pub const runner_files = [_][]const u8{"wpt_runner"};
 pub const bug_files = [_][]const u8{ "wpt_runner", "wpt_runner_bug_finding", "wpt_build_compare" };
 
 /// The program that the production runner drives, and the word with which that says so (main.zig `capabilities`).
 const crane_file = "crane";
+const modes_file = crane_file ++ ".modes";
 const drives_crane = "drives-crane";
 
 pub const Frozen = struct {
@@ -906,6 +908,8 @@ pub const Frozen = struct {
     /// The runner's, or that of its and its crane's.
     runner_sha256: [64]u8,
     has_crane: bool,
+    /// What lies beside that and says what it is; null: nothing does.
+    crane_modes: ?[]const u8,
     worklist: []const u8,
     known: []const u8,
     /// The tree's tools/wpt_handle_leaks_baseline.txt and
@@ -942,6 +946,8 @@ pub fn checkFrozen(arena: Allocator, io: Io, dir: []const u8, commit: []const u8
     const its_crane = try std.fs.path.join(arena, &.{ bin, crane_file });
     const has_crane = exists(io, its_crane);
     if (has_crane) if (try common.sumsProblem(arena, io, bin, &.{crane_file})) |p| return bad(arena, "{s}", .{p});
+    const crane_modes: ?[]const u8 = if (has_crane) Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ bin, modes_file }), arena, .limited(64 * 1024)) catch null else null;
+    if (crane_modes != null) if (try common.sumsProblem(arena, io, bin, &.{modes_file})) |p| return bad(arena, "{s}", .{p});
     const worklist = try std.fs.path.join(arena, &.{ dir, "worklist.txt" });
     if (!exists(io, worklist)) return bad(arena, "{s} missing", .{worklist});
     const known = try std.fs.path.join(arena, &.{ dir, "wpt_build_differences.txt" });
@@ -974,6 +980,7 @@ pub fn checkFrozen(arena: Allocator, io: Io, dir: []const u8, commit: []const u8
         .build_compare = try std.fs.path.join(arena, &.{ bin, "wpt_build_compare" }),
         .runner_sha256 = sha,
         .has_crane = has_crane,
+        .crane_modes = crane_modes,
         .worklist = worklist,
         .known = known,
         .handle_baseline = handle_baseline,
@@ -1027,8 +1034,24 @@ fn capabilitiesOf(arena: Allocator, io: Io, runner: []const u8) Allocator.Error!
     return std.mem.concat(arena, u8, &.{ r.stdout, r.stderr });
 }
 
-/// What a quick build's runner says of itself there (main.zig `capabilities`; -Dquick-release, docs/building.md "A quick build").
+/// What the runner of a quick build says there (main.zig `capabilities`; -Dquick-release, docs/building.md "A quick build").
 pub const quick_build = "quick-build";
+
+/// Whether what `side` runs is a quick build. Where its runner drives a crane, that one says so, for the runner is the same program beside any of them; a runner that
+/// has the browser in it says it itself, in `says`. Or why it is no side.
+fn isQuickBuild(arena: Allocator, side: Frozen, says: []const u8) !Checked(bool) {
+    if (std.mem.find(u8, says, drives_crane) == null) return .{ .ok = std.mem.find(u8, says, quick_build) != null };
+    const why = why: {
+        if (!side.has_crane) break :why "there is none beside it: freeze zig-out/bin/crane and crane.modes with it, and name them in SHA256SUMS";
+        const modes = side.crane_modes orelse break :why "nothing says what that is: freeze the crane.modes that its build wrote with it, and name it in SHA256SUMS";
+        switch (build_mode.drivenBy(modes) orelse break :why "its crane.modes does not say what that is") {
+            .ships => return .{ .ok = false },
+            .quick => return .{ .ok = true },
+            .development => break :why "that is a development build, whose results count for nobody: take crane-release's",
+        }
+    };
+    return .{ .problem = try std.fmt.allocPrint(arena, "{s}: its runner drives a crane, and {s}", .{ side.bin, why }) };
+}
 
 /// The page that each new browser opens before files that are asked again (GitHub #2552). Ten upstream files measure letters of the web
 /// font Ahem and do not wait for it, so the first of them that a browser opens fails, in Chrome 160, Firefox 162 and Safari 27.3 as in
@@ -1891,13 +1914,16 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
     const tip_says = try capabilitiesOf(arena, io, tip.runner);
     const base_says = if (base) |b| try capabilitiesOf(arena, io, b.runner) else "";
     var drivers: std.ArrayList([]const u8) = .empty;
-    for ([_]?Frozen{ tip, base }, [_][]const u8{ tip_says, base_says }) |side, says| if (side) |its| if (std.mem.indexOf(u8, says, drives_crane) != null) {
-        try drivers.append(arena, its.runner);
-        if (!its.has_crane) return input(&w, "{s}: its runner drives a crane, and there is none beside it: freeze zig-out/bin/crane with it, and name it in SHA256SUMS", .{its.bin});
+    var quick: [2]bool = .{ false, false };
+    for ([_]?Frozen{ tip, base }, [_][]const u8{ tip_says, base_says }, &quick) |side, says, *its_quick| if (side) |its| {
+        its_quick.* = switch (try isQuickBuild(arena, its, says)) {
+            .ok => |is| is,
+            .problem => |p| return input(&w, "{s}", .{p}),
+        };
+        if (std.mem.find(u8, says, drives_crane) != null and !its_quick.*) try drivers.append(arena, its.runner);
     };
     w.drivers = drivers.items;
-    const quick_tip = std.mem.find(u8, tip_says, quick_build) != null;
-    const quick_base = std.mem.find(u8, base_says, quick_build) != null;
+    const quick_tip, const quick_base = quick;
     if (shared != null and quick_base) return input(&w, "{s}: the base of a store is main's production runner, and this is a quick build's", .{base.?.dir});
     if (!opts.quick) {
         if (quick_tip or quick_base) return input(&w, "{s} is a quick build's runner: a comparison that counts has production runners alone. --quick compares with it, for who made the change", .{if (quick_tip) tip.dir else base.?.dir});
@@ -1910,7 +1936,11 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
             .ok => |f| f,
             .problem => |p| return input(&w, "{s}", .{p}),
         };
-        if (!quick_tip or std.mem.find(u8, try capabilitiesOf(arena, io, quick_main.?.runner), quick_build) == null) return input(&w, "--quick-base={s}: it and the tip have to be quick builds", .{dir});
+        const is_quick = switch (try isQuickBuild(arena, quick_main.?, try capabilitiesOf(arena, io, quick_main.?.runner))) {
+            .ok => |is| is,
+            .problem => |p| return input(&w, "{s}", .{p}),
+        };
+        if (!quick_tip or !is_quick) return input(&w, "--quick-base={s}: it and the tip have to be quick builds", .{dir});
     }
     const tip_takes = std.mem.indexOf(u8, tip_says, "server-places") != null;
     const base_takes = std.mem.indexOf(u8, base_says, "server-places") != null;

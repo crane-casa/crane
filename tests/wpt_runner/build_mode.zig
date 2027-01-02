@@ -659,6 +659,29 @@ pub fn writeModesFile(w: *std.Io.Writer, modes: RunnerModes, cpu: std.Target.Cpu
     try w.writeByte('\n');
 }
 
+/// The crane.modes beside the crane of the step `crane` (-Doptimize), which an earlier release build's would misname: `optimize` begins with a name too.
+pub fn writeDevelopmentModesFile(w: *std.Io.Writer, optimize: Mode, cpu: std.Target.Cpu, native: bool) std.Io.Writer.Error!void {
+    try w.print("optimize={s}, never a release: Crane modules {s}\ntarget_cpu=", .{ development_build_name, modeName(optimize) });
+    try writeCpu(w, cpu, native);
+    try w.writeByte('\n');
+}
+pub const development_build_name = "development build";
+
+/// What a crane is that the web tests' runner drives (GitHub #2040), as the modes file beside it says: the runner is the same program for each of them, and
+/// its run is worth what the crane is. Null: the file does not say.
+pub const Driven = enum { ships, quick, development };
+pub fn drivenBy(modes_file: []const u8) ?Driven {
+    var lines = std.mem.tokenizeScalar(u8, modes_file, '\n');
+    while (lines.next()) |line| {
+        const optimize = std.mem.cutPrefix(u8, line, "optimize=") orelse continue;
+        if (std.mem.startsWith(u8, optimize, quick_build_name ++ ",")) return .quick;
+        if (std.mem.startsWith(u8, optimize, development_build_name ++ ",")) return .development;
+        // The start of `describe`. What has another name before it nobody here knows.
+        return if (std.mem.startsWith(u8, optimize, "root ")) .ships else null;
+    }
+    return null;
+}
+
 /// `runner_option`: -Dwpt-runner-optimize, if given. `optimize`: -Doptimize's
 /// value (Debug when not given). `optimize_given`: whether -Doptimize (or
 /// --release) was passed.
@@ -889,6 +912,24 @@ test "crane.modes: the release crane's build identity in its pin's own key=value
         "optimize=root ReleaseFast, Crane modules ReleaseFast, C libraries ReleaseFast, sanitize_c off, libc malloc\ntarget_cpu=apple_m4 (native)\n",
         w.buffered(),
     );
+}
+
+test "what the runner drives is what the modes file beside it was written of (GitHub #2040)" {
+    const crane = releaseCrane(.safe).modes;
+    const cpu = std.Target.aarch64.cpu.apple_m1.toCpu(.aarch64);
+    for ([_]RunnerModes{ crane, releaseRunner(.fast), quickBuild(crane) }, [_]Driven{ .ships, .ships, .quick }) |modes, expected| {
+        var buf: [512]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buf);
+        try writeModesFile(&w, modes, cpu, false);
+        try testing.expectEqual(expected, drivenBy(w.buffered()));
+    }
+    for ([_]Mode{ .Debug, .ReleaseSafe }) |mode| {
+        var buf: [512]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buf);
+        try writeDevelopmentModesFile(&w, mode, cpu, true);
+        try testing.expectEqual(.development, drivenBy(w.buffered()));
+    }
+    for ([_][]const u8{ "", "target_cpu=baseline\n", "optimize=\n", "optimize=counting console, never a release: root ReleaseSafe\n" }) |text| try testing.expectEqual(null, drivenBy(text));
 }
 
 test "the production runner is the release crane: its modes, allocator and platform graph, exactly" {
