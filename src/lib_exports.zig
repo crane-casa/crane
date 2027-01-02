@@ -36,7 +36,12 @@ const build_options = @import("build_options");
 // it. The platform maps each thread's alternate stack instead
 // (platform.attachSignalStack, src/platform/kit/posix/signal_stack.zig);
 // build.zig's thread-local block check (tools/thread_local_size.zig) holds it.
-pub const std_options: std.Options = .{ .signal_stack_size = null };
+//
+// Warnings and errors, as crane says them (tools/crane.zig): the error stream
+// is the embedder's, and what Crane does when all is well is not for it
+// (GitHub #2683). A start without a snapshot is such a warning, and the release
+// tool reads it there (tools/release/smoke.zig, `startedWithoutSnapshot`).
+pub const std_options: std.Options = .{ .signal_stack_size = null, .log_level = .warn };
 
 // ============================================================================
 // Core Modules - Force compilation by referencing types

@@ -111,7 +111,8 @@ typedef struct {
 /* Once, first in main, before the embedder makes any thread that will run
  * Crane.
  *
- * The standard streams are the embedder's: one that is open stays what it is.
+ * The standard streams are the embedder's: one that is open stays what it is,
+ * and Crane writes to stderr only what it warns of.
  * One that is closed when this is called is /dev/null from then on, or a file
  * that Crane opens later would have its number, and what the program writes
  * to stderr would go into that file. */

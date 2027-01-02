@@ -209,7 +209,6 @@ fn insertPlain(record: *SheetRecord, list: *std.ArrayList(*Rule), text: []const 
 /// nothing: the loader finds no owner node.
 fn importInserted(record: *SheetRecord, rule: *Rule) void {
     const slot = record.import_slots.items.len;
-    if (slot > std.math.maxInt(u16)) return;
     record.import_slots.append(record.allocator, rule) catch return;
     rule.ref();
     rule.data.import.index = @intCast(slot);

@@ -2156,7 +2156,7 @@ const Moving = struct {
         var out: u32 = std.math.maxInt(u32);
         var at = index;
         while (at != self.container) : (at = self.tree.get(at).parent) {
-            if (!fragments_mod.clipsAt(self.tree, at)[1]) continue;
+            if (!fragments_mod.endsContents(self.tree, at)) continue;
             const unit = self.filling.begun.get(at) orelse continue;
             // (One that has nothing but a positioned box in it is whole.)
             const ends = switch (units[unit].kind) {

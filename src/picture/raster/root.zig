@@ -143,7 +143,7 @@ pub const Bands = struct {
                 on.grid = .{ .grain = area.scale / device, .x = more, .y = more - above };
             };
             on.setMatrix(&.{ .m = .{ area.scale, 0, more - area.x * area.scale, 0, area.scale, more - area.y * area.scale - above, 0, 0, 1 } });
-            if (self.player == null) self.player = try .init(self.allocator, self.list, &on, area.masks orelse &self.masks);
+            if (self.player == null) self.player = try .init(self.list, &on, area.masks orelse &self.masks);
             const player = &self.player.?;
             player.canvas = &on;
             try player.play(self.list.main);

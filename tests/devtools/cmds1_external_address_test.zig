@@ -17,7 +17,6 @@ const pages = [_]events.Page{
         \\<!doctype html><title>page</title><input id=typed>
         \\<a id=mail href="mailto:a@b.c">write to us</a> <a id=call href="tel:+123">call us</a> <a id=other href="x:y">?</a> <a id=there href="/there">by way of a server</a>
         \\<form id=form action="mailto:a@b.c"><input name=q value=1></form>
-        \\<script>const after = ms => new Promise(r => setTimeout(r, ms));</script>
         ,
         "",
     },

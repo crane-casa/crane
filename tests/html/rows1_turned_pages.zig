@@ -21,20 +21,22 @@ pub const script =
     \\  const names = Object.keys(values);
     \\  // (A keyframe has the names that a script has for a property: one with a hyphen says nothing.)
     \\  const keyframeName = (name) => name.startsWith('--') ? name : name.replace(/-./g, (part) => part[1].toUpperCase());
+    \\  // What an element in each row has by a rule of its own, whatever goes on above it: values that what is above it has too now and then, and a transition that none of them ever begins.
+    \\  const own = { 'color': 'rgb(255, 0, 0)', 'font-size': '20px', 'line-height': '20px', 'visibility': 'visible', '--l': '1px', '--v': '1px' }, owns = Object.values(own).join('|');
     \\  const declaration = () => { const name = pick(names); return `${name}: ${pick(values[name])}`; };
     \\  const timing = () => pick(['linear', 'ease', 'cubic-bezier(0.3, 2, 0.6, 1)', 'cubic-bezier(0.3, -2, 0.6, 3)', 'cubic-bezier(0, 2, 1, 2)', 'steps(3, end)', 'step-start', 'step-end', 'steps(2, jump-none)', 'steps(4, jump-both)', 'linear(0, 1.5 30%, -0.5 60%, 1)', 'linear(1, 0)']);
     \\  const duration = () => pick(['0s', '1e-7s', '1e-7s', '100s', '100s', '1e6s']), delay = () => pick(['0s', '0s', '0s', '0s', '-1e-8s', '-1s', '-50s', '-50s', '-1e6s', '1e-7s', '5s']);
     \\  const transition = () => Array.from({ length: 1 + r(3) }, () => `${r(3) ? 'all' : pick(names)} ${duration()} ${timing()} ${delay()}${r(3) ? '' : ' allow-discrete'}`).join(', ');
     \\  const classes = ['a', 'b', 'c'], ways = ['plain', 'cascade', 'shown'];
     \\  const parts = globalThis.parts = [], isThere = (what) => !dropped.includes(parts.push(what) - 1);
-    \\  let sheet = '@property --l { syntax: "<length>"; inherits: true; initial-value: 2px } .row { width: 400px; font-size: 10px } .cascade, .cascade *, .cascade *::before { orphans: 2 !important }\n.e::before { content: "x" }\n';
+    \\  let sheet = `@property --l { syntax: "<length>"; inherits: true; initial-value: 2px } .row { width: 400px; font-size: 10px } .cascade, .cascade *, .cascade *::before { orphans: 2 !important }\n.e u { ${Object.entries(own).map((one) => one.join(': ')).join('; ')}; transition: all 100s allow-discrete }\n.e::before { content: "x" }\n`;
     \\  for (const c of classes) { sheet += `.${c} { ${declaration()}; ${declaration()} }\n.${c}::before { ${declaration()}; ${declaration()} }\n`; if (r(2)) sheet += `.${c} i { ${declaration()} }\n`; if (!r(3)) sheet += `.${c} { transition: ${transition()} }\n`; }
     \\  sheet += `.e::before { transition: ${transition()} }\n.e i { transition: ${transition()} }\n`; if (!r(4)) sheet += `@starting-style { .e { ${declaration()} } }\n`;
-    \\  document.head.innerHTML = '<style></style>'; document.querySelector('style').textContent = sheet.split('\n').filter((rule, i) => i < 2 || rule === '' || isThere(rule)).join('\n'); document.body.textContent = '';
+    \\  document.head.innerHTML = '<style></style>'; document.querySelector('style').textContent = sheet.split('\n').filter((rule, i) => i < 3 || rule === '' || isThere(rule)).join('\n'); document.body.textContent = '';
     \\  const rows = Array.from({ length: 1 + r(4) }, () => {
     \\    const tag = pick(['div', 'div', 'button', 'span', 'input', 'li']), style = `transition: ${transition()}; ${declaration()}`, listens = r(3), log = [[], [], []];
     \\    const three = ways.map((way, k) => {
-    \\      const box = document.createElement('div'), e = document.createElement(tag); box.className = `row ${way}`; e.className = 'e'; e.style.cssText = style; if (tag !== 'input') e.innerHTML = 'y<i>z</i>'; box.append(e); document.body.append(box);
+    \\      const box = document.createElement('div'), e = document.createElement(tag); box.className = `row ${way}`; e.className = 'e'; e.style.cssText = style; if (tag !== 'input') e.innerHTML = 'y<i>z</i><u></u>'; box.append(e); document.body.append(box);
     \\      if (listens) for (const type of ['transitionrun', 'transitionstart', 'transitionend', 'transitioncancel']) box.addEventListener(type, (v) => { log[k].push([type, v.target.localName + v.pseudoElement, v.propertyName, v.elapsedTime].join()); if (listens === 2 && type === 'transitionend') v.target.classList.toggle('b'); });
     \\      return { box, e };
     \\    });
@@ -44,6 +46,7 @@ pub const script =
     \\  const say = ({ box, e }) => {
     \\    const out = [];
     \\    for (const [x, p] of [[e], [e, '::before'], ...(e.firstElementChild ? [[e.firstElementChild]] : [])]) { const c = getComputedStyle(x, p); out.push(x.localName + (p ?? '') + ' ' + names.map((name) => c.getPropertyValue(name)).join('|')); }
+    \\    const u = e.lastElementChild; if (u) { const c = getComputedStyle(u), has = Object.keys(own).map((name) => c.getPropertyValue(name)).join('|'); if ((has !== owns || u.getAnimations().length) && faults.length < 4) faults.push(`seed ${seed}, frame ${frame}, its own: ${owns}\n  and has: ${has}`); }
     \\    const a = box.getBoundingClientRect(), b = e.getBoundingClientRect(); return [...out, `box ${[b.x - a.x, b.y - a.y, b.width, b.height, a.height].join(' ')}`].join('\n');
     \\  };
     \\  const told = (a) => { const at = a.effect?.getComputedTiming(); return [a.transitionProperty ?? a.constructor.name, a.effect?.pseudoElement, a.playState, a.pending, a.currentTime, a.startTime === null, a.playbackRate, a.replaceState, at?.progress, at?.duration, at?.delay, at?.easing, JSON.stringify(a.effect?.getKeyframes())].join(); };
