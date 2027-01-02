@@ -1,7 +1,7 @@
 //! Zig's analysis of one program in a process of its own, and what LLVM gets of it in
 //! several files (GitHub #1817, #1818).
 //!
-//!   llvm_parts [--least=<bytes>] [--runs=<profile>] [--linked=<beginning of names>] [--names=<file>] [--errors=<file>] [--stay=<directory>] --inputs=<file> (--part=<file> --sum=<file>)... [--shared=<file>
+//!   llvm_parts [--least=<bytes>] [--runs=<profile>] [--linked=<beginning of names>] [--once] [--names=<file>] [--errors=<file>] [--stay=<directory>] --inputs=<file> (--part=<file> --sum=<file>)... [--shared=<file>
 //!       [--shared-file=<file>]...] [--own=<file> [--own-file=<file>]...] -- <zig> <build-exe|test> <argument>...
 //!
 //! Zig compiles a program as one piece, and LLVM takes the whole of it at once: a
@@ -16,6 +16,10 @@
 //! `--runs`: a counted profile that says which functions run (what_runs.zig). They are together
 //! in the first part, and what one part alone uses is private to it (split.zig, `Choice`). A
 //! profile that does not say it leaves the program in one part.
+//!
+//! `--once`: LLVM optimizes the release once, and not again at its link: nothing tells it then that no running
+//! function calls an entrance (split.zig), and it would copy what that stands for into it. And what ran stands in
+//! front of what is in the first part beside it: no link puts the functions in the order of their use.
 //!
 //! `--names`: a sum of the name of each function that a release has, for the recording of a profile
 //! (what_runs.zig, `Seen.known`).
@@ -63,10 +67,11 @@
 //! their callers (copied.zig). The analysis writes it, of those that the source declares
 //! `callconv(hot)`, where it is given the same argument.
 //!
-//!   llvm_parts cut --whole=<file> (--part=<file>)...
+//!   llvm_parts cut [--by-place] --whole=<file> (--part=<file>)...
 //!
 //! A release's code after the last of LLVM's optimizations, divided among so many files
-//! (cut.zig): the machine code of each is made by a process of its own.
+//! (cut.zig): the machine code of each is made by a process of its own. `--by-place`: what stands side by side in the
+//! file does so in the parts, in an ELF program too.
 //!
 //!   llvm_parts made-of --out=<file> --code=<file>...
 //!
@@ -136,6 +141,8 @@ pub fn main(init: std.process.Init) !void {
     var whole_path: ?[]const u8 = null;
     var runs_path: ?[]const u8 = null;
     var linked_names: ?[]const u8 = null;
+    var optimized_once = false;
+    var by_place = false;
     var names_path: ?[]const u8 = null;
     var errors_path: ?[]const u8 = null;
     var made_of = false;
@@ -168,12 +175,16 @@ pub fn main(init: std.process.Init) !void {
             optimized = true;
         } else if (std.mem.eql(u8, a, "--lines")) {
             lines_only = true;
+        } else if (std.mem.eql(u8, a, "--by-place")) {
+            by_place = true;
         } else if (std.mem.eql(u8, a, "cut")) {
             cuts = true;
         } else if (std.mem.startsWith(u8, a, "--runs=")) {
             runs_path = a["--runs=".len..];
         } else if (std.mem.startsWith(u8, a, "--linked=")) {
             linked_names = a["--linked=".len..];
+        } else if (std.mem.eql(u8, a, "--once")) {
+            optimized_once = true;
         } else if (std.mem.startsWith(u8, a, "--names=")) {
             names_path = a["--names=".len..];
         } else if (std.mem.startsWith(u8, a, "--errors=")) {
@@ -236,8 +247,8 @@ pub fn main(init: std.process.Init) !void {
         return patched.keep(arena, io, stay_in orelse fail("keep it where?", .{}), name, file);
     }
     if (cuts) {
-        const padded = try readPadded(arena, io, whole_path orelse fail("usage: llvm_parts cut --whole=<file> (--part=<file>)...", .{}));
-        var cutter = cut.Cutter.init(arena, padded, @intCast(parts.items.len), null) catch |err| fail("the program cannot be divided: {t}", .{err});
+        const padded = try readPadded(arena, io, whole_path orelse fail("usage: llvm_parts cut [--by-place] --whole=<file> (--part=<file>)...", .{}));
+        var cutter = cut.Cutter.init(arena, padded, @intCast(parts.items.len), null, by_place) catch |err| fail("the program cannot be divided: {t}", .{err});
         for (parts.items, 0..) |path, number| {
             const made = cutter.part(@intCast(number)) catch |err| fail("part {d} of the program cannot be written: {t}", .{ number, err });
             try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = made });
@@ -309,7 +320,9 @@ pub fn main(init: std.process.Init) !void {
     // is recorded in it says by those names what runs.
     if (worth > 1 or (lists.items.len > 0 and !as_it_is)) {
         const file = if (lines_only) try bitstream.padded(arena, text) else padded;
-        var splitter = split.Splitter.init(arena, file, worth, if (lists.items.len > 0) .ofRelease(functions.items, if (runs) |*of| of else null, linked_names) else .{}) catch |err| fail(refused, .{err});
+        var choice: split.Choice = if (lists.items.len > 0) .ofRelease(functions.items, if (runs) |*of| of else null, linked_names) else .{};
+        choice.once = optimized_once;
+        var splitter = split.Splitter.init(arena, file, worth, choice) catch |err| fail(refused, .{err});
         // What it made of the file that the same compiler gave before.
         var known: ?Known = if (stayed) |answer| try .read(arena, io, answer.base, try sumOfTool(arena, io), worth) else null;
         var checker: check.Checker = .init(std.heap.smp_allocator, file, try splitter.namesOfAll(), splitter.alike);

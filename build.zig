@@ -1730,15 +1730,23 @@ fn compileReleasesApart(b: *std.Build, graph: *ModuleGraph, engine: *const engin
         if (program.generated_bin == .none or !engine.isLinkedInto(root)) continue;
         if (copied.contains(graph.moduleAt(root, "src/base/invariant.zig") orelse continue)) programs.append(b.allocator, program) catch @panic("OOM");
     }
-    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = releases.tool, .parts = 1, .analysis_memory = releases.analysis_memory };
+    var made: program_in_parts.Programs = releases.*;
+    made.graph = graph;
+    made.shared = .empty;
+    made.libraries = .empty;
+    // The engine's own functions are copied into what calls them at a link.
+    made.linked = null;
+    made.machine_code_parts = machine_code_parts;
     for (programs.items) |program| {
-        // LLVM has the whole of it in one process, and makes its machine code there too, where a release that is
-        // linked so has parts. The most that the nightlies' libraries held until January 2, 2027, and a fifth more:
-        // 22.8 GB for arm64 and 13.8 for x86-64 where a program is ELF, and 15.7 and 9.2 where it is Mach-O
-        // (GitHub #2670).
-        const target = program.root_module.resolved_target.?.result;
-        const is_arm = target.cpu.arch == .aarch64;
-        made.llvm_memory = if (target.ofmt == .elf) (if (is_arm) 27_400_000_000 else 16_600_000_000) else if (is_arm) 18_900_000_000 else 11_100_000_000;
+        // With -Drelease-parts=1 LLVM has the whole of it in one process, and makes its machine code there too. The most
+        // that the nightlies' libraries held so, until January 2, 2027, and a fifth more: 22.8 GB for arm64 and 13.8 for
+        // x86-64 where a program is ELF, and 15.7 and 9.2 where it is Mach-O (GitHub #2670).
+        if (releases.runs == null) {
+            const target = program.root_module.resolved_target.?.result;
+            const is_arm = target.cpu.arch == .aarch64;
+            made.llvm_memory = if (target.ofmt == .elf) (if (is_arm) 27_400_000_000 else 16_600_000_000) else if (is_arm) 18_900_000_000 else 11_100_000_000;
+            made.llvm_memory_bare = made.llvm_memory;
+        }
         _ = made.make(program);
     }
 }
@@ -4812,7 +4820,7 @@ pub fn build(b: *std.Build) void {
         releases.llvm_memory = 8_500_000_000;
         releases.llvm_memory_bare = 5_800_000_000;
         releases.rest_memory = 1_700_000_000;
-        releases.machine_code_memory = 3_000_000_000;
+        releases.machine_code_memory = 3_100_000_000;
     }
     // gc_bench keeps the runner rule it was built with: the bug-finding
     // root's mode, or the release build under -Dwpt-runner-release.
@@ -12091,7 +12099,7 @@ fn countedFixture(b: *std.Build, apart: *program_in_parts.Programs, tool: *std.B
             of_library.root_source_file = owner.path("tests/release/counted_embedded.zig");
             const library = owner.addLibrary(.{ .name = "counted_embedded", .linkage = .static, .root_module = owner.createModule(of_library) });
             for (like.import_table.keys(), like.import_table.values()) |import, module| library.root_module.addImport(import, module);
-            var programs: program_in_parts.Programs = .{ .b = owner, .graph = in_parts.graph, .tool = in_parts.tool, .parts = 1, .first_parts = in_parts.first_parts, .least = in_parts.least, .runs = runs };
+            var programs: program_in_parts.Programs = .{ .b = owner, .graph = in_parts.graph, .tool = in_parts.tool, .parts = 1, .first_parts = in_parts.first_parts, .least = in_parts.least, .runs = runs, .machine_code_parts = 3 };
             _ = programs.make(library);
             const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(settings) });
             exe.root_module.addCSourceFile(.{ .file = owner.path("tests/release/counted_embedder.c") });

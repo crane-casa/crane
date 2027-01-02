@@ -123,12 +123,13 @@ pub const Cutter = struct {
     fields: std.ArrayList(u64) = .empty,
 
     /// `text`: the file, with `bitstream.padding` zeros after it. `asked`: which part a name is
-    /// asked to be in; what is not in it goes by its name.
-    pub fn init(arena: Allocator, text: []const u8, parts: u32, asked: ?*const std.StringHashMapUnmanaged(u32)) Error!Cutter {
+    /// asked to be in; what is not in it goes by its name. `by_place`: by its place in the file, as in a Mach-O
+    /// program, for an object that no link puts in order: what stood side by side still does.
+    pub fn init(arena: Allocator, text: []const u8, parts: u32, asked: ?*const std.StringHashMapUnmanaged(u32), by_place: bool) Error!Cutter {
         if (parts == 0 or parts > 1024) return error.TooManyParts;
         var self: Cutter = .{ .arena = arena, .reader = .{ .bytes = try withoutHead(text) }, .parts = parts, .out = .{ .gpa = arena }, .of_module = .{ .arena = arena }, .of_constants = .{ .arena = arena } };
         try self.learn();
-        try self.deal(asked);
+        try self.deal(asked, by_place);
         return self;
     }
 
@@ -414,7 +415,7 @@ pub const Cutter = struct {
 
     // ---- Which part has what ----
 
-    fn deal(self: *Cutter, asked: ?*const std.StringHashMapUnmanaged(u32)) Error!void {
+    fn deal(self: *Cutter, asked: ?*const std.StringHashMapUnmanaged(u32), by_place: bool) Error!void {
         const values = self.values.items;
         var groups: Groups = .{ .arena = self.arena, .first = try self.arena.alloc(u32, values.len) };
         for (groups.first, 0..) |*w, i| w.* = @intCast(i);
@@ -466,7 +467,7 @@ pub const Cutter = struct {
                 in_part[least] += 1;
             };
         };
-        const places: ?[]const u32 = if (self.is_macho) try self.byPlace(&groups) else null;
+        const places: ?[]const u32 = if (self.is_macho or by_place) try self.byPlace(&groups) else null;
         for (values, part_of, 0..) |*v, of_group, i| if (v.defined) {
             v.part = if (places) |list| list[groups.of(@intCast(i))] else of_group orelse self.byName(v.name);
             if (asked) |list| v.part = list.get(values[groups.of(@intCast(i))].name) orelse v.part;
@@ -567,6 +568,7 @@ pub const Cutter = struct {
                     values[function_field.comdat] = 0;
                     for (f.values) |field| values[field] = 0;
                 }
+                if (!here) elsewhere(values, f.linkage, f.visibility, f.preemption);
             },
             module_code.variable => {
                 const f = split.variable_field;
@@ -578,6 +580,7 @@ pub const Cutter = struct {
                     }
                     values[variable_field.comdat] = 0;
                 }
+                if (!here) elsewhere(values, f.linkage, f.visibility, f.preemption);
             },
             else => {
                 const f = split.alias_field;
@@ -585,6 +588,7 @@ pub const Cutter = struct {
                 // DLL, thread-local, unnamed address, preemption.
                 if (v.local) seen(values, f.linkage, f.linkage + 1, 10);
                 if (!here) {
+                    elsewhere(values, f.linkage, f.linkage + 1, 10);
                     const of = self.values.items[@intCast(values[f.named])];
                     const declared = [_]u64{ values[0], values[1], values[2] };
                     return if (of.kind() == module_code.function) split.record(&self.out, self.module.width, &([_]u64{module_code.function} ++ declared ++ .{
@@ -602,6 +606,18 @@ pub const Cutter = struct {
     fn seen(values: []u64, link: usize, visibility: usize, preemption: usize) void {
         values[link] = linkage.external;
         values[visibility] = split.hidden;
+        values[preemption] = split.dso_local;
+    }
+
+    /// A hidden thing of another part is the program's own, which is all that the code for it asks, and not hidden: LLVM
+    /// writes the name of each hidden one that the module declares into the object, used or not
+    /// (llvm/lib/CodeGen/AsmPrinter/AsmPrinter.cpp, "visibility info for declarations"), and a part declares
+    /// all that the program has. A hundred thousand names in each object were fifteen megabytes of it, and GNU ld
+    /// refuses a thread's own variable that another object names without a use and so without its kind. Where the
+    /// thing is, it says that it is hidden, and the link keeps the stricter word of the two.
+    fn elsewhere(values: []u64, link: usize, visibility: usize, preemption: usize) void {
+        if (values[visibility] != split.hidden or values[link] == linkage.extern_weak) return;
+        values[visibility] = 0;
         values[preemption] = split.dso_local;
     }
 };

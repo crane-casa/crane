@@ -24,7 +24,7 @@ const lexical_block_of_file = 23;
 /// The index of a file after the first optimization. `text`: that, and `bitstream.padding` zeros
 /// after it.
 pub fn indexOf(arena: Allocator, text: []const u8) Error!Index {
-    const cutter: cut.Cutter = try .init(arena, text, 1, null);
+    const cutter: cut.Cutter = try .init(arena, text, 1, null, false);
     var self: Maker = .{ .arena = arena, .bytes = cutter.reader.bytes, .of_bodies = .{ .arena = arena }, .of_metadata = .{ .arena = arena }, .of_module = .{ .arena = arena }, .of_body = .init(arena) };
     var functions: std.ArrayList([]const u32) = .empty;
     // The tables stand before the bodies.

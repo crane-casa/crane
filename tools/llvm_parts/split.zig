@@ -258,6 +258,11 @@ pub const Choice = struct {
     /// first part at the link: the engine adapter's own. The other parts call them by an entrance too
     /// (`Splitter.entered`). Null: there are none.
     linked: ?[]const u8 = null,
+    /// Whether LLVM optimizes the release once, and no link puts its functions in the order of their use. Then it is
+    /// told to make the entrances (`Splitter.entered`) small: the second time the counts say that nothing calls one.
+    /// And what `runs` names stands in front of what came to the first part with it: the system reads a file in
+    /// pieces of 64 KB, and keeps each that is touched.
+    once: bool = false,
     /// What runs: these functions are together in the first part, and the others in the rest by
     /// what they are in. Null: all go by that.
     runs: ?*const what_runs.Runs = null,
@@ -641,6 +646,9 @@ pub const Splitter = struct {
     walked: usize = 0,
     /// Its functions that have an entrance. The records of those are after all others.
     entrances: std.ArrayList(u32) = .empty,
+    /// `Choice.once`, and then which functions `Choice.runs` names.
+    once: bool = false,
+    in_front: []const bool = &.{},
     stack: std.ArrayList(Reference) = .empty,
 
     /// A record of the module or of a body, and one of a table that it names.
@@ -668,6 +676,7 @@ pub const Splitter = struct {
             .of_metadata = none,
             .of_attachments = none,
             .one_for_alike = choice.one_for_alike,
+            .once = choice.once,
         };
         const length = text.len - bitstream.padding;
         if (!std.mem.startsWith(u8, text[0..length], magic) or length % 4 != 0) return error.Malformed;
@@ -807,6 +816,7 @@ pub const Splitter = struct {
         const named = self.named.items;
         std.mem.sortUnstable(Body, self.bodies.items, self, struct {
             fn before(of: *const Splitter, a: Body, b: Body) bool {
+                if (of.in_front.len > 0 and of.in_front[a.of] != of.in_front[b.of]) return of.in_front[a.of];
                 return switch (std.mem.order(u8, of.nameOf(a.of), of.nameOf(b.of))) {
                     .lt => true,
                     .gt => false,
@@ -1442,6 +1452,10 @@ pub const Splitter = struct {
 
     /// Writes LLVM's list (copied.zig) of the functions that it copies in the part that was made last.
     pub fn writeToCopy(self: *const Splitter, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (self.once) for (self.entrances.items) |value| {
+            // A comma would end the name.
+            if (std.mem.indexOfScalar(u8, self.nameOf(value), ',') == null) try copied.writeSmall(w, self.nameOf(value), of_entrance);
+        };
         if (self.to_copy.len > 0) for (self.mine.globals.taken.items) |value| if (self.to_copy[value]) try copied.writeLine(w, self.nameOf(value), self.endOfName(value));
     }
 
@@ -1457,6 +1471,7 @@ pub const Splitter = struct {
         if (runs) |of| for (self.bodies.items) |b| if (self.lives(b.of) and try of.has(self.arena, self.nameOf(b.of))) {
             running[firsts[b.of]] = true;
         };
+        if (self.once) self.in_front = running;
         for (self.bodies.items) |*b| {
             b.part = if (!self.lives(b.of) or firsts[b.of] != b.of) as_another else part: {
                 const of = outerOf(self.nameOf(b.of));

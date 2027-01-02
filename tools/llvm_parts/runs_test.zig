@@ -19,8 +19,9 @@ const Divided = struct {
     /// The sample's eight functions: the name that the parts have for each, and which part has it.
     names: [8][]const u8 = undefined,
     of: [8]u32 = undefined,
-    /// What each part says of the functions and variables that it defines: only it knows them.
-    private: [count]std.StringHashMapUnmanaged(bool) = @splat(.empty),
+    /// What each part says of the functions and variables that it defines, in the order in which they stand there:
+    /// only it knows them.
+    private: [count]std.array_hash_map.String(bool) = @splat(.empty),
 
     fn init(arena: Allocator, text: []const u8, choice: split.Choice) !Divided {
         const padded = try bitstream.padded(arena, text);
@@ -48,7 +49,7 @@ const Divided = struct {
         return self;
     }
 
-    fn readPrivate(arena: Allocator, text: []const u8, private: *std.StringHashMapUnmanaged(bool)) !void {
+    fn readPrivate(arena: Allocator, text: []const u8, private: *std.array_hash_map.String(bool)) !void {
         var stream: std.Io.Reader = .fixed(try arena.dupe(u8, text));
         var reader: std.zig.llvm.BitcodeReader = .init(arena, .{ .reader = &stream });
         try reader.checkMagic(split.magic);
@@ -121,7 +122,7 @@ test "what is private in a release is private in its only part too" {
     const part = try splitter.part(0);
     try testing.expectEqual(@as(?check.Fault, null), try checker.next(part));
     try testing.expectEqual(@as(?check.Fault, null), checker.end());
-    var of: std.StringHashMapUnmanaged(bool) = .empty;
+    var of: std.array_hash_map.String(bool) = .empty;
     try Divided.readPrivate(arena, part.text, &of);
     var private: usize = 0;
     for (splitter.named.items, 0..) |n, value| if (n.part == 0 and n.private) {
@@ -267,6 +268,53 @@ test "what others call of what runs is private there, and has an entrance for th
     for ([_]usize{ 2, 6 }) |place| {
         try testing.expectEqual(@as(?bool, false), as_before.private[0].get(names[place]));
         try testing.expectEqual(@as(?bool, null), as_before.private[0].get(try std.mem.concat(arena, u8, &.{ names[place], split.of_entrance })));
+    }
+}
+
+test "LLVM is told to make each entrance small where it optimizes a release once" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const text = try (samples.Sample{}).text(arena);
+    const names = (try Divided.init(arena, text, .{})).names;
+    const runs = try setOf(arena, &.{ names[1], names[3] });
+    for ([_]bool{ false, true }) |small| {
+        var splitter: split.Splitter = try .init(arena, try bitstream.padded(arena, text), count, .{ .runs = &runs, .keeps_private = true, .constants = 1, .once = small });
+        for (0..count) |number| {
+            _ = try splitter.part(@intCast(number));
+            var list: std.Io.Writer.Allocating = .init(arena);
+            try splitter.writeToCopy(&list.writer);
+            const told = list.written();
+            try testing.expectEqual(@as(usize, if (small and number == 0) 2 else 0), std.mem.count(u8, told, ",minsize\n"));
+            if (small and number == 0) for ([_]usize{ 1, 3 }) |place| {
+                try testing.expect(std.mem.indexOf(u8, told, try std.mem.concat(arena, u8, &.{ names[place], split.of_entrance, ",minsize\n" })) != null);
+            };
+        }
+    }
+}
+
+test "where LLVM optimizes a release once, what runs stands in front of what came to it" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    // Each calls the next one, so all after the one that runs come to it.
+    const text = try (samples.Sample{}).text(arena);
+    const names = (try Divided.init(arena, text, .{})).names;
+    for (names) |name| {
+        const runs = try setOf(arena, &.{name});
+        for ([_]bool{ false, true }) |once| {
+            const divided: Divided = try .init(arena, text, .{ .runs = &runs, .follows = true, .keeps_private = true, .constants = 1, .once = once });
+            var functions: std.ArrayList([]const u8) = .empty;
+            for (divided.private[0].keys()) |is| for (names) |one| if (std.mem.eql(u8, is, one)) try functions.append(arena, is);
+            if (once) try testing.expectEqualStrings(name, functions.items[0]);
+            // The others by their names, and without `once` all of them.
+            const sorted = functions.items[@intFromBool(once)..];
+            try testing.expect(std.sort.isSorted([]const u8, sorted, {}, struct {
+                fn before(_: void, a: []const u8, b: []const u8) bool {
+                    return std.mem.lessThan(u8, a, b);
+                }
+            }.before));
+        }
     }
 }
 
