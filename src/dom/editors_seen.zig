@@ -11,6 +11,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const instance_bridge = @import("instance_bridge.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
+const hot = @import("invariant").hot;
 
 /// Installed for contenteditable (attribute_change_steps `installForAttribute`).
 pub fn attributeChanged(element: *runtime.Instance, _: []const u8, _: ?[]const u8, value: ?[]const u8, _: ?[]const u8) void {
@@ -26,7 +27,7 @@ pub fn note(document: *NodeBase) void {
 }
 
 /// Whether the node document of `node` ever had one. Of a node whose document is gone nobody knows: true.
-pub inline fn seen(node: *NodeBase) bool {
+pub fn seen(node: *NodeBase) callconv(hot) bool {
     const document = if (node.node_type == NodeBase.DOCUMENT_NODE) node else node.documentBase() orelse return true;
     return document.node_type != NodeBase.DOCUMENT_NODE or document.documentBits().editors_seen;
 }
