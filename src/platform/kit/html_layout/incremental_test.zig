@@ -23,6 +23,9 @@ const LayoutLength = platform.LayoutLength;
 const LayoutStyle = platform.LayoutStyle;
 const Rect = platform.Rect;
 
+/// What `Fixture.expectWhole` finds wrong.
+const Fault = enum { none, no_layout, styles_held, still_marked, held_back, no_end, boxes, order, containers, content_ends, number };
+
 pub const Fixture = struct {
     tree: TestTree,
     layout: root.Layout,
@@ -44,6 +47,13 @@ pub const Fixture = struct {
     /// Of a round whose page is made smaller where it differs (`Model.shrinks`): its pages until now, and what the layout was told since the last one.
     pages: ?*smallest_page.Pages = null,
     reports: std.ArrayList(smallest_page.Report) = .empty,
+    /// What is found wrong goes to `fault` alone: nothing is printed.
+    is_quiet: bool = false,
+    fault: Fault = .none,
+    /// Of `boxes`, what about them: the sentence that says it, without its numbers.
+    about: u64 = 0,
+    /// How it is painted (`Painting.check`), of a round that is.
+    painted: struct { is_extreme: bool = false, compares: Painting.Compared = .some } = .{},
     /// The source was asked to paint a box that is none (`Painting`).
     has_wrong_box: bool = false,
 
@@ -64,7 +74,7 @@ pub const Fixture = struct {
 
     /// The layout is told, as `tell` and the like have it.
     fn invalidate(self: *Fixture, node: u64, reason: platform.InvalidationReason, child: u64) bool {
-        if (self.pages != null) self.reports.append(testing.allocator, .{ .node = node, .reason = reason, .child = child }) catch {};
+        if (self.pages != null and reason == .transform) self.reports.append(testing.allocator, .{ .node = node, .reason = reason, .child = child }) catch {};
         return self.layout.invalidate(TestTree.document, .{ .id = node }, reason, .{ .id = child });
     }
 
@@ -274,17 +284,6 @@ pub const Fixture = struct {
         self.tree.keeps_marks, self.tree.all_told = .{ false, false };
     }
 
-    /// Whether the layout is another one than that.
-    fn differs(self: *Fixture) !bool {
-        _ = self.layout.ensure(TestTree.document) orelse return error.NoLayout;
-        var whole: root.Layout = .init(testing.allocator);
-        defer whole.deinit();
-        defer self.endWhole();
-        const fresh = try self.beginWhole(&whole);
-        var message: [512]u8 = undefined;
-        return verify.differs(&self.doc().tree, &fresh.tree, &message) != null;
-    }
-
     /// The page is `step`'s from here on, and the layout is told what it was then, and what nobody said of a page that was made smaller since.
     fn become(self: *Fixture, step: *const smallest_page.Step) !void {
         const allocator = self.tree.allocator;
@@ -304,32 +303,60 @@ pub const Fixture = struct {
             }
             old.deinit(allocator);
         }
-        for (nodes.items[0..@min(nodes.items.len, old.items.len)], 0..) |*node, n| node.answered, node.resolved, node.styled = .{ old.items[n].answered, old.items[n].resolved, old.items[n].styled };
+        for (nodes.items[0..@min(nodes.items.len, old.items.len)], 0..) |*node, n| {
+            const was = &old.items[n];
+            node.answered, node.resolved, node.styled, node.marked = .{ was.answered, was.resolved, was.styled, if (self.marks) node.marked else false };
+            node.widths_given, node.width_given = .{ was.widths_given, was.width_given };
+        }
         dropping.all(&self.tree.top_layer);
-        try self.tree.top_layer.appendSlice(allocator, step.top_layer);
+        try self.tree.top_layer.appendSlice(allocator, step.top_layer_read orelse step.top_layer);
         if (self.layout.documents.count() == 0) return;
-        self.tree.touch();
-        for (step.reports) |report| _ = self.layout.invalidate(TestTree.document, .{ .id = report.node }, report.reason, .{ .id = report.child });
+        if (step.moves) self.tree.touch();
+        const own = self.doc();
+        self.layout.inputsMoved();
+        for (step.reports) |report| if (report.reason == .transform) {
+            _ = self.layout.invalidate(TestTree.document, .{ .id = report.node }, .transform, .none);
+        } else own.reports.append(self.layout.allocator, .{ .node = .{ .id = report.node }, .reason = report.reason, .child = .{ .id = report.child } }) catch return error.OutOfMemory;
+        if (step.is_overflow) {
+            own.reports_overflowed = true;
+            dropping.all(&own.reports);
+        }
         for (nodes.items[0..@min(nodes.items.len, old.items.len)], old.items[0..@min(nodes.items.len, old.items.len)], 1..) |*node, *was, id| {
-            if (node.freed) continue;
+            if (node.freed or std.mem.indexOfScalar(u64, step.unsaid, id) != null) continue;
             const is_told = for (step.reports) |report| {
                 if (report.node == id and report.reason != .transform) break true;
             } else false;
             if (!is_told) if (smallest_page.changeOf(was, node)) |reason| {
+                self.tree.touch();
                 _ = self.layout.invalidate(TestTree.document, .{ .id = id }, reason, .none);
             };
         }
     }
 
+    fn work(self: *Fixture) smallest_page.Work {
+        const all = &self.layout.rechecks;
+        return .{ .passes = self.layout.passes, .whole_passes = self.layout.full_passes, .read = all.full, .skipped = all.skipped, .visits = self.visits(), .boxes = self.doc().tree.boxes.items.len, .styles = self.tree.styles_read };
+    }
+
+    /// `expectWhole` ends here with `fault`: whether it says so first.
+    fn says(self: *Fixture, fault: Fault) bool {
+        self.fault = fault;
+        return !self.is_quiet;
+    }
+
     pub fn expectWhole(self: *Fixture) !void {
+        self.fault = .no_layout;
         const laid_out = self.layout.ensure(TestTree.document) orelse return error.NoLayout;
+        self.fault = .styles_held;
         try self.expectStylesHeld();
         if (laid_out.stillMarked()) |node| {
+            if (!self.says(.still_marked)) return error.TestUnexpectedResult;
             self.dump(TestTree.document.id, 0);
             std.debug.print("after: {s}\nnode {d} is to be laid out still, after all has been\n", .{ self.log.items, node });
             return error.TestUnexpectedResult;
         }
         if (laid_out.heldBack(&self.tree.source(), TestTree.document)) |node| {
+            if (!self.says(.held_back)) return error.TestUnexpectedResult;
             self.dump(TestTree.document.id, 0);
             std.debug.print("after: {s}\nboxes of what node {d} has are kept, and its next change would not be told\n", .{ self.log.items, node.id });
             return error.TestUnexpectedResult;
@@ -342,9 +369,12 @@ pub const Fixture = struct {
             whole.deinit();
             testing.allocator.destroy(whole);
         };
+        self.fault = .no_layout;
         const fresh = try self.beginWhole(whole);
         var message: [512]u8 = undefined;
         for (fresh.tree.boxes.items) |*box| if (!box.flags.free and box.flags.laid_out and !(std.math.isFinite(box.x) and std.math.isFinite(box.y) and std.math.isFinite(box.width) and std.math.isFinite(box.height))) {
+            if (!self.says(.no_end)) return error.TestUnexpectedResult;
+            if (!self.says(.no_end)) return error.TestUnexpectedResult;
             self.dump(TestTree.document.id, 0);
             std.debug.print("WHOLE BOXES\n", .{});
             dumpBoxes(&fresh.tree, fresh.tree.root, 0);
@@ -352,6 +382,11 @@ pub const Fixture = struct {
             return error.TestUnexpectedResult;
         };
         if (verify.differs(&self.doc().tree, &fresh.tree, &message)) |difference| {
+            self.about = 0;
+            for (difference) |letter| if (!std.ascii.isDigit(letter) and std.mem.indexOfScalar(u8, ".-", letter) == null) {
+                self.about = std.hash.Wyhash.hash(self.about, &.{letter});
+            };
+            if (!self.says(.boxes)) return error.TestUnexpectedResult;
             self.dump(TestTree.document.id, 0);
             std.debug.print("INCREMENTAL BOXES\n", .{});
             dumpBoxes(&self.doc().tree, self.doc().tree.root, 0);
@@ -367,13 +402,16 @@ pub const Fixture = struct {
             const anew = try whole.hitTest(TestTree.document, point, .all, testing.allocator);
             defer testing.allocator.free(anew);
             if (sameNodes(kept, anew) or try self.isOnAnEdge(whole, point)) continue;
+            if (!self.says(.order)) return error.TestUnexpectedResult;
             std.debug.print("after: {s}\nat {d},{d} is another order of nodes: {any}, the whole layout {any}, the top layer {any}\n", .{ self.log.items, point.x, point.y, kept, anew, self.tree.top_layer.items });
             return error.TestUnexpectedResult;
         }
+        self.fault = .containers;
         try self.expectContainersTold(&fresh.tree);
         // Neither an end kept for a box that holds its content now or is gone,
         // nor one missing.
         if (fresh.tree.content_ends.count() != self.doc().tree.content_ends.count()) {
+            if (!self.says(.content_ends)) return error.TestUnexpectedResult;
             std.debug.print("after: {s}\nthe ends kept:\n", .{self.log.items});
             dumpContentEnds(&self.doc().tree);
             std.debug.print("the whole layout's:\n", .{});
@@ -383,12 +421,14 @@ pub const Fixture = struct {
         // One that has the number of the last one has its boxes.
         const number = self.layout.currentNumber(TestTree.document);
         if (self.last) |last| if (number != 0 and number == last.number) if (verify.differs(&last.boxes.tree, &fresh.tree, &message)) |difference| {
+            if (!self.says(.number)) return error.TestUnexpectedResult;
             std.debug.print("after: {s}\nthe layout has the number of the one before, and other boxes: {s}\n", .{ self.log.items, difference });
             return error.TestUnexpectedResult;
         };
         self.forgetLast();
         self.last = .{ .whole = whole, .boxes = fresh, .number = number };
         is_kept = true;
+        self.fault = .none;
     }
 
     fn sizeOf(tree: *const root.box_tree.Tree, index: root.box_tree.Index) platform.Size {
@@ -410,6 +450,7 @@ pub const Fixture = struct {
             const told = self.tree.told.get(node) orelse platform.Size{ .width = -1, .height = -1 };
             if (@abs(told.width - size.width) < 1.0 / 64.0 + 1e-6 and @abs(told.height - size.height) < 1.0 / 64.0 + 1e-6) continue;
             if (self.doc().unsettled.contains(node)) continue;
+            if (self.is_quiet) return error.TestUnexpectedResult;
             self.dump(TestTree.document.id, 0);
             std.debug.print("BOXES\n", .{});
             dumpBoxes(tree, tree.root, 0);
@@ -417,6 +458,7 @@ pub const Fixture = struct {
             return error.TestUnexpectedResult;
         }
         if (count == self.tree.told.count()) return;
+        if (self.is_quiet) return error.TestUnexpectedResult;
         std.debug.print("after: {s}\n{d} containers, {d} known to the source\n", .{ self.log.items, count, self.tree.told.count() });
         return error.TestUnexpectedResult;
     }
@@ -442,7 +484,9 @@ pub const Fixture = struct {
             const count = try holders.getOrPutValue(testing.allocator, one.style, 0);
             count.value_ptr.* += 1;
         };
-        for (tree.styles.set.keys()) |kept| try testing.expectEqual(holders.get(&kept.style) orelse 0, kept.refs);
+        for (tree.styles.set.keys()) |kept| if (self.is_quiet) {
+            if ((holders.get(&kept.style) orelse 0) != kept.refs) return error.TestExpectedEqual;
+        } else try testing.expectEqual(holders.get(&kept.style) orelse 0, kept.refs);
     }
 };
 
@@ -5806,7 +5850,10 @@ const Fuzz = struct {
         const node = pool[self.rand.uintLessThan(usize, pool.len)];
         // A read that lays out what is skipped does so for the rest of the
         // round: seldom, so that rounds go on without.
-        if (self.skipsContents() and !self.f.layout.isRendered(TestTree.document, .{ .id = node }) and self.rand.uintLessThan(u8, 30) != 0) return;
+        if (self.skipsContents()) {
+            if (self.f.pages) |pages| pages.steps[pages.steps.len - 1].asked = node;
+            if (!self.f.layout.isRendered(TestTree.document, .{ .id = node }) and self.rand.uintLessThan(u8, 30) != 0) return;
+        }
         if (self.f.pages) |pages| pages.steps[pages.steps.len - 1].read = node;
         _ = self.f.layout.layoutBox(TestTree.document, .{ .id = node });
     }
@@ -6180,8 +6227,14 @@ const Model = struct {
     anchors: ?*usize = null,
     /// A page that differs is made as small as it gets and printed, which takes a minute or two. For who looks for a cause: no test that stays says so.
     shrinks: bool = false,
+    /// Its steps are gone through once more in the end, as `shrinks` does, and the layout has to do the same again.
+    goes_again: bool = false,
     /// Each read comes after one in which an allocation fails, one of the first thousand that it makes: this has how many did.
     failures: ?*usize = null,
+
+    fn keepsPages(self: *const Model) bool {
+        return self.shrinks or self.goes_again;
+    }
 };
 
 const TestFonts = @import("page_fonts.zig").TestFonts;
@@ -6195,29 +6248,71 @@ fn syllablesOf(_: *anyopaque, characters: []const u21, each: []i32) usize {
     return characters.len;
 }
 
-/// Whether a layout that goes through `steps`, as that of `round` did, is another one in the end than one of the last page alone.
+/// Whether a layout that goes through `steps`, as that of `round` did, has the same fault in the end, and none before.
 fn differsAfter(round: *const Fixture, steps: []const smallest_page.Step) !bool {
-    return goThrough(round, steps, false);
+    const again = try goThrough(round, steps, false);
+    return again.fault == round.fault and again.about == round.about and again.at + 1 == steps.len;
 }
 
-/// `prints`: the boxes of both are printed in the end.
-fn goThrough(round: *const Fixture, steps: []const smallest_page.Step, prints: bool) !bool {
+const Again = struct {
+    /// What was wrong, and at which step.
+    fault: Fault = .none,
+    about: u64 = 0,
+    at: usize,
+    /// The first step at which the layout had done something else than in the round, and what.
+    other: ?usize = null,
+    work: smallest_page.Work = .{},
+};
+
+/// `prints`: what is wrong at the last step is printed, as the round does.
+fn goThrough(round: *const Fixture, steps: []const smallest_page.Step, prints: bool) !Again {
     var f = try Fixture.init();
     defer f.deinit();
     f.marks = round.marks;
+    f.painted = round.painted;
     f.tree.draws, f.tree.paths, f.tree.quirks, f.tree.viewport, f.tree.numbers = .{ round.tree.draws, round.tree.paths, round.tree.quirks, round.tree.viewport, round.tree.numbers };
     try f.become(&steps[0]);
     if (round.tree.resolves != null) f.reportWhatResolves();
     try f.start();
     f.doc().tree.compact_at = 1;
+    var out: Again = .{ .at = 0 };
+    if (!std.meta.eql(f.work(), steps[0].work)) out.other = 0;
     for (steps[1..], 1..) |*step, n| {
+        if (step.report_limit) |limit| f.doc().report_limit = limit;
+        if (step.has_frame) f.layout.noteFallbacks(TestTree.document);
         try f.become(step);
+        if (step.asked != 0 and !f.tree.at(step.asked).freed) _ = f.layout.isRendered(TestTree.document, .{ .id = step.asked });
         if (step.read != 0 and !f.tree.at(step.read).freed) _ = f.layout.layoutBox(TestTree.document, .{ .id = step.read });
-        if (prints and n + 1 == steps.len) f.expectWhole() catch return true;
-        const has_fault = f.differs() catch return false;
-        if (has_fault) return n + 1 == steps.len;
+        dropping.all(&f.tree.top_layer);
+        try f.tree.top_layer.appendSlice(testing.allocator, step.top_layer);
+        f.points = step.points;
+        f.is_quiet = !prints or n + 1 != steps.len;
+        out.at = n;
+        f.expectWhole() catch {
+            out.fault, out.about = .{ f.fault, f.about };
+        };
+        if (out.other == null and !std.meta.eql(f.work(), step.work)) out.other, out.work = .{ n, f.work() };
+        if (out.fault != .none) return out;
+        if (step.paints) |numbers| {
+            var own = numbers;
+            Painting.check(&f, own.random(), f.painted.is_extreme, f.painted.compares) catch {};
+        }
     }
-    return false;
+    return out;
+}
+
+/// The page of a round that failed, `f`, as small as its fault allows; or what stands in the way of that.
+fn shrink(f: *const Fixture, pages: *smallest_page.Pages) !void {
+    if (try pages.smallest(f, differsAfter)) {
+        pages.print();
+        _ = try goThrough(f, pages.steps, true);
+        return;
+    }
+    const again = try goThrough(f, pages.steps, false);
+    const last = pages.steps.len - 1;
+    std.debug.print("gone through again, its {d} steps end otherwise: {t} at step {d}, and it was {t} at step {d}\n", .{ last, again.fault, again.at, f.fault, last });
+    // (`Step` has not all of what the round did then.)
+    if (again.other) |n| std.debug.print("  the layout has done something else from step {d} on: {any}, and in the round {any}\n", .{ n, again.work, pages.steps[n].work }) else std.debug.print("  it did the same at each of them\n", .{});
 }
 
 fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
@@ -6252,11 +6347,13 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     if (version >= 7) f.reportWhatResolves();
     var pages: smallest_page.Pages = .init(testing.allocator);
     defer pages.deinit();
-    if (model.shrinks) {
+    if (model.keepsPages()) {
         f.pages = &pages;
+        f.painted = .{ .is_extreme = model.extremes != null, .compares = model.compares };
         try pages.add(&f.tree, &.{});
     }
     try f.start();
+    if (model.keepsPages()) pages.steps[0].work = f.work();
     // Compacted whenever half the fragment list is garbage: thirty steps
     // never reach the 1,024 slots a page's does.
     f.doc().tree.compact_at = 1;
@@ -6264,7 +6361,8 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
         if (version == 7) f.doc().report_limit = 1 + rand.uintLessThan(usize, 12);
         if (model.changes > 3) fuzz.chooseFew();
         // (A frame, now and then.)
-        if (model.anchors != null and rand.boolean()) f.layout.noteFallbacks(TestTree.document);
+        const has_frame = model.anchors != null and rand.boolean();
+        if (has_frame) f.layout.noteFallbacks(TestTree.document);
         for (0..1 + rand.uintLessThan(usize, model.changes)) |_| try fuzz.mutate();
         if (model.failures) |count| {
             // (What the pass works in comes from the allocator, and not from what the last one left it.)
@@ -6278,8 +6376,12 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
             count.* += @intFromBool(failing.has_induced_failure);
             f.note("read with a failure at {d} | ", .{failing.fail_index});
         }
-        if (model.shrinks) {
+        if (model.keepsPages()) {
+            for (f.doc().reports.items) |*report| try f.reports.append(testing.allocator, .{ .node = report.node.id, .reason = report.reason, .child = report.child.id });
             try pages.add(&f.tree, f.reports.items);
+            pages.steps[pages.steps.len - 1].is_overflow = f.doc().reports_overflowed;
+            pages.steps[pages.steps.len - 1].has_frame = has_frame;
+            pages.steps[pages.steps.len - 1].report_limit = f.doc().report_limit;
             dropping.all(&f.reports);
         }
         try fuzz.read();
@@ -6294,23 +6396,40 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
             };
         }
         // (Nobody tells of the top layer.)
-        if (model.shrinks) pages.steps[pages.steps.len - 1].top_layer = try pages.kept.allocator().dupe(u64, f.tree.top_layer.items);
-        f.expectWhole() catch |err| {
+        if (model.keepsPages()) pages.steps[pages.steps.len - 1].top_layer = try pages.kept.allocator().dupe(u64, f.tree.top_layer.items);
+        if (model.keepsPages()) pages.steps[pages.steps.len - 1].points = f.points;
+        const is_whole = f.expectWhole();
+        if (model.keepsPages()) pages.steps[pages.steps.len - 1].work = f.work();
+        is_whole catch |err| {
             if (model.shrinks) {
                 f.pages = null;
-                if (try pages.smallest(&f, differsAfter)) {
-                    pages.print();
-                    _ = try goThrough(&f, pages.steps, true);
-                } else std.debug.print("the page differs no more when its steps are gone through again\n", .{});
+                try shrink(&f, &pages);
             }
             std.debug.print("fuzz round seed 0x{x}, version {d}{s}{s}{s}{s}, at most {d} changes between two reads\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "", if (model.marks) ", told as Crane tells" else "", if (model.subgrids) ", with subgrids" else "", if (model.lines) ", with lines beside floats" else "", model.changes });
             return err;
         };
+        if (model.keepsPages() and model.paints) pages.steps[pages.steps.len - 1].paints = prng;
         if (model.paints) Painting.check(&f, rand, model.extremes != null, model.compares) catch |err| {
             f.dump(1, 0);
             std.debug.print("painted in fuzz round seed 0x{x}, version {d}\n", .{ seed, version });
             return err;
         };
+    }
+    if (!model.goes_again) return;
+    f.pages = null;
+    const again = try goThrough(&f, pages.steps, false);
+    if (again.fault == .none and again.other == null) return;
+    std.debug.print("fuzz round seed 0x{x}, version {d}, gone through again: {t} at step {d}", .{ seed, version, again.fault, again.at });
+    if (again.other) |n| std.debug.print("; the layout has done something else from step {d} on: {any}, and in the round {any}", .{ n, again.work, pages.steps[n].work });
+    std.debug.print("\n", .{});
+    return error.TestUnexpectedResult;
+}
+
+test "the steps of a round are all of what its layout was told and asked: another one that goes through them does the same at each" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x2628);
+    var asked: usize = 0;
+    for ([_]u8{ 2, 4, 7, 8, 14, 17, 22, 24, 27, 29, 32, 34, 37, 46, 47, 51, 53, 55, 57, 58 }, 0..) |version, at| {
+        for ([_]usize{ at % 4, (at + 2) % 4 }) |n| try fuzzRoundWith(prng.random().int(u64), version, .{ .goes_again = true, .marks = n % 2 == 0, .changes = if (n == 3) 40 else 3, .paints = n == 1, .anchors = if (n == 2 and version >= 17) &asked else null });
     }
 }
 
