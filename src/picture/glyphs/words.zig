@@ -3,9 +3,11 @@
 
 const std = @import("std");
 const arabic = @import("arabic.zig");
+const fractions = @import("fractions.zig");
 const joining = @import("joining.zig");
 const syllables = @import("syllables.zig");
 const Font = @import("font.zig").Font;
+const Feature = @import("substitutes.zig").Feature;
 const Moved = @import("marks.zig").Moved;
 const Allocator = std.mem.Allocator;
 const Shaper = syllables.Shaper;
@@ -17,6 +19,8 @@ pub const Tables = struct {
     gdef: []const u8 = &.{},
     morx: []const u8 = &.{},
     moved: ?Moved = null,
+    /// What a style asks of the font, which its fractions go by (fractions.zig).
+    asked: []const Feature = &.{},
 
     /// `font` stays where it is as long as they are used.
     pub fn of(font: *const Font) Tables {
@@ -33,6 +37,10 @@ pub const Reader = struct {
         return self.font.glyphOf(character);
     }
 
+    pub fn ownGlyphOf(self: Reader, character: u21) u16 {
+        return self.font.ownGlyphOf(character);
+    }
+
     pub fn advanceOf(self: Reader, glyph: u16) i32 {
         return @intFromFloat(@round(self.font.advanceOf(glyph) * self.font.units_per_em));
     }
@@ -44,6 +52,7 @@ pub const Words = struct {
     scripts: [syllables.script_count]union(enum) { unread, none, some: *Shaper } = @splat(.unread),
     /// The same of the scripts whose letters are joined.
     joined: [arabic.script_count]union(enum) { unread, none, some: *arabic.Shaper } = @splat(.unread),
+    fractions: union(enum) { unread, none, some: *fractions.Shaper } = .unread,
     /// By a hash of a word where the widths of its syllables are among `widths`.
     known: std.AutoHashMapUnmanaged(u64, struct { from: u32, count: u32 }) = .empty,
     widths: std.ArrayList(i32) = .empty,
@@ -68,6 +77,10 @@ pub const Words = struct {
                 allocator.destroy(shaper);
             },
         };
+        if (self.fractions == .some) {
+            self.fractions.some.deinit(allocator);
+            allocator.destroy(self.fractions.some);
+        }
         self.known.deinit(allocator);
         self.widths.deinit(allocator);
         self.* = undefined;
@@ -107,6 +120,24 @@ pub const Words = struct {
             } else .none;
         }
         return switch (own.*) {
+            .unread, .none => null,
+            .some => |shaper| shaper,
+        };
+    }
+
+    /// The rules for fractions; null for a font that has none, or is not asked for them.
+    pub fn fractionsOf(self: *Words, allocator: Allocator) Allocator.Error!?*const fractions.Shaper {
+        if (self.fractions == .unread) {
+            const its = &self.tables;
+            var found = try fractions.Shaper.of(allocator, .{ .gsub = its.gsub, .gpos = its.gpos, .gdef = its.gdef, .moved = if (its.moved) |*moved| moved else null }, its.asked);
+            self.fractions = if (found) |*shaper| some: {
+                errdefer shaper.deinit(allocator);
+                const kept = try allocator.create(fractions.Shaper);
+                kept.* = shaper.*;
+                break :some .{ .some = kept };
+            } else .none;
+        }
+        return switch (self.fractions) {
             .unread, .none => null,
             .some => |shaper| shaper,
         };
@@ -165,6 +196,13 @@ pub const Words = struct {
             @memcpy(each[0..its.count], self.widths.items[its.from..][0..its.count]);
             return its.count;
         };
+        if (characters.len != 0 and fractions.isOne(characters[0])) {
+            const own = (self.fractionsOf(allocator) catch return 0) orelse return self.keep(allocator, key, each[0..0]);
+            if (characters.len > @min(fractions.most, each.len)) return 0;
+            own.widthsOf(reader, characters, each[0..characters.len]);
+            byEdges(each[0..characters.len], units);
+            return self.keep(allocator, key, each[0..characters.len]);
+        }
         const is_joined = for (characters) |character| {
             if (joining.isJoining(character)) break character;
         } else null;
@@ -172,15 +210,7 @@ pub const Words = struct {
             const own = (self.joinedOf(allocator, character) catch return 0) orelse return self.keep(allocator, key, each[0..0]);
             if (characters.len > @min(arabic.most, each.len)) return 0;
             own.widthsOf(reader, characters, each[0..characters.len]);
-            // (Each edge between two letters is rounded, and not each letter: a word is as wide as it is, to half a unit.)
-            var so_far: i32 = 0;
-            var edge: i32 = 0;
-            for (each[0..characters.len]) |*wide| {
-                so_far +|= wide.*;
-                const next = inUnits(so_far, units);
-                wide.* = next -| edge;
-                edge = next;
-            }
+            byEdges(each[0..characters.len], units);
             return self.keep(allocator, key, each[0..characters.len]);
         }
         const shaper = for (characters) |character| {
@@ -188,6 +218,18 @@ pub const Words = struct {
         } else null;
         const count = if (shaper) |own| self.shaped(own, reader, units, characters, each) else 0;
         return self.keep(allocator, key, each[0..count]);
+    }
+
+    /// Has `each` in 1/2048 em. (Each edge between two letters is rounded, and not each letter: a word is as wide as it is, to half a unit.)
+    fn byEdges(each: []i32, units: u32) void {
+        var so_far: i32 = 0;
+        var edge: i32 = 0;
+        for (each) |*wide| {
+            so_far +|= wide.*;
+            const next = inUnits(so_far, units);
+            wide.* = next -| edge;
+            edge = next;
+        }
     }
 
     /// Keeps `each` for the word whose hash is `key`: how many they are.
