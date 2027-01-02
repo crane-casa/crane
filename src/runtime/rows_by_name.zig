@@ -48,21 +48,25 @@ fn placeIn(comptime Places: type, comptime key: []const u8) ?comptime_int {
 }
 
 /// Whether `rows` has one for `name`.
+// inline: the caller knows the answer while it is compiled.
 pub inline fn has(comptime rows: anytype, comptime name: []const u8) bool {
     return comptime @hasField(Keys(rows, .name), name);
 }
 
 /// The place of the row for `name` in `rows`, if there is one. No name has two.
+// inline: the caller knows the answer while it is compiled.
 pub inline fn placeOf(comptime rows: anytype, comptime name: []const u8) ?comptime_int {
     return comptime placeIn(Keys(rows, .name), name);
 }
 
 /// The place of the row for argument `index` of `function` in `rows`, if there is one.
+// inline: the caller knows the answer while it is compiled.
 pub inline fn placeOfArgument(comptime rows: anytype, comptime function: []const u8, comptime index: usize) ?comptime_int {
     return comptime placeIn(Keys(rows, .argument), argumentOf(function, index));
 }
 
 /// The place of the row of `Meta.methods` whose function is `function`.
+// inline: the caller knows the answer while it is compiled.
 pub inline fn placeOfFunction(comptime rows: anytype, comptime function: []const u8) ?comptime_int {
     return comptime placeIn(Keys(rows, .function), function);
 }

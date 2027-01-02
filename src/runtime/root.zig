@@ -537,4 +537,5 @@ test {
     _ = native_timer;
     _ = @import("typedefs/DOMString.zig");
     _ = heap;
+    _ = rows_by_name;
 }
