@@ -642,18 +642,33 @@ pub const Longhand = enum(u16) {
 /// declaration order. Separate property families can append contiguous blocks.
 pub const lexicographic: [Longhand.count]Longhand = blk: {
     @setEvalBranchQuota(1_000_000);
-    var out: [Longhand.count]Longhand = undefined;
-    for (0..Longhand.count) |i| out[i] = @fromBackingInt(@intCast(i));
-    sorting.stable(Longhand, &out, {}, struct {
-        fn lessThan(_: void, a: Longhand, b: Longhand) bool {
-            // CSSOM §7.2 / Q36: all three browsers enumerate standard
-            // names before prefixed names, bytewise within each group.
-            const a_prefixed = std.mem.startsWith(u8, a.name(), "-");
-            const b_prefixed = std.mem.startsWith(u8, b.name(), "-");
-            if (a_prefixed != b_prefixed) return !a_prefixed;
-            return std.mem.lessThan(u8, a.name(), b.name());
+    // CSSOM §7.2 / Q36: all three browsers enumerate standard
+    // names before prefixed names, bytewise within each group.
+    const Named = struct {
+        /// Whether it is prefixed, and the first fifteen bytes of its name, as
+        /// one number: what the compiler compares four thousand times for
+        /// each program (GitHub #2611).
+        first: u128,
+        name: []const u8,
+        longhand: Longhand,
+
+        fn lessThan(_: void, a: @This(), b: @This()) bool {
+            return if (a.first != b.first) a.first < b.first else std.mem.lessThan(u8, a.name, b.name);
         }
-    }.lessThan);
+    };
+    var named: [Longhand.count]Named = undefined;
+    for (&named, 0..) |*own, i| {
+        const longhand: Longhand = @fromBackingInt(@intCast(i));
+        const name = longhand.name();
+        var bytes: [16]u8 = @splat(0);
+        bytes[0] = @intFromBool(name[0] == '-');
+        const head = @min(name.len, bytes.len - 1);
+        bytes[1..][0..head].* = name[0..head].*;
+        own.* = .{ .first = std.mem.readInt(u128, &bytes, .big), .name = name, .longhand = longhand };
+    }
+    sorting.unstable(Named, &named, {}, Named.lessThan);
+    var out: [Longhand.count]Longhand = undefined;
+    for (&out, named) |*longhand, own| longhand.* = own.longhand;
     break :blk out;
 };
 

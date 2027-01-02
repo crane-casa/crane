@@ -396,7 +396,8 @@ pub const Config = struct {
         for ([_][]const u8{ "script", "use" }) |local| {
             changed = try self.removeElement(.{ .local = local, .namespace = svg_namespace }) or changed;
         }
-        for (event_handler_names) |local| changed = try self.removeAttribute(.{ .local = local }) or changed;
+        // (The same names as Trusted Types asks about, which are static: no live DOM or engine state is introduced.)
+        for (dom.trusted_types.event_handler_names) |local| changed = try self.removeAttribute(.{ .local = local }) or changed;
         if (self.data.javascript_urls == true) {
             self.data.javascript_urls = false;
             changed = true;
@@ -692,26 +693,6 @@ fn removeData(list: *?[]Name) void {
     };
     list.* = items[0..len];
 }
-
-// Use the same generated content-handler surface as Trusted Types. Only
-// static names are kept; no live DOM or engine state is introduced.
-const event_handler_names = blk: {
-    @setEvalBranchQuota(200_000);
-    var names: []const []const u8 = &.{};
-    for (.{ interfaces.HTMLElement, interfaces.Element, interfaces.HTMLBodyElement, interfaces.HTMLMediaElement, interfaces.SVGAnimationElement }) |Interface| {
-        for (.{ Interface.Meta.properties, dom.event_handlers.emulatedRows(Interface) }) |rows| for (rows) |property| {
-            const name: []const u8 = property[0];
-            if (name.len <= 2 or !std.mem.startsWith(u8, name, "on")) continue;
-            var seen = false;
-            for (names) |previous| if (std.mem.eql(u8, previous, name)) {
-                seen = true;
-                break;
-            };
-            if (!seen) names = names ++ .{name};
-        };
-    }
-    break :blk names;
-};
 
 /// HTML 8.6.5, built-in safe default configuration. HTML entries come from
 /// their individual normative sanitization categories; foreign entries and

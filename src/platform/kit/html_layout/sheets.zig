@@ -7,7 +7,7 @@
 //! - Two boxes of nobody's around the root element (`put`). The outer one is the container of columns. The inner one holds what the initial containing block does, so that a box 2,000 px
 //!   down is on the third sheet; what is placed by its bottom is placed on the first one.
 //! - What a browser parts on paper alone: a scroll container, for nobody can scroll there.
-//! - What is seen more than once (`Copies`): a fixed box, on every sheet, the header and the footer of a table, on each that it is on, and what is higher than a sheet and has no place for a break, a picture mostly, which goes on in the next one.
+//! - What is seen more than once (`Copies`): a fixed box, on every sheet, the header and the footer of a table, on each that it is on, and what is higher than a sheet and has no place for a break, a picture mostly, or a line, which goes on in the next one.
 //!
 //! Blink's fragmentainers are the page areas of a PaginatedRootLayoutAlgorithm (pagination_utils.cc), Gecko's an nsPageSequenceFrame with an nsPageFrame for each; both repeat fixed boxes, and move a
 //! picture that is too high for a sheet to one of its own and go on below its last piece. WebKit cuts the page where it has laid it out as on a screen (RenderView::computePageRects
@@ -46,13 +46,18 @@ pub const Sheets = struct {
     /// The blocks that a sheet begins with because somebody asks for that: no float of the sheet before is beside them (`findBegins`).
     begins: std.AutoHashMapUnmanaged(Index, void) = .empty,
     tall: std.AutoArrayHashMapUnmanaged(Index, Tall) = .empty,
+    /// What stands on lines one of which is higher than a sheet: on which sheets, and where the layout has what is there.
+    lined: std.AutoArrayHashMapUnmanaged(Index, std.ArrayList(Slice)) = .empty,
     /// The headers and the footers of tables that are said again, and how much further down or up each time.
     headers: std.AutoArrayHashMapUnmanaged(Index, std.ArrayList(f64)) = .empty,
 
     const Sheet = struct { page: platform.PrintPage, printed: platform.PrintedSheet, above: f64 };
 
-    /// What is higher than a sheet has room for and is not parted: which one it begins on, and how many it goes on in.
-    pub const Tall = struct { first: u32, more: u32 };
+    /// What is higher than a sheet has room for and is not parted, or stands over the top of its sheet: which one it begins on, how many it goes on in, and on which one the layout has it.
+    pub const Tall = struct { first: u32, more: u32, at: u32 };
+
+    /// Sheet `sheet` has what of a line goes on there that is on sheet `at` in the layout.
+    pub const Slice = struct { at: u32, sheet: u32 };
 
     pub fn deinit(self: *Sheets) void {
         self.all.deinit(self.allocator);
@@ -60,6 +65,8 @@ pub const Sheets = struct {
         self.begins.deinit(self.allocator);
         self.tall.deinit(self.allocator);
         for (self.headers.values()) |*all| all.deinit(self.allocator);
+        for (self.lined.values()) |*all| all.deinit(self.allocator);
+        self.lined.deinit(self.allocator);
         self.headers.deinit(self.allocator);
     }
 
@@ -155,9 +162,23 @@ pub const Sheets = struct {
         self.count = @max(self.count, n + 1);
     }
 
-    pub fn keepTall(self: *Sheets, index: Index, first: u32, last: u32) Allocator.Error!void {
-        try self.tall.put(self.allocator, index, .{ .first = first, .more = last - first });
+    pub fn keepTall(self: *Sheets, index: Index, first: u32, last: u32, at: u32) Allocator.Error!void {
+        try self.tall.put(self.allocator, index, .{ .first = first, .more = last - first, .at = at });
         self.uses(last);
+    }
+
+    /// Box `index` stands on lines that are on these sheets.
+    pub fn keepLines(self: *Sheets, index: Index, slices: []const Slice) Allocator.Error!void {
+        const entry = try self.lined.getOrPut(self.allocator, index);
+        if (!entry.found_existing) entry.value_ptr.* = .empty;
+        dropping.all(entry.value_ptr);
+        try entry.value_ptr.appendSlice(self.allocator, slices);
+        for (slices) |*one| self.uses(one.sheet);
+    }
+
+    /// How much further down what goes on on sheet `sheet` is there than in the layout, which has it on sheet `at`: nothing is between two sheets in what nobody parts.
+    fn between(self: *const Sheets, at: u32, sheet: u32) f64 {
+        return self.areaOf(sheet).y - self.areaOf(at).y - (self.heightBefore(sheet) - self.heightBefore(at));
     }
 
     /// How far to the right anything goes that is on a sheet: how wide a window would have to be that shows all of it.
@@ -202,8 +223,9 @@ pub const Sheets = struct {
     /// `rect` of box `index`, where it is on the sheets, as far down the page as it is there: below all that the sheets before have room for.
     pub fn downPage(self: *const Sheets, tree: *const Tree, index: Index, rect: Rect) Rect {
         // (Nothing is between two sheets in what goes on from one to the next as it is.)
-        if (self.tallAround(tree, index)) |tall| return .{ .x = rect.x, .y = rect.y + self.heightBefore(tall.first) - self.areaOf(tall.first).y, .width = rect.width, .height = rect.height };
+        if (self.tallAround(tree, index)) |tall| return .{ .x = rect.x, .y = rect.y + self.heightBefore(tall.at) - self.areaOf(tall.at).y, .width = rect.width, .height = rect.height };
         const from = self.downTo(rect.y);
+        if (self.lined.contains(index)) return .{ .x = rect.x, .y = from, .width = rect.width, .height = rect.height };
         return .{ .x = rect.x, .y = from, .width = rect.width, .height = self.downTo(rect.y + rect.height) - from };
     }
 
@@ -217,6 +239,7 @@ pub const Sheets = struct {
         self.count = 1;
         dropping.all(&self.tall);
         for (self.headers.values()) |*all| dropping.all(all);
+        for (self.lined.values()) |*all| dropping.all(all);
     }
 
     /// `rect` of the page's lines as it lies in the list.
@@ -352,12 +375,20 @@ pub const Copies = struct {
         box: Index,
         count: u32,
         tall: ?Sheets.Tall = null,
+        /// What stands on lines that go on from sheet to sheet: one for each of these.
+        slices: ?[]const Sheets.Slice = null,
         down: ?[]const f64 = null,
         in_pieces: bool = false,
 
-        /// Whether it is on sheet `n` with its number `n` from the first one on.
+        /// Whether it is known on which sheet each is (`sheetOf`).
         pub fn isOfSheets(self: *const Many) bool {
             return !self.in_pieces and self.down == null;
+        }
+
+        /// On which sheet number `n` is.
+        pub fn sheetOf(self: *const Many, n: u32) u32 {
+            if (self.slices) |slices| return slices[n].sheet;
+            return n + if (self.tall) |tall| tall.first else 0;
         }
     };
 
@@ -391,13 +422,17 @@ pub const Copies = struct {
         const tree = self.tree;
         const has_tall = sheets.tall.count() != 0;
         const has_headers = sheets.headers.count() != 0;
-        if (!tree.has_fixed and !has_tall and !has_headers) return null;
+        const has_lined = sheets.lined.count() != 0;
+        if (!tree.has_fixed and !has_tall and !has_headers and !has_lined) return null;
         var out: ?Many = null;
+        if (has_lined) if (sheets.lined.get(index)) |all| if (all.items.len != 0) {
+            out = .{ .box = index, .count = @intCast(all.items.len), .slices = all.items };
+        };
         var at = index;
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             const is_top = tree.get(at).isTopLayer();
             if (tree.get(at).out_of_flow == .fixed) out = .{ .box = at, .count = sheets.count };
-            if (out != null) if (is_top) break else continue;
+            if (out) |*many| if (many.slices == null) if (is_top) break else continue;
             if (has_tall) if (sheets.tall.get(at)) |tall| if (tree.isHeldIn(index, at)) {
                 out = .{ .box = at, .count = tall.more + 1, .tall = tall };
             };
@@ -412,12 +447,13 @@ pub const Copies = struct {
     pub fn one(self: Copies, many: Many, n: u32) One {
         if (many.in_pieces) return .{ .box = many.box, .n = n, .in_pieces = true };
         const sheets = self.sheets.?;
-        const steps = @as(f64, @floatFromInt(n)) * sheets.step();
-        const down = if (many.down) |all| (if (n == 0) 0 else all[n - 1]) else if (many.tall) |tall| steps - (sheets.heightBefore(tall.first + n) - sheets.heightBefore(tall.first)) else steps;
+        const sheet = if (many.isOfSheets()) many.sheetOf(n) else 0;
+        const at: ?u32 = if (many.slices) |slices| slices[n].at else if (many.tall) |tall| tall.at else null;
+        const down = if (many.down) |all| (if (n == 0) 0 else all[n - 1]) else if (at) |own| sheets.between(own, sheet) else @as(f64, @floatFromInt(n)) * sheets.step();
         const by = self.tree.page.rect(.{ .y = down });
-        const area: ?Rect = if (many.tall) |tall| area: {
+        const area: ?Rect = if (at != null) area: {
             // (Beside what is printed on it is seen as anything else is that sticks out.)
-            var own = sheets.areaOf(tall.first + n);
+            var own = sheets.areaOf(sheet);
             own.x -= platform.max_layout_length;
             own.width += 2 * platform.max_layout_length;
             break :area sheets.onPaper(self.tree, own);
@@ -427,7 +463,7 @@ pub const Copies = struct {
             sheets.onPaper(self.tree, sheets.areaOf(n))
         else
             null;
-        return .{ .box = many.box, .n = n, .by = .{ .x = by.x, .y = by.y }, .area = area, .is_tall = many.tall != null };
+        return .{ .box = many.box, .n = n, .by = .{ .x = by.x, .y = by.y }, .area = area, .is_tall = at != null };
     }
 };
 
@@ -443,7 +479,12 @@ pub fn inReadingOrder(tree: *const Tree, scratch: Allocator, order: []const Inde
             var at = own.next_sibling;
             while (at != box_tree.none) : (at = tree.get(at).next_sibling) {
                 const other = tree.get(at);
-                if (other.part() == .row_group and other.style.display.internal != .table_footer_group) break :found true;
+                // (A row in no group is right in the table, and so is a cell in no row.)
+                switch (other.part()) {
+                    .row, .cell => break :found true,
+                    .row_group => if (other.style.display.internal != .table_footer_group) break :found true,
+                    else => {},
+                }
             }
             break :found false;
         };

@@ -213,12 +213,27 @@ pub const Face = struct {
             out.kerning = base.kerning;
         };
         if (how.emojis() != .normal) out.kerning = base.kerning;
-        for (&out.advances, 0x20..) |*own, character| own.* = unitsShown(base, how, @intCast(character));
-        for (&out.letters, 0..) |*own, byte| if (own.* != 0) {
-            own.* = out.advances[byte - 0x20];
-        };
+        for (others[@backingInt(how)]) |character| {
+            out.advances[character - 0x20] = unitsShown(base, how, character);
+            if (out.letters[character] != 0) out.letters[character] = out.advances[character - 0x20];
+        }
         return out;
     }
+
+    /// The characters up to U+00FF that may have another advance shown so, for each `How`: most ways have a few, and the compiler makes every installed face in all of them for each program
+    /// (a second for all characters of each, GitHub #2611).
+    const others: [std.enums.values(How).len][]const u8 = others: {
+        @setEvalBranchQuota(100_000);
+        var lists: [std.enums.values(How).len][]const u8 = @splat(&.{});
+        for (std.enums.values(How), &lists) |how, *list| {
+            if (how == .as_it_is or how == .apart or how == .backwards) continue;
+            for (0x20..0x100) |character| {
+                const is_other = how == .upright or if (how.emojis() != .normal) emoji.hasTwoLooks(character) else capitals.shownAs(how.capitals(), character) != null;
+                if (is_other) list.* = list.* ++ .{character};
+            }
+        }
+        break :others lists;
+    };
 
     /// The advance of `character` of `base` where it is shown so.
     fn unitsShown(base: *const Face, how: How, character: u21) u16 {
