@@ -47,6 +47,8 @@ const browser = @import("browser");
 const dom = @import("dom");
 const journal = @import("journal.zig");
 
+pub const Make = WptBrowser.Make;
+
 /// Adapter that provides browser-aligned WPT test execution
 /// with fresh context per test (matching real browser behavior)
 pub const BrowserAdapter = struct {

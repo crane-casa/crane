@@ -259,7 +259,9 @@ pub const Collector = struct {
     /// The marks at the ends of the pieces that lose their empty half by where their line begins and ends.
     edges: *const trims.Edges = &trims.no_edges,
     /// The last piece is the column of a ruby, but for edges, and so far its small text may go over the text that comes next.
-    over: ?struct { piece: usize, by: f64, spaces: bool, size: f64 } = null,
+    over: ?struct { piece: usize, of: *const ruby.Over } = null,
+    /// How far the small text of the atomic inline that is laid out next, or was laid out last, goes beyond what it is over (`asksBeyond`). (Not here: this is on the stack, once for each box around.)
+    beyond: ?*const ruby.Over = null,
     /// The last piece whose last letter stands closer to the space behind it than its advance says, and by how much (`endsLine`).
     beside_space: ?struct { piece: usize, by: f64 } = null,
     /// What is before the text that comes next, for where a line may end: the
@@ -392,6 +394,7 @@ pub const Collector = struct {
                 try self.close(child, parent);
             },
             .atomic_inline, .float => |what| {
+                if (self.ctx.tree.has_rubies and what == .atomic_inline) try self.asksBeyond(child);
                 _ = try block.layoutBlockLevel(self.ctx, child, inside, .shrink);
                 if (what == .atomic_inline) try self.stand(child, parent);
             },
@@ -557,6 +560,16 @@ pub const Collector = struct {
         self.leaves(child, parent);
     }
 
+    /// Atomic inline `child` is laid out next: how far the small text of a ruby goes beyond it is asked before that. What is in it may be measured for the answer, and is to be laid out again then
+    /// (`flex.layOutAfter`).
+    noinline fn asksBeyond(self: *Collector, child: Index) Allocator.Error!void {
+        self.beyond = null;
+        const own = (try ruby.Over.of(self.ctx, child)) orelse return;
+        const beyond = try self.allocator.create(ruby.Over);
+        beyond.* = own;
+        self.beyond = beyond;
+    }
+
     /// Atomic inline `child` of box `parent` was laid out.
     noinline fn stand(self: *Collector, child: Index, parent: Index) Allocator.Error!void {
         const a = self.ctx.tree.get(child);
@@ -566,15 +579,15 @@ pub const Collector = struct {
         // "To ensure consistent alignment of all the impacted lines, collapsible white space between a sunken initial and subsequent content on its originating line is collapsed away" (CSS Inline 3
         // 7.8.1). (Chrome 160 and Safari 27.3 do it beside a raised one too: in "A bc" there is no space between the two words then.)
         self.after_space = if (self.ctx.tree.initials.count() == 0) false else if (self.ctx.tree.initials.getPtr(child)) |initial| initial.is_sunken else false;
-        if (self.ctx.tree.has_rubies) try self.goesOver(child);
+        if (self.ctx.tree.has_rubies) self.goesOver();
     }
 
-    /// The last piece is atomic inline `child`: if it is the column of a ruby, its small text may be over the text beside it.
-    noinline fn goesOver(self: *Collector, child: Index) Allocator.Error!void {
+    /// The last piece is an atomic inline: if it is the column of a ruby, its small text may be over the text beside it, so far as `beyond` says.
+    noinline fn goesOver(self: *Collector) void {
         self.over = null;
-        const own = (try ruby.Over.of(self.ctx, child)) orelse return;
+        const own = self.beyond orelse return;
         const at = self.pieces.items.len - 1;
-        if (own.behind > 0) self.over = .{ .piece = at, .by = own.behind, .spaces = own.spaces, .size = own.size };
+        if (own.behind > 0) self.over = .{ .piece = at, .of = own };
         var i = at;
         while (i != 0) {
             i -= 1;
@@ -612,7 +625,7 @@ pub const Collector = struct {
         const over = self.over.?;
         if (from == self.pieces.items.len) return;
         self.over = null;
-        const by = self.roomFor(over.by, from, over.spaces, over.size, .behind);
+        const by = self.roomFor(over.of.behind, from, over.of.spaces, over.of.size, .behind);
         const piece = &self.pieces.items[over.piece];
         piece.width -= by;
         // (Where the widths of what is in the block are asked for: its least one.)
@@ -4575,7 +4588,10 @@ noinline fn flattenMeasured(collector: *Collector, child: Index, parent: Index, 
         .atomic => {
             collector.stands(parent);
             collector.after_space = false;
-            if (collector.ctx.tree.has_rubies) try collector.goesOver(child);
+            if (collector.ctx.tree.has_rubies) {
+                try collector.asksBeyond(child);
+                collector.goesOver();
+            }
         },
         .block => collector.after_space = true,
         else => {},

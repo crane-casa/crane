@@ -1581,7 +1581,7 @@ fn giveFunctionsTheirSections(b: *std.Build) void {
 /// one. The programs' own steps stay what they are, for the checks that ask for them. `beside`: what
 /// such a program is linked with too. Called before `makeWithLlvm`, once every program exists.
 fn patchPrograms(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, launch: *const TestLaunch, startup: engine_build.Engine.StartupOfTests, startup_inputs: []const std.Build.LazyPath, beside: ?std.Build.LazyPath, tool: *std.Build.Step.Compile) void {
-    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = tool, .parts = 1, .analysis_memory = 8_000_000_000 };
+    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = tool, .parts = 1, .analysis_memory = 9_600_000_000 };
     var programs: std.ArrayList(*std.Build.Step.Compile) = .empty;
     programs.appendSlice(b.allocator, launch.test_exes.items) catch @panic("OOM");
     var makers = startupDataMakers(b, startup_inputs).keyIterator();
@@ -1675,13 +1675,18 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
         // that one of them needs.
         if (isDebugThroughLlvm(graph, engine, program) or (stay and (program.kind == .@"test" or makers.contains(step)) and isDebugOfLlvm(graph, program))) programs.append(b.allocator, program) catch @panic("OOM");
     }
-    // The most that was seen on any system in December 2026, and a fifth more: of the analysis,
+    // The most that was seen on any system until January 2, 2027, and a fifth more: of the analysis,
     // of LLVM on the largest of four parts, and on that of 64. The build says so when a step took
     // more, and runs two beside each other only where the machine has the memory for both.
     const Memory = struct { analysis: u64, of_four: u64, of_many: u64 };
-    const bare: Memory = .{ .analysis = 6_300_000_000, .of_four = 4_000_000_000, .of_many = 900_000_000 };
-    const with_names: Memory = .{ .analysis = 8_000_000_000, .of_four = 6_100_000_000, .of_many = 1_800_000_000 };
-    const thread_checked: Memory = .{ .analysis = 8_000_000_000, .of_four = 5_800_000_000, .of_many = 1_800_000_000 };
+    // The analyses were seen in some hundred runs on each of six machines (GitHub #2668, #2670). Without names:
+    // 5.1 GB for the engine's own tests and 5.6 for a program with every directory's, which have the whole
+    // adapter in them, and 3.6 at the most for each other one. That is how many stand side by side in a landing's
+    // run: fourteen of its fifteen programs are others. With names 8.0, and with the thread checker 6.0.
+    const of_others = 4_400_000_000;
+    const bare: Memory = .{ .analysis = 6_700_000_000, .of_four = 4_000_000_000, .of_many = 900_000_000 };
+    const with_names: Memory = .{ .analysis = 9_600_000_000, .of_four = 6_100_000_000, .of_many = 1_800_000_000 };
+    const thread_checked: Memory = .{ .analysis = 7_200_000_000, .of_four = 5_800_000_000, .of_many = 2_300_000_000 };
     var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = tool, .parts = parts, .kept = kept.kept, .kept_gb = kept.kept_gb };
     var waiting: std.ArrayList(u8) = .empty;
     for (programs.items) |program| {
@@ -1692,7 +1697,10 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
         // One that stays marks functions that the thread checker then leaves out (stay.zig).
         made.stay = stay and !checked;
         const memory = if (checked) thread_checked else if (root.strip != true) with_names else bare;
-        made.analysis_memory = memory.analysis;
+        const engines = if (engine.facts.tests) |tests| test_suites.isSuiteOf(program.name, tests.dir) else false;
+        // (A compiler that stays holds what it knows for the next edit, and was not seen.)
+        const is_other = program.kind == .@"test" and !checked and root.strip == true and !stay and !engines and !std.mem.eql(u8, program.name, "tests");
+        made.analysis_memory = if (is_other) of_others else memory.analysis;
         // What a part holds goes with its size, down to one with some of the largest functions.
         made.llvm_memory = memory.of_many + (memory.of_four -| memory.of_many) * 4 / parts;
         _ = made.make(program);
@@ -1714,13 +1722,19 @@ fn compileReleasesApart(b: *std.Build, graph: *ModuleGraph, engine: *const engin
         if (program.generated_bin == .none or !engine.isLinkedInto(root)) continue;
         if (copied.contains(graph.moduleAt(root, "src/base/invariant.zig") orelse continue)) programs.append(b.allocator, program) catch @panic("OOM");
     }
-    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = releases.tool, .parts = 1, .analysis_memory = releases.analysis_memory, .llvm_memory = releases.llvm_memory, .kept = releases.kept, .kept_gb = releases.kept_gb };
+    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = releases.tool, .parts = 1, .analysis_memory = releases.analysis_memory, .kept = releases.kept, .kept_gb = releases.kept_gb };
     for (programs.items) |program| {
         // One with debug information - the library, which ships - is in one part, as an embedder's linker gets it.
         made.kept_parts = if (program.root_module.strip == true) releases.kept_parts else 1;
         // However small they are: what is in a part is what a change has made again.
         made.least = if (made.kept_parts > 1) 1 else null;
-        if (made.kept_parts > 1) made.llvm_memory = 1_700_000_000;
+        // LLVM has the whole of the library in one process, and makes its machine code there too, where a release that
+        // is linked so has parts. The most that the nightlies' libraries held until January 2, 2027, and a fifth more:
+        // 22.8 GB for arm64 and 13.8 for x86-64 where a program is ELF, and 15.7 and 9.2 where it is Mach-O
+        // (GitHub #2670).
+        const target = program.root_module.resolved_target.?.result;
+        const is_arm = target.cpu.arch == .aarch64;
+        made.llvm_memory = if (made.kept_parts > 1) 1_700_000_000 else if (target.ofmt == .elf) (if (is_arm) 27_400_000_000 else 16_600_000_000) else if (is_arm) 18_900_000_000 else 11_100_000_000;
         _ = made.make(program);
     }
 }
@@ -1776,7 +1790,7 @@ fn isReleaseBeforeItsLink(graph: *ModuleGraph, program: *std.Build.Step.Compile)
 /// (GitHub #1815). The build runs such steps beside each other only where the machine's
 /// memory, or that of `--maxrss`, holds both, and prints an error with both figures when
 /// one took more than it says. The figures are the most that was seen of each kind on
-/// any system in December 2026 and a fifth more. The steps of a program in parts and
+/// any system until January 2, 2027, and a fifth more. The steps of a program in parts and
 /// those of a release say theirs where they are made (`compileInParts`, `addProgram`).
 fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath) void {
     const makers = startupDataMakers(b, startup_inputs);
@@ -1800,12 +1814,12 @@ fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.E
         else if (root.sanitize_thread == true)
             35_000
         else if (program.generated_bin == .none)
-            3_500 // its analysis alone
+            2_700 // its analysis alone
         else if ((root.optimize orelse .debug) != .debug)
             if (!names)
                 13_000
             else if (program.kind != .lib)
-                24_000
+                26_700
                 // LLVM makes a release's library here, and not at a link.
             else if (target.ofmt == .elf and target.cpu.arch == .aarch64) 41_000 else 31_000
         else if (program_in_parts.byLlvm(program))
@@ -4771,9 +4785,9 @@ pub fn build(b: *std.Build) void {
     });
     const llvm_parts_exe = b.addExecutable(.{ .name = "llvm_parts", .root_module = llvm_parts_module });
     // Each is read where it is made. The memory: the most that was seen of a release on any
-    // system in December 2026, and a fifth more.
+    // system until January 2, 2027, and a fifth more.
     var release_graph: ModuleGraph = .{ .gpa = b.allocator };
-    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 4_600_000_000, .llvm_memory = 12_800_000_000, .llvm_memory_bare = 11_100_000_000, .machine_code_memory = 4_200_000_000 };
+    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 5_300_000_000, .llvm_memory = 12_800_000_000, .llvm_memory_bare = 11_100_000_000, .machine_code_memory = 4_200_000_000 };
     const release_counts, const why_uncounted = releaseCounts(b, target.result, production_build.modes, b.option(
         []const u8,
         "counted-profile",
@@ -4790,10 +4804,12 @@ pub fn build(b: *std.Build) void {
     };
     releases.linked = engine.facts.own_functions;
     if (releases.runs != null) {
-        // 6.0 GB with debug information and 4.8 without, and 1.5 for another part.
-        releases.llvm_memory = 6_800_000_000;
-        releases.llvm_memory_bare = 5_300_000_000;
+        // 7.1 GB with debug information and 4.8 without, 1.4 for another part, and 2.5 for the
+        // machine code of a part, which is 3.5 of a release that LLVM has in one.
+        releases.llvm_memory = 8_500_000_000;
+        releases.llvm_memory_bare = 5_800_000_000;
         releases.rest_memory = 1_700_000_000;
+        releases.machine_code_memory = 3_000_000_000;
     }
     // gc_bench keeps the runner rule it was built with: the bug-finding
     // root's mode, or the release build under -Dwpt-runner-release.
@@ -7339,6 +7355,14 @@ pub fn build(b: *std.Build) void {
     platform_build.installDebugInfo(b, crane_exe, &install_crane_exe.step);
     browser_step.dependOn(&install_crane_exe.step);
 
+    // What it is, for a release build may have said that there before it.
+    {
+        var modes_text: std.Io.Writer.Allocating = .init(b.allocator);
+        runner_build_mode.writeDevelopmentModesFile(&modes_text.writer, optimize, target.result.cpu, runner_build_mode.cpuIsNative(target.query)) catch @panic("OOM");
+        const modes_name = b.fmt("{s}.modes", .{channel.binaryName()});
+        install_crane_exe.step.dependOn(&b.addInstallBinFile(b.addWriteFiles().add(modes_name, modes_text.written()), modes_name).step);
+    }
+
     const crane_step = b.step("crane", "Build Crane headless browser CLI (zig-out/bin/crane)");
     crane_step.dependOn(&install_crane_exe.step);
 
@@ -8123,6 +8147,7 @@ pub fn build(b: *std.Build) void {
     // keep these Debug native tests separate from the std-only harness modules above.
     const command_lifetime_test = "tests/wpt_runner/ar3_command_lifetime_test.zig";
     const crashtest_execution_test = "tests/wpt_runner/crashtest_execution_test.zig";
+    const driven_runner_test = "tests/wpt_runner/driven_runner_test.zig";
     // The runner's Browser and its TestUtils switch (GitHub #601).
     const runner_test_utils_test = "tests/wpt_runner/tu1_runner_test_utils_test.zig";
     // The directory's std-only modules (harness_sources, above) and these tests.
@@ -8157,6 +8182,11 @@ pub fn build(b: *std.Build) void {
         if (test_selection.file == null or std.mem.eql(u8, test_selection.file.?, crashtest_execution_test)) {
             _ = addTestRoot(b, test_step, crashtest_execution_test, "crashtest-execution", null, target, &command_test_imports, true, launch, tests_engine_link);
         }
+        // The runner that drives a browser outside (GitHub #2040), which is the test's own program here: not where no program starts another one.
+        if (!one_process and (test_selection.file == null or std.mem.eql(u8, test_selection.file.?, driven_runner_test))) {
+            const driven_imports = command_test_imports ++ [_]std.Build.Module.Import{ .{ .name = "webdriver", .module = testing_graph.webdriver }, .{ .name = "devtools", .module = testing_graph.devtools } };
+            _ = addTestRoot(b, test_step, driven_runner_test, "driven-runner", null, target, &driven_imports, true, launch, tests_engine_link);
+        }
         if (test_selection.file == null or std.mem.eql(u8, test_selection.file.?, runner_test_utils_test)) {
             _ = addTestRoot(b, test_step, runner_test_utils_test, "tu1-runner-test-utils", null, target, &command_test_imports, true, launch, tests_engine_link);
         }
@@ -8187,32 +8217,26 @@ pub fn build(b: *std.Build) void {
         "Enable debug log output (std.log.debug) during WPT tests",
     ) orelse false;
 
-    const wpt_runner_exe = addWptRunner(b, .production, .{ .modes = crane_release_modes, .platform = production_build.platform }, production_graph, production_c, .{
-        .target = target,
-        .poisoning = poisoning_module,
-        .wpt_debug = wpt_debug,
-        .strip = crane_release_modes.quick or strip_programs,
-        .into = if (quick_release) quick_dir else null,
-        .check_target = check_target_step,
-        .engine = &engine,
-        .optimizer = counted_profile_tool,
-        .apart = &releases,
-        .release_counts = release_counts,
-    });
-    const wpt_runner_check = wpt_runner_exe.check;
-    // Build ONLY wpt_runner. A bare `zig build` compiles all 19 installed
-    // artifacts, and every one that embeds the tree is a separate root-module
-    // analysis of ~1M lines - about 6 GB of RAM each, three at a time by
-    // default. On a 32 GB machine, one full build plus two agents doing the
-    // same is swap, not CPU. The WPT loop needs exactly this executable:
-    //
-    //     zig build wpt-runner -j2 --cache-dir /tmp/<cache>
-    //
-    // `-j2` caps concurrent root compiles; the `wpt` step (build + run) is the
-    // other single-artifact path.
-    const wpt_runner_step = b.step("wpt-runner", "Build only wpt_runner, the PRODUCTION WPT runner (Crane's production configuration: published and timed); pair with -j2");
-    wpt_runner_step.dependOn(&wpt_runner_exe.install.step);
-    const bug_finding_runner = addWptRunner(b, .bug_finding, bug_finding_build, bug_finding_graph, bug_finding_c, .{
+    // The PRODUCTION run has no browser in it (GitHub #2040): it drives the release crane beside it, the program that ships, over its DevTools pipe. So the
+    // step makes both, and where crane-release has just been made it takes seconds. Nothing runs so where no program may start another one. What a run is -
+    // production's, or a quick build's for -Dquick-release - the crane beside it says (crane.modes), and the runner is the same program for both.
+    const wpt_runner_step = b.step("wpt-runner", "Build wpt_runner, the PRODUCTION WPT runner, and the crane of crane-release, which it drives (crane, crane.modes and the runner in zig-out/bin, for a quick build in zig-out/quick: keep them together); pair with -j2");
+    const wpt_runner_installs: ?[2]*std.Build.Step = if (one_process) null else installs: {
+        const runner = b.addExecutable(.{ .name = runner_build_mode.RunnerBuild.production.binaryName(), .root_module = wptRunnerProgram(b, production_build, production_graph, target, poisoning_module, crane_release_modes.quick or strip_programs, channel.binaryName()) });
+        platform_build.linkArtifact(runner.root_module, target);
+        const check = b.addExecutable(.{ .name = "wpt_runner_check", .root_module = wptRunnerProgram(b, production_build, production_graph, target, poisoning_module, null, channel.binaryName()) });
+        platform_build.addStandIns(b, check.root_module, target);
+        check_target_step.dependOn(&check.step);
+        crane_check_step.dependOn(&check.step);
+        const install = b.addInstallArtifact(runner, .{ .dest_dir = if (quick_release) .{ .override = quick_dir } else .default });
+        b.getInstallStep().dependOn(&install.step);
+        b.step("wpt-runner-exe", "Build only wpt_runner, for a crane that is there already").dependOn(&install.step);
+        break :installs .{ &install.step, &install_crane_release.step };
+    };
+    if (wpt_runner_installs) |both| {
+        for (both) |its| wpt_runner_step.dependOn(its);
+    } else wpt_runner_step.dependOn(&b.addFail("wpt-runner: the production run starts crane, and in this build no program may start another one").step);
+    const bug_finding_runner = addWptRunner(b, bug_finding_build, bug_finding_graph, bug_finding_c, .{
         .target = target,
         .poisoning = poisoning_module,
         .wpt_debug = wpt_debug,
@@ -8314,10 +8338,10 @@ pub fn build(b: *std.Build) void {
     // needs to kill anything.
 
     // Add run step for WPT runner
-    const run_wpt = b.addRunArtifact(wpt_runner_exe.exe);
-    // Only wpt_runner. `b.getInstallStep()` here meant `zig build wpt` built
-    // all 19 installed artifacts - see the `wpt-runner` step above for the cost.
-    run_wpt.step.dependOn(&wpt_runner_exe.install.step);
+    // From where it is installed, for crane lies beside it there.
+    const run_wpt = std.Build.Step.Run.create(b, "run wpt_runner");
+    run_wpt.addFileArg(.{ .relative = .{ .base = if (quick_release) .install_prefix else .install_bin, .sub_path = if (quick_release) "quick/" ++ comptime runner_build_mode.RunnerBuild.production.binaryName() else comptime runner_build_mode.RunnerBuild.production.binaryName() } });
+    run_wpt.step.dependOn(wpt_runner_step);
 
     // Pass build options as command-line arguments
     run_wpt.addArg(b.fmt("--output={s}", .{wpt_output}));
@@ -11133,7 +11157,7 @@ pub fn build(b: *std.Build) void {
     // (platform_build.addStandIns), so nothing may link them: a step that asks for a
     // check's binary (an install, a run, getEmittedBin) would link against the
     // stubs. Asked or not is known here, once every step exists.
-    for ([_]*std.Build.Step.Compile{ crane_check, wpt_runner_check, bug_finding_runner.check }) |check| {
+    for ([_]*std.Build.Step.Compile{ crane_check, bug_finding_runner.check }) |check| {
         if (check.generated_bin != .none) std.debug.panic("build.zig: {s} is compile-only; nothing may ask for its binary (platform_build.addStandIns)", .{check.name});
     }
     for (target_compile_only.items) |check| {
@@ -11216,7 +11240,6 @@ pub fn build(b: *std.Build) void {
     // bug-finding runner carries `.full` everywhere, every kit C library
     // included, and the runtime it calls.
     const checked_builds = [_]CheckedBuild{
-        .{ .exe = wpt_runner_exe.exe, .program = wpt_runner_exe.program, .has_lto = wpt_runner_exe.lto, .root = .root(crane_release_modes), .c = production_c, .lto = crane_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = crane_release_modes.engine_headers_checked, .crane_modules = ownModuleMode(crane_release_modes, system_library), .step = wpt_runner_step },
         .{ .exe = bug_finding_runner.exe, .program = bug_finding_runner.program, .has_lto = bug_finding_runner.lto, .root = .root(bug_finding_build.modes), .c = bug_finding_c, .lto = bug_finding_build.modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = bug_finding_build.modes.engine_headers_checked, .crane_modules = ownModuleMode(bug_finding_build.modes, system_library), .step = bug_finding_step },
         // The release crane, Crane as it ships, on the production graph in
         // its modes (lane norepl1: the binary the merge smoke proves).
@@ -11726,10 +11749,8 @@ const WptRunnerContext = struct {
     poisoning: *std.Build.Module,
     /// -Dwpt-debug.
     wpt_debug: bool,
-    /// -Dstrip-programs, or a quick build's.
+    /// -Dstrip-programs.
     strip: bool,
-    /// Where it is installed; null: among the programs.
-    into: ?std.Build.InstallDir = null,
     check_target: *std.Build.Step,
     /// The build's engine, which the runner links.
     engine: *const engine_build.Engine,
@@ -11757,7 +11778,8 @@ const WptRunner = struct {
 /// `graph` is the module graph it links (`runnerGraph`), and its
 /// `wpt_options` tell main.zig which build it is; `c_libraries` is what that
 /// graph's C libraries are built with.
-fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: runner_build_mode.Build, graph: CraneModules, c_libraries: CModes, ctx: WptRunnerContext) WptRunner {
+fn addWptRunner(b: *std.Build, config: runner_build_mode.Build, graph: CraneModules, c_libraries: CModes, ctx: WptRunnerContext) WptRunner {
+    const name = runner_build_mode.RunnerBuild.bug_finding.binaryName();
     const imports = b.allocator.dupe(std.Build.Module.Import, &.{
         // The sweep allocator's poisoning front (runner_allocator.zig), shared
         // with the Crane test runner (lane poison2).
@@ -11829,8 +11851,7 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
     // Which build this is (build_mode.zig RunnerBuild): what its banner
     // names, what its journal records carry, and everything main.zig does
     // differently in the bug-finding build.
-    options.addOption(bool, "production", which == .production);
-    options.addOption(bool, "quick", config.modes.quick);
+    options.addOption(bool, "production", false);
     // For the build banner: the root's mode is the runner's own builtin.mode.
     options.addOption(std.builtin.OptimizeMode, "crane_modules_mode", config.modes.crane_modules);
     options.addOption(std.builtin.OptimizeMode, "c_libraries_mode", config.modes.c_libraries);
@@ -11849,9 +11870,9 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
     // The bug-finding run's handle gate reads the counts of live handles
     // (tests/wpt_runner/handle_gate.zig); the production run has none, as the console.
     var link = engineRequest(config.modes);
-    link.live_handle_counts = which == .bug_finding;
+    link.live_handle_counts = true;
     const runner = addProgram(b, ctx.engine, .{
-        .name = which.binaryName(),
+        .name = name,
         .modes = config.modes,
         .link = link,
         .apart = ctx.apart,
@@ -11867,13 +11888,47 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
     // libraries are `.trap`, which calls no handler, so it links no runtime -
     // as the release console links none (build_mode.zig needsUbsanRuntimeFor).
     if (c_libraries.compilesFull()) exe.bundle_ubsan_rt = true;
-    const install = b.addInstallArtifact(exe, .{ .dest_dir = if (ctx.into) |directory| .{ .override = directory } else .default, .dest_sub_path = which.binaryName() });
+    const install = b.addInstallArtifact(exe, .{ .dest_sub_path = name });
     b.getInstallStep().dependOn(&install.step);
 
-    const check = addCompileCheck(b, b.fmt("{s}_check", .{which.binaryName()}), "tests/wpt_runner/main.zig", ctx.target, config.modes.root, imports, ctx.engine);
+    const check = addCompileCheck(b, b.fmt("{s}_check", .{name}), "tests/wpt_runner/main.zig", ctx.target, config.modes.root, imports, ctx.engine);
     check.root_module.addOptions("wpt_options", options);
     ctx.check_target.dependOn(&check.step);
     return .{ .exe = exe, .program = runner.program, .lto = runner.lto, .install = install, .check = check };
+}
+
+/// The runner of the web tests that has no browser in it: it drives the finished crane beside it over its DevTools pipe (GitHub #2040).
+fn wptRunnerProgram(b: *std.Build, config: runner_build_mode.Build, graph: CraneModules, target: std.Build.ResolvedTarget, poisoning: *std.Build.Module, strip: ?bool, browser_program: []const u8) *std.Build.Module {
+    const program = b.createModule(.{
+        .root_source_file = b.path("tests/wpt_runner/main.zig"),
+        .target = target,
+        .optimize = config.modes.root,
+        .strip = if (strip orelse false) true else null,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "poisoning", .module = poisoning },
+            .{ .name = "clock", .module = graph.clock },
+            .{ .name = "host", .module = graph.host },
+            .{ .name = "platform", .module = graph.platform },
+            .{ .name = "xml", .module = graph.xml },
+            .{ .name = "xml_document_encoding", .module = graph.xml_document_encoding },
+            .{ .name = "webdriver", .module = graph.webdriver_apart },
+            errorOrder(b, target, config.modes.root),
+            .{ .name = "crash_handler", .module = b.createModule(.{ .root_source_file = b.path("tools/crash_handler.zig"), .target = target, .optimize = config.modes.root }) },
+        },
+    });
+    const options = b.addOptions();
+    options.addOption(bool, "debug_enabled", false);
+    options.addOption([]const u8, "crane_version", package_version);
+    options.addOption(bool, "production", true);
+    options.addOption([]const u8, "browser_program", browser_program);
+    options.addOption(std.builtin.OptimizeMode, "crane_modules_mode", config.modes.crane_modules);
+    options.addOption(std.builtin.OptimizeMode, "c_libraries_mode", config.modes.c_libraries);
+    options.addOption(bool, "production_allocator", true);
+    var described: [160]u8 = undefined;
+    options.addOption([]const u8, "modes", b.dupe(runner_build_mode.describe(&described, config.modes) catch @panic("modes")));
+    program.addOptions("wpt_options", options);
+    return program;
 }
 
 /// What the optimizer of the release programs is told, as -Dcounted-profile
@@ -12175,11 +12230,11 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
         .beside = beside,
         .counts = counts,
         .least_counted_percent = counted_bar.least_percent,
-        // The most that was seen in December 2026, and a fifth more: 7.1 GB with debug information and 5.7 without
+        // The most that was seen until January 2, 2027, and a fifth more: 7.9 GB with debug information and 5.7 without
         // where only what runs is optimized here, else 10.7 and 9.3. The program that a profile is recorded in counts
         // what each block of it does, and is optimized whole.
         .memory = if (request.apart.runs != null and counts != .record)
-            if (program.strip == true) 6_900_000_000 else 8_600_000_000
+            if (program.strip == true) 6_900_000_000 else 9_500_000_000
         else if (program.strip == true) 11_100_000_000 else 13_700_000_000,
     }, .in_parts);
     linkArranged(exe, optimized);

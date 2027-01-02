@@ -368,7 +368,7 @@ zig fetch --save=counted_profile https://github.com/crane-casa/build-files/relea
 
 An asset is never replaced: another profile is another number. One a day would bury the nightlies and versions on Crane's own release page, so these files have a repository of their own (GitHub #1423). A release is then rebuilt from its commit alone, with the same code and the same data ([what may differ](#two-builds-of-one-commit)). A target that has its first profile joins `counted_targets` in `src/platform/kit/kit_build.zig`.
 
-**When to record again: once a day, on the commit that the nightly builds.** The new package entry lands with the day's first merges. A release records one of its own, on its own commit, and pins that. A function that changed has lost its counts, and what the profile gives goes with them. Measured on x86-64 Linux over the whole performance suite, against the same program without a profile:
+**When to record again: by a program, each working day before the nightly's commit is chosen** (GitHub #2680). At 5 PM ET the landing program reads what main's newest release build says of its profile (`crane.counted`), and has one recorded when 3 in 100 of all counts are gone, or a tenth of what some training page does most ([`tools/counted_bar.zig`](../tools/counted_bar.zig) `isDue`). A release records one of its own, on its own commit, and pins that. A function that changed has lost its counts, and what the profile gives goes with them. A working day takes about 10 in 100, a night nearly none. Measured on x86-64 Linux over the whole performance suite, against the same program without a profile:
 
 | The profile is | Of its counts the program still has | Instructions |
 | :--- | ---: | ---: |
@@ -376,15 +376,19 @@ An asset is never replaced: another profile is another number. One a day would b
 | a day old, a dozen lanes' work | 91 % | 0.912 |
 | a week old | 41 % | 0.986 |
 
-Each release build writes how much of the profile its program still has beside it (`zig-out/bin/crane.counted`) and names the functions that weigh the most among those that lost their counts. Below 90 % ([`tools/counted_bar.zig`](../tools/counted_bar.zig), one number for all who ask) it says so in capitals, and so do the notes of a nightly built that way. It never stops a build, a merge or a nightly. An old profile costs speed, and it can cost the build more: with 78 % of its counts left, one release took up to 15 GB more memory and 60 % more time than with a profile of its own code, 42 GB and 13 minutes at the link in place of 28 GB and 8. One small function was copied into 1,083 places there ([#1841](https://github.com/crane-casa/crane/issues/1841)). `zig build check-counted-profile` is the same as a check: it fails below 90 %.
+Each release build writes how much of the profile its program still has beside it (`zig-out/bin/crane.counted`) and names the functions that weigh the most among those that lost their counts. Its second line is of the pages: the profile says of each page that it was recorded on which functions did most of its work, and the report how much of that the page has lost that lost the most, and the middle one. **The share of all counts hides the pages.** On January 2, 2027 main had lost 5.0 in 100 of them in a night and a morning, one page 14.1 in 100 of what it does, eleven of them in one function, and a change to how lines are broken, which had cost 1 % by itself, read 12 % in a release on a page full of text. Below the bar the report says TOO OLD in capitals, and the nightly's notes say so too. It never stops a build, a merge or a nightly. An old profile costs speed, and it can cost the build more: with 78 % of its counts left, one release took up to 15 GB more memory and 60 % more time than with a profile of its own code, 42 GB and 13 minutes at the link in place of 28 GB and 8. One small function was copied into 1,083 places there ([#1841](https://github.com/crane-casa/crane/issues/1841)). `zig build check-counted-profile` is the same as a check: it fails below the bar.
 
-**The list of the errors goes with it.** An error is a number in the code, and the compiler gives the numbers out in the order in which it comes to the names. Crane gives them by a list, [`src/base/error_names.zig`](../src/base/error_names.zig), before the compiler looks at any code: a new error then has a number behind all others, and changes only the functions that know it. Write the list again on the commit that a profile is recorded on, before the recording, and never on another day, because a list in another order is other code. On Linux first and then on macOS, each on what the other wrote: each system has errors of its own, and what stands in the list stays.
+**What the program does with a new one.** It is recorded for all four targets on main's newest commit, and then checked beside the old one at that commit, on x86-64 and arm64 Linux: both programs are smoked, and every row of the performance suite runs in both, for its instructions and the memory that it holds. The new one goes in when the suite takes no more instructions than with the old one and no row stays over 3 % in three readings. With such a row it waits for a person until 7:45 PM ET and is left out if nobody says yes. Then the package is published, and its entry lands as a change of its own. Whatever fails, the old profile stays, and the log says why. Cycles are read after the night, by the daily round on the quiet host: a new profile lays every function somewhere else, and single rows swing by that alone.
+
+**What is published stays.** The landing program publishes to crane-casa/build-files and to nothing else: a number is used once, and no package there is ever replaced or taken away, because every commit that names it is built with it. About 5 MB a day, none of it in the history of a repository.
+
+**The list of the errors goes with it.** An error is a number in the code, and the compiler gives the numbers out in the order in which it comes to the names. Crane gives them by a list, [`src/base/error_names.zig`](../src/base/error_names.zig), before the compiler looks at any code: a new error then has a number behind all others, and changes only the functions that know it. Write the list again on the commit that a profile is recorded on, before the recording, and never on another day, because a list in another order is other code. A new error stands behind the others, so nothing else changes by it. On Linux first and then on macOS, each on what the other wrote: each system has errors of its own, and what stands in the list stays.
 
 ```bash
 zig build error-order -j2 -- --update   # without -- --update: which errors have no place in it yet
 ```
 
-**An aged profile looks like a regression** (GitHub #1703). On December 26, 2026 the day's main could use 80.5 % of a profile that was one day old, and 65 tests took over 5 % more CPU cycles than the day before. The same commit with a fresh profile took 3.2 % fewer cycles over the whole suite, and 11 of the 65 were left. So a profile is recorded for each batch of changes, on its final tree, and pinned before the next nightly; and slow rows of a build under the bar are the profile's until a build with a fresh one has them too. `perf_bench` reads the share from the report beside the binary (`crane.counted`): it stands in every row of the journal (`engine.counted`), in the daily check beside its alert, and on the performance page.
+**An aged profile looks like a regression** (GitHub #1703). On December 26, 2026 the day's main could use 80.5 % of a profile that was one day old, and 65 tests took over 5 % more CPU cycles than the day before. The same commit with a fresh profile took 3.2 % fewer cycles over the whole suite, and 11 of the 65 were left. So slow rows of a build under the bar are the profile's until a build with a fresh one has them too. `perf_bench` reads the share from the report beside the binary (`crane.counted`): it stands in every row of the journal (`engine.counted`), in the daily check beside its alert, and on the performance page.
 
 ### The form of a profile
 
@@ -466,22 +470,22 @@ A run has nine builds: the package check, and the program and the library of eac
 - **A landing can look at a part of it before the night**: `zig build check-lib-archives -Dtarget=<target> -Dcpu=<cpu>`, with the words of `tools/release/targets.zig`, compiles the C libraries that the release library has in it for one target and joins them as the library's build does. That is a minute or two the first time and nothing while none of them is another. On December 28, 2026, the library of one target could not be joined for want of a single byte, and no check for this machine's own target had seen it.
 - **The log** says in each line which target it is about. What a build writes is in a file of its own while it runs, `crane-<tag>-<target>-<program|library>.build.log` among the run's assets (`~/crane-release-assets/builds/<tag>.staging/`, on the Mac `~/crane-release-assets/dist/`); a failed build's stands in the nightly's log whole and in one piece, whichever host it was on.
 
-The eight builds of 2026-12-28 (tree aad6ac54a), made with the nightly's own commands: the four for Linux at the same time on an x86_64 host with 98 GB free, the four for macOS on a 64 GB Mac with 42 GB free, two at a time:
+The eight builds of the nightly of 2027-01-02, the first whose programs LLVM got in parts ([#2670](https://github.com/crane-casa/crane/issues/2670)): the four for Linux at the same time, the four for macOS on a 64 GB Mac two at a time, because 28 GB were still kept free for a program:
 
 | Build | Minutes | All its processes together | Kept free |
 | :--- | ---: | ---: | ---: |
-| linux-arm64, program | 30 | 15,901 MB | 17 GB |
-| linux-arm64, library | 22 | 32,654 MB | 34 GB |
-| linux-x86_64, program | 29 | 15,135 MB | 16 GB |
-| linux-x86_64, library | 21 | 20,389 MB | 22 GB |
-| macos-arm64, program | 21 | 26,741 MB | 28 GB |
-| macos-arm64, library | 10 | 22,058 MB | 23 GB |
-| macos-x86_64, program | 19 | 15,833 MB | 17 GB |
-| macos-x86_64, library | 10 | 13,605 MB | 14 GB |
+| linux-arm64, program | 18 | 7,454 MB | 8 GB |
+| linux-arm64, library | 18 | 21,756 MB | 23 GB |
+| linux-x86_64, program | 19 | 7,391 MB | 8 GB |
+| linux-x86_64, library | 18 | 13,132 MB | 14 GB |
+| macos-arm64, program | 10 | 6,005 MB | 7 GB |
+| macos-arm64, library | 9 | 14,955 MB | 16 GB |
+| macos-x86_64, program | 10 | 5,932 MB | 7 GB |
+| macos-x86_64, library | 9 | 8,809 MB | 10 GB |
 
 13 GB are kept free for the package check, whose two compiles run together. A library is the largest of these builds now: LLVM optimizes it and makes its machine code in one process.
 
-What is kept free is at least a twentieth more than the most that a build of its kind has held in any run since the way it is made last changed (`tests/release/targets_test.zig` has the most of each). The same build holds more on one day than on another: macos-arm64's program 27,019 MB and 26,741 MB on one evening. Until 2026-12-28 one process optimized a program and made its machine code, and held 38,774 MB for x86_64 Linux and 53,115 MB for arm64 (GitHub #2039).
+What is kept free is at least a twentieth more than the most that a build of its kind has held in any run since the way it is made last changed (`tests/release/targets_test.zig` has the most of each). The same build holds more on one day than on another: macos-arm64's program 27,019 MB and 26,741 MB on one evening, when LLVM had it in one part. Until 2026-12-28 one process optimized a program and made its machine code too, and held 38,774 MB for x86_64 Linux and 53,115 MB for arm64 (GitHub #2039).
 
 The nightly of 2026-12-26 was published after 49 minutes, and held the Linux host for 41 of them and the Mac for 46. Beside the lanes' builds the same work took 93 minutes on 2026-12-25 (a dry run of dd86baa82). One build after another, as it was until that day, the nightly held the Linux host for 2 hours 16 minutes and the Mac for 79, and the night before the Linux host for 3 hours 34.
 

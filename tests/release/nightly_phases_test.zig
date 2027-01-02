@@ -442,7 +442,7 @@ fn buildsOn(a: std.mem.Allocator, builder: targets.Builder) ![]const phases.Buil
     return phases.buildsOf(a, if (builder == .linux) targets.package_check_memory_gb * 1024 else null, memory_of.items);
 }
 
-test "what the four targets really take: the Linux host makes all but one library at once beside the lanes' builds, and a Mac two builds at a time" {
+test "what the four targets really take: each host makes all of its builds at once where the lanes' builds leave it room, and what has room first where not" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     // The Linux host had 89 GB free at 2:09 AM ET on 2026-12-24.
@@ -450,33 +450,44 @@ test "what the four targets really take: the Linux host makes all but one librar
     var linux_host: Stage = .{ .builds = here, .free_mb = 89 << 10 };
     defer linux_host.deinit();
     try linux_host.begin();
-    // The package check, both programs and the larger library, which takes as
-    // much as two programs. The other one has room when the check is over.
-    try linux_host.expectUnderWay(&.{ 0, 1, 2, 3 });
-    linux_host.end(0, true);
-    try linux_host.expectUnderWay(&.{ 1, 2, 3, 4 });
-    for ([_]usize{ 4, 1, 2, 3 }) |i| linux_host.end(i, true);
+    try linux_host.expectUnderWay(&.{ 0, 1, 2, 3, 4 });
+    for ([_]usize{ 0, 4, 1, 2, 3 }) |i| linux_host.end(i, true);
     try testing.expectEqual(@as(usize, 0), linux_host.finished());
 
-    // With 104 GB, as on 2026-12-26, all five start at once.
-    var roomier: Stage = .{ .builds = here, .free_mb = 104 << 10 };
-    defer roomier.deinit();
-    try roomier.begin();
-    try roomier.expectUnderWay(&.{ 0, 1, 2, 3, 4 });
+    // With 50 GB the library for arm64, as large as the other three together,
+    // waits for two of them.
+    var fuller: Stage = .{ .builds = here, .free_mb = 50 << 10 };
+    defer fuller.deinit();
+    try fuller.begin();
+    try fuller.expectUnderWay(&.{ 0, 1, 2, 4 });
+    fuller.end(0, true);
+    try fuller.expectUnderWay(&.{ 1, 2, 4 });
+    fuller.end(1, true);
+    try fuller.expectUnderWay(&.{ 2, 3, 4 });
+    for ([_]usize{ 2, 3, 4 }) |i| fuller.end(i, true);
+    try testing.expectEqual(@as(usize, 0), fuller.finished());
 
     // A 64 GB Mac, less the 8 GB that the pool keeps free there.
     const there = try buildsOn(arena.allocator(), .macos);
     var mac: Stage = .{ .builds = there, .free_mb = (64 - 8) << 10 };
     defer mac.deinit();
     try mac.begin();
-    try mac.expectUnderWay(&.{ 0, 1 });
-    // The larger library has room beside either program, and the other library
-    // beside the larger one alone.
-    mac.end(1, true);
-    try mac.expectUnderWay(&.{ 0, 2 });
-    mac.end(0, true);
-    try mac.expectUnderWay(&.{ 2, 3 });
+    try mac.expectUnderWay(&.{ 0, 1, 2, 3 });
+    for ([_]usize{ 0, 1, 2, 3 }) |i| mac.end(i, true);
     try testing.expectEqual(@as(usize, 0), mac.finished());
+
+    // Beside another build of 24 GB both programs and the larger library, and
+    // the other library when that one or both programs are over.
+    var shared: Stage = .{ .builds = there, .free_mb = (64 - 8 - 24) << 10 };
+    defer shared.deinit();
+    try shared.begin();
+    try shared.expectUnderWay(&.{ 0, 1, 2 });
+    shared.end(0, true);
+    try shared.expectUnderWay(&.{ 1, 2 });
+    shared.end(1, true);
+    try shared.expectUnderWay(&.{ 2, 3 });
+    for ([_]usize{ 2, 3 }) |i| shared.end(i, true);
+    try testing.expectEqual(@as(usize, 0), shared.finished());
 }
 
 /// The macOS host's part as the Linux host sees it: its queue held, the part

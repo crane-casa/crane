@@ -280,15 +280,15 @@ test "a restart leaves the host as it was: its memory moves by a few MB; a new k
     }
 }
 
-test "slow rows of a build that could use less than nine tenths of its counted profile: the check says so before anybody looks for a change (GitHub #1703)" {
+test "slow rows of a build that could use less of its counted profile than it has to: the check says so before anybody looks for a change (GitHub #1703)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const store: fences.Store = .{};
     // The share, whether a row is slow, what the check says of the profile, and its last line.
     for ([_]struct { ?f64, bool, []const u8, []const u8 }{
-        .{ 80.5, true, "  counted profile: this build could use 80.5 percent of it, less than 90: a slow row may be the profile's and no change's. Record it again and time the two builds before a change is looked for\n", "DAILY CHECK: ALERT - 1 rows over the quiet bars; the counted profile fits 80.5 percent, less than 90\n" },
-        .{ 80.5, false, "  counted profile: this build could use 80.5 percent of it, less than 90", "DAILY CHECK: within; the counted profile fits 80.5 percent, less than 90\n" },
+        .{ 80.5, true, "  counted profile: this build could use 80.5 percent of it, less than 97: a slow row may be the profile's and no change's. Record it again and time the two builds before a change is looked for\n", "DAILY CHECK: ALERT - 1 rows over the quiet bars; the counted profile fits 80.5 percent, less than 97\n" },
+        .{ 80.5, false, "  counted profile: this build could use 80.5 percent of it, less than 97", "DAILY CHECK: within; the counted profile fits 80.5 percent, less than 97\n" },
         .{ 97, true, "  counted profile: this build could use 97.0 percent of it\n", "DAILY CHECK: ALERT - 1 rows over the quiet bars\n" },
         .{ null, false, "", "DAILY CHECK: within\n" },
     }) |c| {

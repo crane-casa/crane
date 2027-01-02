@@ -34,6 +34,7 @@ const std = @import("std");
 const invariant = @import("invariant");
 const hot = invariant.hot;
 const platform = @import("platform");
+const dropping = @import("dropping");
 const sorting = @import("sorting");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
@@ -2076,7 +2077,15 @@ const Moving = struct {
         };
         var ours: std.ArrayList(Ours) = .empty;
         for (tree.positioned.keys()) |index| if (self.depthOf(index)) |depth| try ours.append(self.scratch, .{ .box = index, .depth = depth });
-        sorting.stable(Ours, ours.items, {}, Ours.isOuter);
+        if (ours.items.len > 1) {
+            // (Of those that are as deep the first one in the document first, for what is put in the columns moves what comes after it: `Tree.positioned` has them as they came into it.)
+            dropping.all(&ours);
+            var at = tree.following(self.container, self.container);
+            while (at != box_tree.none) : (at = tree.following(at, self.container)) if (tree.positioned.contains(at)) {
+                try ours.append(self.scratch, .{ .box = at, .depth = self.depthOf(at).? });
+            };
+            sorting.stable(Ours, ours.items, {}, Ours.isOuter);
+        }
         for (ours.items) |one| {
             const index = one.box;
             const holder = filling.holderIn(index);

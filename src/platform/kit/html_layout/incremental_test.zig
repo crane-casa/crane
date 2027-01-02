@@ -8897,3 +8897,114 @@ test "an item whose lines cross those of its container, with a ratio and a large
         try f.expectWhole();
     }
 }
+
+test "a fuzz round that once differed (version 53): two positioned boxes of one legend in columns went there in another order than they have in the document, and the one behind was cut (GitHub #2677)" {
+    var asked: usize = 0;
+    try fuzzRoundWith(0x26787012ed85cf4c, 53, .{ .marks = true, .changes = 40, .anchors = &asked });
+}
+
+test "a fuzz round that once differed (version 37): the room of a legend was taken twice off a fieldset that contains its size and is only given another height (GitHub #2678)" {
+    try fuzzRoundWith(0xe24bd7f30b4edc17, 37, .{ .marks = true, .changes = 40 });
+}
+
+test "a fieldset that contains its size holds what is in it below its legend, as an item that is given its height as well (GitHub #2678)" {
+    for ([_]bool{ false, true }) |is_item| {
+        errdefer std.debug.print("an item: {}\n", .{is_item});
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const outer = try f.tree.element(body, "div", if (is_item) flexbox(.row) else test_tree.block());
+        var of_size = sized(test_tree.block(), 100, null);
+        of_size.display.inner = .flow_root;
+        of_size.size_containment = .size;
+        of_size.min_height = LayoutLength.fixed(30);
+        const fieldset = try f.tree.element(outer, "fieldset", of_size);
+        const legend = try f.tree.element(fieldset, "legend", test_tree.block());
+        _ = try f.tree.text(legend, "X");
+        _ = try f.tree.element(fieldset, "p", sized(test_tree.block(), 10, 15));
+        try f.start();
+        try testing.expectEqual(@as(f64, 30), (try f.rect(fieldset)).height);
+        // (10 px of the legend, and 15.)
+        try testing.expectEqual(@as(usize, 0), f.doc().tree.content_ends.count());
+    }
+}
+
+test "a fuzz round that once differed (version 54): a grid in the text over a ruby was asked how wide it is once more after its layout, and waited for another one (GitHub #2681)" {
+    try fuzzRoundWith(0x9fafdef126656805, 54, .{ .marks = true, .changes = 40 });
+}
+
+test "what is over a ruby and measures its items for its width is laid out behind that, and no box of it is to be laid out still (GitHub #2681)" {
+    for ([_]enum { grid, columns }{ .grid, .columns }) |kind| {
+        errdefer std.debug.print("of the {s}\n", .{@tagName(kind)});
+        var f = try Fixture.init();
+        defer f.deinit();
+        var tracks = std.heap.ArenaAllocator.init(testing.allocator);
+        defer tracks.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var around = test_tree.inlineBox();
+        around.display.inner = .ruby;
+        const ruby = try f.tree.element(try f.tree.element(body, "div", test_tree.block()), "ruby", around);
+        _ = try f.tree.text(ruby, "XXXXXXXXXX");
+        var over = test_tree.inlineBox();
+        over.display = .{ .box = .internal, .internal = .ruby_text };
+        const note = try f.tree.element(ruby, "rt", over);
+        const item = switch (kind) {
+            .grid => item: {
+                var style = itemStyle();
+                style.width = LayoutLength.percentage(50);
+                style.min_height = LayoutLength.percentage(10);
+                const image = try f.tree.element(try f.tree.element(note, "div", try gridbox(tracks.allocator(), "none", "auto")), "img", style);
+                f.tree.setNatural(image, .{ .has_width = true, .has_height = true, .width = 20, .height = 20, .ratio = 1 });
+                break :item image;
+            },
+            .columns => item: {
+                var style = flexbox(.column);
+                style.flex_wrap = .wrap;
+                style.height = LayoutLength.fixed(50);
+                const first = try f.tree.element(try f.tree.element(note, "div", style), "p", itemStyle());
+                _ = try f.tree.text(first, "X");
+                break :item first;
+            },
+        };
+        try f.start();
+        try testing.expectEqual(@as(?u64, null), f.doc().stillMarked());
+        // (As wide as what it is over, which is ten letters.)
+        try testing.expectEqual(@as(f64, if (kind == .grid) 50 else 100), (try f.rect(item)).width);
+        f.tree.at(item).style.width = LayoutLength.fixed(150);
+        f.restyled(item);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 150), (try f.rect(item)).width);
+    }
+}
+
+test "the root element begins its lines where the body says, also where the same change brings the first box whose lines run in another way (GitHub #2684)" {
+    // (Another way to the same: the level of the body is made again by the same change, for a child of the root element that comes.)
+    for (0..8) |case| {
+        const is_turned, const is_beside, const comes = .{ case & 1 != 0, case & 2 != 0, case & 4 != 0 };
+        errdefer std.debug.print("lines that go down before: {}, beside the body: {}, a child comes: {}\n", .{ is_turned, is_beside, comes });
+        var f = try Fixture.init();
+        defer f.deinit();
+        const html, const body = try test_tree.page(&f.tree);
+        f.tree.at(body).style.width = LayoutLength.fixed(300);
+        const inner = try f.tree.element(if (is_beside) html else body, "div", test_tree.block());
+        _ = try f.tree.text(inner, "X");
+        if (is_turned) f.tree.at(inner).style.writing_mode = .vertical_rl;
+        try f.start();
+        try testing.expectEqual(@as(f64, 0), (try f.rect(body)).x);
+        for ([_]LayoutStyle.Direction{ .rtl, .ltr }) |direction| {
+            f.tree.at(body).style.direction = direction;
+            f.restyled(body);
+            f.tree.at(inner).style.writing_mode = .vertical_rl;
+            f.restyled(inner);
+            if (comes) f.inserted(html, try f.tree.element(html, "div", test_tree.block()));
+            try f.expectWhole();
+            // (The window is 800 px wide.)
+            try testing.expectEqual(@as(f64, if (direction == .rtl) 500 else 0), (try f.rect(body)).x);
+        }
+        // The lines of the whole page go down, as those of the body do.
+        f.tree.at(body).style.writing_mode = .vertical_lr;
+        f.restyled(body);
+        if (comes) f.inserted(html, try f.tree.element(html, "div", test_tree.block()));
+        try f.expectWhole();
+    }
+}
