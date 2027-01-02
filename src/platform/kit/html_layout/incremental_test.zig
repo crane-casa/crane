@@ -8804,6 +8804,10 @@ test "painted rounds that once differed, with boxes on a path: a header that a m
     }) |row| try fuzzRoundWith(row[0], row[1], .{ .paints = true, .compares = .all, .paths = true, .marks = row[2], .changes = row[3] });
 }
 
+test "a painted round that once differed (version 33): what `position: relative` has above a box with a clip path is on the sheet that it comes to, where a few sheets are made at a time (GitHub #2701)" {
+    try fuzzRoundWith(0x847ca8150bab0cd3, 33, .{ .paints = true, .compares = .all, .marks = true, .changes = 3 });
+}
+
 test "painted rounds that once differed: what a ::first-line has behind its letters was painted once, and not in each part of a line that is on two sheets (GitHub #2707)" {
     for ([_]struct { u64, u8, bool, usize }{
         .{ 0x7e752f113a850a19, 54, true, 40 }, .{ 0x13e519f2d4f1a8f3, 54, false, 40 }, .{ 0x2a65637f17361820, 54, true, 3 }, .{ 0x13013f1409d6cdf, 43, true, 40 },

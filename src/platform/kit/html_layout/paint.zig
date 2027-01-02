@@ -77,6 +77,7 @@ pub const Painter = struct {
     places_in_tree: []const u32 = &.{},
     outlines: std.ArrayList(Outlined) = .empty,
     /// The blocks whose ::first-line is painted.
+    // tombstones: it lives for one painting.
     first_lines_done: std.AutoHashMapUnmanaged(Index, void) = .empty,
     /// The inline boxes with blocks in them, and up to which of these each is painted: what comes behind a block is over what is in that, as the box around it would be if it were parted there
     /// (CSS 2 9.2.1.1, E.2). `layer`: what they are in.
@@ -235,12 +236,18 @@ pub const Painter = struct {
                     span.* = sheets.sheetsOf(place.y + so_far, place.y + so_far + place.height, gap);
                     continue;
                 }
-                // (One that no matrix moves is on the sheet that the layout has it on, with what stands out of it.)
+                const area = try self.areaOfPiece(index, n);
                 const matrix = self.matrices().ofPiece(index, n) orelse {
-                    span.* = sheetsAt(sheets, self.tree, (try fragments.placesOf(self.tree, self.frame, index, self.scratch()))[n], gap);
+                    // One that no matrix moves is on the sheet that the layout has it on, with what stands out of it where no other piece is; and with what `position: relative` has in the gap beside it.
+                    const own = (try fragments.placesOf(self.tree, self.frame, index, self.scratch()))[n];
+                    const any_offsets = self.tree.offsets.count() != 0;
+                    const top = if (any_offsets or area.y <= -far) @min(own.y, @max(area.y, inner.y)) else own.y;
+                    const end = if (any_offsets or area.y + area.height >= far) @max(own.y + own.height, @min(area.y + area.height - 0.01, inner.y + inner.height)) else own.y + own.height;
+                    const left = @min(own.x, @max(area.x, inner.x));
+                    const right = @max(own.x + own.width, @min(area.x + area.width, inner.x + inner.width));
+                    span.* = sheetsAt(sheets, self.tree, .{ .x = left, .y = top, .width = right - left, .height = end - top }, gap);
                     continue;
                 };
-                const area = try self.areaOfPiece(index, n);
                 const from: platform.Point = .{ .x = @max(area.x, inner.x - reach), .y = @max(area.y, inner.y - reach) };
                 const seen: Rect = .{ .x = from.x, .y = from.y, .width = @max(0, @min(area.x + area.width, inner.x + inner.width + reach) - from.x), .height = @max(0, @min(area.y + area.height, inner.y + inner.height + reach) - from.y) };
                 span.* = sheetsAt(sheets, self.tree, moved.boundsOf(&matrix, seen), gap);
