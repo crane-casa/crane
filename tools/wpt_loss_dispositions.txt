@@ -3307,3 +3307,10 @@ upstream = https://github.com/web-platform-tests/wpt/issues/66636
 issue = #471
 control = crane/ck464-cross-site-document-cookie-set.https.html
 subtest.1 = In embedded cross-site contexts, partitioned cookies can only be set with explicit SameSite=None
+
+[resource-timing/iframe-sequence-of-events.html]
+generation = 320
+kind = user-ruling
+why = 19 -> 18 in generation 320 (main 95c93e1df), as in generation 315: "A iframe should report its RT entry when the response is done and before it is completely loaded", lost in none of three re-runs: the test asks for a number greater than its own time and got the same one, the fault of the test that is reported as web-platform-tests/wpt#67213 (GitHub #2187).
+date = 2027-01-02
+decision = as for generation 284, main's ruling train-244 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
