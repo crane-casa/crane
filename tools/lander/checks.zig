@@ -318,6 +318,19 @@ test "a check is asked where it has something to do" {
     try testing.expectError(error.NoSuchProgram, commandOf(arena, &web, &.{}, none));
 }
 
+test "a counted profile is made in the afternoon, for the nightly's commit of eight o'clock, and its cycles are read in the morning" {
+    var hours: [2]?u8 = .{ null, null };
+    for (table) |c| {
+        for ([_][]const u8{ "profile", "profile-after" }, &hours) |name, *hour| if (std.mem.eql(u8, c.name, name)) {
+            try testing.expect(c.stands == .behind and c.daily and c.when == .always and std.mem.eql(u8, c.program.?, name));
+            hour.* = c.from;
+        };
+    }
+    try testing.expectEqual(17, hours[0].?);
+    // The day's round of the performance suite begins at four, and is over by then.
+    try testing.expectEqual(7, hours[1].?);
+}
+
 test "once a day the second run of the DevTools' tests leaves nobody out" {
     const c = for (table) |*c| {
         if (std.mem.eql(u8, c.name, "devtools-all")) break c;
