@@ -478,6 +478,11 @@ fn dumpBoxes(tree: *root.box_tree.Tree, index: root.box_tree.Index, depth: usize
     std.debug.print("[{d}] node {d} {s} rel {d},{d} abs {d},{d} {d}x{d} m={d},{d} b={d} laid={} frags={d}", .{ index, box.node.id, @tagName(box.kind), box.x, box.y, at.x, at.y, box.width, box.height, box.margin[0], box.margin[3], box.baseline, box.flags.laid_out, box.fragment_count });
     if (box.part() != .none) std.debug.print(" {s}", .{@tagName(box.part())});
     if (box.style.display.inner.isNoFlow()) std.debug.print(" {t}", .{box.style.display.inner});
+    if (tree.formulaOf(index)) |record| {
+        std.debug.print(" {t} ink={d},{d}", .{ record.facts.kind, record.ink[0], record.ink[1] });
+        const own = &record.operator;
+        if (record.facts.kind == .operator) std.debug.print(" \"{u}\" stretchy={} target={any}{s}", .{ own.character orelse ' ', own.stretchy, own.target, if (own.sign != null) " (a sign)" else "" });
+    }
     if (tree.itemOf(index)) |item| std.debug.print(" widths={d}..{d} line={d}->{d} room={d} held={}", .{ item.least, item.most, item.across.height, item.across.width, item.measured.available_height, item.widths_hold });
     if (box.fragment_count > 0) {
         const r = tree.fragmentsOf(box)[0];
@@ -7946,6 +7951,10 @@ test "fuzz (version 57): formulas in everything, and everything in them: every b
 
 test "a fuzz round that once differed (version 58): a formula in a cell was as high as if the table in it had its baseline at its top, which is what one is measured with (GitHub #2435)" {
     try fuzzRoundWith(0x441fc688f80c7d84, 58, .{ .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 58): an operator alone in a part of a formula that is positioned kept what it was in the formula's row, and had nothing in a whole layout (GitHub #2655)" {
+    try fuzzRoundWith(0x1795b1a5304ea6bf, 58, .{ .changes = 40 });
 }
 
 test "fuzz (version 58): formulas and their tables in everything, and everything in them (GitHub #2435)" {
