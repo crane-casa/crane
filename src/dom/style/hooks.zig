@@ -130,7 +130,7 @@ pub const Hooks = struct {
     /// slot `slot` (SheetRecord.import_slots), with the URL `href` as the
     /// rule wrote it: CSS Cascade's "fetch an @import" for it. Installed by
     /// HTMLLinkElement, whose loader fetches every style sheet.
-    import_inserted: ?*const fn (record: *sheet.SheetRecord, slot: u16, href: []const u8) void = null,
+    import_inserted: ?*const fn (record: *sheet.SheetRecord, slot: u32, href: []const u8) void = null,
 };
 
 pub const LayoutQuestion = enum {
@@ -371,7 +371,7 @@ pub fn viewTransitionOnlyChild(originating: *runtime.Instance, pseudo: []const u
     return f(originating, pseudo);
 }
 
-pub fn importInserted(record: *sheet.SheetRecord, slot: u16, href: []const u8) void {
+pub fn importInserted(record: *sheet.SheetRecord, slot: u32, href: []const u8) void {
     const f = hooks.read().import_inserted orelse return;
     f(record, slot, href);
 }

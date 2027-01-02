@@ -1148,6 +1148,9 @@ pub const Tree = struct {
     has_run_ins: bool = false,
     /// Some box is a ruby: the boxes in it are in columns of nobody (ruby.zig), and so is such a tree.
     has_rubies: bool = false,
+    /// Spaces alone, combined across their line, are right in a block, and whether they have a box is by what is before them there (`Builder.beginsWithNothing`): a level of such a tree is made again
+    /// for each child that comes or goes.
+    has_combined_spaces: bool = false,
     /// Some block's first letter looks otherwise (first_letter.zig): such a tree too. And which part of its text each box shows where one text is in several.
     has_letters: bool = false,
     text_cuts: std.AutoArrayHashMapUnmanaged(Index, first_letter.Cut) = .empty,
@@ -1546,6 +1549,7 @@ pub const Tree = struct {
         self.has_first_lines = false;
         self.has_run_ins = false;
         self.has_rubies = false;
+        self.has_combined_spaces = false;
         self.has_letters = false;
         self.clearColumns(allocator);
         // (`has_columns` stays: the layout that is made now may have them in a size container, which
@@ -4557,6 +4561,7 @@ pub const Builder = struct {
     noinline fn beginsWithNothing(self: *Builder, parent: Index, node: LayoutNode, style: *const LayoutStyle) bool {
         if (parent == none or self.tree.get(parent).kind == .inline_box or !@import("letters.zig").collapsesSpaces(style)) return false;
         for (self.reader.text(node)) |byte| if (!std.ascii.isWhitespace(byte)) return false;
+        self.tree.has_combined_spaces = true;
         var before: ?Index = null;
         var it = self.tree.children(parent);
         while (it.next()) |child| if (self.tree.get(child).inFlow()) {

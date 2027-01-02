@@ -30,7 +30,7 @@ test "from the event callback, every call that waits for the Browser's thread is
     try run(&crane_c_case_errors_wrong_thread);
 }
 
-test "a Browser asked for before crane_process_init is CRANE_ERR_PROCESS_NOT_STARTED, in a program of its own" {
+test "a Browser asked for before crane_process_init is CRANE_ERR_PROCESS_NOT_STARTED, in a program of its own, whose streams the library leaves alone" {
     // GitHub #539: crane_browser_create started the process itself.
     const result = try std.process.run(std.testing.allocator, std.testing.io, .{ .argv = &.{programs.unstarted} });
     defer std.testing.allocator.free(result.stdout);
@@ -38,4 +38,6 @@ test "a Browser asked for before crane_process_init is CRANE_ERR_PROCESS_NOT_STA
     if (!result.term.success()) std.debug.print("c_api_unstarted: {any}\n{s}{s}\n", .{ result.term, result.stdout, result.stderr });
     try std.testing.expect(result.term.success());
     try std.testing.expectEqualStrings("ok\n", result.stdout);
+    // GitHub #2683: the program said nothing there, and the library's log did.
+    try std.testing.expectEqualStrings("", result.stderr);
 }

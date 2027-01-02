@@ -65,8 +65,8 @@ pub fn skipsNow(element: *runtime.Instance, style: *const ComputedStyle) bool {
 pub fn isIrrelevant(element: *runtime.Instance) bool {
     if (@import("platform").capabilities.layout == .unsupported) return false;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
-    // (What is in a picture, or printed in the margin of a sheet, is seen: nobody looks where it is.)
-    if (@import("engine.zig").paperOf(document) != null) return false;
+    // (Nobody comes near what is printed, or in a picture: all of it is relevant, as in Chrome 160 and Firefox 162. Safari 27.3 prints what was near the window.)
+    if (@import("engine.zig").isSeenWhole(document)) return false;
     const sizes = @import("engine.zig").rememberedSizes(document) orelse return true;
     return sizes.isSkipped(@import("../layout_source.zig").nodeId(element).id);
 }

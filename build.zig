@@ -1722,19 +1722,20 @@ fn compileReleasesApart(b: *std.Build, graph: *ModuleGraph, engine: *const engin
         if (program.generated_bin == .none or !engine.isLinkedInto(root)) continue;
         if (copied.contains(graph.moduleAt(root, "src/base/invariant.zig") orelse continue)) programs.append(b.allocator, program) catch @panic("OOM");
     }
-    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = releases.tool, .parts = 1, .analysis_memory = releases.analysis_memory, .kept = releases.kept, .kept_gb = releases.kept_gb };
+    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = releases.tool, .parts = 1, .first_parts = releases.first_parts, .machine_code_parts = machine_code_parts, .analysis_memory = releases.analysis_memory, .rest_memory = releases.rest_memory, .machine_code_memory = releases.machine_code_memory, .kept = releases.kept, .kept_gb = releases.kept_gb };
     for (programs.items) |program| {
-        // One with debug information - the library, which ships - is in one part, as an embedder's linker gets it.
-        made.kept_parts = if (program.root_module.strip == true) releases.kept_parts else 1;
+        // One with debug information is the library, which ships: it is made as the program that ships is.
+        const ships = program.root_module.strip != true;
+        made.runs = if (ships) releases.runs else null;
+        made.kept_parts = if (ships) 1 else releases.kept_parts;
         // However small they are: what is in a part is what a change has made again.
         made.least = if (made.kept_parts > 1) 1 else null;
-        // LLVM has the whole of the library in one process, and makes its machine code there too, where a release that
-        // is linked so has parts. The most that the nightlies' libraries held until January 2, 2027, and a fifth more:
-        // 22.8 GB for arm64 and 13.8 for x86-64 where a program is ELF, and 15.7 and 9.2 where it is Mach-O
-        // (GitHub #2670).
+        // With -Drelease-parts=1 LLVM has the whole of it in one process, and makes its machine code there too. The most
+        // that the nightlies' libraries held so, until January 2, 2027, and a fifth more: 22.8 GB for arm64 and 13.8 for
+        // x86-64 where a program is ELF, and 15.7 and 9.2 where it is Mach-O (GitHub #2670).
         const target = program.root_module.resolved_target.?.result;
         const is_arm = target.cpu.arch == .aarch64;
-        made.llvm_memory = if (made.kept_parts > 1) 1_700_000_000 else if (target.ofmt == .elf) (if (is_arm) 27_400_000_000 else 16_600_000_000) else if (is_arm) 18_900_000_000 else 11_100_000_000;
+        made.llvm_memory = if (made.kept_parts > 1) 1_700_000_000 else if (made.runs != null) releases.llvm_memory else if (target.ofmt == .elf) (if (is_arm) 27_400_000_000 else 16_600_000_000) else if (is_arm) 18_900_000_000 else 11_100_000_000;
         _ = made.make(program);
     }
 }
@@ -1777,6 +1778,24 @@ fn checkNoneIsWhole(b: *std.Build, graph: *ModuleGraph, engine: *const engine_bu
     }
     if (whole.items.len > 0) check.dependOn(&b.addFail(b.fmt("LLVM makes the code of these Debug programs and libraries, with the browser in them, in one piece (build.zig, compileInParts):{s}", .{whole.items})).step);
     if (together.items.len > 0) check.dependOn(&b.addFail(b.fmt("the analysis of these releases and LLVM's first optimization of them are one process, which holds the memory of both and copies every function of `callconv(hot)` itself (build.zig, addProgram):{s}", .{together.items})).step);
+}
+
+/// Fails `check` with the names of the steps that make what ships, the release crane and the release library, and say
+/// that they may hold more than 9.6 GB: 8, which is to do for a build on any system (GitHub #2671), and a fifth. The
+/// build itself says so when a step holds more than it says.
+fn checkWhatShipsIsSmall(b: *std.Build, graph: *ModuleGraph, check: *std.Build.Step) void {
+    const most = 9_600_000_000;
+    var large: std.ArrayList(u8) = .empty;
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for ([_][]const u8{ "crane-release", "crane-lib-release" }) |name| stack.append(b.allocator, &b.top_level_steps.get(name).?.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        if (step.cast(std.Build.Step.Compile)) |program| appendLinked(b, graph, program.root_module, &stack);
+        if (step.max_rss > most) large.print(b.allocator, "\n  {s}: {d} MB", .{ step.name, step.max_rss / 1_000_000 }) catch @panic("OOM");
+    }
+    if (large.items.len > 0) check.dependOn(&b.addFail(b.fmt("one process of these steps may hold more than {d} MB, and a build of what ships is to do with 8 GB (tools/llvm_parts/program_in_parts.zig):{s}", .{ most / 1_000_000, large.items })).step);
 }
 
 /// Whether `program` is a release with the whole browser in it whose code goes on to an optimizer
@@ -4809,7 +4828,7 @@ pub fn build(b: *std.Build) void {
         releases.llvm_memory = 8_500_000_000;
         releases.llvm_memory_bare = 5_800_000_000;
         releases.rest_memory = 1_700_000_000;
-        releases.machine_code_memory = 3_000_000_000;
+        releases.machine_code_memory = 3_100_000_000;
     }
     // gc_bench keeps the runner rule it was built with: the bug-finding
     // root's mode, or the release build under -Dwpt-runner-release.
@@ -11400,6 +11419,8 @@ pub fn build(b: *std.Build) void {
         compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts, &releases, programs_stay, llvm_parts_check);
         checkNoneIsWhole(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_check);
     }
+    // With -Drelease-parts=1 somebody asked for the other thing.
+    if (releases.runs != null) checkWhatShipsIsSmall(b, &module_graph, llvm_parts_check);
     claimMemory(b, &module_graph, &engine, engine_startup_inputs.items);
 
     // The thread checker is for the tests: known here, once each module of theirs has it
@@ -12087,6 +12108,11 @@ const CountedFixture = struct {
     /// machine code.
     counted_apart: std.Build.LazyPath,
     counted_by_linker: std.Build.LazyPath,
+    /// A C program with a library of the same functions in it, which LLVM had as one and in parts, and the second
+    /// library.
+    counted_embedder: std.Build.LazyPath,
+    counted_embedder_of_parts: std.Build.LazyPath,
+    counted_embedded: std.Build.LazyPath,
 };
 
 /// A small program through the whole way of a counted profile, each step as the
@@ -12181,6 +12207,25 @@ fn countedFixture(b: *std.Build, apart: *program_in_parts.Programs, tool: *std.B
     const code = releaseCode(b, apart, compiled);
     const profile = recorded(b, apart, tool, compiled, code, "counted_recording", first);
     const counted = make.program(b, apart, tool, compiled, code, "counted", .{ .profile = profile }, .in_parts, false);
+    const embedded = struct {
+        /// That library and that program. What LLVM gets beside the first part at a link, this has no link for.
+        fn with(owner: *std.Build, in_parts: *const program_in_parts.Programs, runs: ?std.Build.LazyPath, like: *std.Build.Module, name: []const u8) struct { *std.Build.Step.Compile, *std.Build.Step.Compile } {
+            const settings: std.Build.Module.CreateOptions = .{ .target = like.resolved_target, .optimize = like.optimize, .link_libc = true };
+            var of_library = settings;
+            of_library.root_source_file = owner.path("tests/release/counted_embedded.zig");
+            const library = owner.addLibrary(.{ .name = "counted_embedded", .linkage = .static, .root_module = owner.createModule(of_library) });
+            for (like.import_table.keys(), like.import_table.values()) |import, module| library.root_module.addImport(import, module);
+            var programs: program_in_parts.Programs = .{ .b = owner, .graph = in_parts.graph, .tool = in_parts.tool, .parts = 1, .first_parts = in_parts.first_parts, .least = in_parts.least, .runs = runs, .machine_code_parts = 3 };
+            _ = programs.make(library);
+            const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(settings) });
+            exe.root_module.addCSourceFile(.{ .file = owner.path("tests/release/counted_embedder.c") });
+            exe.root_module.linkLibrary(library);
+            return .{ library, exe };
+        }
+    }.with;
+    _, const embedder = embedded(b, apart, null, compiled.root_module, "counted_embedder");
+    const library_of_parts, const embedder_of_parts = embedded(b, apart, profile, compiled.root_module, "counted_embedder_of_parts");
+
     const after_edit = make.compile(b, target, true);
     const edited = make.program(b, apart, tool, after_edit, releaseCode(b, apart, after_edit), "counted_edited", .{ .profile = profile }, .in_parts, false);
     return .{
@@ -12190,6 +12235,9 @@ fn countedFixture(b: *std.Build, apart: *program_in_parts.Programs, tool: *std.B
         .counted_program = counted.exe.getEmittedBin(),
         .counted_apart = make.program(b, apart, tool, compiled, code, "counted", .{ .profile = profile }, .in_parts, true).exe.getEmittedBin(),
         .counted_by_linker = make.program(b, apart, tool, compiled, code, "counted", .{ .profile = profile }, .by_linker, true).exe.getEmittedBin(),
+        .counted_embedder = embedder.getEmittedBin(),
+        .counted_embedder_of_parts = embedder_of_parts.getEmittedBin(),
+        .counted_embedded = library_of_parts.getEmittedBin(),
     };
 }
 

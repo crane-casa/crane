@@ -365,7 +365,9 @@ pub fn main(init: std.process.Init) !void {
             // nothing it rests on has moved (standing.zig, GitHub #1162).
             .before = if (args.get("series")) |dir| blk: {
                 for ([_][]const u8{ "collected", "pressure", "instructions" }) |pass| if (args.get(pass) != null) fail("--series is for a round of the default pass, not with --{s}", .{pass});
-                break :blk try readJournals(arena, io, dir);
+                const memory = try arena.create(std.heap.ArenaAllocator);
+                memory.* = .init(std.heap.page_allocator);
+                break :blk .{ .records = try readJournals(memory.allocator(), io, dir), .memory = memory };
             } else null,
             .max_launches = args.int(u32, "max-launches", 0),
             .least_runs = args.int(u32, "least-runs", 1),
