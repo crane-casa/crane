@@ -14,7 +14,7 @@ const Tab = @import("cmds1_tabs.zig").Tab;
 
 /// It says so as its script stands, which is in a task of its own, behind the start of the navigation.
 fn standing(comptime again: []const u8) []const u8 {
-    return "<!doctype html><title>stands</title><script>onbeforeunload = () => { set" ++ again ++ "(() => { fetch('/stands'); for (;;); }) }</script>";
+    return "<!doctype html><title>stands</title><script>onbeforeunload = () => { set" ++ again ++ "(() => { fetch('/stands'); for (;;) (() => 0)(); }) }</script>";
 }
 
 /// How long a script may take here that is in a navigation's way.
@@ -42,8 +42,8 @@ const Work = struct {
 const pages = [_]events.Page{
     .{ "/once", standing("Timeout"), "" },
     .{ "/again", standing("Interval"), "" },
-    .{ "/leaving", "<!doctype html><title>stands</title><script>onpagehide = () => { for (;;); }</script>", "" },
-    .{ "/waits", "<!doctype html><title>waits</title><script>fetch('/go').then(() => { fetch('/stands'); for (;;); })</script>", "" },
+    .{ "/leaving", "<!doctype html><title>stands</title><script>onpagehide = () => { for (;;) (() => 0)(); }</script>", "" },
+    .{ "/waits", "<!doctype html><title>waits</title><script>fetch('/go').then(() => { fetch('/stands'); for (;;) (() => 0)(); })</script>", "" },
     .{ "/go", "", "" },
     .{ "/works", "<!doctype html><title>works</title><script>" ++ works ++ "document.title = 'done'</script>", "" },
     .{ "/work", "", "" },

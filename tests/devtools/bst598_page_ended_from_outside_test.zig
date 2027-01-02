@@ -28,7 +28,7 @@ const Hang = enum {
         // The site has been asked when the loop begins.
         const began = "const ask = new XMLHttpRequest(); ask.open('GET', '/began', false); ask.send(); ";
         return switch (self) {
-            .loop => began ++ "for (;;) {}",
+            .loop => began ++ "for (;;) (() => 0)();",
             .deaf_loop => began ++ "for (let i = 0; ; i++) new Array(100).fill(0)",
             .stands_still => began,
         };

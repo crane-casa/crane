@@ -120,11 +120,11 @@ test "#708: evaluate_script stops a script that still runs at its timeout, and t
     var h: Harness = .{ .config = .{ .jobs_wait_ms = 50 } };
     try h.start();
     defer h.stop();
-    try expectStopped(&h, "\"function\":\"() => { window.ran = 1; for (;;); }\"", "1");
-    try expectStopped(&h, "\"function\":\"window.ran = 2; for (;;);\",\"format\":\"script\"", "2");
+    try expectStopped(&h, "\"function\":\"() => { window.ran = 1; for (;;) (() => 0)(); }\"", "1");
+    try expectStopped(&h, "\"function\":\"window.ran = 2; for (;;) (() => 0)();\",\"format\":\"script\"", "2");
     // A loop the function comes to after an await: the page is in it when the
     // promise's time is up, and would answer nothing more.
-    try expectStopped(&h, "\"function\":\"async () => { await 0; window.ran = 3; for (;;); }\"", "3");
+    try expectStopped(&h, "\"function\":\"async () => { await 0; window.ran = 3; for (;;) (() => 0)(); }\"", "3");
 }
 
 test "#708: evaluate_script within its timeout gives what it gives without one" {

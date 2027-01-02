@@ -92,7 +92,7 @@ fn endsWhileAsked(options: Fixture.Options, expression: []const u8, end: ?[]cons
 }
 
 test "bst598 worker clients: a command that waits behind the one that runs as its worker is terminated is answered before the session detaches, and that one is not" {
-    try endsWhileAsked(.{ .page_auto_attach = false }, "{\"expression\":\"postMessage('in'); for (;;);\"}", "w.terminate(); 0");
+    try endsWhileAsked(.{ .page_auto_attach = false }, "{\"expression\":\"postMessage('in'); for (;;) (() => 0)();\"}", "w.terminate(); 0");
 }
 
 test "bst598 worker clients: so it is where the worker ends at its memory limit" {

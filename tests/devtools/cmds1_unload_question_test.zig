@@ -170,7 +170,7 @@ test "Page.close goes by what its page asks, and by the page's script, and asks 
 
 fn closes(pages_in: PagesIn) !void {
     // What the page stands in as it is closed, and whether it asks then.
-    for ([_]struct { []const u8, bool }{ .{ "", true }, .{ "alert('?')", false }, .{ "String([confirm(1), confirm(2)])", false }, .{ "for (;;);", false } }) |standing| {
+    for ([_]struct { []const u8, bool }{ .{ "", true }, .{ "alert('?')", false }, .{ "String([confirm(1), confirm(2)])", false }, .{ "for (;;) (() => 0)();", false } }) |standing| {
         errdefer std.debug.print("in '{s}'\n", .{standing[0]});
         // (A page that loops is stopped when its time is over.)
         var fx: events.Fixture = .{ .own_processes = pages_in == .processes, .close_wait_ms = if (std.mem.startsWith(u8, standing[0], "for")) 1 else @import("give_up").floor_ms };

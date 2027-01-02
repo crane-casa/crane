@@ -87,7 +87,7 @@ test "what a page did to its tab's history in its last moment is there in the ta
     const page = &two.mine;
     try page.navigate("/next");
     const from = page.rec.log.items.len;
-    try page.begin("history.replaceState({ turn: 'first' }, '', '/next?first'); history.pushState({ turn: 'second' }, '', '/next?second'); const ask = new XMLHttpRequest(); ask.open('GET', '/began', false); ask.send(); for (;;) {}");
+    try page.begin("history.replaceState({ turn: 'first' }, '', '/next?first'); history.pushState({ turn: 'second' }, '', '/next?second'); const ask = new XMLHttpRequest(); ask.open('GET', '/began', false); ask.send(); for (;;) (() => 0)();");
     if (!two.site.awaitAsked("/began")) return error.TheScriptNeverBegan;
 
     // The page is in that very turn still. The browser knows.

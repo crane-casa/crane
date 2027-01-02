@@ -21,7 +21,7 @@ const lib =
     \\  q.onsuccess = () => { log.push('open'); done(q.result); }; q.onerror = () => log.push('open ' + q.error.name); });
     \\const begin = db => { const t = db.transaction('s', 'readwrite'); hears(t); return t.objectStore('s'); };
     \\const three = (s, then) => { for (let i = 1; i <= 3; i++) s.put({ x: i }, i).onsuccess = () => then(i); };
-    \\const hang = () => { console.log('it runs'); for (;;); };
+    \\const hang = () => { console.log('it runs'); for (;;) (() => 0)(); };
     \\const settled = r => new Promise((done, fail) => { r.onsuccess = () => done(r.result); r.onerror = () => fail(r.error); });
     \\const count = async name => { const q = indexedDB.open(name); let made = false; q.onupgradeneeded = () => { made = true; q.transaction.abort(); };
     \\  const db = await settled(q).catch(e => { if (!made) throw e; }); if (made) return 'no database';

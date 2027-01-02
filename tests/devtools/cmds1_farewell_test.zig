@@ -18,7 +18,7 @@ const Tab = tabs.Tab;
 
 const pages = [_]events.Page{
     .{ "/tells", "<!doctype html><title>tells</title><script>for (const name of ['visibilitychange', 'pagehide']) (name[0] == 'v' ? document : window).addEventListener(name, () => navigator.sendBeacon('/' + name + location.search))</script>", "" },
-    .{ "/stays", "<!doctype html><title>stays</title><script>onpagehide = () => { worker.postMessage(0); for (;;); }</script>", "" },
+    .{ "/stays", "<!doctype html><title>stays</title><script>onpagehide = () => { worker.postMessage(0); for (;;) (() => 0)(); }</script>", "" },
     .{ "/goes.js", "onmessage = close; postMessage(0)", "" },
 };
 
@@ -36,8 +36,8 @@ const States = [_]struct {
     .{ .script = "onbeforeunload = event => event.preventDefault(), 1" },
     .{ .script = "setTimeout(() => alert('?')), 1", .hears = "Page.javascriptDialogOpening" },
     .{ .script = "setTimeout(() => { debugger; }), 1", .hears = "Debugger.paused" },
-    .{ .script = "setTimeout(() => { console.log('runs'); for (;;); }), 1", .hears = "Runtime.consoleAPICalled" },
-    .{ .script = "addEventListener('pagehide', () => { for (;;); }), 1", .tells = &.{"/pagehide"}, .never_returns = true },
+    .{ .script = "setTimeout(() => { console.log('runs'); for (;;) (() => 0)(); }), 1", .hears = "Runtime.consoleAPICalled" },
+    .{ .script = "addEventListener('pagehide', () => { for (;;) (() => 0)(); }), 1", .tells = &.{"/pagehide"}, .never_returns = true },
 };
 
 fn enter(page: Tab, state: @TypeOf(States[0])) !void {

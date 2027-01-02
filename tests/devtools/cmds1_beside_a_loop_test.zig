@@ -183,9 +183,9 @@ fn loopsAtABreakpoint(page: Tab, on_the_frame: bool) !i64 {
     const paused = page.fx.rec.at(try page.hears("Debugger.paused", from, &.{}));
     from = page.fx.rec.log.items.len;
     const id = if (on_the_frame)
-        try page.tell("Debugger.evaluateOnCallFrame", .{ .callFrameId = cdp.stringAt(cdp.at(paused, "params.callFrames").?.array.items[0], "callFrameId").?, .expression = "console.log('in it'); for (;;);" })
+        try page.tell("Debugger.evaluateOnCallFrame", .{ .callFrameId = cdp.stringAt(cdp.at(paused, "params.callFrames").?.array.items[0], "callFrameId").?, .expression = "console.log('in it'); for (;;) (() => 0)();" })
     else
-        try page.tell("Runtime.evaluate", .{ .expression = "console.log('in it'); for (;;);" });
+        try page.tell("Runtime.evaluate", .{ .expression = "console.log('in it'); for (;;) (() => 0)();" });
     _ = try page.hears("Runtime.consoleAPICalled", from, &.{});
     return id;
 }

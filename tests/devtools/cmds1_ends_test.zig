@@ -96,9 +96,9 @@ test "a command whose script is running as its page is closed has no answer" {
     _ = try browser.ok("Target.setDiscoverTargets", .{ .discover = true });
     // With an agent of its own, and beside another tab of the same Browser.
     for ([_]bool{ false, true }) |shares| for ([_][]const u8{
-        "console.log('runs'); for (;;);",
-        "Promise.resolve().then(() => { console.log('runs'); for (;;); })",
-        "(function f() { console.log('runs'); try { for (;;); } finally { f(); } })()",
+        "console.log('runs'); for (;;) (() => 0)();",
+        "Promise.resolve().then(() => { console.log('runs'); for (;;) (() => 0)(); })",
+        "(function f() { console.log('runs'); try { for (;;) (() => 0)(); } finally { f(); } })()",
     }) |script| {
         errdefer std.debug.print("{s}{s}\n", .{ script, if (shares) ", beside another tab" else "" });
         const page = if (shares) try opener.beside("/p") else try opener.opened("/p", null);

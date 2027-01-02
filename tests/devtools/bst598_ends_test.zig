@@ -21,7 +21,7 @@ const pages = [_]events.Page{
 };
 
 /// What takes the page's time: it says that it has begun, and does not come back.
-const loop = "console.log('begins'); for (;;);";
+const loop = "console.log('begins'); for (;;) (() => 0)();";
 /// (A job that returned the promise of the next one would keep them all: each would wait for the one behind it, a gigabyte of them in
 /// half a second on a quick machine; GitHub #2301.)
 const jobs = "console.log('begins'); const again = () => { Promise.resolve().then(again); }; again();";

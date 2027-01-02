@@ -51,7 +51,7 @@ fn stays(page: Tab) !void {
 
 fn obeys(browser: Tab, page: Tab, does: Does) !void {
     const from = page.fx.rec.log.items.len;
-    const loop = "console.log('runs'); for (;;);";
+    const loop = "console.log('runs'); for (;;) (() => 0)();";
     // (Asked to close, the page runs that in the handler of the question.)
     const script = if (does == .closes) "onbeforeunload = () => { " ++ loop ++ " }" else "onbeforeunload = null; " ++ loop;
     const evaluated = try page.tell("Runtime.evaluate", .{ .expression = script });

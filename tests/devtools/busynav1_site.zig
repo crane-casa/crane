@@ -172,7 +172,7 @@ const heavy_log_js = runs500_js ++
 pub const heavy_log_html = page("heavy-log", "<p>heavy-log", heavy_log_js);
 /// The task that never returns logs its start as a busy page's task does
 /// (chain 0), so a test can start its navigation once it runs.
-const hang_task = std.fmt.comptimePrint("setTimeout(() => {{ console.log('{s}', 0); for (;;) {{}} }}, 50)", .{task_log});
+const hang_task = std.fmt.comptimePrint("setTimeout(() => {{ console.log('{s}', 0); for (;;) (() => 0)(); }}, 50)", .{task_log});
 pub const hang_html = page("hang", "<p>hang", "onload = () => " ++ hang_task ++ ";");
 pub const hang_once_html = page("hang-once", "<p>hang-once", "if (!sessionStorage.looped) { sessionStorage.looped = '1'; onload = () => " ++ hang_task ++ "; }");
 pub const mixed_html = page("mixed", "<div id=feed></div>", timers_js ++ messages_js ++ channel_js ++ fetches_js ++ fanout_js ++ feed_js);

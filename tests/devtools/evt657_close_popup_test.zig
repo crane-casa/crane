@@ -106,7 +106,7 @@ test "a script of a tab that starts after the abort was asked for, as the tab cl
         allocator.free(try fx.evaluate(try std.fmt.bufPrint(&source_buffer,
             \\new Promise((r) => {{ window.mine = window.began = null; window.w = open('/other/page.html'); w.onload = () => {{
             \\  {s}
-            \\  w.eval("addEventListener('pagehide', () => {{ opener.began = true; for (;;); }})");
+            \\  w.eval("addEventListener('pagehide', () => {{ opener.began = true; for (;;) (() => 0)(); }})");
             \\  r(0);
             \\}}; }})
         , .{first})));

@@ -84,7 +84,7 @@ test "a command whose script a worker's end cuts off has no answer: its client h
     try expectValue(&fx, session, "name_", "outer");
     // And one that waits for its turn behind a task that does not end.
     fx.allocator.free(try fx.evaluate("window.in_it = new Promise((done) => { w.onmessage = done; }); 0"));
-    const loops = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"postMessage('in'); for (;;);\"}", session);
+    const loops = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"postMessage('in'); for (;;) (() => 0)();\"}", session);
     fx.allocator.free(try fx.evaluate("in_it.then(() => 1)"));
     const on_its_way = try fx.sendOnly("Runtime.callFunctionOn", waits, session);
     (try fx.call("Browser.getVersion", "{}", "")).deinit();

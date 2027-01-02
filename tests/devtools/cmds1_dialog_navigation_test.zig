@@ -151,7 +151,7 @@ test "a page whose script never ends, and one that asks without end, are taken e
     try fx.start(.{}, &pages);
     defer fx.stop();
     const page: Tab = .first(&fx);
-    for ([_][]const u8{ "for (;;) alert('?')", "console.log('runs'); for (;;);" }) |script| for (ways) |way| {
+    for ([_][]const u8{ "for (;;) alert('?')", "console.log('runs'); for (;;) (() => 0)();" }) |script| for (ways) |way| {
         errdefer std.debug.print("{s} beside {s}\n", .{ way.method, script });
         try arrive(page);
         // Beside a script that runs nothing is answered but what stops it.
