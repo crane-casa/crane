@@ -349,6 +349,27 @@ pub fn journalPathOf(test_id: []const u8) []const u8 {
     return path;
 }
 
+/// The source file a result stream's test URL comes from: the journal's
+/// path, with a generated test named by the file it is generated from
+/// (`url/a.any.worker.html` -> `url/a.any.js`; `.window.html`,
+/// `.worker.html` likewise).
+pub fn sourceOf(arena: Allocator, test_id: []const u8) ![]const u8 {
+    const path = journalPathOf(test_id);
+    const generated = [_]struct { []const u8, []const u8 }{
+        .{ ".any.sharedworker.html", ".any.js" },
+        .{ ".any.serviceworker.html", ".any.js" },
+        .{ ".any.worker.html", ".any.js" },
+        .{ ".any.shadowrealm.html", ".any.js" },
+        .{ ".any.html", ".any.js" },
+        .{ ".window.html", ".window.js" },
+        .{ ".worker.html", ".worker.js" },
+    };
+    for (generated) |g| if (std.mem.endsWith(u8, path, g[0])) {
+        return std.mem.concat(arena, u8, &.{ path[0 .. path.len - g[0].len], g[1] });
+    };
+    return path;
+}
+
 /// Every difference between the two runs, in the production run's order
 /// (files, then tests, then subtests), then what only the bug-finding run has.
 pub fn compare(arena: Allocator, production: *const Run, bug_finding: *const Run) ![]Difference {
@@ -398,6 +419,8 @@ pub const Verdict = struct {
     /// that `--history` gave, `--stale-after` of them in all
     /// (`staleByHistory`): stale like any other.
     stale_intermittent: []const StaleIntermittent = &.{},
+    /// Known lines whose file neither run had (`reportOf`), as in a comparison of some folders: they are neither seen nor gone.
+    not_run: []const Known = &.{},
 };
 
 /// An intermittent known line in one run: seen (the builds differed as it
@@ -958,6 +981,11 @@ pub const Report = struct {
                 try w.print("\t{s}\t{s}\t{s}\tclean in the last {d} runs\n", .{ x.known.production, x.known.bug_finding, x.known.owner, x.runs });
             }
         }
+        if (self.verdict.not_run.len > 0) {
+            try w.print("{d} known difference(s) of files that were not run: nothing is said of them (first: ", .{self.verdict.not_run.len});
+            try writeEscaped(w, self.verdict.not_run[0].test_id);
+            try w.writeAll(")\n");
+        }
         // Each intermittent line's outcome here, for the next runs' --history.
         for (self.verdict.intermittent) |it| {
             try w.print("intermittent: {s} ", .{if (it.seen) "seen" else "clean"});
@@ -1140,11 +1168,19 @@ pub fn reportOf(
     handle_baseline_path: []const u8,
 ) !Report {
     const differences = try compare(arena, production, bug_finding);
+    var ran: std.ArrayList(Known) = .empty;
+    var not_run: std.ArrayList(Known) = .empty;
+    for (known) |k| {
+        const path = try sourceOf(arena, k.test_id);
+        try (if (production.files.contains(path) or bug_finding.files.contains(path)) &ran else &not_run).append(arena, k);
+    }
+    var verdict = try check(arena, differences, ran.items);
+    verdict.not_run = not_run.items;
     return .{
         .production_files = production.files.count(),
         .bug_finding_files = bug_finding.files.count(),
         .differences = differences,
-        .verdict = try check(arena, differences, known),
+        .verdict = verdict,
         .crashes = bug_finding.crashes.items,
         .ownership_violations = bug_finding.ownership_violations,
         .log = findings,
