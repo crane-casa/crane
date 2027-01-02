@@ -323,10 +323,7 @@ pub const Fixture = struct {
         }
         for (nodes.items[0..@min(nodes.items.len, old.items.len)], old.items[0..@min(nodes.items.len, old.items.len)], 1..) |*node, *was, id| {
             if (node.freed or std.mem.indexOfScalar(u64, step.unsaid, id) != null) continue;
-            const is_told = for (step.reports) |report| {
-                if (report.node == id and report.reason != .transform) break true;
-            } else false;
-            if (!is_told) if (smallest_page.changeOf(was, node)) |reason| {
+            if (!smallest_page.isTold(step.reports, node, id)) if (smallest_page.changeOf(was, node)) |reason| {
                 self.tree.touch();
                 _ = self.layout.invalidate(TestTree.document, .{ .id = id }, reason, .none);
             };
