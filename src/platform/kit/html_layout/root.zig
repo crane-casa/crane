@@ -1563,6 +1563,7 @@ pub const Layout = struct {
             doc.revision = null;
         }
         seen.in_pass = false;
+        try its.findMoved(&doc.tree, self.frameOf(document, doc));
         // (All that is painted is on one of the sheets: a clip ends where the last one does.)
         try its.tellAll(&doc.tree);
         out.count, out.is_vertical = .{ its.count, doc.tree.page.crosses };
