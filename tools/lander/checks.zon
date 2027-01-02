@@ -164,11 +164,6 @@
         .daily = true,
         .minutes = 150,
     },
-    // How often each function runs, for the optimizer of what ships (GitHub #2680): where the last counts no longer fit, they are made anew,
-    // checked beside the old ones, published and pinned by a landing, before eight, when the night's commit is chosen. It blames nobody and
-    // never fails: what it has to say is said to the integrator. In the morning the day's round of the performance suite has the cycles.
-    .{ .name = "profile", .program = "profile", .stands = .behind, .within = 24, .daily = true, .from = 17, .minutes = 200 },
-    .{ .name = "profile-after", .program = "profile-after", .stands = .behind, .within = 24, .daily = true, .from = 7, .minutes = 10 },
     .{ .name = "instructions", .program = "instructions", .retry_program = "instructions-row", .apart = true, .stands = .behind, .within = 5, .minutes = 240 },
     .{ .name = "memory", .program = "memory", .retry_program = "memory-row", .apart = true, .system = .macos, .stands = .behind, .within = 5, .minutes = 240 },
 }
