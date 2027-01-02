@@ -442,8 +442,9 @@ fn make(set: *Set, asked: Asked, entry: *Known.Entry) Allocator.Error!?*Record {
     return null;
 }
 
-/// One more name at the end of the list; false where it has no room.
+/// One more name at the end of the list; false where it has no room, and for the empty name, which is no installed font's.
 fn append(entry: *Known.Entry, name: []const u8) bool {
+    if (name.len == 0) return false;
     const comma: usize = @intFromBool(entry.names_len != 0);
     if (entry.names_len + comma + name.len > name_room) return false;
     if (comma != 0) entry.names[entry.names_len] = ',';
