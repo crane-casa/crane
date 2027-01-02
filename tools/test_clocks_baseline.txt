@@ -26,9 +26,8 @@ tests/cli/fatal_bound_test.zig host-clock 1
 tests/cookiestore/http_integration_test.zig host-clock 2
 tests/cookiestore/set_cookie_expiry_test.zig host-clock 9
 tests/devtools/busynav1_hung_page_navigation_test.zig js-clock 2
-tests/devtools/busynav1_site.zig js-clock 4
+tests/devtools/busynav1_site.zig js-clock 2
 tests/devtools/cdp417_closed_tab_timers_test.zig js-clock 2
-tests/devtools/cdp417_page_socket_closed_test.zig js-clock 2
 tests/devtools/cdp429_abort_interpreted_loop_test.zig js-clock 3
 tests/devtools/cdph_page_session_test.zig js-clock 4
 tests/devtools/cookie1_cdp_cookies_test.zig js-clock 1

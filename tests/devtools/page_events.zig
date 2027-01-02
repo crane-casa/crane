@@ -397,7 +397,7 @@ pub const Site = struct {
 // A page session and what it hears
 // ============================================================================
 
-pub const memory_limit = 48 * 1024 * 1024;
+pub const memory_limit = 24 * 1024 * 1024;
 
 pub const ServerOptions = @FieldType(devtools.Server, "options");
 

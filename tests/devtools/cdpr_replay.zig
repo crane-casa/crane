@@ -61,6 +61,12 @@ pub const Recorder = struct {
     next_id: i64 = 10_000,
     /// Every message received, parsed, in arrival order. OWNED.
     log: std.ArrayList(Message) = .empty,
+    /// Of each message in `log`, what one is looked for by. Its texts are the message's.
+    heads: std.ArrayList(Head) = .empty,
+    /// Where the response to each id is: the first, if a server gave two.
+    responses: std.AutoHashMapUnmanaged(i64, usize) = .empty,
+
+    const Head = struct { method: ?[]const u8, session: []const u8 };
 
     pub fn init(allocator: Allocator, client: *cdp.Client) Recorder {
         return .{ .allocator = allocator, .client = client };
@@ -69,6 +75,8 @@ pub const Recorder = struct {
     pub fn deinit(self: *Recorder) void {
         for (self.log.items) |*m| m.deinit();
         self.log.deinit(self.allocator);
+        self.heads.deinit(self.allocator);
+        self.responses.deinit(self.allocator);
     }
 
     /// Send `method` with `params` (a JSON object's text) on `session` (""
@@ -112,6 +120,13 @@ pub const Recorder = struct {
             break :other std.json.Parsed(std.json.Value){ .arena = arena, .value = try devtools.json_rpc.parseValue(arena.allocator(), text) };
         };
         errdefer parsed.deinit();
+        const object: std.json.ObjectMap = if (parsed.value == .object) parsed.value.object else .empty;
+        if (object.get("id")) |id| if (id == .integer and object.get("method") == null) {
+            const place = try self.responses.getOrPut(self.allocator, id.integer);
+            if (!place.found_existing) place.value_ptr.* = self.log.items.len;
+        };
+        try self.heads.append(self.allocator, .{ .method = cdp.stringAt(parsed.value, "method"), .session = cdp.stringAt(parsed.value, "sessionId") orelse "" });
+        errdefer _ = self.heads.pop();
         try self.log.append(self.allocator, parsed);
     }
 
@@ -121,15 +136,7 @@ pub const Recorder = struct {
 
     /// The index of the response to `id`, if it came.
     pub fn responseIndex(self: *const Recorder, id: i64) ?usize {
-        for (self.log.items, 0..) |m, i| {
-            const object = switch (m.value) {
-                .object => |o| o,
-                else => continue,
-            };
-            const got = object.get("id") orelse continue;
-            if (got == .integer and got.integer == id and object.get("method") == null) return i;
-        }
-        return null;
+        return self.responses.get(id);
     }
 
     /// Read until the response to `id` came; its index.
@@ -162,23 +169,22 @@ pub const Recorder = struct {
     /// The first event `method` on `session` ("" for the connection's own
     /// session) at or after `from` whose message passes `checks`.
     pub fn eventIndex(self: *const Recorder, method: []const u8, session: []const u8, from: usize, checks: []const Check) ?usize {
-        var i = from;
-        while (i < self.log.items.len) : (i += 1) {
-            const value = self.log.items[i].value;
-            const name = cdp.stringAt(value, "method") orelse continue;
-            if (!std.mem.eql(u8, name, method)) continue;
-            const on = cdp.stringAt(value, "sessionId") orelse "";
-            if (!std.mem.eql(u8, on, session)) continue;
-            if (!matches(value, checks)) continue;
-            return i;
+        if (from >= self.heads.items.len) return null;
+        for (self.heads.items[from..], from..) |head, i| {
+            const name = head.method orelse continue;
+            if (name.len != method.len or head.session.len != session.len) continue;
+            if (!std.mem.eql(u8, name, method) or !std.mem.eql(u8, head.session, session)) continue;
+            if (matches(self.log.items[i].value, checks)) return i;
         }
         return null;
     }
 
     /// `eventIndex`, reading until it comes.
     pub fn awaitEvent(self: *Recorder, method: []const u8, session: []const u8, from: usize, checks: []const Check) !usize {
+        var unread = from;
         while (true) {
-            if (self.eventIndex(method, session, from, checks)) |i| return i;
+            if (self.eventIndex(method, session, unread, checks)) |i| return i;
+            unread = @max(from, self.log.items.len);
             try self.readOne();
         }
     }

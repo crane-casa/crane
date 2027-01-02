@@ -20,7 +20,7 @@ test "a tab that was told to close is gone when its page's process goes before i
         errdefer std.debug.print("{s}\n", .{method});
         const context = cdp.stringAt(try browser.ok("Target.createBrowserContext", .{}), "browserContextId").?;
         const page = try Tab.first(&fx).opened("/page", context);
-        try page.run("onpagehide = () => { navigator.sendBeacon('/leaves'); for (;;); }");
+        try page.run("onpagehide = () => { navigator.sendBeacon('/leaves'); for (;;) (() => 0)(); }");
         const process = try fx.processOf(page.target);
         const from = fx.rec.log.items.len;
         const ends_context = std.mem.eql(u8, method, "Target.disposeBrowserContext");

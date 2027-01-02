@@ -34,7 +34,6 @@ const devtools = @import("devtools");
 const platform = @import("platform");
 const give_up = @import("give_up");
 const cdp = @import("cdp_client.zig");
-const Gate = @import("browser_gate.zig").Gate;
 
 const BrowserHost = browser_mod.BrowserHost;
 const LeakChecked = @import("root").poisoning.DebugAllocator(.{ .thread_safe = true });
@@ -98,6 +97,39 @@ const Fixture = struct {
         const version = try self.browser.call("Browser.getVersion", "{}", "");
         defer version.deinit();
         try testing.expectEqualStrings(product, cdp.stringAt(version.value, "result.product").?);
+    }
+};
+
+/// The Browser's thread in a task of the test's until `letGo`, so that a
+/// tab Target.createTarget reserves meanwhile is not made yet: its target is
+/// pending, and Target.closeTarget removes it at once, inside the
+/// command (Server.cancelPendingTab).
+const Held = struct {
+    host: *BrowserHost,
+    thread: std.Thread = undefined,
+    began: std.Io.Event = .unset,
+    over: std.Io.Event = .unset,
+
+    fn hold(self: *Held) !void {
+        self.thread = try std.Thread.spawn(.{}, ask, .{self});
+        self.began.waitUncancelable(testing.io);
+    }
+
+    fn ask(self: *Held) void {
+        self.host.call(self, stand) catch self.began.set(testing.io);
+    }
+
+    fn stand(context: ?*anyopaque, _: *browser_mod.Browser) void {
+        const self: *Held = @ptrCast(@alignCast(context.?));
+        self.began.set(testing.io);
+        self.over.waitUncancelable(testing.io);
+    }
+
+    /// As often as one likes.
+    fn letGo(self: *Held) void {
+        if (self.over.isSet()) return;
+        self.over.set(testing.io);
+        self.thread.join();
     }
 };
 
@@ -216,11 +248,9 @@ test "Target.closeTarget sent on the page socket itself, its tab not made yet: a
 
     // The tab is not made yet when the close comes: the command removes
     // its own target, and with it the session it runs on.
-    // The Browser's thread stands, so a tab that Target.createTarget reserves
-    // now is not made yet, however long this thread takes.
-    var gate: Gate = .{};
-    try gate.hold(fx.host);
-    defer gate.open.store(true, .release);
+    var held: Held = .{ .host = fx.host };
+    try held.hold();
+    defer held.letGo();
     var id_buffer: [32]u8 = undefined;
     const id = try fx.createTarget(&id_buffer);
     const page = try fx.openPage(allocator, id);
@@ -234,6 +264,8 @@ test "Target.closeTarget sent on the page socket itself, its tab not made yet: a
     try testing.expect(cdp.at(closed.value, "result.success").?.bool);
     try expectDetachedThenEnd(page, allocator, &tab_closed);
     try fx.expectAlive();
+    held.letGo();
+    try fx.expectAlive();
 }
 
 test "a flat session's own Target.closeTarget and Target.detachFromTarget end it after their answers" {
@@ -246,11 +278,9 @@ test "a flat session's own Target.closeTarget and Target.detachFromTarget end it
     // closeTarget of its own tab, not made yet: the command frees the
     // session it runs on (Server.cancelPendingTab -> removeTarget ->
     // detach), and is answered.
-    // The Browser's thread stands, so a tab that Target.createTarget reserves
-    // now is not made yet, however long this thread takes.
-    var gate: Gate = .{};
-    try gate.hold(fx.host);
-    defer gate.open.store(true, .release);
+    var held: Held = .{ .host = fx.host };
+    try held.hold();
+    defer held.letGo();
     var id_buffer: [32]u8 = undefined;
     const id = try fx.createTarget(&id_buffer);
     var params_buffer: [128]u8 = undefined;
@@ -269,8 +299,7 @@ test "a flat session's own Target.closeTarget and Target.detachFromTarget end it
     defer detached.deinit();
     try testing.expectEqualStrings(session, cdp.stringAt(detached.value, "params.sessionId").?);
     try fx.expectAlive();
-    try testing.expect(!gate.timed_out.load(.acquire));
-    gate.open.store(true, .release);
+    held.letGo();
 
     // detachFromTarget of itself, its tab made.
     const other = try fx.createTarget(&id_buffer);

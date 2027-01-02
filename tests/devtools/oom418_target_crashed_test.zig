@@ -44,7 +44,7 @@ const ways = page_ways.ways;
 const Parsed = std.json.Parsed(std.json.Value);
 
 const mb = 1024 * 1024;
-const memory_limit = 48 * mb;
+const memory_limit = 24 * mb;
 
 /// `method`'s answer, OWNED; a CDP error fails the test, printed.
 fn send(client: *cdp.Client, method: []const u8, params: []const u8, session: []const u8) !Parsed {

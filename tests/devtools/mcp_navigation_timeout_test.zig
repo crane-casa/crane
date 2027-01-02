@@ -36,6 +36,8 @@ const page_ways = @import("page_ways.zig");
 /// timeout never ends a wait early, and a loaded host only lengthens it. A
 /// call that never answered (GH #120) hangs the test to the launcher's limit.
 const timeout_ms = 1000;
+/// The same of a page that loops meanwhile.
+const loop_timeout_ms = 200;
 /// navigate_page's waits: goto's timeout, then the started navigation's
 /// timeout again (the reference's floor).
 const navigate_floor_ms = 2 * timeout_ms;
@@ -123,6 +125,7 @@ test "navigate_page to a page whose script never returns answers by its timeout,
     try testing.expect(!r.is_error);
     try testing.expect(std.mem.startsWith(u8, r.text, goto_timeout_line));
     try r.since.expectAtLeast(navigate_floor_ms, "navigate_page's two timeouts");
+    site.letScriptGo();
     // (Its page has its time before that, which is not what this is about: GitHub #2559.)
     page_ways.setLimits(h.server, .{ .leave_ms = 1, .busy_ms = 1 });
     try expectNavigates(&h, site);
@@ -134,11 +137,11 @@ test "new_page to a page whose script never returns fails by its timeout and clo
     var h: Harness = .{};
     try h.start();
     defer h.stop();
-    const url = try site.url(h.arena.allocator(), "/loop.html");
-    const r = try timedTool(&h, "new_page", try newPageArgs(&h, url, timeout_ms));
+    const url = try site.url(h.arena.allocator(), "/loop.html?now");
+    const r = try timedTool(&h, "new_page", try newPageArgs(&h, url, loop_timeout_ms));
     try testing.expect(r.is_error);
-    try testing.expect(std.mem.startsWith(u8, r.text, std.fmt.comptimePrint("Error: Navigation timeout of {d} ms exceeded", .{timeout_ms})));
-    try r.since.expectAtLeast(timeout_ms, "new_page's timeout");
+    try testing.expect(std.mem.startsWith(u8, r.text, std.fmt.comptimePrint("Error: Navigation timeout of {d} ms exceeded", .{loop_timeout_ms})));
+    try r.since.expectAtLeast(loop_timeout_ms, "new_page's timeout");
     const pages = try h.tool("list_pages", "{}");
     try testing.expectEqualStrings("## Pages\n1: about:blank [selected]", pages.text);
     try expectNavigates(&h, site);

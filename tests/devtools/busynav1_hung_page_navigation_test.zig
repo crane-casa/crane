@@ -23,7 +23,7 @@
 //! (busynav1_stream.zig) - the stopped script's task is the old page's last
 //! before the commit: once the test has seen it start, no task of the old
 //! page starts before the new document commits, nor after. The hang watch's
-//! time (a second here, `BrowserConfig.busy_ms`) is a product deadline on the commanding thread's real clock
+//! time (a tenth of a second here, `BrowserConfig.busy_ms`) is a product deadline on the commanding thread's real clock
 //! (BrowserHost.watchHang's waitSignal, the devtools thread's
 //! Server.watchNavigate): no Browser clock a test can stand still reaches it - the
 //! testing platform's virtual clock drives the event loop's timers and idle
@@ -160,7 +160,7 @@ fn browserCommandEnds(kind: @FieldType(Command, "kind"), hang_path: []const u8, 
     var fx = try fixture.Fixture.open(allocator, .{ .give_up = stream_mod.host_give_up });
     defer fx.close();
     const host = (try fx.browserHost());
-    host.config.busy_ms = 1000;
+    host.config.busy_ms = 100;
     const tab = fx.tab;
     // Once the page's script loops, only an abort or the Browser's end stops
     // it: a wait that gives up ends the Browser's pages, so the fixture's
@@ -212,6 +212,7 @@ test "hung page 4: the address bar of one tab never stops another tab's script t
     var fx = try fixture.Fixture.open(allocator, .{ .give_up = stream_mod.host_give_up });
     defer fx.close();
     const host = (try fx.browserHost());
+    host.config.busy_ms = 100;
     var stream: Stream = .watching(fx.client.?, allocator, host);
     try stream.observe(fx.page_session);
     // The observed tab is the busy one; the navigated one is another.
@@ -221,10 +222,10 @@ test "hung page 4: the address bar of one tab never stops another tab's script t
     allocator.free(try host.navigate(allocator, busy, try site.url(&url_buffer, "/other.html"), .{ .wait = .complete, .timeout_ms = give_up.hostCall(guard_ms) }));
     allocator.free(try host.navigate(allocator, tab, try site.url(&url_buffer, "/other.html"), .{ .wait = .complete, .timeout_ms = give_up.hostCall(guard_ms) }));
     stream.dropInHand();
-    // The busy tab's task runs 3 s, then says it finished: past the watch's
-    // second, but it is not the navigated tab's script. Its start is logged,
+    // The busy tab's task runs 400 ms, then says it finished: past the watch's
+    // 100, but it is not the navigated tab's script. Its start is logged,
     // so the navigation starts while it runs.
-    const source = std.fmt.comptimePrint("setTimeout(() => {{ console.log('{s}', 0); const end = performance.now() + 3000; while (performance.now() < end) {{}} window.finished = true; }}, 0), 'armed'", .{site_mod.task_log});
+    const source = std.fmt.comptimePrint("setTimeout(() => {{ console.log('{s}', 0); const end = performance.now() + 400; while (performance.now() < end) {{}} window.finished = true; }}, 0), 'armed'", .{site_mod.task_log});
     const started = try host.evaluate(allocator, busy, source, .{}, give_up.hostCall(guard_ms));
     started.deinit(allocator);
     try stream.untilChainZero(1);
