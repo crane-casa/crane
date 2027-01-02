@@ -491,6 +491,7 @@ pub const Filling = struct {
     /// `Folded.low` and `Folded.placed_low`.
     low: Place = .{ .row = column_units.across },
     placed_low: Place = .{ .row = column_units.across },
+    first_lack: f64 = 0,
     placed_asks: breaks.Runner.Tally = .{},
     appeal: column_units.Appeal = .perfect,
     /// And where what of it is in each of them begins, from the corner of its content box.
@@ -1134,7 +1135,7 @@ pub const Filling = struct {
         @memset(self.runner.taken, 0);
         const kept = self.tree.columns.getPtr(self.index).?;
         const y = try self.all(&kept.contents, null);
-        return .{ .folds = self.at_fold, .y = y, .lack = self.lack, .appeal = if (self.is_empty) .last_resort else self.appeal, .low = self.low, .placed_low = self.placed_low, .placed_asks = self.placed_asks };
+        return .{ .folds = self.at_fold, .y = y, .lack = self.lack, .appeal = if (self.is_empty) .last_resort else self.appeal, .low = self.low, .placed_low = self.placed_low, .placed_asks = self.placed_asks, .first_lack = self.first_lack };
     }
 
     /// How high all of them are: as high as `known` says, or for who does not know it yet by
@@ -1148,7 +1149,7 @@ pub const Filling = struct {
         var above: f64 = 0;
         self.at_fold = 0;
         self.lack = inf;
-        self.placed_asks = .{};
+        self.placed_asks, self.first_lack = .{ .{}, 0 };
         self.is_empty = false;
         self.appeal = .perfect;
         self.low, self.placed_low = .{ .{ .row = column_units.across }, .{ .row = column_units.across } };
@@ -1166,14 +1167,14 @@ pub const Filling = struct {
                 const ends = if (across != box_tree.none) units[last].top - self.tree.get(across).margin[top] else if (contents.height > 0) contents.height else @min(contents.height, units[last - 1].bottom);
                 const row: u32 = @intCast(self.rows.items.len);
                 const count = main.breaks.items.len;
-                self.runner.folds = &.{};
+                self.runner.folds, self.runner.higher = .{ &.{}, null };
                 if (self.lines) |*lines| if (lines.begun and lines.rest <= column_units.tiny) self.nextLine(&y);
                 const begins_in = self.at_fold;
                 var own: Row = if (known) |rows| rows[row] else if (self.lines) |*lines| (if (lines.areFree()) try self.linesByBreaks(row, first, last, from, .{ .y = y, .above = above }, ends, contents) else try self.linesOf(row, first, last, from, y)) else try self.rowOf(row, first, last, from, .{ .y = y, .above = above }, ends, contents);
                 own.y = y;
                 own.fold = begins_in;
                 if (known != null) {
-                    self.runner.folds = own.folds;
+                    self.runner.folds, self.runner.higher = .{ own.folds, if (own.folds.len > 1 and own.tops.len == 0) inf else null };
                     _ = try self.runner.fillRow(row, first, last, own.height, from, count);
                     own.used = self.runner.used;
                 }
@@ -1351,15 +1352,21 @@ pub const Filling = struct {
         const fills = style.column_fill_auto and last == self.list.flows.items[0].last and !is_asked;
         const tallest = runner.tallest;
         self.tallest = @max(self.tallest, tallest);
+        // (What has no room in a column here may have it in those that are in the next column of the other container.)
+        const next_room = if (around != inf and self.lines == null and !is_asked) self.roomIn(self.at_fold + 1) else 0;
+        runner.higher = if (next_room > around + column_units.tiny) @min(@max(least_height, next_room), @max(least_height, own - room)) else null;
         const height = if (fills) (if (definite) room else @min(room, longest(runner.filled.items))) else try self.balance(row, first, last, from, room, count);
         if (fills) _ = try self.fillRow(row, first, last, height, from, count);
         const per = self.shape.count;
         const alone: Row = .{ .height = height, .used = self.used, .most = if (fills and around != inf) room else height };
         if (around == inf) return alone;
         // What has no room here, or is parted where it should not be, may be better off in the next column of the other container.
-        const goes_on = self.used > per;
+        const wants_higher = runner.wants_higher and runner.higher != null and runner.higher.? > around + column_units.tiny;
+        const goes_on = self.used > per or wants_higher;
         const has_none = goes_on and around <= column_units.tiny or runner.sticksOut(first, around);
         const appeal = runner.worstOf(per);
+        const appeal_before = self.appeal;
+        if (at.above == 0 and runner.higher != null) self.first_lack = runner.first_lack;
         if (goes_on or has_none or appeal != .perfect) {
             // (Where one thing that is higher than the room is all that there is, no column has ended for another.)
             const more = if (has_none) @max(0, tallest - around) else inf;
@@ -1378,7 +1385,7 @@ pub const Filling = struct {
             const next = self.roomIn(self.at_fold + @as(u32, @intCast(folds.items.len)));
             const most = @min(@max(least_height, next), @max(least_height, rests));
             try folds.append(self.list.scratch, inf);
-            runner.folds = folds.items;
+            runner.folds, runner.higher = .{ folds.items, most };
             _ = try runner.fillRow(row, first, last, room, from, count);
             const own_height = &folds.items[folds.items.len - 1];
             const filled = runner.filled.items[@min(begins, runner.filled.items.len)..];
@@ -1406,7 +1413,7 @@ pub const Filling = struct {
                 }
                 continue;
             }
-            own_height.* = @min(most, if (fills) (if (definite) most else longest(filled)) else @max(tallest, evenly(filled, per)));
+            own_height.* = @min(most, if (fills) (if (definite) most else longest(filled)) else @max(runner.leapt, @min(tallest, runner.tallestFrom(first, last, begins)), evenly(filled, per)));
             for (0..most_tries) |_| {
                 _ = try runner.fillRow(row, first, last, room, from, count);
                 if (fills or own_height.* >= most or runner.isSpent() or (!runner.violatesIn(begins, begins + per) and runner.used <= begins + per)) break;
@@ -1419,6 +1426,8 @@ pub const Filling = struct {
             rests -= most;
         }
         runner.folds = folds.items;
+        // (That was of the columns as they would be without the ones that are higher.)
+        if (wants_higher) self.appeal = appeal_before.worst(runner.worstOf(per));
         const next = self.roomIn(self.at_fold + @as(u32, @intCast(folds.items.len)) - 1);
         return .{ .height = room, .used = runner.used, .folds = folds.items, .most = if (fills) @min(@max(least_height, next), @max(least_height, rests)) else folds.items[folds.items.len - 1] };
     }
@@ -1486,7 +1495,8 @@ pub const Filling = struct {
 /// goes that goes over its end, in the columns of the other one; `placed_low`: the same of the positioned boxes that it holds,
 /// for which the container has no piece there (Chrome 160 and Safari 27.3; it has one in Firefox 162), and
 /// `placed_asks` what these ask of the columns (`breaks.Runner.placed`).
-pub const Folded = struct { folds: u32, y: f64, lack: f64, appeal: column_units.Appeal, low: Place, placed_low: Place, placed_asks: breaks.Runner.Tally };
+/// `first_lack`: what the first of them lacks for the first thing in it, which is not to be parted and that no other one would have more room for.
+pub const Folded = struct { folds: u32, y: f64, lack: f64, appeal: column_units.Appeal, low: Place, placed_low: Place, placed_asks: breaks.Runner.Tally, first_lack: f64 };
 
 /// How often a height is tried, and in how many columns of another a container may go on.
 const most_tries = 200;
