@@ -42,6 +42,8 @@ pub const Item = struct {
     x: i32 = 0,
     y: i32 = 0,
     advance: i32 = 0,
+    /// How much farther it takes a line on that goes down.
+    down: i32 = 0,
     /// The one before it that it stands on.
     under: ?u8 = null,
     /// The one before it or behind it on whose height it is, where the two are one stroke.
@@ -959,17 +961,15 @@ const Pass = struct {
     /// The value record at `at`, whose device tables are counted from the beginning of `table`.
     fn move(self: *const Pass, item: *Item, says: u16, table: []const u8, at: usize) Error!void {
         var place = at;
-        const sides = [4]?*i32{ &item.x, &item.y, &item.advance, null };
+        const sides = [4]*i32{ &item.x, &item.y, &item.advance, &item.down };
         for (sides, 0..) |side, i| if (says & @as(u16, 1) << @intCast(i) != 0) {
             const value = try i16At(table, place);
-            if (side) |own| own.* +|= value;
+            side.* +|= value;
             place += 2;
         };
         for (sides, 4..) |side, i| if (says & @as(u16, 1) << @intCast(i) != 0) {
             const device = try u16At(table, place);
-            if (side) |own| if (device != 0) {
-                own.* +|= try self.delta(table, device);
-            };
+            if (device != 0) side.* +|= try self.delta(table, device);
             place += 2;
         };
     }

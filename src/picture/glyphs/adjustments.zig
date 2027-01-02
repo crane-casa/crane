@@ -9,6 +9,7 @@ const rules = @import("rules.zig");
 const Feature = @import("substitutes.zig").Feature;
 const isOff = @import("substitutes.zig").isOff;
 const languageIn = @import("substitutes.zig").languageIn;
+const goDown = @import("substitutes.zig").goDown;
 const Ligatures = @import("ligatures.zig").Ligatures;
 const Moved = @import("marks.zig").Moved;
 const Allocator = std.mem.Allocator;
@@ -26,8 +27,8 @@ pub const Adjustments = struct {
     /// A font may have them for one script and not for another, and a letter that one of them moves is of that script: of each the lookups are read.
     const scripts = [_]*const [4]u8{ "latn", "hani", "kana" };
 
-    /// In the font's units, to the right and up.
-    pub const Move = struct { x: i32 = 0, y: i32 = 0, advance: i32 = 0 };
+    /// In the font's units, to the right and up; `advance`: how much wider it is, and `down` the same on a line that goes down (where less is less than nothing too).
+    pub const Move = struct { x: i32 = 0, y: i32 = 0, advance: i32 = 0, down: i32 = 0 };
 
     /// None of a font that says of them what cannot be. `asked`: what a style says; without a word of it nothing is read.
     pub fn of(allocator: Allocator, gpos: []const u8, gdef: []const u8, asked: []const Feature) Allocator.Error!Adjustments {
@@ -45,7 +46,7 @@ pub const Adjustments = struct {
     fn lookupsOf(gpos: []const u8, asked: []const Feature, out: *[most]u16) bytes.Error!usize {
         var count: usize = 0;
         for (asked) |*feature| {
-            if (feature.value == 0 or isOff(asked, &feature.tag)) continue;
+            if (feature.value == 0 or isOff(asked, &feature.tag) or goDown(asked) and isAlongLines(&feature.tag)) continue;
             const features = try bytes.from(gpos, try u16At(gpos, 6));
             for (scripts) |script| {
                 const language = try Ligatures.languageFor(gpos, script, languageIn(asked)) orelse continue;
@@ -68,6 +69,11 @@ pub const Adjustments = struct {
         return count;
     }
 
+    /// Whether it is for letters that stand beside one another, and another feature does the same for those that stand below one another ("vhal", "vpal").
+    fn isAlongLines(name: *const [4]u8) bool {
+        return std.mem.eql(u8, name, "halt") or std.mem.eql(u8, name, "palt");
+    }
+
     /// Whether lookup `number` moves letters one by one: it is of type 1, or of type 9 with such behind it.
     fn isOfOne(gpos: []const u8, number: u16) bytes.Error!bool {
         const list = try bytes.from(gpos, try u16At(gpos, 8));
@@ -87,7 +93,7 @@ pub const Adjustments = struct {
         own.classes.tell(&buffer.items[0]);
         for (self.lookups) |number| own.apply(.{ .number = number, .mask = rules.everywhere, .past_joiners = true }, &buffer);
         const item = &buffer.items[0];
-        return .{ .x = item.x, .y = item.y, .advance = item.advance };
+        return .{ .x = item.x, .y = item.y, .advance = item.advance, .down = item.down };
     }
 };
 

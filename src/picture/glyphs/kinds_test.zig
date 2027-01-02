@@ -188,7 +188,7 @@ test "the letters for a line that goes down are for that alone" {
     const data = try made.with(arena, &.{.{ "GSUB", gsub.all.items }});
     var font: glyphs.Font = try .open(testing.allocator, data, 0, &.{});
     defer font.deinit(testing.allocator);
-    var standing = try font.standing(testing.allocator);
+    var standing = try font.standing(testing.allocator, &.{});
     defer standing.deinit(testing.allocator);
     try testing.expectEqual(4, standing.instead(1));
     try testing.expectEqual(2, standing.instead(2));
@@ -196,7 +196,7 @@ test "the letters for a line that goes down are for that alone" {
     // A font without any has the letters that it has.
     var plain: glyphs.Font = try .open(testing.allocator, list.samples.font.data, 0, &.{});
     defer plain.deinit(testing.allocator);
-    var none = try plain.standing(testing.allocator);
+    var none = try plain.standing(testing.allocator, &.{});
     defer none.deinit(testing.allocator);
     try testing.expectEqual(1, none.instead(1));
 }

@@ -4900,6 +4900,13 @@ const Fuzz = struct {
         if (self.version == 51) self.asTrimmed(&s);
         if (self.version == 55 and (s.column_count != 0 or !std.math.isNan(s.column_width))) self.asRows(&s);
         if (self.version == 56) self.asFitting(&s);
+        if (self.version == 59) {
+            // (A page's font, in its own size and in half of it, and lines that are as wide as a few letters.)
+            s.fonts = &self.fonts.?[2 + r.uintLessThan(usize, 2)].fonts;
+            s.spacing_trim = r.enumValue(platform.LayoutSpacingTrim);
+            if (r.uintLessThan(u8, 3) == 0) s.width = LayoutLength.fixed(s.font_size * 0.25 * @as(f64, @floatFromInt(1 + r.uintLessThan(usize, 24))));
+            if (r.uintLessThan(u8, 3) == 0) s.overflow_wrap = .anywhere;
+        }
         if (self.hasFormulas()) self.asFormula(&s);
         return s;
     }
@@ -5404,6 +5411,7 @@ const Fuzz = struct {
 
     fn word(self: *Fuzz) []const u8 {
         if (self.isExtreme()) return any_words[self.rand.uintLessThan(usize, any_words.len)];
+        if (self.version == 59 and self.rand.uintLessThan(u8, 4) != 0) return mark_words[self.rand.uintLessThan(usize, mark_words.len)];
         if (self.version == 58 and self.rand.uintLessThan(u8, 3) != 0) return operator_words[self.rand.uintLessThan(usize, operator_words.len)];
         if (self.version >= 25 and self.rand.uintLessThan(u8, 3) != 0) return turned_words[self.rand.uintLessThan(usize, turned_words.len)];
         if (self.version >= 22 and self.rand.uintLessThan(u8, 3) == 0) return soft_words[self.rand.uintLessThan(usize, soft_words.len)];
@@ -5432,6 +5440,13 @@ const Fuzz = struct {
         "X\tX\t\tX\nX\n\n \u{3000}\u{2003}\u{A0}X",
         "ffi fl AVAVA To. 1/2",
         "\u{0}\u{FFFD}\u{FEFF}\u{10FFFF}",
+    };
+
+    /// Marks that have an empty half, in every order, among ideographs and by themselves, and narrow ones.
+    const mark_words = [_][]const u8{
+        "\u{300C}",                 "\u{300D}",           "\u{300D}\u{300C}",                                 "\u{300D}\u{300D}\u{3002}",                                 "\u{300C}\u{300C}\u{6F22}",
+        "\u{6F22}\u{300D}\u{3000}", "\u{3000}\u{300C}",   "\u{6F22}\u{3001}\u{300C}\u{5B57}\u{300D}\u{3001}", "\u{30FB}\u{300C}\u{5B57}\u{300D}\u{30FB}",                 "(\u{300C}\u{6F22}\u{300D})",
+        "\u{300D} \u{300C}",        "\u{300D}\n\u{300C}", "\u{300C}\u{5D0}\u{300D}",                          "\u{6F22}\u{5B57}\u{6F22}\u{5B57}\u{6F22}\u{300D}\u{300D}", "X\u{300D}\u{300C}X",
     };
 
     /// Letters from both sides, what has none of its own, and characters that say
@@ -6321,7 +6336,10 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     // (A layout lets go of them as it ends.)
     var fonts: [font_scales.len]TestFonts = undefined;
     // Small letters and all from 128 on in one, those before that in another.
-    for (&fonts, font_scales) |*own, scale| own.init(&.{ .{ .units = 1000, .scale = scale, .ranges = &.{ .{ .first = 'a', .last = 'z' }, .{ .first = 0x80, .last = 0x2FFF } }, .tops = &@as([0x30]u16, @splat(1)), .syllables = .{ .context = undefined, .widths = syllablesOf } }, .{ .units = 1500, .to = 0x7F, .scale = 1 } });
+    if (version == 59) {
+        const halves = [_]platform.FontHalf{ .{ .character = 0x3001, .moves = 0, .narrows = -500 }, .{ .character = 0x3002, .moves = 0, .narrows = -500 }, .{ .character = 0x300C, .moves = -500, .narrows = -500 }, .{ .character = 0x300D, .moves = 0, .narrows = -500 }, .{ .character = 0x30FB, .moves = -250, .narrows = -500 } };
+        for (&fonts, font_scales) |*own, scale| own.init(&.{ .{ .units = 1000, .scale = scale, .ranges = &.{.{ .first = 0x80, .last = 0xFFFF }}, .tops = &@as([0x100]u16, @splat(1)), .halves = &halves }, .{ .units = 1500, .to = 0x7F, .scale = 1 } });
+    } else for (&fonts, font_scales) |*own, scale| own.init(&.{ .{ .units = 1000, .scale = scale, .ranges = &.{ .{ .first = 'a', .last = 'z' }, .{ .first = 0x80, .last = 0x2FFF } }, .tops = &@as([0x30]u16, @splat(1)), .syllables = .{ .context = undefined, .widths = syllablesOf } }, .{ .units = 1500, .to = 0x7F, .scale = 1 } });
     defer for (&fonts) |*own| own.deinit();
     const inserted_style = model.inserted_style;
     var prng = std.Random.DefaultPrng.init(seed);
@@ -8076,6 +8094,11 @@ test "a fuzz round that once differed (version 58): an operator alone in a part 
 test "fuzz (version 58): formulas and their tables in everything, and everything in them (GitHub #2435)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x52435);
     for (0..40) |n| try fuzzRoundWith(prng.random().int(u64), 58, .{ .paints = n % 4 == 0, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "fuzz (version 59): marks of Chinese and Japanese that lose their empty halves, by what is beside them and by where a line begins and ends: every box is where the whole layout has it (GitHub #2657)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x2657);
+    for (0..100) |n| try fuzzRoundWith(prng.random().int(u64), 59, .{ .paints = n % 4 == 0, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
 test "fuzz (version 55): rows of columns, one below the other, in one another and with boxes across them: every box has its pieces where the whole layout has them (GitHub #1602)" {

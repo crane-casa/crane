@@ -694,6 +694,7 @@ pub const Source = struct {
             .boxesMade = boxesMade,
             .shownText = shownText,
             .isIdeographic = isTextIdeographic,
+            .hanOf = hanOfText,
             .letterStyle = letterStyle,
             .onFirstLine = onFirstLine,
             .styleChanged = styleChanged,
@@ -972,6 +973,9 @@ const Pass = struct {
     remembered: ?*const @import("style/remembered_sizes.zig").RememberedSizes = null,
     /// What in the document snaps when it is scrolled, once something in it says so (`noteSnapped`).
     snaps: ?*const @import("style/scroll_snaps.zig").ScrollSnaps = null,
+    /// What the document's styles are made by; and the fonts that its texts have, once there are some (`languageFontsOf`): no script runs in a pass, and so they stay.
+    styles: ?*style_engine.StyleEngine = null,
+    fonts: ?*@import("style/font_loading.zig").Set = null,
 
     /// The longest list `numbered` is kept with.
     const numbered_kept = 64;
@@ -992,7 +996,7 @@ const NumberedStyle = struct {
 
     const Adapted = struct {
         pub fn hash(_: Adapted, asked: Asked) u32 {
-            var out: u64 = @as(u7, @bitCast(asked.state));
+            var out: u64 = @as(u47, @bitCast(asked.state));
             inline for (layout_groups) |g| out = (std.math.rotl(u64, out, 23) ^ @intFromPtr(asked.style.slots[g.group])) *% 0x9e3779b97f4a7c15;
             return @truncate(out >> 32);
         }
@@ -1034,6 +1038,8 @@ fn openPassOf(self: *Source, document: LayoutNode) void {
     pass.document_base = null;
     pass.document_key = 0;
     pass.ran_out = false;
+    pass.styles = null;
+    pass.fonts = null;
     const resolved = self.resolveId(document) orelse return;
     if (resolved.pseudo != .none) return;
     pass.document = resolved.node;
@@ -1041,9 +1047,11 @@ fn openPassOf(self: *Source, document: LayoutNode) void {
     if (base.node_type != NodeBase.DOCUMENT_NODE) return;
     pass.document_base = base;
     pass.document_key = base.keyAsDocument();
-    pass.containers = style_engine.asksForContainers(resolved.node);
-    pass.remembered = style_engine.rememberedSizes(resolved.node);
-    pass.snaps = style_engine.scrollSnaps(resolved.node);
+    pass.styles = style_engine.engineOf(resolved.node);
+    const rare = if (pass.styles) |styles| styles.rare else null;
+    pass.containers = if (rare) |own| own.containers != null else false;
+    pass.remembered = if (rare) |own| own.remembered else null;
+    pass.snaps = if (rare) |own| own.snaps else null;
     if (view_transitions.shown(resolved.node)) |tree| tree.read();
 }
 
@@ -1641,14 +1649,24 @@ fn shownText(context: ?*anyopaque, id: LayoutNode, by: LayoutNode) callconv(.c) 
 
 /// Whether the text of `id` is in Chinese or Japanese (LayoutSource.isIdeographic). A Text node has the language of what it is in.
 fn isTextIdeographic(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
+    return writtenInIdeographs(languageOfText(context, id) orelse return false);
+}
+
+/// Which language with ideographs it is in (LayoutSource.hanOf).
+fn hanOfText(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutHan {
+    return .of(languageOfText(context, id) orelse return .unsaid);
+}
+
+/// The language of the text of `id`, which no style says: all texts are read again when one moves.
+fn languageOfText(context: ?*anyopaque, id: LayoutNode) ?[]const u8 {
     const source = sourceOf(context);
-    var resolved = source.resolveRead(id) orelse return false;
-    if (resolved.pseudo == .none and character_data.dataOf(resolved.node) != null) resolved = source.resolveRead(parentOf(context, id)) orelse return false;
-    const node = resolved.nodeBase() orelse return false;
+    var resolved = source.resolveRead(id) orelse return null;
+    if (resolved.pseudo == .none and character_data.dataOf(resolved.node) != null) resolved = source.resolveRead(parentOf(context, id)) orelse return null;
+    const node = resolved.nodeBase() orelse return null;
     if (documentOf(node)) |document| if (style_hooks.engineOf(document)) |engine| if (engine.ensureRare()) |rare| {
         rare.line_ends_by_language = true;
     } else |_| {};
-    return isIdeographic(node);
+    return laidOutLanguage(node);
 }
 
 /// The style of the ::first-letter of element `block`, whose text is in `around` (LayoutSource.letterStyle).
@@ -2278,6 +2296,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.details_open = now.details_open;
         out.details_own = now.details_own;
         out.line_break_ideographic = now.line_break_ideographic;
+        out.han = now.han;
         out.size_container = source.isContainer(resolved.node, held.style);
         // A box to tick that has the browser's look has no border and no padding, whatever the page says of them (Chrome 160, Firefox 162 and Safari 27.3; GitHub #2571). By
         // CSS UI 4 7.2 it "is laid out like a regular replaced element" (docs/deviations.md).
@@ -3355,7 +3374,7 @@ pub fn mayDiffer(state: *const element_style.ElementStyle, computed: *const Comp
 
 /// What an element's box takes from HTML's state rather than its style
 /// (`elementState`).
-const ElementState = packed struct(u7) {
+const ElementState = packed struct(u47) {
     line_if_empty: bool = false,
     base_select: bool = false,
     picker_open: bool = false,
@@ -3367,6 +3386,10 @@ const ElementState = packed struct(u7) {
     details_own: bool = false,
     /// Not in `bits` either: a language that moves says so (`languageMoved`).
     line_break_ideographic: bool = false,
+    /// Of a text field, whose letters have no box that the layout asks it of (`hanOfText`).
+    han: platform.LayoutHan = .unsaid,
+    /// The language by which a font of the page's own has other letters for the text (layout_fonts.zig `fill`): two elements of one style have two styles for a layout where it is another.
+    language: u32 = 0,
 
     fn bits(self: ElementState) element_style.ElementStyle.LayoutRead.State {
         return .{ .line_if_empty = self.line_if_empty, .base_select = self.base_select, .picker_open = self.picker_open, .details_open = self.details_open };
@@ -3393,7 +3416,21 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
         out.details_open = out.details_own or details_contents.isShown(node);
     }
     out.line_break_ideographic = breaksByLanguage(computed) and isIdeographic(node);
+    if (isTextControl(data)) out.han = .of(laidOutLanguage(node));
+    if (languageFontsOf(source, node)) |set| out.language = set.languageTag(computed, laidOutLanguage(node));
     return out;
+}
+
+/// The fonts that the document of `node` declares, where one of them has other letters for some language. (A pass asks for each element of its document, and that there are some it may hear as it reads the first
+/// styles.)
+fn languageFontsOf(source: *Source, node: *NodeBase) ?*@import("style/font_loading.zig").Set {
+    const pass = source.openPass();
+    const set = (if (pass) |own| own.fonts else null) orelse found: {
+        const set = (if (if (pass) |own| own.styles else null) |styles| layout_fonts.ofStyles(styles) else layout_fonts.setOf(node)) orelse return null;
+        if (pass) |own| own.fonts = set;
+        break :found set;
+    };
+    return if (set.knowsLanguages()) set else null;
 }
 
 /// Whether `node` is a details element whose ::details-content a rule of the page is for: the box of its contents has that style (`LayoutStyle.details_own`).
@@ -3523,7 +3560,7 @@ pub fn languageMoved(document_base: *NodeBase, root: *NodeBase) void {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
         const state = element_style.existingOfNode(node) orelse continue;
         const cached = state.cached orelse continue;
-        var breaks = by_fonts or breaksByLanguage(cached.style) or cached.generated.first_letter;
+        var breaks = by_fonts or breaksByLanguage(cached.style) or (if (element_data.ofNode(node)) |data| isTextControl(data) else false) or cached.generated.first_letter;
         var shows = all or showsByLanguage(cached.style);
         for (state.pseudo.items) |*p| {
             breaks = breaks or breaksByLanguage(p.cached.style);
@@ -4119,6 +4156,7 @@ pub const layout_longhands = [_]Longhand{
     .overflow_anchor,         .anchor_name,               .anchor_scope,              .position_anchor,
     .position_area,           .position_try_fallbacks,    .position_try_order,        .field_sizing,
     .math_style,              .math_shift,                .initial_letter,            .position_visibility,
+    .text_spacing_trim,
 } ++ longhands_of_own_fonts ++ snapping_longhands;
 
 /// Where a scroll container comes to rest (`noteSnapped`): it is snapped anew behind a layout, and so a change of one of these asks for one.
@@ -4498,7 +4536,10 @@ fn displayOf(display: css.style_values.Display) platform.LayoutDisplay {
 /// `node`: of the document whose fonts it may have, and its text's language; null for none.
 pub fn textStyle(node: ?*NodeBase, style_values: *const ComputedStyle) LayoutStyle {
     var out = installedTextStyle(style_values);
-    if (node) |its| layout_fonts.fill(its, style_values, laidOutLanguage, &out);
+    if (node) |its| {
+        layout_fonts.fill(its, style_values, laidOutLanguage, &out);
+        out.han = .of(laidOutLanguage(its));
+    }
     return out;
 }
 
@@ -4506,6 +4547,7 @@ pub fn textStyle(node: ?*NodeBase, style_values: *const ComputedStyle) LayoutSty
 pub fn textStyleIn(set: ?*@import("style/font_loading.zig").Set, style_values: *const ComputedStyle, language: []const u8) LayoutStyle {
     var out = installedTextStyle(style_values);
     if (set) |its| layout_fonts.fillFrom(its, style_values, language, &out);
+    out.han = .of(language);
     return out;
 }
 
@@ -4845,6 +4887,14 @@ noinline fn fillRareInherited(computed: RareRead(true), calculations: Calculatio
     out.list_style_position = if (computed.keyword(.list_style_position) == .inside) .inside else .outside;
     out.list_style_none = out.display.list_item and isNone(computed.get(.list_style_type)) and isNone(computed.get(.list_style_image));
     out.autospace = autospaceOf(computed.get(.text_autospace));
+    out.spacing_trim = switch (computed.keyword(.text_spacing_trim)) {
+        .space_all => .space_all,
+        .space_first => .space_first,
+        .trim_start => .trim_start,
+        .trim_both, .auto => .trim_both,
+        .trim_all => .trim_all,
+        else => .normal,
+    };
     switch (computed.get(.tab_size)) {
         .number => |spaces| out.tab_size = @floatCast(bounded(spaces)),
         else => |length| {

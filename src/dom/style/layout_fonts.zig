@@ -28,6 +28,7 @@ const LayoutFonts = platform.LayoutFonts;
 const LayoutStyle = platform.LayoutStyle;
 const LoadedFont = font_loading.LoadedFont;
 const Set = font_loading.Set;
+const StyleEngine = @import("engine.zig").StyleEngine;
 
 /// What the styles that were asked for got, by `keyOf`.
 pub const Known = struct {
@@ -164,7 +165,12 @@ pub const longhands = [_]css.properties.Longhand{
 /// The fonts of the document that `node` is in or is.
 pub fn setOf(node: *NodeBase) ?*Set {
     const document_base = if (node.node_type == NodeBase.DOCUMENT_NODE) node else node.getNodeDocument() orelse return null;
-    var engine = hooks.engineOf(document_base.registeredInstance() orelse return null) orelse return null;
+    return ofStyles(hooks.engineOf(document_base.registeredInstance() orelse return null) orelse return null);
+}
+
+/// The same of the document whose styles `own` makes.
+pub fn ofStyles(own: *StyleEngine) ?*Set {
+    var engine = own;
     // (What is printed in the margins of a page has its fonts.)
     if (engine.rare) |rare| if (rare.paper) |paper| if (paper.is_printed) {
         engine = hooks.engineOf(paper.page) orelse return null;
@@ -193,7 +199,7 @@ pub fn fillFrom(set: *Set, style: *const ComputedStyle, language: []const u8, ou
     defer set.allocator.free(axes.settings);
     const features = font_features.of(set.allocator, style) catch return;
     defer set.allocator.free(features);
-    take(entryOf(set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .combines = out.combines, .style = style, .language = set.languageTag(style, language) }) catch return, out);
+    take(entryOf(set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .combines = out.combines, .style = style, .language = set.languageTag(style, language), .goes_down = asksDown(style, features) }) catch return, out);
 }
 
 /// Whether some letters of the document that `node` is in may not be seen yet (`waitsOf`).
@@ -260,7 +266,22 @@ const Asked = struct {
     style: *const ComputedStyle,
     /// The tag of its text's language (font_languages.zig), one that a font of the set has rules of their own for; 0: for any.
     language: u32 = 0,
+    /// Its lines go down, and its letters stand on them as `text-orientation` has it.
+    goes_down: bool = false,
 };
+
+/// Whether the lines of `style` go down with letters that stand, and it asks for a feature that is another one there.
+fn asksDown(style: *const ComputedStyle, features: []const platform.FontFeature) bool {
+    const any = for (features) |feature| {
+        const is_one = for ([_]*const [4]u8{ "halt", "palt", "vhal", "vpal" }) |name| {
+            if (feature.tag == std.mem.readInt(u32, name, .big)) break true;
+        } else false;
+        if (is_one) break true;
+    } else false;
+    if (!any) return false;
+    const mode, const orientation = .{ style.get(.writing_mode), style.get(.text_orientation) };
+    return mode == .keyword and (mode.keyword == .vertical_rl or mode.keyword == .vertical_lr) and !(orientation == .keyword and orientation.keyword == .sideways);
+}
 
 /// Whether a text in `style` has the ligatures that its font makes without being asked (CSS Fonts 4 7.2, steps 10, 11 and 13): not with a letter-spacing, nor where
 /// font-variant-ligatures says so; and font-feature-settings goes before both.
@@ -377,6 +398,7 @@ fn make(set: *Set, asked: Asked, entry: *Known.Entry) Allocator.Error!?*Record {
             const font = face.font orelse continue;
             var features = try font_features.withRules(arena, asked.features, face, asked.style, document, name);
             if (asked.language != 0 and font.knows(asked.language)) features = try std.mem.concat(arena, platform.FontFeature, &.{ &.{.{ .tag = platform.FontFeature.of_language, .value = asked.language }}, features });
+            if (asked.goes_down) features = try std.mem.concat(arena, platform.FontFeature, &.{ &.{.{ .tag = platform.FontFeature.of_line_down, .value = 1 }}, features });
             const letters = (try font.lettersWith(features)) orelse continue;
             const matching = &described.faces[place].matching;
             var axes = try axesIn(arena, face, matching, asked.axes);
@@ -584,6 +606,7 @@ fn keyOf(asked: Asked) u64 {
         hasher.update(std.mem.asBytes(&feature.value));
     }
     if (asked.language != 0) hasher.update(std.mem.asBytes(&asked.language));
+    if (asked.goes_down) hasher.update("down");
     const alternates = asked.style.get(.font_variant_alternates);
     if (alternates == .text) hasher.update(alternates.text.bytes);
     return hasher.final();
@@ -675,7 +698,7 @@ const Moved = struct {
         const features = font_features.of(self.set.allocator, style) catch return true;
         defer self.set.allocator.free(features);
         // (The narrow letters of a combined text are others when the fonts are.)
-        const entry = entryOf(self.set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .combines = false, .style = style }) catch return true;
+        const entry = entryOf(self.set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .combines = false, .style = style, .goes_down = asksDown(style, features) }) catch return true;
         return entry.changed == self.set.fonts_version;
     }
 };
