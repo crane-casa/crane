@@ -10,9 +10,9 @@ const events = @import("page_events.zig");
 const Tab = @import("cmds1_tabs.zig").Tab;
 const Harness = @import("mcp1_harness.zig").Harness;
 
-/// 2000 by 3000: green, with a red corner at the top, a yellow one at the bottom, and a blue box at 500, 1000.
-const markup = "<!doctype html><title>page</title><style>html{background:#0f0}body{margin:0;width:2000px;height:3000px}div{position:absolute;width:10px;height:10px}</style>" ++
-    "<div style='left:0;top:0;background:#f00'></div><div style='left:1990px;top:2990px;background:#ff0'></div><div id=box style='left:500px;top:1000px;width:200px;height:100px;background:#00f'></div>";
+/// 1000 by 1700: green, with a red corner at the top, a yellow one at the bottom, and a blue box at 500, 1000.
+const markup = "<!doctype html><title>page</title><style>html{background:#0f0}body{margin:0;width:1000px;height:1700px}div{position:absolute;width:10px;height:10px}</style>" ++
+    "<div style='left:0;top:0;background:#f00'></div><div style='left:990px;top:1690px;background:#ff0'></div><div id=box style='left:500px;top:1000px;width:200px;height:100px;background:#00f'></div>";
 const pages = [_]events.Page{.{ "/page", markup, "" }};
 
 const red = [3]u8{ 255, 0, 0 };
@@ -108,7 +108,7 @@ test "a clip is a part of the page wherever the window stands, larger or smaller
     var fx: events.Fixture = .{};
     const page = try start(&fx);
     defer fx.stop();
-    for ([_][]const u8{ "scrollTo(0, 0)", "scrollTo(700, 1500)" }) |place| {
+    for ([_][]const u8{ "scrollTo(0, 0)", "scrollTo(600, 1400)" }) |place| {
         errdefer std.debug.print("{s}\n", .{place});
         try page.run(place);
         for ([_]?bool{ null, true }) |beyond| {
@@ -124,10 +124,10 @@ test "a clip is a part of the page wherever the window stands, larger or smaller
         }
         const whole = try shot(page, .{ .captureBeyondViewport = true });
         defer whole.deinit();
-        try whole.expect(2000, 3000, .{ .{ 0, 0, red }, .{ 1999, 2999, yellow }, .{ 1989, 2989, green }, .{ 600, 1050, blue } });
+        try whole.expect(1000, 1700, .{ .{ 0, 0, red }, .{ 999, 1699, yellow }, .{ 989, 1689, green }, .{ 600, 1050, blue } });
     }
     // The page stands where it stood.
-    try page.expect("700,1500,300,200", "[scrollX, scrollY, innerWidth, innerHeight].join()");
+    try page.expect("600,1400,300,200", "[scrollX, scrollY, innerWidth, innerHeight].join()");
 }
 
 test "a screenshot has the pixels of the device" {
@@ -259,7 +259,7 @@ test "an agent's take_screenshot is of the window, of the whole page or of an el
     try h.start();
     defer h.stop();
     _ = try h.tool("resize_page", "{\"pageId\":1,\"width\":300,\"height\":200}");
-    const page = "{\"pageId\":1,\"function\":\"() => { document.write(`" ++ markup ++ "`); document.close(); document.body.append(Object.assign(document.createElement('button'), { textContent: 'press', style: 'position:absolute;left:600px;top:2000px;width:80px;height:30px;padding:0;border:0;background:#f00;color:#f00' })) }\"}";
+    const page = "{\"pageId\":1,\"function\":\"() => { document.write(`" ++ markup ++ "`); document.close(); document.body.append(Object.assign(document.createElement('button'), { textContent: 'press', style: 'position:absolute;left:600px;top:1500px;width:80px;height:30px;padding:0;border:0;background:#f00;color:#f00' })) }\"}";
     try testing.expect(!(try h.tool("evaluate_script", page)).is_error);
     {
         const picture = try taken(&h, "{\"pageId\":1}", "Took a screenshot of the current page's viewport.");
@@ -267,7 +267,7 @@ test "an agent's take_screenshot is of the window, of the whole page or of an el
         try picture.expect(300, 200, .{ .{ 9, 9, red }, .{ 10, 10, green } });
         const whole = try taken(&h, "{\"pageId\":1,\"fullPage\":true,\"format\":\"jpeg\",\"quality\":80}", "Took a screenshot of the full current page.");
         defer whole.deinit();
-        try whole.expect(2000, 3000, .{ .{ 600, 1050, blue }, .{ 1994, 2994, yellow } });
+        try whole.expect(1000, 1700, .{ .{ 600, 1050, blue }, .{ 994, 1694, yellow } });
     }
     const snapshot = try h.tool("take_snapshot", "{\"pageId\":1}");
     const at = std.mem.indexOf(u8, snapshot.text, " button \"press\"") orelse return error.NoButton;

@@ -18,11 +18,26 @@ fn standing(comptime again: []const u8) []const u8 {
 }
 
 /// How long a script may take here that is in a navigation's way.
-const busy_ms = 150;
+const busy_ms = 30;
 
-/// Work for longer than that and a look behind it (BrowserHost.follow_ms), four tenths of a second: two thirds of one on the fastest of
-/// the machines that run this, each round waiting for the sum of the one before.
-const works = "{ let sum = 0; for (let i = 0; i < 6.5e8; i++) sum += i; globalThis.sum = sum; }";
+/// What takes longer than that and a look behind it (BrowserHost.follow_ms, a quarter of a second): the script stands in a request until the site
+/// answers (`Work`).
+const works = "{ const request = new XMLHttpRequest(); request.open('GET', '/work', false); request.send(); }";
+
+const Work = struct {
+    thread: std.Thread,
+
+    fn begin(site: *events.Site) !Work {
+        site.hold("/work");
+        return .{ .thread = try .spawn(.{}, run, .{site}) };
+    }
+
+    fn run(site: *events.Site) void {
+        defer site.letGo();
+        // wall-clock: lower bound: the script has to take longer than the two, and load only lengthens it
+        if (site.awaitAsked("/work")) std.Io.sleep(testing.io, .fromMilliseconds(400), .awake) catch {};
+    }
+};
 
 const pages = [_]events.Page{
     .{ "/once", standing("Timeout"), "" },
@@ -31,6 +46,7 @@ const pages = [_]events.Page{
     .{ "/waits", "<!doctype html><title>waits</title><script>fetch('/go').then(() => { fetch('/stands'); for (;;); })</script>", "" },
     .{ "/go", "", "" },
     .{ "/works", "<!doctype html><title>works</title><script>" ++ works ++ "document.title = 'done'</script>", "" },
+    .{ "/work", "", "" },
     .{ "/next", "<!doctype html><title>next</title>", "" },
     .{ "/none", events.nothing, "" },
     .{ "/stands", "", "" },
@@ -211,6 +227,8 @@ test "the page that comes keeps its script, however long that runs" {
         defer fx.stop();
         const tab: Tab = .first(&fx);
         try tab.go("/next");
+        const work: Work = try .begin(fx.site);
+        defer work.thread.join();
         try tab.go("/works");
         try tab.expect("done", "document.title");
     }
@@ -225,6 +243,8 @@ test "a page that stays, for the navigation comes to nothing, keeps its scripts"
         const tab: Tab = .first(&fx);
         try tab.go("/next");
         _ = fx.rec.at(try fx.rec.awaitResponse(try fx.rec.send("Page.navigate", try tab.format("{{\"url\":\"{s}/none\"}}", .{fx.origin}), tab.session)));
+        const work: Work = try .begin(fx.site);
+        defer work.thread.join();
         try tab.expect("next", "(() => { " ++ works ++ " return document.title; })()");
     }
 }

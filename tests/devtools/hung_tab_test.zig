@@ -657,7 +657,7 @@ test "hung tab 10: a terminateExecution that finds the tab inside a microtask ch
 test "hung tab 11: a microtask chain that never ends is stopped once the checkpoint has run past its bound on the Browser's clock - never by the host's time - and the tab runs script after" {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
-    var fx = try Fixture.open(gpa.allocator(), .{ .virtual_clock = true });
+    var fx = try Fixture.open(gpa.allocator(), .{ .virtual_clock = true, .jobs_wait_ms = 100 });
     defer fx.close();
     const clock = try browserClockOf(&fx);
 
@@ -674,15 +674,15 @@ test "hung tab 11: a microtask chain that never ends is stopped once the checkpo
     // checkpoint runs. A wait for at least that long - load only lengthens
     // it - then an absence check (before, the host's clock ended the chain
     // here).
-    sleepMs(@intCast(2 * @divTrunc(browser_mod.BrowserHost.TabScriptAbort.microtask_bound_ns, std.time.ns_per_ms)));
+    const bound_ms = (try fx.browserHost()).config.jobs_wait_ms;
+    sleepMs(4 * bound_ms);
     try expectStillRunning(&fx, six, "3 + 3, behind the hung checkpoint");
 
     // The Browser's clock passes the bound (the testing platform's clock,
     // moved through the protocol's fast-forward, as its advanceClock moves
     // it). The next interrupt - the requester's renewal, or this second
     // request - aborts the chain where it stands.
-    const bound: u64 = @intCast(browser_mod.BrowserHost.TabScriptAbort.microtask_bound_ns);
-    _ = clock.maybeFastForwardToWakeUp(.{ .ns = clock.monotonicNow().ns + bound });
+    _ = clock.maybeFastForwardToWakeUp(.{ .ns = clock.monotonicNow().ns + @as(u64, bound_ms) * std.time.ns_per_ms });
     const again = try fx.sendOnly("Runtime.terminateExecution", "{}", fx.page_session);
     const again_answer = try expectAnswer(&fx, again, "the second Runtime.terminateExecution");
     again_answer.deinit();

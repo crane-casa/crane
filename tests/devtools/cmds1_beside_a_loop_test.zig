@@ -90,7 +90,8 @@ fn inEach(one: *const fn (fx: *events.Fixture) anyerror!void) !void {
     for (all_ways) |pages_in| {
         errdefer std.debug.print("the pages have {t}\n", .{pages_in});
         var fx: events.Fixture = .{ .own_processes = pages_in == .processes };
-        try fx.start(.{}, &pages);
+        // (A promise's job that is stopped has had as little time as it needs here.)
+        try fx.start(.{ .jobs_wait_ms = 50 }, &pages);
         defer fx.stop();
         try one(&fx);
     }

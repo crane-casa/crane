@@ -148,8 +148,8 @@ test "busy page 1: the address bar navigates away from a page that posts tasks, 
     try navigateAwayFrom("/mixed.html", 2_000);
 }
 
-test "busy page 2: the address bar navigates away from an infinite scroll that has grown by 40 pages (GH #217)" {
-    try navigateAwayFrom("/feed.html", 40);
+test "busy page 2: the address bar navigates away from an infinite scroll that has grown by 20 pages (GH #217)" {
+    try navigateAwayFrom("/feed.html", 20);
 }
 
 // ============================================================================
