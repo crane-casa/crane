@@ -3,7 +3,7 @@
 //!
 //!     zig build number-hunt
 //!     ./zig-out/bin/number_hunt --crane=<binary> --out=<dir> [--sets=<set>,<set>] [--cases=<file>]... [--jobs=<n>] [--limit=<seconds>]
-//!                               [--memory=<MB>] [--idl=<dir>,<dir>] [--protocol=<file>,<file>] [--webdriver=<binary>] [--only=<set>:<task>]
+//!                               [--memory=<MB>] [--pairs=1] [--idl=<dir>,<dir>] [--protocol=<file>,<file>] [--webdriver=<binary>] [--only=<set>:<task>]
 //!
 //! What is asked, of which `calls`, `attributes` and `steps` without `--sets`:
 //!
@@ -23,7 +23,8 @@
 //! What the numbers bring is not looked at: a page that gives nonsense may have nonsense. A run asks that the crane goes on: that it does not end, that it has an answer within the limit, and that it does not take more
 //! memory than one (on Linux). A page says each task before it does it, so the last one said is what ended it; another crane goes on behind it, and that task is asked again alone.
 //!
-//! `<out>/report.txt` has what did not come back, and what was not asked at all: the interfaces that the page cannot make an object of. **A clean run says nothing of those**, nor of two extreme numbers at once that no case has. The exit status is 1 where anything did not come back.
+//! `<out>/report.txt` has what did not come back, and what was not asked at all: the interfaces that the page cannot make an object of. **A clean run says nothing of those**. Two extreme numbers that are not the same are asked with
+//! `--pairs=1`, which takes `calls`, the workers' too, and the cases: eleven numbers, each beside each other one, at each two places of a call, in each two members of a dictionary and by turns in a case. The exit status is 1 where anything did not come back.
 const std = @import("std");
 const codegen = @import("codegen");
 const Model = @import("number_hunt_model").Model;
@@ -120,12 +121,14 @@ const Options = struct {
     jobs: u32 = 4,
     limit_s: u32 = 30,
     memory_mb: u32 = 4096,
+    /// Two numbers that are not the same, each at a place of its own, in place of one at a time: of `calls` and of the cases.
+    pairs: bool = false,
     /// One task of one set, by its number there.
     only: ?struct { Set, u32 } = null,
 };
 
 const usage =
-    \\usage: number_hunt --crane=<binary> --out=<dir> [--sets=<set>,<set>] [--cases=<file>]... [--jobs=<n>] [--limit=<seconds>] [--memory=<MB>] [--idl=<dir>,<dir>] [--protocol=<file>,<file>] [--webdriver=<binary>] [--only=<set>:<task>]
+    \\usage: number_hunt --crane=<binary> --out=<dir> [--sets=<set>,<set>] [--cases=<file>]... [--jobs=<n>] [--limit=<seconds>] [--memory=<MB>] [--pairs=1] [--idl=<dir>,<dir>] [--protocol=<file>,<file>] [--webdriver=<binary>] [--only=<set>:<task>]
     \\
 ;
 
@@ -135,11 +138,12 @@ fn parseOptions(arena: Allocator, args: []const []const u8) !Options {
     for (args) |arg| {
         const equals = std.mem.indexOfScalar(u8, arg, '=') orelse return error.UnknownOption;
         const name, const value = .{ arg[0..equals], arg[equals + 1 ..] };
-        const which = std.meta.stringToEnum(enum { @"--crane", @"--out", @"--sets", @"--cases", @"--jobs", @"--limit", @"--memory", @"--idl", @"--only", @"--protocol", @"--webdriver" }, name) orelse return error.UnknownOption;
+        const which = std.meta.stringToEnum(enum { @"--crane", @"--out", @"--sets", @"--cases", @"--jobs", @"--limit", @"--memory", @"--idl", @"--only", @"--protocol", @"--webdriver", @"--pairs" }, name) orelse return error.UnknownOption;
         switch (which) {
             .@"--crane" => options.crane = value,
             .@"--out" => options.out = value,
             .@"--webdriver" => options.webdriver = value,
+            .@"--pairs" => options.pairs = std.mem.eql(u8, value, "1"),
             .@"--cases" => try files.append(arena, value),
             .@"--jobs" => options.jobs = try std.fmt.parseInt(u32, value, 10),
             .@"--limit" => options.limit_s = try std.fmt.parseInt(u32, value, 10),
@@ -646,6 +650,7 @@ const Hunt = struct {
         var url: Io.Writer.Allocating = .init(arena);
         try url.writer.print("http://127.0.0.1:{d}/hunt?first={d}&share={d}&shares={d}&patience={d}", .{ site.port(), first, share, shares, self.patience() });
         if (only) |task| try url.writer.print("&only={d}", .{task});
+        if (self.options.pairs) try url.writer.writeAll("&pairs=1");
         const is_client = self.set.asksAnother();
         var child = if (is_client) try self.askedOne(arena, site, profile, log_path) else try self.crane(arena, profile, log_path, url.written());
         var status: ?u32 = null;
@@ -939,6 +944,7 @@ test "the options name sets, files and one task" {
     const only = try parseOptions(a, &.{ "--crane=c", "--out=o", "--only=attributes:77" });
     try testing.expectEqualSlices(Set, &.{.attributes}, only.sets);
     try testing.expectEqual(77, only.only.?[1]);
+    try testing.expect(!only.pairs and (try parseOptions(a, &.{ "--crane=c", "--out=o", "--pairs=1" })).pairs);
     try testing.expectError(error.UnknownSet, parseOptions(a, &.{ "--crane=c", "--out=o", "--sets=call" }));
     try testing.expectError(error.OptionMissing, parseOptions(a, &.{"--crane=c"}));
     try testing.expectError(error.UnknownOption, parseOptions(a, &.{ "--crane=c", "--out=o", "--set=calls" }));
