@@ -1832,6 +1832,7 @@ pub fn bindConstructed(instance: *Instance) Error!bool {
 /// 2026-11-23 12:17 PM ET, lane rc8; Blink keeps a wrapper per world in each
 /// world's DOMDataStore, and any of them keeps its object).
 pub fn hasWrapper(instance: *Instance) bool {
+    @import("wrapper_cache.zig").countSearch(instance.ctx.getV8WrapperCacheStorage());
     if (hasOwnRealmWrapper(instance)) return true;
     if (!protocol_worlds.realmMayHaveWorlds(instance.ctx)) return false;
     return protocol_worlds.hasWrapperInOtherWorld(instance);
@@ -2188,6 +2189,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "wrapped_instance_bytes_dead", .value = @intCast(ffi.v8_Debug_WrappedInstanceDeadBytes(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "wrapped_instance_mispredictions", .value = @intCast(@import("wrapper_cache.zig").liveMispredictionCount()) },
         .{ .name = "wrapper_cache_pending", .value = @intCast(@import("wrapper_cache.zig").livePendingCount()) },
+        .{ .name = "wrapper_searches", .value = @intCast(@import("wrapper_cache.zig").liveSearchCount()) },
         // The current agent's call roots (isolate_templates.CallRoots): the
         // Globals its frames keep now and its open frames - both 0 between
         // tasks (lane wedge1, GitHub #604).
