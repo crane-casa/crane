@@ -18,6 +18,7 @@ const capitals = @import("capitals.zig");
 const emoji = @import("emoji.zig");
 const machine_fonts = @import("machine_fonts.zig");
 const syllabic = @import("syllabic.zig");
+const fractions = @import("fractions.zig");
 const mirrored = @import("mirrored.zig").mirrored;
 const inline_layout = @import("inline.zig");
 const TextLine = inline_layout.TextLine;
@@ -84,6 +85,8 @@ pub const Writer = struct {
         /// Of one of the machine's: what it is by itself.
         weight: u16 = 400,
         leans: bool = false,
+        /// What the style of a page's text asks of it, which `file` has where it goes letter by letter.
+        asked: []const glyphs.Feature = &.{},
     };
 
     /// `text` with its lines and its shadows, as `look` has it.
@@ -467,7 +470,7 @@ pub const Writer = struct {
         var part_at: ?f64 = null;
         var i: usize = 0;
         while (i < row.len) {
-            if (if (glyphs.syllables.isOne(row[i].character)) try self.placeSyllables(row[i..], line, font, style, look, blanks, all) else if (glyphs.joining.isJoining(row[i].character) and font.face.page != null) try self.placeJoined(given[i..], line, font, style, look, blanks, all) else null) |count| {
+            if (if (glyphs.syllables.isOne(row[i].character)) try self.placeSyllables(row[i..], line, font, style, look, blanks, all) else if (glyphs.joining.isJoining(row[i].character) and font.face.page != null) try self.placeJoined(given[i..], line, font, style, look, blanks, all) else if (fractions.isIn(font.face, row[i].character)) try self.placeFraction(row[i..], line, font, style, look, blanks, all) else null) |count| {
                 i += count;
                 blanks = 0;
                 base, under, joined_at = .{ null, null, null };
@@ -573,6 +576,14 @@ pub const Writer = struct {
             if (owner == .page and its.font.file.has_colours) placed.setPalette(look, owner.page);
             blanks = 0;
             if (middle) |own| if (is_upright) own.stand(&placed, its.font.file.advanceOf(glyph) * placed.size, font.advance(first.character)) else own.turn(&placed);
+            if (owner == .page and !is_upright and its.font.file.adjustments.lookups.len != 0) {
+                // (Its room on the line is as wide as the feature makes it: kit/sfnt/letters.zig.)
+                const moved = its.font.file.movedMarks();
+                const move = its.font.file.adjustments.moveOf(glyph, if (moved) |*by| by else null);
+                const em = placed.size / its.font.file.units_per_em;
+                placed.x += @as(f64, @floatFromInt(move.x)) * em;
+                placed.y -= @as(f64, @floatFromInt(move.y)) * em;
+            }
             const is_mark = stands != .no or page_text.Drawn.isMark(first.character);
             const follows = is_mark and all.items.len != 0 and i > 1 and isBeside(&row[i - 2], first);
             if (stands == .no) base = null;
@@ -593,6 +604,16 @@ pub const Writer = struct {
         }
     }
 
+    /// What the rules of its font make of words.
+    fn wordsOf(self: *Writer, font: *const Font) Error!*glyphs.words.Words {
+        if (self.words.get(font)) |known| return known;
+        const made = try self.kept.create(glyphs.words.Words);
+        made.* = .{ .tables = .of(&font.file) };
+        made.tables.asked = font.asked;
+        try self.words.put(self.kept, font, made);
+        return made;
+    }
+
     /// The letters that `row` begins with are of a script of India: puts what their font has for the syllables that they are in their word (syllabic.zig), which the layout has measured so, and says how many of
     /// `row` those are. Null where the font has no rules for them, or the line begins within a syllable, or each of its letters has a place of its own: they are put one by one.
     noinline fn placeSyllables(self: *Writer, row: []const page_text.Drawn.Letter, line: usize, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook, blanks: u16, all: *std.ArrayList(Placed)) Error!?usize {
@@ -611,12 +632,7 @@ pub const Writer = struct {
             if (its.font.file.glyphOf(character) == 0) return null;
             if (owner == .page and !std.meta.eql(owner, Owner.of(font.face, character))) return null;
         }
-        const words = self.words.get(its.font) orelse made: {
-            const made = try self.kept.create(glyphs.words.Words);
-            made.* = .{ .tables = .of(&its.font.file) };
-            try self.words.put(self.kept, its.font, made);
-            break :made made;
-        };
+        const words = try self.wordsOf(its.font);
         const reader: glyphs.words.Reader = .{ .font = &its.font.file };
         const shaper = try words.shaperOf(self.kept, reader, run.characters[0]) orelse return null;
         var buffer: glyphs.syllables.Buffer = .{};
@@ -657,6 +673,51 @@ pub const Writer = struct {
         return if (taken == 0) null else taken;
     }
 
+    /// The digits and strokes that `row` begins with are a fraction, or a part of one on this line (fractions.zig), which the layout has measured so: puts the glyphs that their font has for them, and says how many of
+    /// `row` those are. Null where it has none: they are put one by one.
+    noinline fn placeFraction(self: *Writer, row: []const page_text.Drawn.Letter, line: usize, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook, blanks: u16, all: *std.ArrayList(Placed)) Error!?usize {
+        const middle: ?Middle = .of(font, style);
+        if (row[0].goes_left) return null;
+        if (middle) |own| if (own.isUprightThere(row[0].character)) return null;
+        const whole = self.textAround(row[0].shown);
+        const start = @intFromPtr(row[0].shown.ptr) - @intFromPtr(whole.ptr);
+        const run = fractions.runAround(font.face, whole, start) orelse return null;
+        const owner: Owner = .of(font.face, row[0].character);
+        if (owner != .page) return null;
+        const its, _ = try self.glyphOf(owner, style, look, row[0].character) orelse return null;
+        const shaper = try (try self.wordsOf(its.font)).fractionsOf(self.kept) orelse return null;
+        const reader: glyphs.words.Reader = .{ .font = &its.font.file };
+        var buffer: glyphs.fractions.Buffer = .{};
+        shaper.shape(reader, run.all(), &buffer);
+        // Which letter of `row` each character is: those before the first one are on another line.
+        var places: [glyphs.fractions.most]?usize = @splat(null);
+        var at = run.from;
+        var taken: usize = 0;
+        for (run.all(), 0..) |character, i| {
+            if (taken != row.len and row[taken].shown.ptr == whole.ptr + at) {
+                places[i] = taken;
+                taken += 1;
+            }
+            at += std.unicode.utf8CodepointSequenceLength(character) catch 1;
+        }
+        const size = font.size * owner.scale();
+        const em = size / its.font.file.units_per_em;
+        const items = buffer.all();
+        for (items, 0..) |*item, i| {
+            const place = places[item.syllable] orelse continue;
+            const letter = &row[place];
+            // Of several that are one glyph it has the text of all.
+            const end = if (i + 1 == items.len) taken else if (places[items[i + 1].syllable]) |next| @max(next, place) else taken;
+            var shown = letter.shown;
+            for (row[place + 1 .. @max(end, place + 1)]) |*other| shown.len += other.shown.len;
+            var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = item.glyph, .size = size, .x = letter.x + @as(f64, @floatFromInt(item.x)) * em, .y = letter.y - @as(f64, @floatFromInt(item.y)) * em, .character = letter.character, .shown = shown, .line = line, .along = letter.x, .level = letter.y, .spaces = letter.spaces +| if (place == 0) blanks else 0 };
+            if (its.font.file.has_colours) placed.setPalette(look, owner.page);
+            if (middle) |turned| turned.turn(&placed);
+            try all.append(self.scratch, placed);
+        }
+        return if (taken == 0) null else taken;
+    }
+
     /// The letters that `row` begins with are joined by the rules of a font of the page's own (syllabic.zig `Joined`), which the layout has measured so: puts the glyphs that it has for them, and says how many of `row`
     /// those are. Null where the font has no such rules, or the line stands upright or turned there: they are put one by one.
     noinline fn placeJoined(self: *Writer, row: []const page_text.Drawn.Letter, line: usize, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook, blanks: u16, all: *std.ArrayList(Placed)) Error!?usize {
@@ -678,12 +739,7 @@ pub const Writer = struct {
         const owner: Owner = .of(font.face, row[0].character);
         if (owner != .page) return null;
         const its, _ = try self.glyphOf(owner, style, look, row[0].character) orelse return null;
-        const words = self.words.get(its.font) orelse made: {
-            const made = try self.kept.create(glyphs.words.Words);
-            made.* = .{ .tables = .of(&its.font.file) };
-            try self.words.put(self.kept, its.font, made);
-            break :made made;
-        };
+        const words = try self.wordsOf(its.font);
         const reader: glyphs.words.Reader = .{ .font = &its.font.file };
         const shaper = try words.joinedOf(self.kept, row[0].character) orelse return null;
         var buffer: glyphs.arabic.Buffer = .{};
@@ -1462,7 +1518,7 @@ pub const Writer = struct {
             .slant = if (face.wants_lean != 0 and !(own.hasAxis("slnt") and face.axes.slant != 0) and !(own.hasAxis("ital") and face.axes.italic)) number(@tan(std.math.degreesToRadians(face.wants_lean))) else 0,
         };
         const font = try self.kept.create(Font);
-        font.* = .{ .index = 0, .file = own, .drawing = drawing };
+        font.* = .{ .index = 0, .file = own, .drawing = drawing, .asked = features };
         self.outline.clear();
         try own.outline(self.kept, own.glyphOf(' '), 16, .{}, &self.outline);
         font.shows_spaces = self.outline.points.items.len != 0;

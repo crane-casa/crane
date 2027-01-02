@@ -50,6 +50,46 @@ fn eachChange() !void {
     };
 }
 
+/// A transition of the font size runs, in an element and in a ::before, whose parent has the size of what is around it, or twice that, which an animation moves. Something else of them changes then: the transition
+/// goes on as it was, and the size is the same before and after. (Chrome 159 and Firefox 162 turn it round there, each to what the size is then, as at every style change event; where a browser has one of those is not
+/// said anywhere, and what a page is must not hang on that: docs/deviations.md. Safari 27.3 was not asked.)
+fn turnedRound() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.head.innerHTML = '<style>.twice { font-size: 2em } .i, .b::before { transition: font-size 1e6s steps(3, jump-start) } .b::before { content: "x" } .fixed { font-size: 40px }</style>';
+        \\globalThis.sizes = () => [getComputedStyle(s).fontSize, getComputedStyle(b, '::before').fontSize, getComputedStyle(b, '::before').fontSize].map((size) => Math.round(parseFloat(size) * 100) / 100).join(' ');
+        \\globalThis.ask = (twice) => {
+        \\  document.body.innerHTML = '<div id=o style="font-size: 10px"><p id=p><span class=i id=s>x</span><b class=b id=b>y</b></p></div>';
+        \\  p.className = twice; sizes();
+        \\  const moves = o.animate({ fontSize: ['10px', '20px'] }, { duration: 1000, easing: 'steps(10)' }); moves.pause(); sizes();
+        \\  p.className = 'fixed'; sizes();
+        \\  moves.currentTime = 500; p.className = twice; const begun = sizes();
+        \\  moves.currentTime = 800; const on = sizes();
+        \\  s.style.color = b.style.color = 'blue'; const then = sizes();
+        \\  return begun + ', ' + on + ', ' + then + ', ' + document.getAnimations().length;
+        \\};
+    );
+    for ([_][]const u8{ "", "twice" }) |twice| {
+        errdefer std.debug.print("the size of its parent: {s}\n", .{twice});
+        const source = try std.fmt.allocPrint(testing.allocator, "ask('{s}')", .{twice});
+        defer testing.allocator.free(source);
+        const got = try page.evaluate(source);
+        defer testing.allocator.free(got);
+        var parts = std.mem.splitSequence(u8, got, ", ");
+        const begun = parts.next().?;
+        errdefer std.debug.print("{s}\n", .{got});
+        try testing.expectEqualStrings(begun, parts.next().?);
+        try testing.expectEqualStrings(begun, parts.next().?);
+        // The animation, and the two transitions.
+        try testing.expectEqualStrings("3", parts.next().?);
+    }
+}
+
+test "a transition is not turned round by what an animation above makes of a size in em, whenever the style is made again (GitHub #2654)" {
+    try helpers.onFreshThread(turnedRound);
+}
+
 test "an animation above an element begins no transition of what it inherits, whatever else of it changes (GitHub #2481)" {
     try helpers.onFreshThread(eachChange);
 }

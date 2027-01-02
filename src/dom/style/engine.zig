@@ -8837,6 +8837,9 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
             .generation = change.generation,
         }) or transitions_changed;
     }
+    // What an animation above moved is known to what runs here.
+    if (change.event == null and rendered != .no and state.animations != null) if (if (pseudo) |p| (if (state.pseudoCached(p)) |kept| &kept.cached else null) else if (state.cached) |*c| c else null) |had|
+        animations.css_transitions.noteMoved(element, pseudo, had.base orelse had.style, base);
     // (Most pages have no animation, and ask nothing.)
     if (rendered != .no and (state.animations != null or res.registry == null or res.registry.?.animations.items.len != 0)) animations.css_transitions.noteAbove(element, pseudo, base, change.event != null);
     // Which custom properties an effect's keyframes read, its cascade does not say
