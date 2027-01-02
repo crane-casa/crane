@@ -10153,6 +10153,34 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_code_points_module }), "tools-lint_code_points", null).step);
 
     // ========================================================================
+    // LINT: a number of fewer than 32 bits that is counted up says what holds it
+    // ========================================================================
+    // A release build ends at an overflow, and a page can count up most things:
+    // tools/lint_narrow_counts.zig counts, in each file of src/, what is added to
+    // such a number and what length or index is cast to one, against
+    // tools/narrow_counts_baseline.txt; a use with a `// fits: <what holds it>`
+    // line above it is not counted.
+    const lint_narrow_counts_module = optimizedLint(b, "tools/lint_narrow_counts.zig");
+    const lint_narrow_counts_exe = b.addExecutable(.{
+        .name = "lint_narrow_counts",
+        .root_module = lint_narrow_counts_module,
+    });
+    const lint_narrow_counts_step = b.step("lint-narrow-counts", "Fail on one more number of fewer than 32 bits in a file of src/ that is counted up with no word of what holds it (use -- --update after taking some away, -- --list to see them)");
+    const lint_narrow_counts = b.addRunArtifact(lint_narrow_counts_exe);
+    // It reads src/, which the build graph does not track, and writes the
+    // baseline.
+    lint_narrow_counts.has_side_effects = true;
+    lint_narrow_counts.setCwd(b.path("."));
+    lint_narrow_counts.addPassthruArgs();
+    lint_narrow_counts_step.dependOn(&lint_narrow_counts.step);
+    // The check takes no arguments: `zig build test -- <args>` are the tests'.
+    const lint_narrow_counts_check = b.addRunArtifact(lint_narrow_counts_exe);
+    lint_narrow_counts_check.has_side_effects = true;
+    lint_narrow_counts_check.setCwd(b.path("."));
+    lints_step.dependOn(&lint_narrow_counts_check.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_narrow_counts_module }), "tools-lint_narrow_counts", null).step);
+
+    // ========================================================================
     // LINT: a number of a client's ends no browser
     // ========================================================================
     // `@intFromFloat` and `@intCast` end a safe build on a number that their
