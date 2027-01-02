@@ -104,6 +104,14 @@ const PropertyRef = union(enum) {
     longhand: Longhand,
     custom: []const u8,
 
+    /// Whether an element has the value of the one above it where it says nothing of it.
+    fn inherited(self: PropertyRef, style: *const ComputedStyle) bool {
+        return switch (self) {
+            .longhand => |l| l.inherited(),
+            .custom => |n| if (style.registered) |snapshot| (if (snapshot.find(n)) |registration| registration.inherits else true) else true,
+        };
+    }
+
     fn own(self: PropertyRef, allocator: Allocator) Allocator.Error!Property {
         return switch (self) {
             .longhand => |l| .{ .longhand = l },
@@ -223,7 +231,7 @@ pub const ElementTransitions = struct {
     /// CSSTransitions, each kept alive by itself while it is a member.
     running: std.ArrayListUnmanaged(model.Link) = .empty,
     completed: std.ArrayListUnmanaged(Completed) = .empty,
-    /// The inherited properties whose value an animation of an element above made the last time that the style was made (`noteAbove`).
+    /// The inherited properties whose value an effect of an element above made the last time that the style was made (`noteAbove`).
     above: std.ArrayListUnmanaged(Above) = .empty,
     /// The element left the document since its transitions started (its
     /// removing steps): the next sweep cancels them.
@@ -232,21 +240,34 @@ pub const ElementTransitions = struct {
     /// When each part was looked at for that: no more than that is asked at each frame of such an animation.
     above_at: std.ArrayListUnmanaged(struct { part: u8, animations: u64 }) = .empty,
 
-    /// `part`: of the element, or of which pseudo-element (`partOf`).
-    const Above = struct { part: u8, longhand: Longhand };
+    const Above = struct {
+        /// Of the element, or of which pseudo-element (`partOf`).
+        part: u8,
+        property: Property,
+        /// What the element would have without that effect. One reference.
+        own: TransitionValue,
+        /// Of the transition above that made it (`Made.generation`).
+        generation: u64,
+
+        fn deinit(self: Above, allocator: Allocator) void {
+            self.property.deinit(allocator);
+            self.own.release();
+        }
+    };
 
     pub fn deinit(self: *ElementTransitions, allocator: Allocator) void {
         self.running.deinit(allocator);
         for (self.completed.items) |c| c.deinit(allocator);
         self.completed.deinit(allocator);
+        for (self.above.items) |one| one.deinit(allocator);
         self.above.deinit(allocator);
         self.above_at.deinit(allocator);
     }
 
-    fn wasAbove(self: *const ElementTransitions, pseudo: ?[]const u8, longhand: Longhand) bool {
+    fn aboveFor(self: *const ElementTransitions, pseudo: ?[]const u8, property: PropertyRef) ?*const Above {
         const part = partOf(pseudo);
-        for (self.above.items) |one| if (one.part == part and one.longhand == longhand) return true;
-        return false;
+        for (self.above.items) |*one| if (one.part == part and one.property.matches(property)) return one;
+        return null;
     }
 
     fn clearCompleted(self: *ElementTransitions, allocator: Allocator, pseudo: ?[]const u8, all: bool) void {
@@ -600,34 +621,63 @@ pub fn displayChangeEvent(element: *runtime.Instance, pseudo: ?[]const u8, event
     return changed or run.changed;
 }
 
-/// The styles of an element or a pseudo-element without an effect above it, and with it. An animation of an element gives all that inherits from it another value
-/// at each frame, and no style of these has changed: nothing begins by it, as in Chrome 159 and Firefox 162, in which the animations are brought up to date
+/// What the effects of the elements above an element, or a pseudo-element, make of a value that it inherits. An animation of an element gives all that inherits from it
+/// another value at each frame, and no style of these has changed: nothing begins by it, as in Chrome 160 and Firefox 162, in which the animations are brought up to date
 /// before anything else. (Safari 27.3 begins a transition of each that has one. CSS Transitions 1 3 has the declarative animations brought "updated to the
 /// current time" in the before-change style, and says nothing of one that a script began: docs/deviations.md.) That holds too where something else of the
 /// element changes at the same time, which is a style change event (GitHub #2481).
 ///
-/// The value of `longhand`, an inherited one, in `style`, the one that the element is given now, as it would be without the effects of those above; null where
-/// none of them has made it.
-fn withoutAbove(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, longhand: Longhand) ?TransitionValue {
-    const p: PropertyRef = .{ .longhand = longhand };
-    var value = valueIn(style, p);
-    var is_moved = false;
-    var at = if (pseudo != null) element else flatTreeParentElement(element);
-    while (at) |one| : (at = flatTreeParentElement(one)) {
-        const state = element_style.existingOf(one) orelse break;
-        const cached = if (state.cached) |*c| c else break;
-        // (From here up it is another one: that of the element below is its own.)
-        if (!valueIn(cached.style, p).eql(value)) break;
-        const base = cached.base orelse continue;
-        const own = valueIn(base, p);
-        if (own.eql(value)) continue;
-        value = own;
-        is_moved = true;
-    }
-    return if (is_moved) value else null;
-}
+/// A transition that the same event begins above is another thing: the after-change style excludes it, and inherits "from the after-change style of the parent" (CSS Transitions 1 3), so what
+/// is below goes to the value that it will have, and not after the one that moves (GitHub #2652).
+const Made = struct {
+    /// The value as it would be without any of those effects, borrowed.
+    own: TransitionValue,
+    /// The value without the transitions that have begun since the element had its last style, borrowed.
+    after: TransitionValue,
+    /// Of the newest transition that is among those effects; 0 where none is.
+    generation: u64,
 
-/// A style of (element, pseudo) was made, `style`: which inherited values of it an effect above has made is known at its next one (`Run.isOfAbove`). Only of
+    /// For the value of `p`, an inherited one, in `style`, the one that the element is given now; null where no effect above has made it. `since`: what is known of its last style.
+    fn of(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, p: PropertyRef, since: Since) ?Made {
+        var made: Made = .{ .own = valueIn(style, p), .after = valueIn(style, p), .generation = 0 };
+        var is_moved = false;
+        var all_new = true;
+        var at = if (pseudo != null) element else flatTreeParentElement(element);
+        while (at) |one| : (at = flatTreeParentElement(one)) {
+            const state = element_style.existingOf(one) orelse break;
+            const cached = if (state.cached) |*c| c else break;
+            // (From here up it is another one: that of the element below is its own.)
+            if (!valueIn(cached.style, p).eql(made.own)) break;
+            const base = cached.base orelse continue;
+            const own = valueIn(base, p);
+            if (own.eql(made.own)) continue;
+            const transition = if (setOf(one)) |set| (if (runningFor(set, null, p)) |animation| transitionOf(animation) else null) else null;
+            if (transition) |its| made.generation = @max(made.generation, its.generation);
+            all_new = all_new and if (transition) |its| since.isBefore(its) else false;
+            made.own = own;
+            if (all_new) made.after = own;
+            is_moved = true;
+        }
+        return if (is_moved) made else null;
+    }
+};
+
+/// The last style of an element, for whether a transition above it is younger.
+const Since = union(enum) {
+    /// An effect above made the value then, or a transition with this generation.
+    generation: u64,
+    /// None did. A transition begins at the value that its element had, which is what the one below had of it.
+    value: TransitionValue,
+
+    fn isBefore(self: Since, transition: *const Transition) bool {
+        return switch (self) {
+            .generation => |known| transition.generation > known,
+            .value => |known| transition.start.eql(known),
+        };
+    }
+};
+
+/// A style of (element, pseudo) was made, `style`: which inherited values of it an effect above has made is known at its next one (`Run.ofAbove`). Only of
 /// one that may begin a transition. `is_event`: something else may be another one than a value that an animation moves. Where nothing is, and the animations
 /// are the ones that they were, these are the same too.
 pub fn noteAbove(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, is_event: bool) void {
@@ -643,7 +693,7 @@ pub fn noteAbove(element: *runtime.Instance, pseudo: ?[]const u8, style: *const 
         var i = set.above.items.len;
         while (i > 0) {
             i -= 1;
-            if (set.above.items[i].part == part) _ = set.above.swapRemove(i);
+            if (set.above.items[i].part == part) set.above.swapRemove(i).deinit(element_style.existingOf(element).?.allocator);
         }
     }
     if (registry.animations.items.len == 0 or !mayBegin(style)) return;
@@ -653,19 +703,34 @@ pub fn noteAbove(element: *runtime.Instance, pseudo: ?[]const u8, style: *const 
         const cached = if (element_style.existingOf(one)) |state| (if (state.cached) |*c| c else continue) else continue;
         const base = cached.base orelse continue;
         has_any = true;
+        // (Without memory for it, it may begin a transition.)
         inline for (0..css.computed_style.groups.count) |g| {
             const a, const b = .{ base.slots[g], cached.style.slots[g] };
             if (a != b) for (comptime css.computed_style.groups.members(g), 0..) |l, i| {
-                if (!l.inherited() or css.computed_style.identical(a[i], b[i]) or withoutAbove(element, pseudo, style, l) == null) continue;
-                // (Without memory for it, it may begin a transition.)
-                const set = ensureSet(element) catch return;
-                if (!set.wasAbove(pseudo, l)) set.above.append(element.ctx.allocator, .{ .part = part, .longhand = l }) catch return;
+                if (l.inherited() and !css.computed_style.identical(a[i], b[i])) noteOne(element, pseudo, style, .{ .longhand = l }) catch return;
             };
+        }
+        if (base.custom != cached.style.custom) {
+            var names: std.ArrayList([]const u8) = .empty;
+            defer names.deinit(element.ctx.allocator);
+            css.custom_reads.namesDiffering(element.ctx.allocator, base.custom, cached.style.custom, &names) catch return;
+            for (names.items) |n| noteOne(element, pseudo, style, .{ .custom = n }) catch return;
         }
     }
     if (!has_any) return;
     const set = ensureSet(element) catch return;
-    set.above_at.append(element.ctx.allocator, .{ .part = part, .animations = now }) catch {};
+    set.above_at.append(element_style.existingOf(element).?.allocator, .{ .part = part, .animations = now }) catch {};
+}
+
+fn noteOne(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, p: PropertyRef) !void {
+    if (!p.inherited(style)) return;
+    const made = Made.of(element, pseudo, style, p, .{ .generation = std.math.maxInt(u64) }) orelse return;
+    const set = try ensureSet(element);
+    if (set.aboveFor(pseudo, p) != null) return;
+    const allocator = element_style.existingOf(element).?.allocator;
+    const property = try p.own(allocator);
+    errdefer property.deinit(allocator);
+    try set.above.append(allocator, .{ .part = partOf(pseudo), .property = property, .own = made.own.retained(), .generation = made.generation });
 }
 
 fn partOf(pseudo: ?[]const u8) u8 {
@@ -848,9 +913,11 @@ const Run = struct {
         // A property an animation in effect on the element drives starts and
         // cancels no transition (effect_stack.animatesProperty).
         if (effect_stack.animatesProperty(self.element, self.pseudo, after_style, if (p == .longhand) p.longhand else null, if (p == .custom) p.custom else null)) return;
-        const after = valueIn(after_style, p);
+        var after = valueIn(after_style, p);
         const before = valueIn(self.before, p);
         const match = self.lists.matching(after_style, p);
+        // (Nor is one turned round by what an animation above makes of its value: `Made`.)
+        const is_of_above = if (match != null and p.inherited(after_style)) self.ofAbove(p, before, &after) else false;
         const allow_discrete = if (match) |m| self.lists.allowDiscrete(m) else false;
         const combined: f64 = if (match) |m| self.lists.duration(m) + self.lists.delay(m) else 0;
 
@@ -878,8 +945,7 @@ const Run = struct {
                 else => {},
             }
         }
-        // (Nor is one turned round by what an animation above makes of its value: `withoutAbove`.)
-        if (match != null and p == .longhand and p.longhand.inherited() and self.isOfAbove(p.longhand)) return;
+        if (is_of_above) return;
         const completed: ?usize = if (setOf(self.element)) |set| set.completedFor(self.pseudo, p) else null;
 
         // 1.
@@ -960,16 +1026,15 @@ const Run = struct {
         try self.start(p, current, after, current, 1, duration, delay, match.?);
     }
 
-    /// Whether an effect of an element above alone moved the value of `longhand`, an inherited one.
-    fn isOfAbove(self: *const Run, longhand: Longhand) bool {
-        const p: PropertyRef = .{ .longhand = longhand };
-        const was = if (setOf(self.element)) |set| set.wasAbove(self.pseudo, longhand) else false;
-        if (withoutAbove(self.element, self.pseudo, self.event.after, longhand)) |own| return was or valueIn(self.before, p).eql(own);
-        // It ended: what is inherited is what it was without it.
-        if (!was) return false;
-        const above = if (self.pseudo != null) self.element else flatTreeParentElement(self.element) orelse return false;
-        const cached = if (element_style.existingOf(above)) |state| (if (state.cached) |*c| c else return false) else return false;
-        return valueIn(cached.style, p).eql(valueIn(self.event.after, p));
+    /// Whether the effects of the elements above alone moved the value of `p`, an inherited one: without them it is what it was. Where it is not, `after` is the value of the after-change style.
+    fn ofAbove(self: *const Run, p: PropertyRef, before: TransitionValue, after: *TransitionValue) bool {
+        const known = if (setOf(self.element)) |set| set.aboveFor(self.pseudo, p) else null;
+        const made = Made.of(self.element, self.pseudo, self.event.after, p, if (known) |one| .{ .generation = one.generation } else .{ .value = before });
+        if (known == null and made == null) return false;
+        const own = if (made) |its| its.own else after.*;
+        if (own.eql(if (known) |one| one.own else before)) return true;
+        if (made) |its| after.* = its.after;
+        return false;
     }
 
     fn cancel(self: *Run, animation: *model.Animation) void {
