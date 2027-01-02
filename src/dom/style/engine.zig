@@ -992,6 +992,8 @@ pub const StyleEngine = struct {
         /// (`TreeStyleReader.beginWalk`) and the proofs walks made
         /// (`endWalk`). A test reads them.
         proven_walks: usize = 0,
+        /// See `walksGenerate`.
+        walks_generate: bool = false,
         proofs_made: usize = 0,
         /// Debug builds (GitHub #598): the walks answered before anything
         /// was prepared (`provenWalk`) - void in every other build. A test
@@ -4928,6 +4930,12 @@ pub fn provenWalk(root: *runtime.Instance) Error!bool {
     return true;
 }
 
+/// Whether a walk that prepared nothing met an element in the document of `root` that rules make a ::before or an ::after for, which the next
+/// one begins with (html.inner_text). Only for a root that `provenWalk` answered for.
+pub fn walksGenerate(root: *runtime.Instance) *bool {
+    return &hooks.engineOf(instance_bridge.getNodeBase(root).?.documentInstance().?).?.rare.?.walks_generate;
+}
+
 /// The epoch of the read proof of `element`'s document while that proves the
 /// style of `element` (`provenRead`); null else. Each input of any style of the
 /// document, its tree and its attributes among them, is then where it was when
@@ -5007,8 +5015,19 @@ pub const WalkedStyles = struct {
     }
 };
 
-/// `WalkedStyles.textFacts` of the element `node`, of whose styles a read has just answered `style`.
+/// `WalkedStyles.textFacts` of the element `node`, for which a read of its walk has just answered `style`: kept beside that as well, volatile or not.
 pub fn readTextFacts(node: *const NodeBase, style: *const ComputedStyle) callconv(hot) TextFacts {
+    if (element_style.existingOfNode(node)) |state| if (state.cached) |*cached| if (cached.style == style) {
+        const facts = cached.text.facts();
+        if (!facts.known) return WalkedStyles.make(node, cached);
+        if (builtin.mode == .debug) invariant.assert(facts == TextFacts.of(style), @src());
+        return facts;
+    };
+    return otherTextFacts(node, style);
+}
+
+/// `readTextFacts` of a style that its element does not keep.
+noinline fn otherTextFacts(node: *const NodeBase, style: *const ComputedStyle) TextFacts {
     countTextFacts(node);
     const facts: TextFacts = .of(style);
     const state = element_style.existingOfNode(node) orelse return facts;
@@ -5468,16 +5487,21 @@ pub const TreeStyleReader = struct {
     /// pointer. Debug builds validate it in full and fail naming the check
     /// its cache fails, then take the full read and check the two agree.
     pub inline fn provenStyle(self: *TreeStyleReader, element: *runtime.Instance, node: *NodeBase) Error!?*const ComputedStyle {
-        const state = element_style.existingOf(element) orelse return self.walkStyle(element);
-        const cached = state.cached orelse return self.walkStyle(element);
+        const state = element_style.existingOfNode(node) orelse return self.walkStyle(element);
+        const style = if (state.cached) |*c| c.style else return self.walkStyle(element);
         if (builtin.mode == .debug) {
             if (explainInvalid(&self.prepared.?, element, node)) |check| switch (check) {
                 inline else => |c| invariant.fail(@src(), "a proven read's cache fails its check " ++ @tagName(c) ++ ": the walk proof misses an input (engine.coveredBy)"),
             };
             const full = (try self.walkStyle(element)) orelse invariant.fail(@src(), "a proven read has a style the full read does not");
-            if (full != cached.style) invariant.fail(@src(), "a proven read answered another style than the full read");
+            if (full != style) invariant.fail(@src(), "a proven read answered another style than the full read");
         }
-        return cached.style;
+        return style;
+    }
+
+    /// What rendered text asks of `provenStyle`, whose record is at hand (`readTextFacts`).
+    pub fn provenTextFacts(self: *TreeStyleReader, element: *runtime.Instance, node: *NodeBase) callconv(hot) Error!?TextFacts {
+        return readTextFacts(node, (try self.provenStyle(element, node)) orelse return null);
     }
 
     /// The inputs' stamp now, when the reader is prepared and its prepared
