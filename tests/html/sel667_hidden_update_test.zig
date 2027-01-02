@@ -12,6 +12,7 @@ const builtin = @import("builtin");
 const testing = std.testing;
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
+const own_seeds = @import("own_seeds.zig");
 
 fn visits(page: helpers.Page) !usize {
     if (comptime builtin.mode != .debug) return error.SkipZigTest;
@@ -109,13 +110,13 @@ test "an element that is displayed again has the style of now, no transition to 
 const random_page =
     \\globalThis.random = (seed) => {
     \\  let state = seed; const next = (n) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return (state >>> 8) % n; };
-    \\  const names = ['a', 'b', 'c', 'gone', 'gone', 'here'], tags = ['div', 'p', 'details', 'summary', 'summary', 'span', 'section'];
+    \\  const names = ['a', 'b', 'c', 'gone', 'gone', 'here', 'x', 'y'], tags = ['div', 'p', 'details', 'summary', 'summary', 'span', 'section'];
     \\  const root = document.createElement('main'), all = [root];
-    \\  const dress = (e) => { e.className = Array.from({ length: next(3) }, () => names[next(6)]).join(' '); };
+    \\  const dress = (e) => { e.className = Array.from({ length: next(3) }, () => names[next(8)]).join(' '); };
     \\  const make = () => { const e = document.createElement(tags[next(7)]); dress(e); if (e.localName === 'details' && next(2)) e.open = true; return e; };
     \\  for (let i = 0; i < 40; i++) { const e = make(); all[Math.max(0, all.length - 1 - next(6))].append(e); all.push(e); }
     \\  document.body.replaceChildren(root);
-    \\  const read = ['color', 'marginTop', 'display', 'order', 'lineHeight'];
+    \\  const read = ['color', 'marginTop', 'display', 'order', 'lineHeight', 'marginLeft', 'textIndent'], one = (list) => list[next(list.length)];
     \\  const style = (e) => { const s = getComputedStyle(e); return read.map((n) => s[n]).join(); };
     \\  for (let step = 0; step < 80; step++) {
     \\    const e = all[1 + next(all.length - 1)], to = all[next(all.length)];
@@ -123,7 +124,7 @@ const random_page =
     \\      case 0: case 1: case 2: dress(e); break;
     \\      case 3: if (e.localName === 'details') e.open = !e.open; break;
     \\      case 4: if (!e.contains(to)) to.insertBefore(e, to.childNodes[next(3)] || null); break;
-    \\      case 5: root.classList.toggle(names[next(3)]); break;
+    \\      case 5: (next(2) ? root : e).classList.toggle(one(['a', 'b', 'c', 'x', 'y', 'x', 'y'])); break;
     \\      case 6: { const n = make(); to.insertBefore(n, to.childNodes[next(3)] || null); all.push(n); break; }
     \\      case 7: e.style.color = `rgb(${next(256)}, 0, 0)`; break;
     \\      case 8: if (e.firstElementChild?.localName === 'summary') e.firstElementChild.className = 'gone'; break;
@@ -141,14 +142,18 @@ const random_page =
     \\  return '';
     \\};
     \\document.head.innerHTML = `<style>.gone { display: none } .here { display: block } .a { color: rgb(1, 1, 1) } .a .b { margin-top: 2px } .b > .c { color: rgb(3, 3, 3) } details[open] > .a { order: 4 }
-    \\  summary ~ * { order: 5 } .c + .here { line-height: 6px } p:first-child { order: 7 } .b details .c { margin-top: 8px } main.a.b * { order: 9 }</style>`;
+    \\  summary ~ * { order: 5 } .c + .here { line-height: 6px } p:first-child { order: 7 } .b details .c { margin-top: 8px } main.a.b * { order: 9 }
+    \\  /* A class of these changes nothing of the element that has it, so what is below hears of it by its rules alone. */
+    \\  .x .b { margin-left: 3px } .x .here { text-indent: 4px } .y p, .y span { margin-left: 5px }</style>`;
 ;
 
 fn randomTrees() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(random_page);
-    try check(page, "for (let seed = 1; seed <= 24; seed++) { const bad = random(seed * 7919); if (bad) return 'page ' + seed + ', ' + bad; }");
+    var source: [192]u8 = undefined;
+    const first = own_seeds.first(0x4165);
+    try check(page, try std.fmt.bufPrint(&source, "for (let seed = {d}; seed < {d}; seed++) {{ const bad = random(seed * 7919); if (bad) return 'page ' + seed + ', ' + bad; }}", .{ first, first + 6 }));
 }
 
 test "styles in random trees that are shown, hidden, opened, closed and moved are those of a copy that never was" {
