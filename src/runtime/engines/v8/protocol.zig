@@ -20,6 +20,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 
 const ffi = @import("ffi.zig");
 const isolate_templates = @import("isolate_templates.zig");
@@ -1831,7 +1832,17 @@ pub fn bindConstructed(instance: *Instance) Error!bool {
 /// must not free one only a world's wrapper reaches (main's ruling of
 /// 2026-11-23 12:17 PM ET, lane rc8; Blink keeps a wrapper per world in each
 /// world's DOMDataStore, and any of them keeps its object).
-pub fn hasWrapper(instance: *Instance) bool {
+///
+/// An object that is no node says itself which record its main world's
+/// wrapper has: whoever asks of one that script just handed in, as the steps
+/// that make `response.headers`, asks no more than that word (GitHub #2653).
+pub fn hasWrapper(instance: *Instance) callconv(hot) bool {
+    // (In a realm with a cache: nothing else was ever wrapped.)
+    if (instance.ctx.getV8WrapperCacheStorage() != null and @import("wrapper_cache.zig").mainRecordOf(instance) != null) return true;
+    return hasWrapperElsewhere(instance);
+}
+
+noinline fn hasWrapperElsewhere(instance: *Instance) bool {
     @import("wrapper_cache.zig").countSearch(instance.ctx.getV8WrapperCacheStorage());
     if (hasOwnRealmWrapper(instance)) return true;
     if (!protocol_worlds.realmMayHaveWorlds(instance.ctx)) return false;

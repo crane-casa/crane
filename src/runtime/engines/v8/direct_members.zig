@@ -2011,12 +2011,14 @@ noinline fn answerFirst(comptime first: type, isolate: *ffi.Isolate, info: *cons
     if (!plain_node_wrap.isOpen(isolate, realm)) return error.AskGeneric;
     if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
     const object = first.make(owner) catch return error.AskGeneric;
-    // (One that has a wrapper though this owner did not hand it out.)
-    const wrapper = (if (wrapper_cache.mainRecordOf(object) == null) plain_object_wrap.wrapSettled(isolate, object) else null) orelse {
+    // (One that is not made anew here may have a wrapper, though this owner did not hand it out.)
+    const has_none = (comptime first.how == .per_miss) or wrapper_cache.mainRecordOf(object) == null;
+    const record = (if (has_none) plain_object_wrap.firstRecord(isolate, object) else null) orelse {
         // One that is made anew for each read that finds none is this call's to free; the owner has the other already.
         if (comptime first.how == .per_miss) runtime.gc.releaseFreshResult(object);
         return error.AskGeneric;
     };
+    const wrapper = record.handle();
     if (comptime checks) {
         invariant.assert(owner.vtable.traced_fields > first.owner_field, @src());
         if (first.object_field) |field| invariant.assert(object.vtable.traced_fields > field, @src());
@@ -2027,8 +2029,7 @@ noinline fn answerFirst(comptime first: type, isolate: *ffi.Isolate, info: *cons
         ffi.v8_FunctionCallbackInfo_PassOn(info, first.owner_field, wrapper, first.passed_on);
     };
     ffi.v8_FunctionCallbackInfo_KeepInFields(info, first.owner_field, wrapper, if (first.object_field) |field| field else -1);
-    const record = wrapper_cache.mainRecordOf(object) orelse invariant.fail(@src(), "the object was given its wrapper above");
-    young_objects.settle(record);
+    if (comptime checks) invariant.assert(!young_objects.isYoung(record) and wrapper_cache.mainRecordOf(object) == record, @src());
     record.same_object_owner = owner;
     first.name(owner, object);
     invariant.assert(layout.returnNodeWrapper(info, wrapper), @src());
