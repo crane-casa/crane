@@ -561,15 +561,16 @@ pub const Copies = struct {
     pub const One = struct { box: Index, n: u32, by: platform.Point = .{}, area: ?Rect = null, in_pieces: bool = false, is_tall: bool = false };
 
     /// "Such effects are applied per fragment: for example, rotation applied to a fragmented box will calculate a rotation origin for each fragment and independently rotate that fragment around its
-    /// origin" (CSS Fragmentation 3 5.5): the outermost such box that box `index` is in, or is.
+    /// origin" (CSS Fragmentation 3 5.5): the outermost such box that box `index` is in, or is. So is one with a clip path, whose piece in the next column would be seen through what the path leaves
+    /// of the one before.
     fn movedInPieces(self: Copies, index: Index) ?Many {
         const tree = self.tree;
-        if (!tree.any_moved or tree.pieces.count() == 0) return null;
+        if (!tree.any_moved and !tree.has_clip_paths or tree.pieces.count() == 0) return null;
         var out: ?Many = null;
         var at = index;
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             // APPROXIMATION: one in more than 256 columns or on more sheets is moved as one.
-            if (tree.get(at).isTransformed()) if (tree.piecesOf(at)) |pieces| if (pieces.len > 1 and pieces.len <= 256) {
+            if (tree.get(at).isTransformed() or tree.get(at).style.clip_path) if (tree.piecesOf(at)) |pieces| if (pieces.len > 1 and pieces.len <= 256) {
                 out = .{ .box = at, .count = @intCast(pieces.len), .in_pieces = true };
             };
             if (tree.get(at).isTopLayer()) break;

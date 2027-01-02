@@ -6204,7 +6204,7 @@ test "what a turned clip cuts off of a turned box is not seen on any sheet, thou
 test "fuzz: random pages of each kind are painted, on a screen and on paper (GitHub #717)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x717);
     for ([_]u8{ 4, 9, 12, 13, 17, 18, 19, 23, 24, 25, 29, 31, 33, 34, 37, 44, 45, 47, 50, 51, 52, 53 }) |version| {
-        for (0..3) |n| try fuzzRoundWith(prng.random().int(u64), version, .{ .paints = true, .marks = n % 2 == 0, .changes = 3 });
+        for (0..3) |n| try fuzzRoundWith(prng.random().int(u64), version, .{ .paints = true, .paths = n == 1, .marks = n % 2 == 0, .changes = 3 });
     }
 }
 
@@ -8794,6 +8794,24 @@ test "fuzz: a layout in which an allocation fails keeps nothing that the next on
     }
     errdefer std.debug.print("{d} failures\n", .{failures});
     try testing.expect(failures > 500);
+}
+
+test "painted rounds that once differed, with boxes on a path: a header that a matrix has on another sheet, and the borders of a row that is there, were missing where a few sheets are made at a time (GitHub #2706)" {
+    for ([_]struct { u64, u8, bool, usize }{
+        .{ 0x27a09ef25fa73703, 47, false, 40 }, .{ 0x3103743f38d34727, 53, true, 1 }, .{ 0x33e94cb595022b95, 38, true, 3 },
+        .{ 0x78b04e239965ac70, 39, false, 1 },  .{ 0x1e3067173061edb, 33, true, 3 },  .{ 0x4e1074e28f9b3576, 28, false, 40 },
+        .{ 0xbd9d80e7ca80ba7f, 35, false, 3 },  .{ 0x5b73160f6ef0692, 31, true, 3 },  .{ 0x73acb5247590116f, 41, true, 3 },
+    }) |row| try fuzzRoundWith(row[0], row[1], .{ .paints = true, .compares = .all, .paths = true, .marks = row[2], .changes = row[3] });
+}
+
+test "a painted round that once differed (version 33): what `position: relative` has above a box with a clip path is on the sheet that it comes to, where a few sheets are made at a time (GitHub #2701)" {
+    try fuzzRoundWith(0x847ca8150bab0cd3, 33, .{ .paints = true, .compares = .all, .marks = true, .changes = 3 });
+}
+
+test "painted rounds that once differed: what a ::first-line has behind its letters was painted once, and not in each part of a line that is on two sheets (GitHub #2707)" {
+    for ([_]struct { u64, u8, bool, usize }{
+        .{ 0x7e752f113a850a19, 54, true, 40 }, .{ 0x13e519f2d4f1a8f3, 54, false, 40 }, .{ 0x2a65637f17361820, 54, true, 3 }, .{ 0x13013f1409d6cdf, 43, true, 40 },
+    }) |row| try fuzzRoundWith(row[0], row[1], .{ .paints = true, .compares = .all, .marks = row[2], .changes = row[3] });
 }
 
 test "a fuzz round that once differed (version 47): a table with a padding in percent, whose lines cross its grid's, has another width by its contents in its own layout, and that was kept as the grid's (GitHub #2628)" {

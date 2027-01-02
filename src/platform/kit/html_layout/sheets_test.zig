@@ -44,6 +44,8 @@ const Printed = struct {
     begins: [8]platform.Rect = @splat(.{}),
     /// The gaps between columns are written in the place of boxes, of a named container.
     asks_gaps: bool = false,
+    /// What is in a box with a clip path is seen so far from each of its sides.
+    cuts: f64 = 0,
 
     fn init(html: []const u8, around: []const u8) !Printed {
         var out: Printed = .{ .page = try .init(html, around) };
@@ -72,6 +74,11 @@ const Printed = struct {
                 to.add(.fill_rect, .{ .rect = .of(@floatCast(line.across[0]), @floatCast(part.from), @floatCast(line.across[1] - line.across[0]), @floatCast(part.to - part.from)), .paint = .of(.hex(@intCast(n))) }) catch return -1;
             };
             return 0;
+        }
+        if (self.cuts != 0 and what.part == .group and self.page.tree.at(node.id).style.clip_path) {
+            const of = &what.whole;
+            to.add(.clip_rect, .{ .shape = .{ .rect = .of(@floatCast(of.x + self.cuts), @floatCast(of.y + self.cuts), @floatCast(of.width - 2 * self.cuts), @floatCast(of.height - 2 * self.cuts)) } }) catch return -1;
+            return 1;
         }
         // (Of a link its boxes are written in the same way, where a test asks for them, and nothing else is.)
         if (if (self.asks_edges) what.part != .edge else if (self.asks_links) what.part != .link else what.part != .box and what.part != .contents) return 0;
@@ -286,6 +293,23 @@ test "a box that is placed by an anchor stands beside it on whatever sheet that 
     // What is said again on each sheet is said no oftener for it.
     const style = "style=\"padding:0;height:30px\"";
     try expect("<table style=\"border-spacing:0;width:100px\"><thead t=h><tr><td style=\"padding:0;height:20px\"></td></tr></thead><tbody><tr style=\"break-inside:avoid\"><td t=b " ++ style ++ "></td></tr><tr style=\"break-inside:avoid\"><td t=c " ++ style ++ "></td></tr><tr style=\"break-inside:avoid\"><td t=d " ++ style ++ "></td></tr></tbody></table><div t=a style=\"" ++ anchor ++ "\"></div>" ++ beside, "h=0:0,0,100,20 h=1:0,0,100,20 b=0:0,20,100,30 c=0:0,50,100,30 d=1:0,20,100,30 a=1:0,50,50,40 x=1:50,50,10,10 2");
+}
+
+test "a clip path is about the whole of a box that goes on on the next sheet, or in the next column (CSS Fragmentation 3 5.4, \"the box is sliced\"; GitHub #2701)" {
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "<div style=\"height:50px\"></div><div t=a style=\"clip-path:x;height:130px\"><div t=b style=\"height:130px;width:50px\"></div></div>", "a=0:10,60,180,40 b=0:10,60,40,40 a=1:10,0,180,70 b=1:10,0,40,70 2" },
+        .{ "<div t=a style=\"clip-path:x;height:250px\"></div>", "a=0:10,10,180,90 a=1:10,0,180,100 a=2:10,0,180,40 3" },
+        // One in the other: of each its own.
+        .{ "<div t=a style=\"clip-path:x;height:180px\"><div style=\"height:30px\"></div><div t=b style=\"clip-path:x;height:120px\"></div></div>", "a=0:10,10,180,90 b=0:10,40,180,60 a=1:10,0,180,70 b=1:10,0,180,40 2" },
+        .{ "<div style=\"columns:2;column-gap:20px;column-fill:auto;height:60px;width:200px\"><div t=a style=\"clip-path:x;height:100px\"></div></div>", "a=0:10,10,70,50 a=0:120,0,70,30 1" },
+        // What stands beside it, and the whole of one that is on one sheet.
+        .{ "<div t=c style=\"height:120px\"></div><div t=a style=\"clip-path:x;height:50px\"></div>", "c=0:0,0,200,100 c=1:0,0,200,20 a=1:10,30,180,30 2" },
+    }) |row| {
+        var printed: Printed = try .init(row[0], "");
+        defer printed.deinit();
+        printed.cuts = 10;
+        try expectOf(&printed, sheet, row[0], row[1]);
+    }
 }
 
 test "a fixed box is on every sheet, and what is higher than one goes on from one to the next" {
