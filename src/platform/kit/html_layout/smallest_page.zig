@@ -12,8 +12,20 @@ const LayoutStyle = platform.LayoutStyle;
 const Node = test_tree.Node;
 const TestTree = test_tree.TestTree;
 
-/// What a layout is told of (`Layout.invalidate`): 0 is no child.
+/// What a layout keeps of what it was told (`DocumentLayout.reports`; 0 is no child), and each transform that is another one (`Layout.invalidate`), of which it keeps none. What it makes of a report can hang
+/// on where the node was just then, and a step knows only where all of them are in the end.
 pub const Report = struct { node: u64, reason: platform.InvalidationReason, child: u64 };
+
+/// How much a layout has done: two that were told the same of the same pages have done the same.
+pub const Work = struct {
+    passes: u64 = 0,
+    whole_passes: u64 = 0,
+    read: u64 = 0,
+    skipped: u64 = 0,
+    visits: u64 = 0,
+    boxes: u64 = 0,
+    styles: u64 = 0,
+};
 
 /// The page at one read, and what the layout was told since the one before.
 pub const Step = struct {
@@ -21,11 +33,35 @@ pub const Step = struct {
     nodes: []Node,
     top_layer: []const u64 = &.{},
     reports: []const Report = &.{},
-    /// The node whose box was read, or 0.
+    /// There were more than it keeps: it lays the whole page out.
+    is_overflow: bool = false,
+    /// The node whose box was read, or 0; and one that was only asked about, whether anything of it is seen.
     read: u64 = 0,
+    asked: u64 = 0,
+    /// The nodes that are others than before and that nobody told of, since the layout had said that it reads them again, or for they have no box: who goes through the steps does not tell of them either.
+    /// (Of a page that was made smaller since any other is told, for which the reports say too little.)
+    unsaid: []const u64 = &.{},
+    /// Whether the revision of the tree moved (`TestTree.touch`): not for a style alone.
+    moves: bool = true,
+    /// The top layer while the page was read, which is another one behind that: `top_layer`.
+    top_layer_read: ?[]const u64 = null,
+    /// Where both layouts were asked what is there.
+    points: [3]platform.Point = @splat(.{ .x = -1, .y = -1 }),
+    /// A frame came before it (`Layout.noteFallbacks`), and how many reports the layout took.
+    has_frame: bool = false,
+    report_limit: ?usize = null,
+    /// It was painted behind the read, with these numbers.
+    paints: ?std.Random.DefaultPrng = null,
+    /// What the layout had done by then (`Work`): who goes through the steps of a round finds the same at each.
+    work: Work = .{},
 
     fn at(self: *const Step, id: u64) ?*Node {
         return if (id != 0 and id <= self.nodes.len) &self.nodes[id - 1] else null;
+    }
+
+    /// What was done with the page besides reading it.
+    fn besides(self: *const Step) usize {
+        return @as(usize, @intFromBool(self.paints != null)) + @intFromBool(self.has_frame) + @intFromBool(self.report_limit != null) + @intFromBool(self.asked != 0) + @intFromBool(self.points[0].x >= 0);
     }
 
     fn copy(self: *const Step, allocator: Allocator) Allocator.Error!Step {
@@ -42,7 +78,7 @@ pub fn copyNodes(allocator: Allocator, nodes: []const Node) Allocator.Error![]No
         node.children = try node.children.clone(allocator);
         node.attributes = try node.attributes.clone(allocator);
         node.text = try allocator.dupe(u8, node.text);
-        node.answered, node.resolved, node.marked, node.styled = .{ null, null, false, false };
+        node.answered, node.resolved, node.styled = .{ null, null, false };
         node.widths_given, node.width_given = .{ 0, null };
     }
     return out;
@@ -63,6 +99,8 @@ pub const Pages = struct {
     steps: []Step = &.{},
     /// How often the fault was looked for.
     tries: usize = 0,
+    /// The tree's, at the last of them.
+    revision: u64 = 0,
 
     pub fn init(allocator: Allocator) Pages {
         return .{ .kept = .init(allocator), .brief = .init(allocator) };
@@ -75,7 +113,17 @@ pub const Pages = struct {
 
     pub fn add(self: *Pages, tree: *const TestTree, reports: []const Report) Allocator.Error!void {
         const allocator = self.kept.allocator();
-        const step: Step = .{ .nodes = try copyNodes(allocator, tree.nodes.items), .top_layer = try allocator.dupe(u64, tree.top_layer.items), .reports = try allocator.dupe(Report, reports) };
+        var unsaid: std.ArrayList(u64) = .empty;
+        if (self.steps.len != 0) for (self.steps[self.steps.len - 1].nodes, 1..) |*old, id| {
+            if (old.freed or changeOf(old, &tree.nodes.items[id - 1]) == null) continue;
+            const is_told = for (reports) |report| {
+                if (report.node == id and report.reason != .transform) break true;
+            } else false;
+            if (!is_told) try unsaid.append(allocator, id);
+        };
+        const top_layer = try allocator.dupe(u64, tree.top_layer.items);
+        const step: Step = .{ .nodes = try copyNodes(allocator, tree.nodes.items), .top_layer = top_layer, .top_layer_read = top_layer, .reports = try allocator.dupe(Report, reports), .unsaid = unsaid.items, .moves = tree.revision_value != self.revision };
+        self.revision = tree.revision_value;
         self.steps = try std.mem.concat(allocator, Step, &.{ self.steps, &.{step} });
     }
 
@@ -113,6 +161,7 @@ pub const Pages = struct {
         // (Each round takes something away.)
         while (true) {
             const before = self.size();
+            try self.fewerBesides(one);
             try self.fewerSteps(one);
             try self.fewerNodes(one);
             try self.fewerReports(one);
@@ -127,7 +176,7 @@ pub const Pages = struct {
         const plain: LayoutStyle = .{};
         var out: usize = self.steps.len;
         for (self.steps, 0..) |*step, n| {
-            out += step.reports.len;
+            out += step.reports.len + step.besides();
             for (step.nodes, 1..) |*node, id| {
                 out += node.children.items.len + @intFromBool(node.of_container != null);
                 inline for (@typeInfo(LayoutStyle).@"struct".field_names) |name| {
@@ -141,12 +190,34 @@ pub const Pages = struct {
         return out;
     }
 
+    /// At all steps, or at each.
+    fn fewerBesides(self: *Pages, one: anytype) !void {
+        const plain: Step = .{ .nodes = &.{} };
+        inline for (.{ "paints", "has_frame", "report_limit", "asked", "points" }) |name| {
+            const count = for (self.steps, 0..) |*step, n| {
+                if (step.besides() != 0) break self.steps.len - n;
+            } else 0;
+            if (count != 0) {
+                const steps = try one.begin();
+                for (steps) |*step| @field(step, name) = @field(plain, name);
+                if (!try one.holds(steps)) for (0..self.steps.len) |n| {
+                    if (std.meta.eql(@field(self.steps[n], name), @field(plain, name))) continue;
+                    const less = try one.begin();
+                    @field(less[n], name) = @field(plain, name);
+                    _ = try one.holds(less);
+                };
+            }
+        }
+    }
+
     fn fewerSteps(self: *Pages, one: anytype) !void {
         var n: usize = 0;
         while (self.steps.len > 2 and n + 1 < self.steps.len) {
             const steps = try one.begin();
             // What it was told is told with the next one.
             steps[n + 1].reports = try std.mem.concat(self.brief.allocator(), Report, &.{ steps[n].reports, steps[n + 1].reports });
+            steps[n + 1].moves = steps[n].moves or steps[n + 1].moves;
+            steps[n + 1].is_overflow = steps[n].is_overflow or steps[n + 1].is_overflow;
             std.mem.copyForwards(Step, steps[n..], steps[n + 1 ..]);
             if (!try one.holds(steps[0 .. steps.len - 1])) n += 1;
         }
