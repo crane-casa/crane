@@ -26,6 +26,8 @@ pub const Check = struct {
     daily: bool = false,
     /// Twice a day: on main's newest commit at noon, and on the night's. A nightly waits for it as for the others.
     twice: bool = false,
+    /// Once a day, on the night's commit, and a nightly waits for it. What it finds is told and not taken out: the integrator says whether the night goes without a nightly.
+    nights: bool = false,
     minutes: u32,
 
     pub const When = union(enum) {

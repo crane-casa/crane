@@ -1643,6 +1643,82 @@ test "a check of twice a day begins at noon and for the night's commit, and a ni
     try testing.expectEqual(3, beganOf(d, "arm"));
 }
 
+test "a check of the night alone begins for the night's commit, and a nightly waits for it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    d.lander.checks = &(Trial.table ++ [_]Check{.{ .name = "seeds", .command = "random pages", .stands = .behind, .within = 12, .nights = true, .minutes = 9 }});
+    // December 31, 2026, 10:00 AM ET.
+    const ten = 1_798_765_200 - 10 * std.time.s_per_hour;
+    d.lander.now = ten;
+    _ = try step(&d.lander, arena);
+    const before = try d.at("main");
+    try d.handIn("one", "main", "src/a.zig", "1", 5);
+    try t.work(arena);
+    // Nor in the afternoon.
+    d.lander.now = ten + 5 * std.time.s_per_hour;
+    try t.work(arena);
+    try testing.expectEqual(0, beganOf(d, "seeds"));
+    try testing.expectEqualStrings(before, (try good(&d.lander, arena)).?);
+    const night = try d.at("main");
+    d.lander.now = ten + 10 * std.time.s_per_hour;
+    try t.work(arena);
+    try testing.expectEqual(1, beganOf(d, "seeds"));
+    try testing.expectEqualStrings(night, (try good(&d.lander, arena)).?);
+    try d.handIn("two", "main", "src/b.zig", "2", 6);
+    try t.work(arena);
+    d.lander.now += std.time.s_per_hour;
+    try t.work(arena);
+    try testing.expectEqual(1, beganOf(d, "seeds"));
+}
+
+test "what the check of the night alone finds is told with the landing that it came with, and the integrator decides" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    d.lander.checks = &(Trial.table ++ [_]Check{.{ .name = "seeds", .command = "random pages", .stands = .behind, .within = 12, .nights = true, .minutes = 9 }});
+    // December 31, 2026, 8:00 PM ET.
+    const evening_ = 1_798_765_200;
+    d.lander.now = evening_ - std.time.s_per_hour;
+    _ = try step(&d.lander, arena);
+    const before = try d.at("main");
+    try d.handIn("good", "main", "src/a.zig", "1", 5);
+    try t.work(arena);
+    try d.handIn("bad", "main", "src/b.zig", "2", 6);
+    try t.work(arena);
+    const landed = try d.at("main");
+    d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{.{ .name = try std.fmt.allocPrint(arena, "seeds@{s}", .{landed[0..12]}), .exit = 1, .log = try Trial.log(arena, "src/b.zig") }});
+    try d.lander.write(arena, "night.json", Night{ .day = "2026-12-30", .commit = before, .had = before });
+    d.lander.now = evening_;
+    try t.work(arena);
+    d.lander.now += 2 * std.time.s_per_hour;
+    try t.work(arena);
+    // Nor does a nightly go out without it, as it does when a check could not run.
+    d.lander.now = evening_ + 5 * std.time.s_per_hour + 45 * std.time.s_per_min;
+    try t.work(arena);
+    try testing.expect(std.mem.find(u8, try d.told(), "for_the_night") == null);
+    try testing.expect(std.mem.find(u8, try d.told(), "takes_out") == null);
+    try testing.expect(std.mem.find(u8, try d.told(), "goes_back") == null);
+    try testing.expectEqualStrings(landed, try d.at("main"));
+    const said = for (try d.lander.journal(arena)) |e| {
+        if (e.what == .stuck) break e.text;
+    } else return error.NobodyWasTold;
+    for ([_][]const u8{ "seeds", "bad", "the integrator decides" }) |words| try testing.expect(std.mem.find(u8, said, words) != null);
+    // Said once, and the commit is not proven.
+    try testing.expectEqual(1, std.mem.count(u8, try d.told(), "stuck"));
+    try testing.expectEqualStrings(before, (try good(&d.lander, arena)).?);
+}
+
 test "what a check of twice a day finds is taken out, and the check looks at once whether that was all" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
