@@ -3321,3 +3321,10 @@ kind = user-ruling
 why = 244 -> 242 in generation 314 (main 2aceb90a5): "Underlying connection is closed when aborting after receiving response - no-cors" in its worker and shared worker pages, lost in none of three re-runs. Both read "closed" where the test expects "open", as the window and the shared worker page did in generation 309: the body is refused, the connection closes, and the server knew it before the test looked (web-platform-tests/wpt#66863, GitHub #376; the file's other race is #738).
 date = 2027-01-02
 decision = main's ruling landing-3 (tmp/plans/held-files.md): the reason of generation 309, as in its ruling train-248, under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[fetch/api/abort/general.any.js]
+generation = 321
+kind = user-ruling
+why = 244 -> 242 in generation 321 (main 70936174f): "Underlying connection is closed when aborting after receiving response - no-cors" in its window and shared worker pages, lost in none of three re-runs. Each reads "closed" where the test expects "open": the body is refused, the connection closes, and the server knew it before the test looked (web-platform-tests/wpt#66863, GitHub #376). Written by the landing program.
+date = 2027-01-02
+decision = main's ruling landing-4 (tmp/plans/held-files.md): the reason of generation 314, under the user's standing 2026-12-02 instruction to go with main's recommendation
