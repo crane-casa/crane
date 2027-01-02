@@ -259,7 +259,7 @@ pub const Collector = struct {
     /// The marks at the ends of the pieces that lose their empty half by where their line begins and ends.
     edges: *const trims.Edges = &trims.no_edges,
     /// The last piece is the column of a ruby, but for edges, and so far its small text may go over the text that comes next.
-    over: ?struct { piece: usize, by: f64, spaces: bool, size: f64 } = null,
+    over: ?struct { piece: usize, of: *const ruby.Over } = null,
     /// How far the small text of the atomic inline that is laid out next, or was laid out last, goes beyond what it is over (`asksBeyond`). (Not here: this is on the stack, once for each box around.)
     beyond: ?*const ruby.Over = null,
     /// The last piece whose last letter stands closer to the space behind it than its advance says, and by how much (`endsLine`).
@@ -587,7 +587,7 @@ pub const Collector = struct {
         self.over = null;
         const own = self.beyond orelse return;
         const at = self.pieces.items.len - 1;
-        if (own.behind > 0) self.over = .{ .piece = at, .by = own.behind, .spaces = own.spaces, .size = own.size };
+        if (own.behind > 0) self.over = .{ .piece = at, .of = own };
         var i = at;
         while (i != 0) {
             i -= 1;
@@ -625,7 +625,7 @@ pub const Collector = struct {
         const over = self.over.?;
         if (from == self.pieces.items.len) return;
         self.over = null;
-        const by = self.roomFor(over.by, from, over.spaces, over.size, .behind);
+        const by = self.roomFor(over.of.behind, from, over.of.spaces, over.of.size, .behind);
         const piece = &self.pieces.items[over.piece];
         piece.width -= by;
         // (Where the widths of what is in the block are asked for: its least one.)
