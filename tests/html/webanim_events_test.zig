@@ -52,7 +52,7 @@ fn makeCssAnimation(document: *runtime.Instance, owner: *runtime.Instance, kind:
     };
     try animations.constructAnimation(animation, effect, .{ .value = try animations.defaultTimeline(document) });
     const model = animations.hooks.animationOf(animation) orelse return error.NoAnimationModel;
-    try animations.css_events.attach(model, kind, owner, "", .{ .text = name });
+    try animations.css_events.attach(model, kind, owner, "", name);
     try model.play(true);
     return animation;
 }

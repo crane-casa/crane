@@ -822,7 +822,7 @@ const Run = struct {
             try selector_buffer.appendSlice(allocator, "::");
             try selector_buffer.appendSlice(allocator, p);
         }
-        try css_events.attach(animation, .animation, element, selector_buffer.items, .{ .text = w.name });
+        try css_events.attach(animation, .animation, element, selector_buffer.items, w.name);
         const set = try ensureSet(element);
         try set.list.ensureUnusedCapacity(allocator, 1);
         const state = try allocator.create(CssAnimation);

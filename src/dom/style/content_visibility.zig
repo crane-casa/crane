@@ -91,63 +91,18 @@ pub fn isInIrrelevant(element: *runtime.Instance) bool {
 
 /// Whether `element` is in the contents of something that skips them now, a closed details too (HTML 15.5.4), by the styles that were made last: none is made for the question. `by`: also one that skips them
 /// until somebody looks there (`auto`), or `hidden` alone.
-pub fn isInSkipped(element: *runtime.Instance, comptime by: By) bool {
-    return isInSkippedOf(element, by, null);
-}
-
-const By = enum { any, hidden };
-
-/// What was found of the elements around the last one that was asked for, for who asks of many that stand beside each other, as the rows of a list do, and lets no script run and
-/// changes nothing in between: nothing of these skips what is in it, nor what is around them.
-pub const Around = struct {
-    shown: [8]*const runtime.Instance = undefined,
-    len: usize = 0,
-
-    pub fn forget(self: *Around) void {
-        self.len = 0;
-    }
-
-    /// `isInSkipped` by any of them.
-    pub fn skips(self: *Around, element: *runtime.Instance) bool {
-        return isInSkippedOf(element, .any, self);
-    }
-};
-
-fn isInSkippedOf(element: *runtime.Instance, comptime by: By, row: ?*Around) bool {
+pub fn isInSkipped(element: *runtime.Instance, comptime by: enum { any, hidden }) bool {
     const engine = @import("engine.zig");
     const instance_bridge = @import("../instance_bridge.zig");
     const details_contents = @import("../details_contents.zig");
     var at = element;
-    var met: [8]*const runtime.Instance = undefined;
-    var len: usize = 0;
-    defer if (row) |last| {
-        last.shown = met;
-        last.len = len;
-    };
     while (true) {
-        if (instance_bridge.getNodeBase(at)) |node| if (node.parent_node) |parent| if (details_contents.skips(parent, node)) {
-            len = 0;
-            return true;
-        };
+        if (instance_bridge.getNodeBase(at)) |node| if (node.parent_node) |parent| if (details_contents.skips(parent, node)) return true;
         at = engine.flatTreeParentElement(at) orelse return false;
-        if (row) |last| for (last.shown[0..last.len], 0..) |known, i| if (known == at) {
-            // (What is around that is known too.)
-            const more = @min(last.len - i, met.len - len);
-            @memcpy(met[len..][0..more], last.shown[i..][0..more]);
-            len += more;
-            return false;
-        };
-        if (row != null and len != met.len) {
-            met[len] = at;
-            len += 1;
-        }
         const state = @import("element_style.zig").existingOf(at) orelse continue;
         const cached = state.cached orelse continue;
         if (by == .hidden and cached.style.keyword(.content_visibility) != .hidden) continue;
-        if (skipsNow(at, cached.style)) {
-            len = 0;
-            return true;
-        }
+        if (skipsNow(at, cached.style)) return true;
     }
 }
 
