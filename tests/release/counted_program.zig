@@ -69,7 +69,7 @@ const hot: std.builtin.CallingConvention = .auto;
 
 /// Three calls of it, which no run reaches that is counted: an optimizer that is left to
 /// judge copies something as long as this into none of them.
-fn mix(numbers: []const u32, len: usize) callconv(hot) u64 {
+pub fn mix(numbers: []const u32, len: usize) callconv(hot) u64 {
     var mixed: u64 = 0xcbf29ce484222325;
     for (0..len) |i| {
         const number = numbers[i]; // the check that `mix` fails
@@ -79,7 +79,7 @@ fn mix(numbers: []const u32, len: usize) callconv(hot) u64 {
 }
 
 /// What no run asks for.
-noinline fn unasked(len: usize) u8 {
+pub noinline fn unasked(len: usize) u8 {
     std.debug.print("{d} numbers\n", .{len});
     return 3;
 }
@@ -92,7 +92,7 @@ noinline fn step(_: u64, number: *const u32, times: u64) callconv(.c) u64 {
     return number.* * times;
 }
 
-noinline fn sumOf(numbers: []const u32, len: usize, round: usize) u64 {
+pub noinline fn sumOf(numbers: []const u32, len: usize, round: usize) u64 {
     var sum: u64 = 0;
     for (0..len) |i| {
         // Twice in a round, and in a thousand numbers.
@@ -136,7 +136,7 @@ noinline fn otherTwin(numbers: []const u32) u64 {
 
 /// It has a table of the addresses of its blocks, which stands in the part of the program's
 /// machine code that it stands in (tools/llvm_parts/cut.zig).
-noinline fn walk(numbers: []const u32) u64 {
+pub noinline fn walk(numbers: []const u32) u64 {
     var sum: u64 = 0;
     var at: usize = 0;
     step: switch (@as(u3, @truncate(numbers[0]))) {

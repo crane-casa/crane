@@ -729,7 +729,7 @@ pub fn installHooks() void {
     @import("dom").attribute_change_steps.install("img", InternalState.node_steps.attribute_changed.?);
     @import("dom").document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareDocumentAbort, .abort = abortDocument });
     // HTML 4.12.5.1.9: an img is an image source for a 2D context.
-    dom.image_sources.installImageElement(imageUsability, shownSize, insteadOfImage, updateTheImageData, dimensionSource, shownFile);
+    dom.image_sources.installImageElement(imageUsability, shownImage, shownSize, insteadOfImage, updateTheImageData, dimensionSource, shownFile);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -784,6 +784,15 @@ fn imageUsability(instance: *runtime.Instance, space: dom.canvas_colors.Space, w
     return dom.image_sources.usabilityOf(image, runtime.BrowserScope.ofInstance(instance), space, when);
 }
 
+/// The image that the element shows, with its pixels (dom.image_sources `shownImage`).
+fn shownImage(instance: *runtime.Instance) dom.image_sources.Usability {
+    const internal = getInternal(instance) orelse return .bad;
+    if (internal.current.state != .completely_available) return .bad;
+    const image = internal.current.image orelse return .bad;
+    if (image.width == 0 or image.height == 0) return .bad;
+    return dom.image_sources.usabilityOf(image, runtime.BrowserScope.ofInstance(instance), .srgb, .now);
+}
+
 /// The file of the image that the element shows (dom.image_sources `imageFile`).
 fn shownFile(instance: *runtime.Instance) ?dom.image_sources.File {
     const internal = getInternal(instance) orelse return null;
@@ -793,7 +802,7 @@ fn shownFile(instance: *runtime.Instance) ?dom.image_sources.File {
 }
 
 /// How large the image is that the element shows, for a layout: nothing is decoded. One that its source names no more stays until the next
-/// one is there, as the standard, Chrome and Firefox have it: that it is not the element's any more is for who draws it, and for `complete`
+/// one is there, as the standard, Chrome and Firefox have it: that it is not the element's any more is for a canvas, and for `complete`
 /// (`sourceMoved`).
 fn shownSize(instance: *runtime.Instance) ?dom.image_sources.Picture {
     const internal = getInternal(instance) orelse return null;
@@ -1074,6 +1083,7 @@ fn updateTheImageData(instance: *runtime.Instance) void {
 /// An update of the image data has begun, and is in flight. Where the element's source names another image than the one it
 /// has, that one is not the element's any more: from here, not from step 8's microtask, until the new image is there, a
 /// canvas draws nothing of it and `complete` is false. With no source left the element has no image at all, at once.
+/// What is seen of the element itself is the old image until then, as the standard has it (`shownImage`; GitHub #2700).
 ///
 /// Deviation from the spec text (golden rule 2; docs/deviations.md), as Chrome and Safari do: "update the image data" leaves
 /// the current request, completely available, until the new image has been fetched. A page that sets `src` and draws in the
