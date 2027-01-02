@@ -41,6 +41,7 @@ const Slots = @import("slots.zig").Slots;
 const verify_mod = @import("verify.zig");
 const filter_mod = @import("filter.zig");
 const written_mod = @import("written.zig");
+const asked_mod = @import("asked.zig");
 const spawn_mod = @import("spawn.zig");
 const instructions = @import("instructions.zig");
 
@@ -56,6 +57,7 @@ test {
     _ = verify_mod;
     _ = filter_mod;
     _ = written_mod;
+    _ = asked_mod;
     _ = @import("filter_check.zig");
     _ = instructions;
     _ = Args;
@@ -114,6 +116,12 @@ const Args = struct {
     /// `--filter-note=PATH`: where the run writes how many tests the patterns
     /// took (filter.zig `Note`).
     filter_note: ?[]const u8 = null,
+    /// `--asked-note=PATH`: where the run writes which tests asked for the setting of the suite's second run (asked.zig).
+    asked_note: ?[]const u8 = null,
+    /// `--asked-of=PATH`: the note of the first run. Who passed there and never asked is left out; all run where it says nothing of this program and seed.
+    asked_of: ?[]const u8 = null,
+    /// `--asked-all`: with `asked_of`, nobody is left out, and one who never asked and does not pass as in the first run fails this one.
+    asked_all: bool = false,
     out: ?[]const u8 = null,
     timings: ?[]const u8 = null,
     slots_dir: ?[]const u8 = null,
@@ -317,6 +325,12 @@ const Args = struct {
                 try child_env.append(arena, .{ v[0..eq], v[eq + 1 ..] });
             } else if (value(arg, "--filter-note=")) |v| {
                 a.filter_note = v;
+            } else if (value(arg, "--asked-note=")) |v| {
+                a.asked_note = v;
+            } else if (value(arg, "--asked-of=")) |v| {
+                a.asked_of = v;
+            } else if (std.mem.eql(u8, arg, "--asked-all")) {
+                a.asked_all = true;
             } else if (std.mem.eql(u8, arg, "--listen=-")) {
                 a.listen = true;
             } else if (std.mem.startsWith(u8, arg, "--")) {
@@ -448,6 +462,9 @@ const usage =
     \\                    `*removes*` any name holding "removes", a full name one test; in a grouped
     \\                    executable also the name without its group's prefix (filter.zig)
     \\  --filter-note=FILE  write how many tests the patterns took (read by filter_check.zig)
+    \\  --asked-note=FILE   write which tests asked for the setting of the suite's second run (asked.zig)
+    \\  --asked-of=FILE     leave out who never asked, by the note of the first run of this program and seed
+    \\  --asked-all         with --asked-of: leave nobody out, and fail where one who never asked differs
     \\  --out=FILE        the result file, one JSON line per test (+ FILE.log: failures' output)
     \\  --timings=FILE    an earlier result file: claim the longest batches first
     \\  --slots-dir=DIR   share a cap of --jobs test processes with every launcher using DIR
@@ -985,6 +1002,24 @@ pub fn main(init: std.process.Init) !void {
 
     var others: usize = 0;
 
+    // Who does the same here as in the first run, by that one's note.
+    const wants_to_know = args.asked_note != null or args.asked_of != null;
+    const of: asked_mod.Of = .{ .program = if (wants_to_know) seedFromFile(io, args.patched orelse exe) catch |err| launcherFailure(out, "could not read {s}: {f}", .{ name, exe, child_mod.FmtError{ .err = err } }) else 0, .seed = seed, .names = md.names };
+    const same = try arena.alloc(bool, md.names.len);
+    @memset(same, false);
+    if (args.asked_of) |path| {
+        const said: asked_mod.Read = if (Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 20))) |text| try asked_mod.read(arena, text, of) else |_| .{ .no = "it cannot be read" };
+        switch (said) {
+            .words => |words| for (words, same) |word, *is| {
+                is.* = word == .same;
+            },
+            .no => |why| try out.print("test_launcher: {s}: nobody is left out, for the first run's note of who asked says nothing: {s} ({s})\n", .{ name, why, path }),
+        }
+    }
+    var left_out: usize = 0;
+    // (By a filter, or by another program: as in the first run.)
+    var not_for_this_run: usize = 0;
+
     var selected: std.ArrayList(u32) = .empty;
     const is_selected = try arena.alloc(bool, md.names.len);
     @memset(is_selected, false);
@@ -1018,12 +1053,18 @@ pub fn main(init: std.process.Init) !void {
         if (count > 0) try out.print("test_launcher: {s}: {d} tests are left in it that no file has any more, and are not run: {s}{s}\n", .{ name, count, md.names[std.mem.findScalar(bool, left, true).?], if (count > 1) ", ..." else "" });
     }
     for (md.names, md.expects_panic, group_of, 0..) |n, panics, g, i| {
+        not_for_this_run += 1;
         if (args.own) |own| if (!isOf(own, n)) {
             others += 1;
             continue;
         };
         if (gone) |left| if (left[i]) continue;
         if (!filter.selects(n, if (g == 0) null else args.groups[g - 1].prefix)) continue;
+        if (same[i] and !args.asked_all) {
+            left_out += 1;
+            not_for_this_run -= 1;
+            continue;
+        }
         try listed.append(arena, @intCast(i));
         if (panics) continue;
         if (tsan_skipped[i]) {
@@ -1035,6 +1076,7 @@ pub fn main(init: std.process.Init) !void {
         }
         try selected.append(arena, @intCast(i));
         is_selected[i] = true;
+        not_for_this_run -= 1;
     }
 
     if (args.own) |own| if (others == md.names.len and others != 0)
@@ -1155,6 +1197,10 @@ pub fn main(init: std.process.Init) !void {
     for (no_busy, alone, plain) |*n, a, p| n.* = a or p;
     executor.alone = no_busy;
     executor.heavy = heavy;
+    if (args.asked_note != null) {
+        executor.asked = try arena.alloc(std.atomic.Value(bool), md.names.len);
+        @memset(executor.asked, .init(false));
+    }
     executor.slow = slow;
     executor.slow_factor = args.slow_factor;
     // The build-wide process cap: the given directory, or in server mode one
@@ -1213,7 +1259,7 @@ pub fn main(init: std.process.Init) !void {
         session = try server_mod.Session.init(gpa, io, md.names, md.expects_panic, is_selected, &run, seed);
         session.report_only = args.report_only;
         session.results = args.out;
-        if (filter.active() or args.own != null) session.listed = listed.items;
+        if (filter.active() or args.own != null or left_out != 0) session.listed = listed.items;
         defer session.deinit(gpa);
         var stdin_buf: [4096]u8 = undefined;
         var stdin_reader = Io.File.stdin().readerStreaming(io, &stdin_buf);
@@ -1257,6 +1303,7 @@ pub fn main(init: std.process.Init) !void {
             launcherFailure(out, "could not write {s}: {f}", .{ name, path, child_mod.FmtError{ .err = err } });
     }
     if (others != 0) try note.writer.print("{d} tests of the files that it imports are left to their own programs; ", .{others});
+    if (left_out != 0) try note.writer.print("{d} tests are left out, for they never asked; ", .{left_out});
     if (filter.active()) {
         try filter.writeNote(&note.writer, listed.items.len, md.names.len);
         try note.writer.writeAll(if (listed.items.len == 0) "" else "; ");
@@ -1307,6 +1354,24 @@ pub fn main(init: std.process.Init) !void {
         if (args.listen) " (server mode runs a test only when the build runner asks for it, and it asked for none of these)" else "",
     });
 
+    // Whoever is left out is so by the note alone: with those that ran, they are all that the first run had.
+    const ran = c.pass + c.skip + c.fail + c.order_dependent + c.flaky + c.chance;
+    if (args.asked_of != null and c.not_run + c.launcher_error == 0 and left_out + ran + not_for_this_run != md.names.len)
+        launcherFailure(out, "{d} tests are left out and {d} ran, of {d}", .{ name, left_out, ran, md.names.len - not_for_this_run });
+    var differ: usize = 0;
+    if (args.asked_all) for (same, run.records, md.names) |is, *record, n| if (is and record.verdict != .pass) {
+        differ += 1;
+        try out.print("error: 'test {s}' failed: {s} passed in the first run and never asked, and here it is {s}: it reads the setting where the runner does not see it (tools/test_launcher/asked.zig)\n", .{ name, n, record.verdict.label() });
+    };
+    if (args.asked_note) |path| {
+        const words = try arena.alloc(asked_mod.Word, md.names.len);
+        for (words, run.records, executor.asked) |*word, *record, *asked| word.* = if (record.verdict != .pass or !record.ran) .other else if (asked.load(.monotonic)) .asked else .same;
+        var said: Io.Writer.Allocating = .init(arena);
+        try asked_mod.write(&said.writer, of, words);
+        Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = said.written() }) catch |err|
+            launcherFailure(out, "could not write {s}: {f}", .{ name, path, child_mod.FmtError{ .err = err } });
+    }
+
     if (args.out) |path| {
         writeResults(io, arena, path, md.names, &plan, &run, seed) catch |err|
             launcherFailure(out, "could not write the result file {s}: {f}", .{ name, path, child_mod.FmtError{ .err = err } });
@@ -1314,7 +1379,7 @@ pub fn main(init: std.process.Init) !void {
     }
     try out.flush();
 
-    const status = if (undeclared != 0) 1 else exitStatus(args.listen, args.report_only, c, exit_failures);
+    const status = if (undeclared + differ != 0) 1 else exitStatus(args.listen, args.report_only, c, exit_failures);
     if (status != 0) std.process.exit(status);
 }
 
