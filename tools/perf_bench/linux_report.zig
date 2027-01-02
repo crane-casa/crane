@@ -1305,11 +1305,14 @@ fn writeDays(w: W, p: *const Page, s: *const Series, m: Measure) !void {
         try w.print("<li{s}>{d}</li>", .{ class, Civil.of(start + @as(i64, @intCast(i))).d });
     }
     try w.print("</ol><p class=\"month\">{s}</p></div>\n", .{try monthsText(p.arena, start, start + @as(i64, @intCast(slots.len)) - 1)});
-    var then: ?*const Series.Round = null;
-    for (slots) |slot| if (slot) |r| {
-        if (then) |before| try writeStep(w, p, s, m, before, r);
+    // The latest day's step is for everybody, those before it for who asks.
+    var earlier: Io.Writer.Allocating = .init(p.arena);
+    var then = slots[0].?;
+    for (slots[1..]) |slot| if (slot) |r| {
+        try writeStep(if (r.round == latest.round) w else &earlier.writer, p, s, m, then, r);
         then = r;
     };
+    if (earlier.written().len > 0) try w.print("<details class=\"more\"><summary>What made the steps before</summary>\n{s}</details>\n", .{earlier.written()});
 }
 
 /// A day is explained when its figure is this much of the day's before away from it.
@@ -3051,6 +3054,37 @@ test "the days of the history are the same work: a test whose page asks for more
     try expectSays(try textOf(a, try panelOf(try sectionOf((try render(a, .{ .linux = &n }, .{})).index_html, "progress"), "t")), "Seconds to run the one test that every round has had. 3 more are left out: what their pages do was changed between two rounds.");
 }
 
+test "the start of a browser is in no figure of a round whose runner made it longer, and the page says so (GitHub #2711)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const starts = struct {
+        fn round(to: Allocator, n: u32, time: []const u8) !std.ArrayList(journal.Record) {
+            var recs = try fiveBrowsers(to, n, time);
+            for (five, 1..) |b, times| try recs.append(to, try rec(to, .{ .round = n, .time = time, .name = b[0], .version = b[1], .workload = "startup.idle-page", .kind = .startup, .samples = try to.dupe(f64, &.{50.0 * @as(f64, @floatFromInt(times))}), .instr = null, .ops = 0 }));
+            return recs;
+        }
+    };
+    var recs = try starts.round(a, 35, "2027-01-02T09:30:00Z");
+    const m = try report.build(a, recs.items);
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    try expectSays(try textOf(a, try sectionOf(page, "headline")), "Wall time to run 2 tests once Crane 5.00 s Chrome 10.00 s");
+    const said = "The start of the browser is not in it: on some days the measuring program added up to 40 ms to it.";
+    try expectSays(try textOf(a, try panelOf(try sectionOf(page, "progress"), "t")), "Seconds to run the 3 tests that every round has had. " ++ said);
+    // A start has a time and nothing else.
+    try testing.expect(!has(try textOf(a, try panelOf(try sectionOf(page, "progress"), "i")), "start of the browser"));
+    try expectSays(try textOf(a, try sectionOf(page, "method")), "The start of a browser is in no sum of this round: the measuring program made it up to 40 ms longer.");
+
+    // The next round's is as long as the browser makes it: it counts in that round's sums, and in the days' not as long as
+    // one of them has none.
+    try recs.appendSlice(a, (try starts.round(a, 36, "2027-01-03T09:30:00Z")).items);
+    const n = try report.build(a, recs.items);
+    const next = (try render(a, .{ .linux = &n }, .{})).index_html;
+    try expectSays(try textOf(a, try sectionOf(next, "headline")), "Wall time to run 3 tests once Crane 5.05 s Chrome 10.10 s");
+    try expectSays(try textOf(a, try panelOf(try sectionOf(next, "progress"), "t")), "Seconds to run the 3 tests that every round has had. " ++ said);
+    try testing.expect(!has(try textOf(a, try sectionOf(next, "method")), "The start of a browser"));
+}
+
 test "a day whose line moves by more than three in a hundred: the three tests that did most of it, and what the build of the day before took again on that day (GitHub #2711)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -3168,7 +3202,10 @@ test "a browser's figures stand test by test: one that ran a changed page alone 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const m = try report.build(a, (try threeRounds(a)).items);
+    var recs = try threeRounds(a);
+    // The Crane of round 27L on the changed page of dom.b: its calls are what they were (GitHub #2711).
+    try recs.append(a, try rec(a, .{ .round = 28, .time = "2026-12-25T10:00:00Z", .name = .crane_control, .version = "d7333c983ce", .workload = "dom.b", .page = "workloads/b.html", .ms = three[1][1], .instr = 2 * three[1][2], .cycles = 2 * three[1][3], .steady = three[1][4], .peak = three[1][4], .inputs = &from_28, .settings = "s" }));
+    const m = try report.build(a, recs.items);
     const page = (try render(a, .{ .linux = &m }, .{})).index_html;
     try testing.expect(has(page, "<title>Crane performance: round 28L</title>"));
     // dom.a and query.c of round 26L, dom.b of round 28L.

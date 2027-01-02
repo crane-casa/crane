@@ -2807,7 +2807,8 @@ or a text of the head that names Chrome without Firefox. In order:
      be the same, to 10 in 100. Else the test is in no day, and so is one where that build did not run again. The caption
      counts those left out, and both kinds are named under every round in numbers. A day whose figure is more than 3 in 100
      away from the day before's says what made the step (`writeStep`): the three tests that did most of it, and how much
-     the older build, run again beside the newer, took more or less than on its own day, which is not Crane's. While the first round's value is
+     the older build, run again beside the newer, took more or less than on its own day, which is not Crane's. The latest
+     day's is under the chart, the earlier ones behind a summary. While the first round's value is
      higher than the chart, the caption names it. Where the machine (`standing.zig` `sameMachine`) or the way of
      measuring (`report.zig` `ownTasksFrom`) changed between two days of the chart, it says on which: that day's step is
      not all Crane's. Every round in numbers is behind a summary, and there what of the machine changed before which;
