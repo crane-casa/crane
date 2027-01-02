@@ -51,7 +51,7 @@ fn isHtmlDocument(node: *runtime.Instance) !bool {
 fn serialize(allocator: std.mem.Allocator, node: *runtime.Instance, children_only: bool, well_formed: bool) !runtime.DOMString {
     var writer = Writer{ .allocator = allocator, .well_formed = well_formed };
     defer writer.deinit();
-    try writer.bindings.append(writer.allocator, .{ .prefix = "xml", .namespace = xml_ns });
+    try writer.bind("xml", xml_ns);
     try writer.walk(node, children_only, null);
     return runtime.DOMString.initOwned(try writer.output.toOwnedSlice(writer.allocator));
 }
@@ -79,13 +79,43 @@ fn isVoid(name: []const u8) bool {
     }).has(name);
 }
 
-const Binding = struct { prefix: []const u8, namespace: ?[]const u8 };
+const Declaration = struct { prefix: []const u8, namespace: ?[]const u8 };
+
+/// A prefix that stands for a namespace, and the two that it came before (places in `Writer.bindings`): the one of the same prefix, which it hides, and the one of the
+/// same namespace.
+const Binding = struct {
+    prefix: []const u8,
+    namespace: ?[]const u8,
+    hides: ?usize,
+    before: ?usize,
+    is_hidden: bool = false,
+};
+
+/// What may be only once among an element's attributes.
+const ExpandedName = struct {
+    namespace: ?[]const u8,
+    local: []const u8,
+
+    const Context = struct {
+        pub fn hash(_: Context, name: ExpandedName) u32 {
+            return std.array_hash_map.hashString(name.local) ^ std.math.rotl(u32, std.array_hash_map.hashString(name.namespace orelse ""), 1);
+        }
+
+        pub fn eql(_: Context, a: ExpandedName, b: ExpandedName, _: usize) bool {
+            return std.mem.eql(u8, a.local, b.local) and same(a.namespace, b.namespace);
+        }
+    };
+};
+const Names = std.ArrayHashMapUnmanaged(ExpandedName, void, ExpandedName.Context, true);
 
 const Writer = struct {
     allocator: std.mem.Allocator,
     well_formed: bool,
     output: std.ArrayList(u8) = .empty,
     bindings: std.ArrayList(Binding) = .empty,
+    /// The last of `bindings` with a prefix, and with a namespace ("" for none). An element may have any number of them, so none is looked for one by one.
+    by_prefix: std.StringHashMapUnmanaged(usize) = .empty,
+    by_namespace: std.StringHashMapUnmanaged(usize) = .empty,
     generated: std.ArrayList([]u8) = .empty,
     prefix_index: usize = 1,
     /// The containers whose children are being written, innermost last: the
@@ -138,6 +168,8 @@ const Writer = struct {
         self.open.deinit(self.allocator);
         self.output.deinit(self.allocator);
         self.bindings.deinit(self.allocator);
+        self.by_prefix.deinit(self.allocator);
+        self.by_namespace.deinit(self.allocator);
         for (self.generated.items) |s| self.allocator.free(s);
         self.generated.deinit(self.allocator);
     }
@@ -210,7 +242,7 @@ const Writer = struct {
                     try self.add("</");
                     try self.qualified(end.prefix, end.name);
                     try self.add(">");
-                    self.bindings.items.len = end.scope_start;
+                    self.unbind(end.scope_start);
                 },
             }
         }
@@ -301,11 +333,11 @@ const Writer = struct {
         // none follows.
         var scope_kept = false;
         defer if (!scope_kept) {
-            self.bindings.items.len = scope_start;
+            self.unbind(scope_start);
         };
         var default_ns: ?[]const u8 = null;
         var ignore_default = false;
-        var declare: ?Binding = null;
+        var declare: ?Declaration = null;
 
         // XML element steps 1 and 6–8: a scoped prefix map, recording xmlns.
         if (self.well_formed and !xmlLocalName(name)) return error.InvalidStateError;
@@ -319,7 +351,7 @@ const Writer = struct {
             if (std.mem.eql(u8, attr.value, xml_ns)) continue;
             const attr_ns = nullable(attr.value);
             if (!self.found(attr.local_name, attr_ns))
-                try self.bindings.append(self.allocator, .{ .prefix = attr.local_name, .namespace = attr_ns });
+                try self.bind(attr.local_name, attr_ns);
         }
         // XML element steps 11–12: choose a prefix or a default declaration.
         // User ruling, 2026-10-20: follow Chrome's prefix handling,
@@ -350,7 +382,7 @@ const Writer = struct {
             } else if (prefix) |p| {
                 if (self.localPrefix(scope_start, p) != null) {
                     prefix = try self.generatePrefix(ns);
-                } else try self.bindings.append(self.allocator, .{ .prefix = p, .namespace = ns });
+                } else try self.bind(p, ns);
                 declare = .{ .prefix = prefix.?, .namespace = ns };
                 if (default_ns) |d| child_ns = nullable(d);
             } else if (default_ns == null or !same(default_ns, ns)) {
@@ -363,7 +395,9 @@ const Writer = struct {
         try self.qualified(prefix, name);
         if (declare) |binding| try self.namespaceAttribute(binding);
         index = 0;
-        while (dom.element_attributes.at(value, index)) |attr| : (index += 1) try self.xmlAttribute(value, index, attr, scope_start, ignore_default);
+        var names: Names = .empty;
+        defer names.deinit(self.allocator);
+        while (dom.element_attributes.at(value, index)) |attr| : (index += 1) try self.xmlAttribute(&names, attr, scope_start, ignore_default);
         // XML element steps 14–17.
         const empty = (try interfaces.Node.get_firstChild(value)) == null;
         if (empty and (!same(ns, html_ns) or isVoid(name) or std.mem.eql(u8, name, "menuitem"))) {
@@ -390,27 +424,47 @@ const Writer = struct {
         // but redeclares it instead. Blink's NamespaceContext does this
         // with a prefix-to-URI map alongside its URI-to-prefix candidates.
         // https://wpt.fyi/results/domparsing/XMLSerializer-serializeToString.html?sha=df642c4142
-        var result: ?[]const u8 = null;
-        var index = self.bindings.items.len;
-        while (index > 0) {
-            index -= 1;
-            const binding = self.bindings.items[index];
-            if (!same(binding.namespace, namespace)) continue;
-            if (self.localPrefix(index + 1, binding.prefix) != null) continue;
-            if (same(prefix, binding.prefix)) return binding.prefix;
-            if (result == null) result = binding.prefix;
-        }
-        return result;
-    }
-
-    fn localPrefix(self: *Writer, start: usize, prefix: []const u8) ?Binding {
-        var index = self.bindings.items.len;
-        while (index > start) {
-            index -= 1;
-            const binding = self.bindings.items[index];
-            if (std.mem.eql(u8, binding.prefix, prefix)) return binding;
+        if (prefix) |own| if (self.localPrefix(0, own)) |binding| if (same(binding.namespace, namespace)) return binding.prefix;
+        var next = self.by_namespace.get(namespace orelse "");
+        while (next) |at| {
+            const binding = &self.bindings.items[at];
+            if (!binding.is_hidden) return binding.prefix;
+            next = binding.before;
         }
         return null;
+    }
+
+    /// The binding of `prefix` in scope, where it is none before `start`.
+    fn localPrefix(self: *const Writer, start: usize, prefix: []const u8) ?*const Binding {
+        const at = self.by_prefix.get(prefix) orelse return null;
+        return if (at >= start) &self.bindings.items[at] else null;
+    }
+
+    /// `prefix` stands for `namespace` from here on, until `unbind`. Both are BORROWED until then.
+    fn bind(self: *Writer, prefix: []const u8, namespace: ?[]const u8) std.mem.Allocator.Error!void {
+        try self.bindings.ensureUnusedCapacity(self.allocator, 1);
+        try self.by_namespace.ensureUnusedCapacity(self.allocator, 1);
+        const at = self.bindings.items.len;
+        const of_prefix = try self.by_prefix.getOrPut(self.allocator, prefix);
+        const hides = if (of_prefix.found_existing) of_prefix.value_ptr.* else null;
+        if (hides) |hidden| self.bindings.items[hidden].is_hidden = true;
+        of_prefix.value_ptr.* = at;
+        const of_namespace = self.by_namespace.getOrPutAssumeCapacity(namespace orelse "");
+        const before = if (of_namespace.found_existing) of_namespace.value_ptr.* else null;
+        of_namespace.value_ptr.* = at;
+        self.bindings.appendAssumeCapacity(.{ .prefix = prefix, .namespace = namespace, .hides = hides, .before = before });
+    }
+
+    /// The bindings from `start` on end, with their element.
+    fn unbind(self: *Writer, start: usize) void {
+        while (self.bindings.items.len > start) {
+            const ended = self.bindings.pop().?;
+            if (ended.hides) |hidden| {
+                self.bindings.items[hidden].is_hidden = false;
+                self.by_prefix.getPtr(ended.prefix).?.* = hidden;
+            } else _ = self.by_prefix.remove(ended.prefix);
+            if (ended.before) |before| self.by_namespace.getPtr(ended.namespace orelse "").?.* = before else _ = self.by_namespace.remove(ended.namespace orelse "");
+        }
     }
 
     fn generatePrefix(self: *Writer, namespace: ?[]const u8) ![]const u8 {
@@ -428,23 +482,18 @@ const Writer = struct {
             }
             try self.generated.append(self.allocator, prefix);
             errdefer _ = self.generated.pop();
-            try self.bindings.append(self.allocator, .{ .prefix = prefix, .namespace = namespace });
+            try self.bind(prefix, namespace);
             return prefix;
         }
     }
 
-    fn namespaceAttribute(self: *Writer, binding: Binding) !void {
+    fn namespaceAttribute(self: *Writer, binding: Declaration) !void {
         try self.attribute(if (binding.prefix.len == 0) null else "xmlns", if (binding.prefix.len == 0) "xmlns" else binding.prefix, binding.namespace orelse "");
     }
 
-    fn xmlAttribute(self: *Writer, element_value: *runtime.Instance, index: usize, attr: dom.element_attributes.Attribute, start: usize, ignore_default: bool) !void {
+    fn xmlAttribute(self: *Writer, names: *Names, attr: dom.element_attributes.Attribute, start: usize, ignore_default: bool) !void {
         // XML attributes steps 3.1–3.4: uniqueness by (namespace, local name).
-        if (self.well_formed) {
-            for (0..index) |i| {
-                const earlier = dom.element_attributes.at(element_value, i).?;
-                if (same(earlier.namespace, attr.namespace) and std.mem.eql(u8, earlier.local_name, attr.local_name)) return error.InvalidStateError;
-            }
-        }
+        if (self.well_formed and (try names.getOrPut(self.allocator, .{ .namespace = attr.namespace, .local = attr.local_name })).found_existing) return error.InvalidStateError;
         var prefix: ?[]const u8 = null;
         if (attr.namespace) |ns| {
             prefix = self.preferred(attr.prefix, ns);
@@ -468,7 +517,7 @@ const Writer = struct {
                 // https://wpt.fyi/results/domparsing/XMLSerializer-serializeToString.html?sha=df642c4142
                 if (attr.prefix != null and self.localPrefix(0, attr.prefix.?) == null) {
                     prefix = attr.prefix;
-                    try self.bindings.append(self.allocator, .{ .prefix = prefix.?, .namespace = ns });
+                    try self.bind(prefix.?, ns);
                 } else prefix = try self.generatePrefix(ns);
                 try self.namespaceAttribute(.{ .prefix = prefix.?, .namespace = ns });
             }
