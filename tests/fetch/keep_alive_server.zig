@@ -22,6 +22,9 @@ pub const KeepAliveServer = struct {
     asked: std.atomic.Value(u32) = .init(0),
     /// A request for `held_path` waits for this.
     released: std.atomic.Value(bool) = .init(false),
+    /// The last request's head, for a client that has one request at a time.
+    last: [1024]u8 = undefined,
+    last_len: std.atomic.Value(usize) = .init(0),
 
     pub const held_path = "/held";
 
@@ -84,6 +87,9 @@ pub const KeepAliveServer = struct {
             };
             const head = reader.interface.buffered()[0..head_end];
             const held = std.mem.startsWith(u8, head, "GET " ++ held_path ++ " ");
+            const kept = @min(head.len, self.last.len);
+            @memcpy(self.last[0..kept], head[0..kept]);
+            self.last_len.store(kept, .release);
             reader.interface.toss(head_end + "\r\n\r\n".len);
             const number = self.asked.fetchAdd(1, .acq_rel);
             const whole = (number / self.group + 1) * self.group;

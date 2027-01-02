@@ -92,11 +92,13 @@ pub fn call_query(instance: *runtime.Instance, permissionDesc: runtime.JSValue) 
     const promise = try engine.retainValue(realm, capability.promiseValue().?);
     errdefer promise.release();
     const task = try realm.allocator.create(QueryTask);
+    errdefer realm.allocator.destroy(task);
     task.* = .{
         .allocator = realm.allocator,
         .realm = realm,
         .capability = capability,
         .descriptor = descriptor,
+        .asked = try .now(realm, descriptor),
     };
     // Step 8: create the status in the task, so no native platform object is
     // held across turns. enqueue takes the record, including on queue drop.
@@ -212,13 +214,40 @@ fn permissionKey(realm: runtime.Context, global: *runtime.Instance, settings: do
     return try std.mem.concat(realm.allocator, u8, &.{ top_site, "\x00", requester_site });
 }
 
+/// What a query finds as the page asks (step 8: the steps run in parallel from the call on). A change after that is one that the page hears of: read in the
+/// task, which a client's command may come before, it was the first state, and no `change` told of it (GitHub #2672). Chrome's browser process has the
+/// page's question first, for it was sent first.
+const Asked = struct {
+    /// The permission key. OWNED; null: nobody can say anything of it.
+    key: ?[]u8 = null,
+    /// What it is where nobody has said anything.
+    fallback: permissions.PermissionState,
+    state: permissions.PermissionState,
+
+    fn now(realm: runtime.Context, descriptor: permissions.PermissionDescriptor) error{OutOfMemory}!Asked {
+        // Permission state 5.1 step 2: read the settings' secure-context
+        // flag once for both the key and fallback. The Window hook computes
+        // it from the document and ancestors.
+        const global = relevantGlobal(realm);
+        const settings = if (global) |g| dom.global_settings.of(g) else null;
+        const secure = if (settings) |s| s.is_secure_context(global.?) and isAllowedByPolicy(global.?, descriptor.name) else false;
+        const key = if (secure) try permissionKey(realm, global.?, settings.?, descriptor) else null;
+        const is_top_level_origin = if (global) |g| dom.global_settings.hasTopLevelOrigin(g) catch false else false;
+        const fallback = queryState(secure, is_top_level_origin, descriptor);
+        const store = if (key != null) if (realm.browserScope()) |scope| scope.existing(permissions.BrowserStore) else null else null;
+        const said = if (store) |its| its.get(key.?, descriptor) else null;
+        return .{ .key = key, .fallback = fallback, .state = permissions.query.resultState(descriptor, said orelse fallback) };
+    }
+};
+
 /// The feature task owns only a capability, its existing runtime Context,
-/// and a value copy of the descriptor. It holds no Instance.
+/// and values: the descriptor, and what was there as the page asked. It holds no Instance.
 const QueryTask = struct {
     allocator: std.mem.Allocator,
     realm: runtime.Context,
     capability: engine.PromiseCapability,
     descriptor: permissions.PermissionDescriptor,
+    asked: Asked,
 
     fn run(data: ?*anyopaque) void {
         const self: *QueryTask = @ptrCast(@alignCast(data.?));
@@ -233,26 +262,13 @@ const QueryTask = struct {
 
     fn steps(data: ?*anyopaque) void {
         const self: *QueryTask = @ptrCast(@alignCast(data.?));
-        // Query step 8.3 runs in the task, not when query() was called:
-        // an override can change while the promise is waiting in the queue.
-        // Permission state 5.1 step 2: read the settings' secure-context
-        // flag once for both the key and fallback. The Window hook computes
-        // it from the document and ancestors; never cache it across tasks.
-        const global = relevantGlobal(self.realm);
-        const settings = if (global) |g| dom.global_settings.of(g) else null;
-        const secure = if (settings) |s| s.is_secure_context(global.?) and isAllowedByPolicy(global.?, self.descriptor.name) else false;
-        var key = if (secure) permissionKey(self.realm, global.?, settings.?, self.descriptor) catch {
-            engine.rejectPromise(&self.capability, runtime.JSValue.fromStringRef("Permission query allocation failed")) catch {};
-            return;
-        } else null;
-        defer if (key) |owned| self.allocator.free(owned);
-        const is_top_level_origin = if (global) |g| dom.global_settings.hasTopLevelOrigin(g) catch false else false;
         // 8.1-8.3 and 6.3.1: EventTarget construction, [[query]], name and
         // the computed state, all in the Permissions object's relevant realm.
         const status = interfaces.PermissionStatus.initWith(self.allocator, self.realm, .{
             .permission_descriptor = self.descriptor,
-            .permission_state = queryState(secure, is_top_level_origin, self.descriptor),
-            .permission_key_owner = &key,
+            .permission_state = self.asked.fallback,
+            .permission_asked = self.asked.state,
+            .permission_key_owner = &self.asked.key,
         }) catch {
             engine.rejectPromise(&self.capability, runtime.JSValue.fromStringRef("Permission status allocation failed")) catch {};
             return;
@@ -263,6 +279,7 @@ const QueryTask = struct {
 
     fn finish(self: *QueryTask) void {
         engine.releasePromiseCapability(&self.capability);
+        if (self.asked.key) |key| self.allocator.free(key);
         self.allocator.destroy(self);
     }
 };

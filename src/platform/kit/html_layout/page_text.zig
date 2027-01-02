@@ -1168,7 +1168,8 @@ const Made = struct {
             .baseline = Font.of(self.style).ascent(),
             .level = run.level,
             .spread = run.spread,
-            .spreads_last = run.spreads_last,
+            .spreads_last = run.ends.spreads,
+            .halves = .{ .first = @intCast(first), .last = @intCast(last), .opens = run.ends.halves_first, .closes = run.ends.halves_last, .han = run.han },
             .under = self.under,
             .ideographic = self.ideographic,
         });
@@ -1279,6 +1280,8 @@ pub const Drawn = struct {
     begins_line: bool = false,
     /// The hyphen that the line ends with is written.
     has_hyphen: bool = false,
+    /// The letter is a mark without its empty half (`Letters.Letter`).
+    is_halved: bool = false,
     /// Its font has something to see for U+0020 (text_writer.zig).
     shows_spaces: bool = false,
     /// How many spaces were passed on the line since its last letter, and how many there were at the end of the line before.
@@ -1383,13 +1386,19 @@ pub const Drawn = struct {
                 const character = text_metrics.decoded(self.shown, &at);
                 const own = self.shown[0..at];
                 self.shown = self.shown[at..];
-                const font: Font = .of(self.styleOn(line));
+                var font: Font = .of(self.styleOn(line));
+                if (line.halves.han != .unsaid) font.han = line.halves.han;
                 // (The spacing of a letter is behind all of it.)
                 var behind: usize = 0;
                 const goes_on = font.letter_spacing != 0 and self.shown.len != 0 and text_metrics.isSpacingMark(text_metrics.decoded(self.shown, &behind));
-                const width = font.width(own) - if (goes_on) font.letter_spacing else 0;
-                const x = self.x;
+                var width = font.width(own) - if (goes_on) font.letter_spacing else 0;
+                var x = self.x;
                 self.x += width;
+                if (font.trim != .space_all and character >= 0x2018) if (font.halfIn(if (isTurned(line)) mirrored(character) else character)) |half| {
+                    // (A mark without its empty half stands where the font has it then. With `trim-all` its width says it already.)
+                    if (self.is_halved or font.trim == .trim_all) x += if (isTurned(line)) -half[0] else half[0];
+                    if (self.is_halved) width += half[1];
+                };
                 if (isSpace(own[0]) and !(self.shows_spaces and own[0] == ' ')) {
                     self.spaces +|= 1;
                     continue;
@@ -1422,6 +1431,7 @@ pub const Drawn = struct {
             const text: *const Text = if (line.under) |under| &under.text else &self.text;
             self.shown = text.shownFor(before, self.letters.?.at - before);
             self.x = letter.left;
+            self.is_halved = letter.is_halved;
         }
     }
 
@@ -1908,6 +1918,8 @@ fn lettersOf(line: *const Line, style: *const LayoutStyle, text: Text) Letters {
     letters.hyphen = line.hyphen;
     letters.spread = line.spread;
     letters.spreads_last = line.spreads_last;
+    letters.halves = line.halves;
+    if (line.halves.han != .unsaid) letters.font.han = line.halves.han;
     letters.ideographic = line.ideographic;
     // (A tab is a part of its line by itself: inline.zig `spansOf`.)
     if (line.last - line.first == 1) letters.tab = .{ .wide = line.right - line.left - line.hyphen };

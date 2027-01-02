@@ -164,3 +164,162 @@ fn fractionPlaces() !void {
 test "a fraction is drawn within its width" {
     try helpers.onFreshThread(fractionPlaces);
 }
+
+/// WPT css/css-ruby/ruby-overhang-spaces-020.html, whose two pages both had full brackets as long as "halt" did nothing. Chrome 160 alone has `ruby-overhang: spaces`.
+fn halvedBesideRuby() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try open();
+    defer page.close();
+    try page.run(
+        \\const wide = (css, before, behind) => { const d = document.createElement('div'); d.style.cssText = `font: 20px noto; position: absolute; white-space: nowrap; text-spacing-trim: space-all; ruby-overhang: spaces; ruby-align: center`; d.innerHTML = `あ<i style='font-style: normal; ${css}'>${before}</i><ruby>あ<rt>ああああああああ</rt></ruby><i style='font-style: normal; ${css}'>${behind}</i>あ`; document.body.append(d); const w = d.getBoundingClientRect().width; d.remove(); return Math.round(10 * w) / 10; };
+        \\const halt = 'font-feature-settings: "halt"', rows = [];
+        \\// The small text is four em wide over one. Beside full brackets it goes over their empty halves, and halved ones have none.
+        \\for (const [before, behind] of [['）', '（'], ['。', '「'], ['（', '）'], ['・', '・']]) rows.push(`${before}${behind} ${wide('', before, behind)} ${wide(halt, before, behind)}`);
+        \\said = `${said}\n${rows.join('\n')}`;
+    );
+    const answer = try page.evaluate("said");
+    defer testing.allocator.free(answer);
+    try testing.expectEqualStrings(
+        \\there
+        \\）（ 140 140
+        \\。「 140 140
+        \\（） 160 140
+        \\・・ 150 140
+    , answer);
+}
+
+test "the small text of a ruby goes over the empty half of a bracket, and over none that a feature took away" {
+    try helpers.onFreshThread(halvedBesideRuby);
+}
+
+/// `text-spacing-trim` (CSS Text 4, 8.5; GitHub #2657). The widths and the edges of each letter are Chrome 160's, but for `trim-both` and `trim-all`, which it does
+/// not know: those are as the specification has them. Firefox 162 and Safari 27.3 do not know the property, and have everything as with `space-all`.
+fn trimmedWidths() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try open();
+    defer page.close();
+    try page.run(
+        \\const box = (html, css) => { const s = document.createElement('div'); s.style.cssText = `font: 100px noto; white-space: pre; position: absolute; ${css}`; s.innerHTML = html; document.body.append(s); return s; };
+        \\const wide = (html, css) => { const s = box(html, css), r = s.getBoundingClientRect(); s.remove(); return Math.round(css.includes('vertical') ? r.height : r.width); };
+        \\const edges = (html, css) => { const s = box(html, css), all = s.getBoundingClientRect(), out = [], texts = document.createTreeWalker(s, NodeFilter.SHOW_TEXT);
+        \\  while (texts.nextNode()) { const node = texts.currentNode; for (let i = 0; i < node.length; i++) { const r = document.createRange(); r.setStart(node, i); r.setEnd(node, i + 1); const b = r.getBoundingClientRect(); out.push(`${node.data[i]}${Math.round(b.left - all.left)}-${Math.round(b.right - all.left)}${b.top - all.top > 50 ? '(2)' : ''}`); } }
+        \\  s.remove(); return out.join(' '); };
+        \\const pairs = ['国（（国', '国（）国', '国）（国', '国））国', '国）・国', '国）　国', '国・（国', '国　（国', '（国', '国）', '国。（国', '国。）国', '国：）国', '国）<span>（国</span>', '国<span>）</span>）国'], rows = [];
+        \\for (const css of ['', 'text-spacing-trim: space-all', 'text-spacing-trim: trim-start', 'text-spacing-trim: trim-both', 'text-spacing-trim: trim-all', 'writing-mode: vertical-rl', 'font-feature-settings: "halt"', 'font-kerning: none'])
+        \\  rows.push(`${css}: ${pairs.map((text) => wide(text, css)).join(' ')}`);
+        \\for (const css of ['"halt"', '"palt"', '"vhal"', '"vpal"']) rows.push(`down, ${css}: ${['国（（国', '（国', '「１２」'].map((text) => wide(text, `writing-mode: vertical-rl; text-spacing-trim: space-all; font-feature-settings: ${css}`)).join(' ')}`);
+        \\for (const [html, css] of [['国））（国', ''], ['国）<span>（国</span>', ''], ['国<span>）</span>）国', ''], ['国国国）国国国）', 'width: 400px; white-space: normal'], ['国国国）国国国）', 'width: 350px; white-space: normal'], ['（国国国（国国国', 'width: 400px; white-space: normal'],
+        \\  ['（国国国（国国国', 'width: 400px; white-space: normal; text-spacing-trim: trim-start'], ['（国国国（国国国', 'width: 400px; white-space: normal; text-spacing-trim: space-first']]) rows.push(`${html} ${css} | ${edges(html, css)}`);
+        \\// The narrowest and the widest that a box is for its text; an element's padding between two marks, which is none for them, a picture, and a larger mark behind a smaller one, where that one loses its half.
+        \\for (const css of ['width: min-content', 'width: max-content', 'width: min-content; text-spacing-trim: trim-start', 'width: max-content; text-spacing-trim: trim-start']) rows.push(`${css}: ${['国）国', '（国', '国）（国', '国））国', '）（', '国）'].map((text) => wide(text, `white-space: normal; ${css}`)).join(' ')}`);
+        \\rows.push(['国）<span style="padding-left: 20px">（国</span>', '国）<img style="width: 0">（国', '国）<br>（国', '国）<wbr>（国', '国）<span style="font-size: 150px">（国</span>', '<span style="font-size: 150px">国）</span>（国'].map((text) => wide(text, '')).join(' '));
+        \\const c = document.createElement('canvas').getContext('2d'), i = document.createElement('input'); c.font = '100px noto'; i.style.cssText = 'font: 100px noto; width: 100px; border: 0; padding: 0'; i.value = '国）（国国'; document.body.append(i);
+        \\// At the end of a line that lacks half a letter a bracket gives its half up, and a full stop, a comma and a colon do not (docs/deviations.md).
+        \\rows.push(['）', '」', '、', '。', '：'].map((mark) => edges(`国国国${mark}国国`, 'width: 350px; white-space: normal').split(' ').filter((one) => !one.includes('(2)')).length).join(' '));
+        \\// By the letters that the font has for the language: a colon and a comma in the middle of their square are none that close, and the quotation marks of Japanese are narrow.
+        \\for (const language of ['ja', 'zh-hans', 'zh-hant']) rows.push(`${language}: ${['国：）国', '国、）国', '国）”（国'].map((text) => wide(`<span lang=${language}>${text}</span>`, '')).join(' ')}`);
+        \\// Two elements of one style in two languages, at the same time.
+        \\const two = box('<div lang=ja>国：）国</div><div lang=zh-hans>国：）国</div><div lang=zh-hant>国。）国</div>', 'width: max-content'); rows.push([...two.children].map((one) => { const r = document.createRange(); r.selectNodeContents(one); return Math.round(r.getBoundingClientRect().width); }).join(' ')); two.remove();
+        \\// Each letter upright takes an em of a line that goes down, and half of one where "vhal" says so.
+        \\rows.push(['', 'text-spacing-trim: space-all; font-feature-settings: "vhal"', 'text-spacing-trim: space-all'].map((css) => wide('国）（国', `writing-mode: vertical-rl; text-orientation: upright; ${css}`)).join(' '));
+        \\// For traditional Chinese a colon stands on a line that goes down as it does along one, and the font has no half of it then.
+        \\rows.push(['ja', 'zh-hant'].map((language) => wide(`<span lang=${language}>国：（国</span>`, 'writing-mode: vertical-rl')).join(' '));
+        \\// A quotation mark that opens begins a line in Chinese, and may lose its half there, where nothing follows it too.
+        \\for (const language of ['ja', 'zh-hans']) { const s = box('国国国国“', 'width: 400px; white-space: normal; text-spacing-trim: trim-start'); s.lang = language; const r = document.createRange(); r.setStart(s.firstChild, 4); r.setEnd(s.firstChild, 5); const mark = r.getBoundingClientRect(); rows.push(`${language} “ ${Math.round(mark.left - s.getBoundingClientRect().left)} ${Math.round(mark.width)}`); s.remove(); }
+        \\{ const s = box('国国国「“', 'width: 400px; white-space: normal; text-spacing-trim: space-all'); s.lang = 'zh-hans'; const r = document.createRange(); r.setStart(s.firstChild, 3); r.setEnd(s.firstChild, 5); rows.push(`「“ on ${new Set([...r.getClientRects()].map((one) => one.top)).size} line`); s.remove(); }
+        \\rows.push(`in a canvas ${Math.round(c.measureText('国）（国').width)}, in a field ${i.scrollWidth}`);
+        \\said = `${said}\n${rows.join('\n')}`;
+    );
+    const answer = try page.evaluate("said");
+    defer testing.allocator.free(answer);
+    try testing.expectEqualStrings(
+        \\there
+        \\: 350 400 350 350 350 350 350 350 200 200 350 350 400 350 350
+        \\text-spacing-trim: space-all: 400 400 400 400 400 400 400 400 200 200 400 400 400 400 400
+        \\text-spacing-trim: trim-start: 350 400 350 350 350 350 350 350 150 200 350 350 400 350 350
+        \\text-spacing-trim: trim-both: 350 400 350 350 350 350 350 350 150 150 350 350 400 350 350
+        \\text-spacing-trim: trim-all: 300 300 300 300 300 350 300 350 150 150 300 300 300 300 300
+        \\writing-mode: vertical-rl: 350 400 350 350 350 350 350 350 200 200 350 350 400 350 350
+        \\font-feature-settings: "halt": 300 300 300 300 300 350 300 350 150 150 300 300 300 300 300
+        \\font-kerning: none: 350 400 350 350 350 350 350 350 200 200 350 350 400 350 350
+        \\down, "halt": 400 200 400
+        \\down, "palt": 400 200 400
+        \\down, "vhal": 300 150 300
+        \\down, "vpal": 300 150 284
+        \\国））（国  | 国0-100 ）100-150 ）150-250 （250-300 国300-400
+        \\国）<span>（国</span>  | 国0-100 ）100-200 （200-250 国250-350
+        \\国<span>）</span>）国  | 国0-100 ）100-150 ）150-250 国250-350
+        \\国国国）国国国） width: 400px; white-space: normal | 国0-100 国100-200 国200-300 ）300-400 国0-100(2) 国100-200(2) 国200-300(2) ）300-400(2)
+        \\国国国）国国国） width: 350px; white-space: normal | 国0-100 国100-200 国200-300 ）300-350 国0-100(2) 国100-200(2) 国200-300(2) ）300-350(2)
+        \\（国国国（国国国 width: 400px; white-space: normal | （0-100 国100-200 国200-300 国300-400 （0-100(2) 国100-200(2) 国200-300(2) 国300-400(2)
+        \\（国国国（国国国 width: 400px; white-space: normal; text-spacing-trim: trim-start | （0-50 国50-150 国150-250 国250-350 （0-50(2) 国50-150(2) 国150-250(2) 国250-350(2)
+        \\（国国国（国国国 width: 400px; white-space: normal; text-spacing-trim: space-first | （0-100 国100-200 国200-300 国300-400 （0-50(2) 国50-150(2) 国150-250(2) 国250-350(2)
+        \\width: min-content: 200 200 200 250 100 200
+        \\width: max-content: 300 200 350 350 150 200
+        \\width: min-content; text-spacing-trim: trim-start: 200 150 200 250 100 200
+        \\width: max-content; text-spacing-trim: trim-start: 300 150 350 350 150 200
+        \\370 400 200 400 450 450
+        \\4 4 2 2 2
+        \\ja: 400 350 398
+        \\zh-hans: 350 350 400
+        \\zh-hant: 400 400 400
+        \\400 350 400
+        \\350 300 400
+        \\350 400
+        \\ja “ 100 48
+        \\zh-hans “ 0 50
+        \\「“ on 1 line
+        \\in a canvas 350, in a field 450
+    , answer);
+}
+
+test "one of two empty halves beside one another is taken away, and one at the edge of a line where the style says so" {
+    try helpers.onFreshThread(trimmedWidths);
+}
+
+/// The pixels of `text` in `css`, which the caller frees.
+fn pictureOf(page: helpers.Page, css: []const u8, text: []const u8) ![]u8 {
+    const source = try std.fmt.allocPrint(testing.allocator, "document.body.style.margin = 0; document.body.innerHTML = `<style>i {{ font-style: normal; font-feature-settings: \"halt\", \"vhal\" }}</style><div lang=ja style='font: 40px/50px noto; width: 200px; height: 150px; {s}'>{s}</div>`", .{ css, text });
+    defer testing.allocator.free(source);
+    try page.run(source);
+    try page.settle();
+    const area: platform.Rect = .{ .width = 200, .height = 150 };
+    const window = page.browser.traversableWindow(page.browser.hostTraversableId() orelse return error.NoPage) orelse return error.NoPage;
+    var picture = (try html.page_picture.of(try interfaces.Window.get_document(window), area, testing.allocator)) orelse return error.NoPicture;
+    defer picture.deinit();
+    return html.page_picture.pixels(&picture, area, 1, .white, testing.allocator);
+}
+
+fn trimmedPictures() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try open();
+    defer page.close();
+    var wrong: usize = 0;
+    // A text, and the same with what is trimmed written out.
+    for ([_][2][]const u8{
+        .{ "国（（国", "国（<i>（</i>国" },
+        .{ "国））国", "国<i>）</i>）国" },
+        .{ "国）（国", "国）<i>（</i>国" },
+        .{ "国）・国", "国<i>）</i>・国" },
+        .{ "国。「国", "国。<i>「</i>国" },
+        .{ "国）<b style='font-weight: normal'>（国</b>", "国）<i>（</i>国" },
+    }) |row| for ([_][]const u8{ "", "writing-mode: vertical-rl; " }) |mode| {
+        errdefer std.debug.print("{s} {s}\n", .{ mode, row[0] });
+        var css: [96]u8 = undefined;
+        const seen = try pictureOf(page, mode, row[0]);
+        defer testing.allocator.free(seen);
+        const wanted = try pictureOf(page, try std.fmt.bufPrint(&css, "{s}text-spacing-trim: space-all", .{mode}), row[1]);
+        defer testing.allocator.free(wanted);
+        const plain = try pictureOf(page, try std.fmt.bufPrint(&css, "{s}text-spacing-trim: space-all", .{mode}), row[0]);
+        defer testing.allocator.free(plain);
+        if (!std.mem.eql(u8, seen, wanted) or std.mem.eql(u8, seen, plain)) {
+            std.debug.print("{s}{s}: as written out {}, as without {}\n", .{ mode, row[0], std.mem.eql(u8, seen, wanted), std.mem.eql(u8, seen, plain) });
+            wrong += 1;
+        }
+    };
+    try testing.expectEqual(0, wrong);
+}
+
+test "a mark without its empty half is drawn as the font has it, along a line and down one" {
+    try helpers.onFreshThread(trimmedPictures);
+}

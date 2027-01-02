@@ -48,6 +48,7 @@ const first_line = @import("first_line.zig");
 const scratch_arena = @import("scratch_arena.zig");
 const style_mod = @import("style.zig");
 const joining = @import("glyphs").joining;
+const trims = @import("trims.zig");
 const text_metrics = @import("text_metrics.zig");
 const machine_fonts = @import("machine_fonts.zig");
 
@@ -123,7 +124,8 @@ pub const Piece = struct {
         splits: bool = false,
         /// Of a positioned box: white space stands before it in the same inline box, which collapsed (`Collector.collapsed_at`).
         behind_space: bool = false,
-        _: u1 = 0,
+        /// It has a mark of Chinese or Japanese with an empty half (trims.zig; `Collector.edges`).
+        marks: bool = false,
     };
 };
 
@@ -209,6 +211,8 @@ pub const Readings = struct {
 
     /// The pieces of block `index` are kept, if no word of it has a hyphen or room behind it that is only seen where a line ends, or does not.
     pub noinline fn keep(self: *Readings, allocator: Allocator, index: Index, collector: *const Collector) Allocator.Error!void {
+        // (Nor if a mark of it is less wide at the edge of a line: trims.zig.)
+        if (collector.edges.any()) return;
         const pieces = collector.pieces.items;
         const size = pieces.len * @sizeOf(Short);
         if (self.bytes != 0 and self.bytes + size > most) self.forget(allocator, most);
@@ -250,6 +254,10 @@ pub const Collector = struct {
     around: Index = box_tree.none,
     /// The last letter, or space, that text which comes next may be a pair with, and its piece (`joins`).
     letter: ?LastLetter = null,
+    /// It may be one for the marks of Chinese and Japanese alone, whose empty halves the margins and paddings of an element are not between (Chrome 160): see `lastOf`.
+    letter_is_apart: bool = false,
+    /// The marks at the ends of the pieces that lose their empty half by where their line begins and ends.
+    edges: *const trims.Edges = &trims.no_edges,
     /// The last piece is the column of a ruby, but for edges, and so far its small text may go over the text that comes next.
     over: ?struct { piece: usize, by: f64, spaces: bool, size: f64 } = null,
     /// How far the small text of the atomic inline that is laid out next, or was laid out last, goes beyond what it is over (`asksBeyond`). (Not here: this is on the stack, once for each box around.)
@@ -291,7 +299,7 @@ pub const Collector = struct {
             .word, .space => {},
             .open, .close => invariant.fail(@src(), "the edge of an inline box is `emitEdge`'s"),
             .atomic, .out_of_flow, .word_break => {
-                self.letter = null;
+                if (piece.kind == .out_of_flow) self.letter_is_apart = true else self.letter = null;
                 if (piece.kind == .atomic) self.before = null;
                 if (piece.kind != .out_of_flow) self.over = null;
             },
@@ -316,7 +324,7 @@ pub const Collector = struct {
             .isolate, .isolate_override, .plaintext => true,
             .normal, .embed, .bidi_override => style.vertical_align.kind != .baseline or style.vertical_align.baseline != .auto,
         };
-        if (apart or edge[0] != 0 or edge[1] != 0 or edge[2] != 0) self.letter = null;
+        if (apart or edge[0] != 0 or edge[1] != 0 or edge[2] != 0) self.letter_is_apart = true;
         if (style.frames_each_piece) self.keepsEdges(kind, style);
     }
 
@@ -657,7 +665,11 @@ pub const Collector = struct {
                         room += wide;
                         continue;
                     }
-                    return @min(wanted, room + wide * emptyPartOf(letter, side == .before));
+                    const empty = emptyPartOf(letter, side == .before);
+                    if (empty == 0) return @min(wanted, room);
+                    // (Of one that a feature of its font has halved nothing is left that is empty: what has ink is as wide as it was.)
+                    const whole = font.width("\u{6C34}");
+                    return @min(wanted, room + @max(0, wide - (1 - empty) * whole));
                 }
             }
             if (side == .before and i == 0 or side == .behind and i + 1 == self.pieces.items.len) break;
@@ -724,7 +736,12 @@ pub const Collector = struct {
     }
 
     /// A letter that text which comes next may be a pair with, and its piece. `is_joined`: to the one before it (Arabic). `is_spaced`: its text has room between letters and ideographs.
-    const LastLetter = struct { cp: u21, is_joined: bool = false, is_spaced: bool = true, piece: usize, face: *const text_metrics.Face, size: f64 };
+    const LastLetter = struct { cp: u21, is_joined: bool = false, is_spaced: bool = true, closes: bool = false, piece: usize, face: *const text_metrics.Face, size: f64 };
+
+    /// `letter`, where nothing is between it and the text that comes.
+    fn lastOf(self: *const Collector) ?LastLetter {
+        return if (self.letter_is_apart) null else self.letter;
+    }
 
     /// One text while it is gone over.
     const Passage = struct {
@@ -745,6 +762,10 @@ pub const Collector = struct {
         /// The letter before the text, in another element: there may be room between the two, in another font too (CSS Text 4 8.4). Only where both texts have it: Chrome 160. (The text goes by the
         /// innermost element around both.)
         first: ?LastLetter = null,
+        /// It was asked in which language the text is, for its marks (`asksLanguage`).
+        knows_language: bool = false,
+        /// The word begins with a mark that loses its empty half for what is before it (`loses`).
+        is_halved: bool = false,
 
         fn spaceWidth(self: *Passage) f64 {
             if (self.space == null) self.space = self.font.spaceWidth();
@@ -758,13 +779,25 @@ pub const Collector = struct {
         self.ctx.scratch.texts += 1;
         const begun = self.pieces.items.len;
         defer if (self.over != null) self.comesUnder(begun);
-        const box = self.ctx.tree.get(index);
-        const style = box.style;
         // Read from the source (borrowed until its next read: nothing below
         // reads it again before the text is segmented).
         var read: text_metrics.Text = if (self.ahead == index) .same(self.ahead_text) else box_tree.shownForLines(self.ctx.tree, self.ctx.reader, index);
-        var data = read.shown;
+        const data = read.shown;
         const font = self.ctx.tree.fontOf(index);
+        const face = font.face;
+        const closes = if (self.letter) |last| last.closes else false;
+        return if (font.trim != .space_all and (closes or trims.mayBeIn(data, face.base != null or face.page != null or self.place.cp >= 0x2E80)) or closes) self.textWithMarks(index, &read, &font, closes) else @call(.always_inline, textWith, .{ self, false, index, &read, &font, false });
+    }
+
+    noinline fn textWithMarks(self: *Collector, index: Index, read: *text_metrics.Text, font: *const Font, closes: bool) Allocator.Error!void {
+        return self.textWith(true, index, read, font, closes);
+    }
+
+    /// `has_marks`: there may be marks in it whose empty halves matter (trims.zig `mayBeIn`), or one before it. A text without any, as nearly all are, asks nothing for them: this is there twice.
+    fn textWith(self: *Collector, comptime has_marks: bool, index: Index, read: *text_metrics.Text, font: *const Font, closes: bool) Allocator.Error!void {
+        const box = self.ctx.tree.get(index);
+        const style = box.style;
+        var data = read.shown;
         const face = font.face;
         const collapse = style.white_space_collapse == .collapse or style.white_space_collapse == .preserve_breaks;
         // (A line break in a ruby is as white space: CSS Ruby 1 2.2.)
@@ -776,16 +809,18 @@ pub const Collector = struct {
         const whole = rules.words != .break_all and rules.strictness != .anywhere;
         if (wrap and style.overflow_wrap != .normal) self.may_split = true;
         if (style.fonts != null and style.line_height.kind == .normal) self.mixes_fonts = true;
-        var it: Passage = .{ .index = index, .font = font, .word = .{ .autospace = font.autospace } };
+        var it: Passage = .{ .index = index, .font = font.*, .word = .{ .autospace = font.autospace } };
+        if (has_marks) it.word.trim, it.word.on = .{ font.trim, font.line() };
         // A text is shaped as one through the elements that it is in, as far as its font goes (Blink's InlineNode::ShapeText).
-        if (self.letter) |last| if (last.face == face and last.size == font.size) {
+        if (self.lastOf()) |last| if (last.face == face and last.size == font.size) {
             it.word.before = last.cp;
             it.word.is_joined = last.is_joined;
             it.ended = last.piece;
         };
-        if (self.letter) |last| if (it.word.autospace.any()) {
+        if (self.lastOf()) |last| if (it.word.autospace.any()) {
             it.first = last;
         };
+        if (has_marks) it.word.autospace.closes = closes;
         if (self.words) |words| words.begin();
         defer if (self.words) |words| words.finish(data.len);
         var i: usize = if (self.skips) self.skipped(data, 0) else 0;
@@ -794,7 +829,7 @@ pub const Collector = struct {
             // A word begins behind a space, or goes on.
             if (whole and it.behind != .told and face.letters[first] != 0) {
                 if (it.start == null) {
-                    _ = self.joins(&it, first);
+                    _ = self.joins(has_marks, &it, first, false);
                     it.start = i;
                 }
                 i = it.word.addWord(face, data, i);
@@ -819,7 +854,7 @@ pub const Collector = struct {
                     if (!collapse) {
                         const tab = first == '\t';
                         if (tab) self.has_tabs = true;
-                        if (!tab) _ = self.joins(&it, ' ');
+                        if (!tab) _ = self.joins(has_marks, &it, ' ', false);
                         // Under break-spaces one takes up room as a letter does,
                         // with a break after it (CSS Text 3 3, `break-spaces`).
                         const width = it.spaceWidth();
@@ -833,14 +868,14 @@ pub const Collector = struct {
                             self.settle(&it, data[0..i]);
                             const is_none = isNoSpace(self.ctx.tree, self.ctx.reader, index, i, if (i == 0) self.before else segment_breaks.lastOf(data[0..i]));
                             // (That one read others, and this one has to be read again.)
-                            read = box_tree.shownForLines(self.ctx.tree, self.ctx.reader, index);
+                            read.* = box_tree.shownForLines(self.ctx.tree, self.ctx.reader, index);
                             data = read.shown;
                             if (is_none) {
                                 i = self.skipped(data, i);
                                 continue;
                             }
                         }
-                        const by = self.joins(&it, ' ');
+                        const by = self.joins(has_marks, &it, ' ', false);
                         if (by != 0) self.beside_space = .{ .piece = it.ended, .by = by };
                         try self.append(.{ .kind = .space, .box = index, .width = it.spaceWidth(), .collapsible = true, .break_after = wrap, .from = @intCast(i), .len = 1 });
                         self.stood(&it, ' ');
@@ -867,6 +902,8 @@ pub const Collector = struct {
                 continue;
             }
             if (!self.turns) self.turns = bidi.turns(cp);
+            const matters = has_marks and trims.mayMatter(cp);
+            if (matters and cp >= 0x3000 and !it.knows_language and trims.isOne(cp)) try self.asksLanguage(&it, cp);
             if (cp > 0xFF and !self.mixes_fonts and style.line_height.kind == .normal) self.mixes_fonts = machine_fonts.isAskedFor(face.base orelse face, cp);
             const space_before = it.behind == .space;
             self.settle(&it, data[0..i]);
@@ -874,6 +911,7 @@ pub const Collector = struct {
             const hyphen = self.hyphenBehind(&it);
             const last = self.place.cp;
             var may_end = self.place.takes(rules, cp, data[next..]);
+            if (!may_end and matters and (cp == 0x201C or cp == 0x2018)) may_end = self.opensInChinese(index, rules, last);
             if (!may_end and unspaced.mayBe(cp)) may_end = try self.beginsWord(rules, cp, data, i, last);
             // CSS Text 3 4.1.2: "other space separators" at a line's end hang there, and what may stand before one is no line's end (UAX #14 LB21).
             if (cp >= 0x1680 and isOtherSeparator(cp)) {
@@ -881,7 +919,7 @@ pub const Collector = struct {
                     // "Any preserved white space or other space separators always take up space", with "a soft wrap opportunity" behind each (3, `break-spaces`).
                     if (it.start != null) try self.wordEnds(&it, data, i, wrap and rules.strictness == .anywhere, 0) else if (may_end and !space_before) self.meets(false) else if (goes_on) self.goesOn();
                     self.lineMayEndInWord(&it, style);
-                    _ = self.joins(&it, cp);
+                    _ = self.joins(has_marks, &it, cp, matters);
                     try self.append(.{ .kind = .word, .box = index, .width = font.width(data[i..next]), .break_after = wrap, .from = @intCast(i), .len = @intCast(next - i) });
                     self.stood(&it, cp);
                     self.after_space = false;
@@ -890,7 +928,7 @@ pub const Collector = struct {
                     continue;
                 }
                 if (it.start != null) try self.wordEnds(&it, data, i, false, 0) else if (may_end and !space_before) self.meets(false) else if (goes_on) self.goesOn();
-                _ = self.joins(&it, cp);
+                _ = self.joins(has_marks, &it, cp, matters);
                 self.has_tabs = true;
                 try self.append(.{ .kind = .space, .box = index, .width = font.width(data[i..next]), .hangs = wrap or collapse, .rare = .{ .separator = true, .hangs_always = collapse, .trims = collapse and cp == 0x1680 }, .from = @intCast(i), .len = @intCast(next - i) });
                 self.stood(&it, cp);
@@ -906,29 +944,43 @@ pub const Collector = struct {
                     if (may_end and wrap) before.break_after = true else if (goes_on) self.lineMayEndInWord(&it, style);
                     if (may_end and before.kind == .word) before.rare.may_stretch = self.spreads;
                 } else if (may_end and !space_before) self.meets(false) else if (goes_on) self.goesOn();
-                _ = self.joins(&it, cp);
+                _ = self.joins(has_marks, &it, cp, matters);
                 it.start = i;
             } else if (may_end and (wrap or self.spreads) and !read.isInside(i)) {
                 try self.wordEnds(&it, data, i, wrap, hyphen);
                 self.pieces.items[self.pieces.items.len - 1].rare.may_stretch = self.spreads;
-                _ = self.joins(&it, cp);
+                _ = self.joins(has_marks, &it, cp, matters);
                 it.start = i;
             }
-            it.word.add(face, cp);
+            it.word.addKnown(has_marks, face, cp, matters);
             if (whole and face.letters[first] != 0) it.behind = .alphanumeric;
             i = next;
         }
         if (it.start != null) try self.wordEnds(&it, data, data.len, false, self.hyphenBehind(&it));
         if (segment_breaks.lastOf(data)) |cp| self.before = cp;
         self.settle(&it, data);
-        if (it.word.before != 0) self.letter = .{ .cp = it.word.before, .is_joined = it.word.is_joined, .is_spaced = it.word.autospace.any(), .piece = it.ended, .face = face, .size = font.size } else if (self.letter) |last| {
+        if (it.word.before != 0) {
+            self.letter = .{ .cp = it.word.before, .is_joined = it.word.is_joined, .is_spaced = it.word.autospace.isSpaced(), .closes = it.word.autospace.closes, .piece = it.ended, .face = face, .size = font.size };
+            self.letter_is_apart = false;
+        } else if (self.lastOf()) |last| {
             // (A non-joiner alone in its element parts the letters on both sides of that, as one between them does.)
-            if (joining.isJoining(last.cp) and std.mem.endsWith(u8, data, "\u{200C}")) self.letter = null;
+            if (joining.isJoining(last.cp) and std.mem.endsWith(u8, data, "\u{200C}")) self.letter_is_apart = true;
         }
         if (it.stands) {
             self.last = it.ended;
             self.around = box.parent;
         }
+    }
+
+    /// Whether a line may end before an opening quotation mark of text `index` that is behind `last`, though what follows is no letter of Chinese, or nothing (UAX #14, LB19a, which takes a mark there for one that may
+    /// close as well): it may in Chinese, where “ opens as 「 does and no line ends with it. Chrome 160 has it so of “ in Chinese, Safari 27.3 of both marks in every language, and Firefox 162 of none.
+    /// WPT css/css-text/text-spacing-trim/text-spacing-trim-start-001.html.
+    noinline fn opensInChinese(self: *Collector, index: Index, rules: line_breaks.Rules, last: u21) bool {
+        if (rules.words == .keep_all or !segment_breaks.isIdeographic(last) or trims.classOf(last) == .open) return false;
+        return switch (box_tree.hanOf(self.ctx.tree, self.ctx.reader, index)) {
+            .simplified, .traditional, .hong_kong => true,
+            .unsaid, .japanese, .korean => false,
+        };
     }
 
     /// Whether a line may end before `cp`, at `at` in `data`, though it is as a letter of any other script for the rules, because a word begins with it that has no space before it (unspaced.zig).
@@ -1072,8 +1124,10 @@ pub const Collector = struct {
     }
 
     /// The letter `cp` begins a piece: what the face has between the one before and it is in the width of the piece before, which is so much wider than it was.
-    inline fn joins(self: *Collector, it: *Passage, cp: u21) f64 {
-        const units = it.font.face.kerning.between(it.word.before, cp) +| if (cp >= 0x600 and joining.isJoining(cp)) self.widerAt(it, cp) else 0;
+    /// `matters`: as `trims.mayMatter` has it, of no letter of ASCII.
+    inline fn joins(self: *Collector, comptime has_marks: bool, it: *Passage, cp: u21, matters: bool) f64 {
+        const is_joining = cp >= 0x600 and joining.isJoining(cp);
+        const units = it.font.face.kerning.between(it.word.before, cp) +| if (is_joining) self.widerAt(it, cp) else 0;
         var by: f64 = 0;
         if (units != 0) {
             const width = &self.pieces.items[it.ended].width;
@@ -1081,8 +1135,11 @@ pub const Collector = struct {
             width.* += @as(f64, @floatFromInt(units)) * it.font.size / text_metrics.units_per_em;
             by = width.* - before;
         }
-        if (it.word.autospace.any()) self.spaces(it, cp);
-        if (cp >= 0x600 and joining.isJoining(cp)) it.word.begins_joined = joining.joins(it.word.before, cp);
+        if (it.word.autospace.any()) {
+            if (has_marks and it.word.autospace.closes and (cp < 0x2018 or !matters)) self.loses(it, cp);
+            self.spaces(it, cp);
+        }
+        if (is_joining) it.word.begins_joined = joining.joins(it.word.before, cp) else if (has_marks and matters and cp >= 0x2018 and (it.word.trim != .space_all or it.word.autospace.closes)) self.loses(it, cp);
         it.word.before = 0;
         return by;
     }
@@ -1108,6 +1165,49 @@ pub const Collector = struct {
         return face.widerBy(it.word.is_joined, before, joining.joiner);
     }
 
+    /// `edges`, to put one in. (They are in the scratch memory: of this there is one on the stack for each box that is in another, and nearly none has any.)
+    noinline fn newEdges(self: *Collector) Allocator.Error!*trims.Edges {
+        if (self.edges == &trims.no_edges) {
+            const edges = try self.allocator.create(trims.Edges);
+            edges.* = .{};
+            self.edges = edges;
+        }
+        return @constCast(self.edges);
+    }
+
+    /// The first mark of a text with an empty half has come: where it is in a font of the machine, which that is goes by the text's language.
+    noinline fn asksLanguage(self: *Collector, it: *Passage, cp: u21) Allocator.Error!void {
+        it.knows_language = true;
+        if (it.word.trim == .space_all) return;
+        const face = it.font.face.base orelse it.font.face;
+        if (face.page) |page| if (page.fontOf(cp) == .page) return;
+        const han = box_tree.hanOf(self.ctx.tree, self.ctx.reader, it.index);
+        if (han == .unsaid) return;
+        it.font.han, it.word.on.han = .{ han, han };
+        try (try self.newEdges()).hans.put(self.allocator, it.index, han);
+    }
+
+    /// `joins`, of the empty halves of marks: that of `cp`, or that of the one before it, whose piece is less wide then.
+    noinline fn loses(self: *Collector, it: *Passage, cp: u21) void {
+        const closes = it.word.autospace.closes;
+        it.word.autospace.closes = false;
+        const own: trims.Mark = .of(it.font.face, cp, it.font.line());
+        if (own.class == .none or own.class != .open and !closes) return;
+        const last: LastLetter = if (it.word.before != 0) .{ .cp = it.word.before, .piece = it.ended, .face = it.font.face, .size = it.font.size } else self.letter orelse return;
+        const before: trims.Mark = .of(last.face, last.cp, it.font.line());
+        switch (trims.between(before.class, own.class, it.font.size > last.size)) {
+            .none => {},
+            .first => if (closes) {
+                const piece = &self.pieces.items[last.piece];
+                if (self.edges.close(piece.box, piece.from + piece.len)) |edge| {
+                    edge.pair = true;
+                    self.edges.stand(piece, false, false);
+                }
+            },
+            .second => it.is_halved = own.half != null and it.word.trim != .space_all and it.word.trim != .trim_all,
+        }
+    }
+
     /// `joins`, of the room between an ideograph and a letter or a digit: an eighth of the size that the one before has.
     fn spaces(self: *Collector, it: *Passage, cp: u21) void {
         const last: LastLetter = it.first orelse if (it.word.before != 0) .{ .cp = it.word.before, .piece = it.ended, .face = it.font.face, .size = it.font.size } else return;
@@ -1129,13 +1229,46 @@ pub const Collector = struct {
     /// The word that `it` has begun in `data` ends before `to`; `hyphen` is `Piece.hyphen`.
     fn wordEnds(self: *Collector, it: *Passage, data: []const u8, to: usize, break_after: bool, hyphen: f32) callconv(hot) Allocator.Error!void {
         const from = it.start.?;
-        const width = it.font.widthAsOne(data[from..to]) orelse if (it.word.has_syllables) it.font.widthBehind(data[from..to], it.word.began_joined) - @as(f64, @floatFromInt(it.word.given)) * it.font.size / text_metrics.units_per_em else it.word.width(it.font);
+        const width = it.font.widthAsOne(data[from..to]) orelse if (it.word.rules != .none) return self.endsByRules(it, data, to, break_after, hyphen) else it.word.width(it.font);
         try self.append(.{ .kind = .word, .box = it.index, .width = width, .break_after = break_after, .hyphen = hyphen, .from = @intCast(from), .len = @intCast(to - from) });
+        self.hasEnded(it);
+    }
+
+    /// ... and another may begin.
+    fn hasEnded(self: *Collector, it: *Passage) callconv(hot) void {
         it.start = null;
         it.ended = self.pieces.items.len - 1;
         it.stands = true;
         it.word.beginAnother();
         self.after_space = false;
+    }
+
+    /// `wordEnds` of one whose letters are not as wide as each is by itself. Where it begins or ends with a mark that a line may take a half of, that is among `edges`.
+    noinline fn endsByRules(self: *Collector, it: *Passage, data: []const u8, to: usize, break_after: bool, hyphen: f32) Allocator.Error!void {
+        const from = it.start.?;
+        const word = data[from..to];
+        const how = it.word.trim;
+        var width = if (it.word.rules == .marks) it.word.width(it.font) else it.font.widthBehind(word, it.word.began_joined) - @as(f64, @floatFromInt(it.word.given)) * it.font.size / text_metrics.units_per_em;
+        var rare: Piece.Rare = .{ .marks = it.word.rules == .marks };
+        if (how != .space_all and how != .trim_all) {
+            const first, const last = text_metrics.ends(word);
+            if (first >= 0x2018 and trims.mayMatter(first)) {
+                const mark: trims.Mark = .of(it.font.face, first, it.font.line());
+                if (mark.class == .open and mark.half != null) {
+                    const half = it.font.inPx(mark.narrows());
+                    if (it.is_halved) width += half;
+                    try (try self.newEdges()).put(self.allocator, it.index, from, true, .{ .half = half, .how = how, .pair = it.is_halved, .now = it.is_halved });
+                    rare.marks = true;
+                }
+            }
+            if (it.word.autospace.closes) if (it.font.halfIn(last)) |half| {
+                try (try self.newEdges()).put(self.allocator, it.index, to, false, .{ .half = half[1], .how = how, .is_stop = trims.isStop(last) });
+                rare.marks = true;
+            };
+        }
+        it.is_halved = false;
+        try self.append(.{ .kind = .word, .box = it.index, .width = width, .break_after = break_after, .hyphen = hyphen, .rare = rare, .from = @intCast(from), .len = @intCast(to - from) });
+        self.hasEnded(it);
     }
 
     /// `place` is told of what is before the letter that comes behind `data`.
@@ -1237,10 +1370,28 @@ pub const Collector = struct {
         return null;
     }
 
+    /// How much less wide the letter at `at` of `piece`, a word that is taken apart, is for the one before it and for the one behind it, where they are marks; and it has edges of its own from here on.
+    noinline fn letterLoses(self: *Collector, font: Font, shown: []const u8, piece: Piece, at: usize, len: usize) Allocator.Error![2]f64 {
+        if (font.trim == .trim_all) return .{ 0, 0 };
+        const own, const last = .{ text_metrics.ends(shown[at..][0..len])[0], text_metrics.lastLetter(shown[at..][0..len]) };
+        var out: [2]f64 = .{ 0, 0 };
+        if (at > piece.from) out[0] = font.lostBetween(text_metrics.lastLetter(shown[piece.from..at]), own)[1] else if (self.edges.open(piece.box, at)) |edge| {
+            out[0] = if (edge.now) edge.half else 0;
+        }
+        const end = piece.from + piece.len;
+        if (at + len < end) out[1] = font.lostBetween(last, text_metrics.ends(shown[at + len .. end])[0])[0];
+        const half = font.halfIn(own) orelse return out;
+        const mark: trims.Mark = .of(font.face, own, font.line());
+        if (mark.class == .open and at > piece.from) try (try self.newEdges()).put(self.allocator, piece.box, at, true, .{ .half = half[1], .how = font.trim, .pair = out[0] != 0, .now = out[0] != 0 });
+        if (mark.class == .close and at + len < end) try (try self.newEdges()).put(self.allocator, piece.box, at + len, false, .{ .half = half[1], .how = font.trim, .is_stop = trims.isStop(own), .pair = out[1] != 0, .now = out[1] != 0 });
+        return out;
+    }
+
     fn appendLetters(self: *Collector, out: *std.ArrayList(Piece), letters: *Letters, piece: Piece) Allocator.Error!void {
         const style = self.ctx.tree.get(piece.box).style;
         if (piece.kind != .word or style.overflow_wrap == .normal or style.text_wrap_mode != .wrap) return out.append(self.allocator, piece);
-        const font = Font.of(style);
+        var font = Font.of(style);
+        if (piece.rare.marks) font.han = self.edges.hanOf(piece.box);
         const word = letters.of(self.ctx, &piece);
         // (One glyph: a line ends beside it.)
         if (font.widthAsOne(word.shown[piece.from..][0..piece.len]) != null) return out.append(self.allocator, piece);
@@ -1255,10 +1406,12 @@ pub const Collector = struct {
             const len = word.letterAt(at, end);
             const letter = word.shown[at..][0..len];
             var own = width;
+            // (Of two marks the one is less wide that loses its empty half, which may be this one for what is before it.)
+            const lost: [2]f64 = if (piece.rare.marks) try self.letterLoses(font, word.shown, piece, at, len) else .{ 0, 0 };
             if (at + len != end) {
                 const last = text_metrics.lastLetter(letter);
                 const next = text_metrics.ends(word.shown[at + len .. end])[0];
-                own = font.width(letter) + font.between(last, next);
+                own = font.width(letter) + font.besides(last, next) + lost[0] + lost[1];
                 if (more != 0 or joining.isJoining(next)) {
                     const face = font.face;
                     const all: i32 = face.joined(is_joined, last, next);
@@ -1269,7 +1422,7 @@ pub const Collector = struct {
                 }
             }
             width -= own;
-            try out.append(self.allocator, .{ .kind = .word, .box = piece.box, .width = own, .rare = .{ .splits = true }, .from = @intCast(at), .len = @intCast(len) });
+            try out.append(self.allocator, .{ .kind = .word, .box = piece.box, .width = own, .rare = .{ .splits = true, .marks = piece.rare.marks }, .from = @intCast(at), .len = @intCast(len) });
             at += len;
         }
         const last = &out.items[out.items.len - 1];
@@ -1502,6 +1655,7 @@ noinline fn layoutWithFirst(ctx: *block.Context, scratch: Allocator, first: *fir
         try pieces.appendSlice(scratch, there.pieces.items[0..at]);
         try pieces.appendSlice(scratch, tail);
         there.pieces = pieces;
+        for (tail) |*piece| if (piece.rare.marks) try (try there.newEdges()).take(scratch, rest.edges, piece);
         if (rest.holds == .block) there.holds = .block;
         there.has_tabs = there.has_tabs or rest.has_tabs;
         there.paragraphs = .empty;
@@ -1567,6 +1721,8 @@ pub const TextLine = struct {
     ideographic: bool = false,
     /// It is on a first line where the text is in another style, and may be shown as another one (first_line.zig).
     under: ?*const Under = null,
+    /// `Letters.halves`.
+    halves: @import("letters.zig").Letters.Halves = .{},
 
     pub const Under = struct { style: *const LayoutStyle, text: text_metrics.Text };
 };
@@ -1914,6 +2070,8 @@ const Breaker = struct {
     paragraphs: []const line_order.Paragraph = &.{},
     /// The styles of what is on the first line, where those are others.
     first: ?*first_line.Kept = null,
+    /// `Collector.edges`, where there are any.
+    edges: ?*const trims.Edges = null,
     /// So much less room than there is have the lines from number `narrow_from` on (`choose`), and there are no more than `most` made.
     narrow: f64 = 0,
     narrow_from: usize = 0,
@@ -1966,6 +2124,7 @@ const Breaker = struct {
             .has_frames = collector.has_frames,
             .mixes_fonts = collector.mixes_fonts,
             .may_justify = mayJustify(style),
+            .edges = if (collector.edges.any()) collector.edges else null,
         };
         if (collector.available.trims.any()) self.beginTrimmed(collector.pieces.items);
         if (tree.initials.count() != 0) self.initial = initialOf(tree, collector.pieces.items) orelse box_tree.none;
@@ -1983,6 +2142,7 @@ const Breaker = struct {
         self.may_justify = mayJustify(style);
         self.mixes_fonts = self.mixes_fonts or collector.mixes_fonts;
         self.paragraphs = collector.paragraphs.items;
+        self.edges = if (collector.edges.any()) collector.edges else null;
     }
 
     /// How wide tab `p` is that begins at `x`.
@@ -2067,7 +2227,7 @@ const Breaker = struct {
         // One that is on a line and was met on none stands at the corner of its container, over what is there.
         if (builtin.mode == .debug) for (pieces) |*p| if (self.isWaitingFloat(p)) std.debug.panic("html_layout: a float that was put nowhere", .{});
         if (collector.turns) {
-            var placing: line_order.Placing = .{ .ctx = self.ctx, .scratch = self.allocator, .index = index, .width = self.width, .pieces = pieces, .lines = lines, .in_flow = in_flow, .first = self.first };
+            var placing: line_order.Placing = .{ .ctx = self.ctx, .scratch = self.allocator, .index = index, .width = self.width, .pieces = pieces, .lines = lines, .in_flow = in_flow, .first = self.first, .edges = self.edges };
             try placing.all(collector.paragraphs.items);
             for (try tree.setLineTops(self.ctx.allocator, index, lines.len), lines) |*own, *line| own.* = line.top;
             if (tree.has_rubies) fillColumn(tree, self.index, placing.spans.items, lines);
@@ -2081,7 +2241,7 @@ const Breaker = struct {
             if (self.first) |first| first.set(self.ctx.tree, false);
             // The text of a control is asked for its lines, and for nothing else.
             if (self.ctx.lines_of_text) |out| try keepLines(&self.ctx.tree.given_text.?, pieces, lines, out) else {
-                const spans = try spansOf(tree, self.allocator, pieces, lines, self.has_frames, collector.has_tabs);
+                const spans = if (self.edges) |edges| try spansWithMarks(tree, self.allocator, pieces, lines, self.has_frames, edges) else try spansOf(tree, self.allocator, pieces, lines, self.has_frames, collector.has_tabs, null);
                 if (tree.has_rubies) fillColumn(tree, self.index, spans, lines);
                 try keepFragments(self.ctx, self.allocator, spans, lines, cut, self.first);
             }
@@ -2771,6 +2931,8 @@ const Breaker = struct {
                         .word, .atomic => {
                             const is_rare = p.rare != Piece.Rare{};
                             if (is_rare and p.rare.tab) p.width = self.tabWidth(p, x);
+                            // (A mark is as wide as it is behind what is before it on this line: trims.zig. Only a piece that has one asks for it, here and where it may be the last one.)
+                            if (is_rare and p.rare.marks) self.marksStand(p, !has_content, indents or self.behind_break);
                             // CSS 2 9.5: "If a shortened line box is too small
                             // to contain any content, then the line box is
                             // shifted downward (and its width recomputed) until
@@ -2796,7 +2958,7 @@ const Breaker = struct {
                             }
                             if (has_content and x + p.width + edges > band_right + grain) if (last_break orelse last_split orelse last_hyphen) |at| {
                                 // (What `text-autospace` puts behind it is not there where the line ends with it.)
-                                const fits_as_last = p.hyphen < 0 and p.break_after and x + p.width + p.hyphen + edges <= band_right + grain;
+                                const fits_as_last = self.fitsAsLast(pieces, i, x + p.width + edges, band_right + grain);
                                 if (!fits_as_last) {
                                     end = at + 1;
                                     break;
@@ -2811,7 +2973,7 @@ const Breaker = struct {
                             if (is_rare and p.rare.splits) last_split = i;
                             if (p.break_after) {
                                 const more = if (p.hyphen != 0) p.hyphen else p.gives;
-                                if (more != 0 and x + more + edges > band_right + grain) last_hyphen = i else if (isBetter(pieces, last_break, p)) last_break = i;
+                                if (more != 0 and self.endsBeyond(pieces, i, x + more + edges, band_right + grain)) last_hyphen = i else if (isBetter(pieces, last_break, p)) last_break = i;
                                 in_word = false;
                             }
                         },
@@ -2842,11 +3004,13 @@ const Breaker = struct {
             const unhyphenated = last.width;
             if (hyphenated or end < pieces.len and last.kind == .word and last.break_after and last.hyphen < 0) last.width += last.hyphen;
             if (end < pieces.len) last.width += last.gives;
+            const as_last = last.width;
             // (An empty box can be what has no room on it.)
             end = @min(self.endOfBoxes(pieces, end, next, band_right), without);
             // (It was for the choice of its end alone.)
             band_right += narrow;
             const on_line = pieces[start..end];
+            if (self.edges != null) self.endsInMark(on_line, band_left + from + frames[1], band_right + grain);
             // A space ending the line hangs: it is not measured (4.1.2),
             // whatever inline boxes end or are empty after it.
             var j = on_line.len;
@@ -2876,7 +3040,8 @@ const Breaker = struct {
                     .reach => |further| reach = further,
                     .without => |at| without = at,
                 }
-                last.width = unhyphenated;
+                // (A mark is set anew when it comes onto the line again.)
+                if (last.rare.marks) last.width -= as_last - unhyphenated else last.width = unhyphenated;
                 continue;
             }
             reach = if (line.has_initial) self.line_estimate else self.reachAtFirst();
@@ -3044,6 +3209,65 @@ const Breaker = struct {
             else => {},
         };
         return null;
+    }
+
+    /// Piece `p` comes onto a line, and has a mark (`trims.Edges.stand`).
+    noinline fn marksStand(self: *const Breaker, p: *Piece, starts: bool, is_first: bool) void {
+        if (self.edges) |edges| edges.stand(p, starts, is_first);
+    }
+
+    /// How much less room piece `i` may have for a mark that it ends with, if a line may end with it.
+    noinline fn marksGive(self: *const Breaker, pieces: []const Piece, i: usize) f64 {
+        const p = &pieces[i];
+        const edges = self.edges orelse return 0;
+        return if (p.rare.marks and (p.break_after or endsText(pieces, i))) edges.givesAtEnd(p) else 0;
+    }
+
+    /// Whether piece `i`, which goes as far as `to` and so beyond `most`, does not where the line ends with it: with what it is less wide by then.
+    fn fitsAsLast(self: *const Breaker, pieces: []const Piece, i: usize, to: f64, most: f64) callconv(hot) bool {
+        const p = &pieces[i];
+        if (p.rare.marks) {
+            const gives = self.marksGive(pieces, i);
+            if (gives != 0) return to + @min(p.hyphen, 0) - gives <= most;
+        }
+        return p.hyphen < 0 and p.break_after and to + p.hyphen <= most;
+    }
+
+    /// Whether it goes beyond that where the line ends with it, with the hyphen or the room behind it that is in `to`.
+    fn endsBeyond(self: *const Breaker, pieces: []const Piece, i: usize, to: f64, most: f64) callconv(hot) bool {
+        return to - (if (pieces[i].rare.marks) self.marksGive(pieces, i) else 0) > most;
+    }
+
+    /// Whether nothing but edges and what floats or is positioned stands behind piece `i` on the last line of its text.
+    fn endsText(pieces: []const Piece, i: usize) bool {
+        return for (pieces[i + 1 ..]) |*piece| switch (piece.kind) {
+            .open, .close, .out_of_flow => {},
+            .space => if (!piece.collapsible) break false,
+            .forced_break, .block => break true,
+            .word, .atomic, .word_break => break false,
+        } else true;
+    }
+
+    /// The line that `on_line` is ends, and the mark that is the last thing on it is as wide as it is there (trims.zig): `right` is where there is no more room.
+    noinline fn endsInMark(self: *const Breaker, on_line: []Piece, left_: f64, right_: f64) void {
+        const edges = self.edges orelse return;
+        var width = left_;
+        for (on_line) |*piece| if (!piece.skipped and piece.kind != .forced_break) {
+            width += piece.width + if (piece.kind == .open or piece.kind == .close) piece.hyphen else 0;
+        };
+        var i = on_line.len;
+        while (i > 0) : (i -= 1) {
+            const piece = &on_line[i - 1];
+            switch (piece.kind) {
+                .open, .close, .out_of_flow, .forced_break => {},
+                .space => {
+                    if (!piece.collapsible) return;
+                    if (!piece.skipped) width -= piece.width;
+                },
+                .word => return if (piece.rare.marks) edges.end(piece, right_ - width),
+                .atomic, .word_break, .block => return,
+            }
+        }
     }
 
     /// Puts the pieces of a line one after the other from `from`: where they
@@ -3715,7 +3939,8 @@ fn goesUnder(pieces: []const Piece, at: usize) f64 {
 /// An inline box goes from where the line has come to as it begins, or where the line begins, to where the line has come to as it ends: over the
 /// margins, borders and paddings of the boxes in it, of which a negative one takes back what is before it (Gecko's nsLineLayout::EndSpan, Blink's
 /// InlineLayoutStateStack::ComputeInlinePositions).
-fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: []const Line, has_frames: bool, has_tabs: bool) Allocator.Error![]Span {
+/// (It is there twice: `edges` is null where no mark has an empty half, and `spansWithMarks` is for the others.)
+fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: []const Line, has_frames: bool, has_tabs: bool, edges: anytype) Allocator.Error![]Span {
     // Per line, a span per box: [first x, last x] - and which boxes were
     // open at its start.
     var spans = try scratch_arena.list(Span, scratch, pieces.len + lines.len);
@@ -3723,6 +3948,7 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
     var open_boxes = try scratch_arena.list(Index, scratch, 8);
     // (Which letters are on a line of a text can be told from how wide they are, but not where its spaces are wider.)
     // (And how wide a tab is, or a space of another width that hangs at the end of a line.)
+    // (And which mark at the end of one has lost its empty half.)
     const keeps_runs = has_tabs or for (lines) |*line| {
         if (line.spread != 0 or line.apart) break true;
     } else false;
@@ -3826,11 +4052,20 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
                             own.x1 = @max(own.x1, x1 - hyphen);
                             if (keeps_runs) {
                                 own.run.last = last;
-                                own.run.spreads_last = p.rare.may_stretch and line.spread != 0;
+                                if (@TypeOf(edges) != @TypeOf(null)) {
+                                    own.run.ends.halves_last = p.rare.marks and edges.lost(p)[1];
+                                    if (p.rare.marks) own.run.han = edges.hanOf(p.box);
+                                }
+                                own.run.ends.spreads = p.rare.may_stretch and line.spread != 0;
                             }
                         } else {
-                            try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x, .x1 = x1 - hyphen, .run = if (keeps_runs) .{ .first = p.from, .last = last, .spread = @floatCast(line.spread), .spreads_last = p.rare.may_stretch and line.spread != 0 } else .{} });
+                            try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x, .x1 = x1 - hyphen, .run = if (keeps_runs) .{ .first = p.from, .last = last, .spread = @floatCast(line.spread), .ends = .{ .spreads = p.rare.may_stretch and line.spread != 0 } } else .{} });
                             text_span = spans.items.len - 1;
+                            if (@TypeOf(edges) != @TypeOf(null) and p.rare.marks) {
+                                const run = &spans.items[text_span.?].run;
+                                run.ends.halves_first, run.ends.halves_last = edges.lost(p);
+                                run.han = edges.hanOf(p.box);
+                            }
                         }
                         if (p.rare.tab or line.apart) text_span = null;
                         if (hyphen != 0) try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = x1 - hyphen, .x1 = x1, .run = if (keeps_runs) .{ .first = last, .last = last } else .{} });
@@ -3843,6 +4078,10 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
         }
     }
     return spans.items;
+}
+
+noinline fn spansWithMarks(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: []const Line, has_frames: bool, edges: *const trims.Edges) Allocator.Error![]Span {
+    return spansOf(tree, scratch, pieces, lines, has_frames, true, edges);
 }
 
 /// The base and the texts of a ruby are as wide as their column: `ruby-align` says where in them their contents are (CSS Ruby 1 4.2). So in Chrome 160, Firefox 162 and Safari 27.3.
@@ -4103,6 +4342,8 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     // (The edges of boxes that have them on each line are in `run` from there on, and in what is before the space.)
     var framed: f64 = 0;
     var floats: FloatsOfLine = .{};
+    // A line may begin with what comes next (for a mark that has an empty half: trims.zig).
+    var may_begin = true;
     const keeps_pictures = keepsPictures(collector.ctx, index);
     const own = collector.ctx.tree.get(index).style;
     const tabs = Font.of(own).tabsOf(own);
@@ -4165,6 +4406,19 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 }
             },
             .word, .atomic, .open, .close => {
+                // What a mark is wider or less wide by as the first thing of the line, or of one that begins here; and as the last thing of it, and of one that ends behind it.
+                var more: [4]f64 = @splat(0);
+                if (p.kind == .word and p.rare.marks) {
+                    const edges = collector.edges;
+                    if (at_line_start) more[0] = edges.moreAtStart(p, true);
+                    if (may_begin) more[1] = edges.moreAtStart(p, at_line_start);
+                    if (Breaker.endsText(collector.pieces.items, i)) more[2] = edges.moreAtEnd(p);
+                    // (It is whole at the end of each line there: Chrome 160.)
+                    more[3] = edges.moreAtEnd(p);
+                }
+                if (p.kind == .word or p.kind == .atomic) may_begin = p.break_after;
+                line += more[0] + more[2];
+                run += more[1] + if (p.break_after) 0 else more[2];
                 // (An inline box with nothing in it is on the line too: Safari alone
                 // has one with no edges before the indent. GitHub #1157.)
                 const width = if (p.rare.tab) tabsIn(collector.ctx.tree, index, p.box, tabs).widthAt(line + indent) else if (p.kind == .open or p.kind == .close) p.width + p.hyphen else p.width;
@@ -4223,7 +4477,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 }
                 if (p.break_after and !(keeps_pictures and isAtPicture(collector, i))) {
                     is_under = false;
-                    out.min = @max(out.min, run + hyphen + p.gives);
+                    out.min = @max(out.min, run + hyphen + p.gives + more[3]);
                     run = frames;
                 }
             },

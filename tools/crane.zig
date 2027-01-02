@@ -878,7 +878,7 @@ fn pagesAreElsewhere(args: std.process.Args) bool {
     return false;
 }
 
-pub fn main(init: std.process.Init) !u8 {
+pub fn main(init: @import("error_order").Before(std.process.Init)) !u8 {
     _ = platform.attachSignalStack();
     crash_handler.installSignalHandlers(build_info);
     platform.initializeBeforeThreadCreation();

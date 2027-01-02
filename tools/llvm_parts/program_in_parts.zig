@@ -19,6 +19,7 @@ const Run = Build.Step.Run;
 const LazyPath = Build.LazyPath;
 const ModuleGraph = @import("../module_graph.zig").ModuleGraph;
 const GivenOnce = @import("given_once.zig").GivenOnce;
+const processor = @import("processor.zig");
 const Allocator = std.mem.Allocator;
 
 /// Whether LLVM makes the machine code of `program`, a Debug one.
@@ -53,6 +54,12 @@ pub const Programs = struct {
     /// how to divide it. Any other division would cost speed: LLVM copies a function only into one
     /// that is in the same part.
     first_parts: usize = 1,
+    /// In how many parts a release is made whose objects are kept (`make`; split.zig, `Choice.ofKept`).
+    kept_parts: usize = 1,
+    /// Where the objects are kept for the next build, and for other trees'. Null: in this build's own cache.
+    kept: ?LazyPath = null,
+    /// How many GB of them that directory holds at most. Null: what main.zig says, `most_kept`.
+    kept_gb: ?u16 = null,
     /// A counted profile, which says what of a release runs (what_runs.zig). Null: a release is
     /// one part.
     runs: ?LazyPath = null,
@@ -103,6 +110,8 @@ pub const Programs = struct {
         copied: []const LazyPath = &.{},
         /// Of a release a sum of the name of each function that it has (what_runs.zig).
         names: ?LazyPath = null,
+        /// And the names of its errors, by their values (error_names.zig).
+        errors: ?LazyPath = null,
     };
 
     /// Zig's analysis of `program`, for LLVM in `parts` parts; with `copied`, the functions that
@@ -130,11 +139,12 @@ pub const Programs = struct {
             if (copied) names[i] = analysis.addOutputFileArg2(b.fmt("part{d}.csv", .{i}), .{ .prefix = "--copied=" });
         }
         const sums_of_names = if (copied and !self.as_it_is) analysis.addOutputFileArg2("names.sums", .{ .prefix = "--names=" }) else null;
+        const errors = if (copied and !self.as_it_is) analysis.addOutputFileArg2("errors.txt", .{ .prefix = "--errors=" }) else null;
         self.say(analysis, program);
         analysis.addArg("--");
         self.arguments(analysis, program);
         analysis.expectExitCode(0);
-        return .{ .files = files, .sums = sums, .copied = names, .names = sums_of_names };
+        return .{ .files = files, .sums = sums, .copied = names, .names = sums_of_names, .errors = errors };
     }
 
     /// A release as LLVM has worked on it before its link.
@@ -145,8 +155,9 @@ pub const Programs = struct {
         /// optimizes them once, in the process that makes it: the second time is for what runs, and
         /// for what the engine's adapter is copied into.
         rest: []const LazyPath,
-        /// `Analysed.names`.
+        /// `Analysed.names` and `Analysed.errors`.
         names: LazyPath,
+        errors: LazyPath,
     };
 
     /// What LLVM is told when it makes the machine code of `Code.rest`: the target's words
@@ -198,7 +209,7 @@ pub const Programs = struct {
             llvm.addArg("-c");
             llvm.expectExitCode(0);
         };
-        return .{ .parts = made, .rest = rest, .names = analysed.names.? };
+        return .{ .parts = made, .rest = rest, .names = analysed.names.?, .errors = analysed.errors.? };
     }
 
     /// What the functions of the program `said` are made of, whose code these files are (made_of.zig).
@@ -243,14 +254,14 @@ pub const Programs = struct {
         return objects;
     }
 
-    /// Makes `program` in parts. LLVM's object of each part. A release is one part, whose functions
+    /// Makes `program` in parts. LLVM's object of each part. A release is `kept_parts`, in which functions
     /// of `callconv(hot)` are LLVM's to copy.
     pub fn make(self: *Programs, program: *Compile) []const LazyPath {
         const b = self.b;
         const root = program.root_module;
         const said = nameOf(program);
         const release = (root.optimize orelse .debug) != .debug;
-        const analysed = self.analyse(program, if (release) 1 else self.parts, release);
+        const analysed = self.analyse(program, if (release) self.kept_parts else self.parts, release);
         const files = analysed.files;
         const sums = analysed.sums;
 
@@ -266,7 +277,8 @@ pub const Programs = struct {
             llvm.setName(b.fmt("LLVM {s}, part {d} of {d}", .{ said, number, files.len }));
             llvm.step.max_rss = self.llvm_memory;
             llvm.addArg("object");
-            llvm.addDirectoryArg2(.{ .relative = .{ .base = .local_cache, .sub_path = "llvm-parts" } }, .{ .prefix = "--kept=" });
+            llvm.addDirectoryArg2(self.kept orelse .{ .relative = .{ .base = .local_cache, .sub_path = "llvm-parts" } }, .{ .prefix = "--kept=" });
+            if (self.kept_gb) |gb| llvm.addArg(b.fmt("--most={d}", .{gb}));
             // The build reads what is an input to know whether it is another one. The sum says it.
             llvm.addFileArg2(sum, .{ .prefix = "--sum=" });
             llvm.addDirectoryArg2(file.dirname(), .{ .prefix = "--in=" });
@@ -280,7 +292,13 @@ pub const Programs = struct {
             llvm.addDirectoryArg2(.zig_exe, .{ .make_absolute = true });
             llvm.addArg("build-obj");
             var flags = std.mem.tokenizeScalar(u8, flagsOf(b.allocator, root), '\t');
-            while (flags.next()) |flag| llvm.addArg(flag);
+            while (flags.next()) |flag| {
+                llvm.addArg(flag);
+                if (!std.mem.eql(u8, flag, "-mcpu")) continue;
+                // By its one name (processor.zig): the object is kept under these arguments.
+                _ = flags.next();
+                llvm.addArg(processor.nameOf(b.allocator, &root.resolved_target.?.result) catch @panic("OOM"));
+            }
             llvm.addArg("-fno-sanitize-c");
             if (linked.c) llvm.addArg("-lc");
             if (program.pie) |wanted| llvm.addArg(if (wanted) "-fPIE" else "-fno-PIE");

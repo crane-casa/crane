@@ -143,7 +143,7 @@ const random_page =
     \\  let bad = wrong('at first');
     \\  for (let step = 0; step < 14 && !bad; step++) {
     \\    const e = all[1 + next(all.length - 1)], to = all[next(all.length)];
-    \\    if (next(3)) give(e); else if (!e.contains(to) && !to.getRootNode().host?.contains(e) && !e.shadowRoot) { let inside = to; while (inside.getRootNode().host) inside = inside.getRootNode().host; if (!e.contains(inside)) to.append(e); }
+    \\    if (next(3)) give(e); else if (!to.getRootNode().host?.contains(e) && !e.shadowRoot) { let inside = to; while (inside && !e.contains(inside)) inside = inside.getRootNode().host; if (!inside) to.append(e); }
     \\    bad = wrong('after step ' + step);
     \\  }
     \\  return bad;

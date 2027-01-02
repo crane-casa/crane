@@ -32,3 +32,9 @@ await session.send("Crane.webDriverCommand", { command: "element_click", id: Obj
 ```
 
 `crane-webdriver` is such a client. Firefox and Safari do WebDriver's commands themselves as well, and take them by a protocol of their own: Marionette, which geckodriver speaks, and the one of safaridriver. chromedriver has Chrome's methods and scripts in the page.
+
+## Which service workers are registered
+
+A page's session hears it in the protocol's own words, without a script in the page: after `ServiceWorker.enable` comes `ServiceWorker.workerRegistrationUpdated` with every registration of the page's browser context (`registrationId`, `scopeURL`, `isDeleted`), an empty list where there is none, and then once more for each that comes or goes, until `ServiceWorker.disable`. The first list has what is registered; Chrome's has what was deleted before as well.
+
+Nothing else of that domain is there: not `workerVersionUpdated`, with what each worker does, and none of the commands by which a client has a worker start, stop, update or take a message. A service worker is a target of its own, which `Target.setAutoAttach` and `Target.attachToTarget` give a session on, and `Storage.clearDataForOrigin` with `service_workers` ends a site's registrations.

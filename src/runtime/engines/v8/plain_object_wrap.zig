@@ -254,26 +254,28 @@ pub fn close(cache: *WrapperCache) void {
 /// The wrapper of `instance`, which is no node, BORROWED (`Cell.handle`): the one it has, or a new one. Null for the long
 /// way. For the main world; `isolate` is current, and `instance` lives.
 pub inline fn wrap(isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Object {
-    return wrapAs(.young, isolate, instance);
+    const cache, const known = plainOf(isolate, instance) orelse return null;
+    if (wrapper_cache.mainRecordOf(instance)) |record| return record.handle();
+    return (wrapNew(.young, cache, isolate, known, instance) orelse return null).handle();
 }
 
-/// `wrap` for a caller that needs a new one's record settled at once (young_objects.settle): it notes an owner there.
-pub inline fn wrapSettled(isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Object {
-    return wrapAs(.settled, isolate, instance);
+/// `wrap` of an object that has none yet, for a caller that notes an owner in its record: that one, settled at once (young_objects.settle).
+pub inline fn firstRecord(isolate: *ffi.Isolate, instance: *runtime.Instance) ?*wrapper_cache.Cell {
+    if (comptime builtin.mode == .debug) invariant.assert(wrapper_cache.mainRecordOf(instance) == null, @src());
+    const cache, const known = plainOf(isolate, instance) orelse return null;
+    return wrapNew(.settled, cache, isolate, known, instance);
+}
+
+inline fn plainOf(isolate: *ffi.Isolate, instance: *runtime.Instance) ?struct { *WrapperCache, *const Table.Entry } {
+    const cache: *WrapperCache = @ptrCast(@alignCast(instance.ctx.getV8WrapperCacheStorage() orelse return null));
+    if (cache.plain_objects.isolate != isolate) return null;
+    return .{ cache, cache.plain_objects.find(instance.vtable) orelse return null };
 }
 
 /// What stands beside a new wrapper.
 const Beside = enum { young, settled };
 
-inline fn wrapAs(comptime beside: Beside, isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Object {
-    const cache: *WrapperCache = @ptrCast(@alignCast(instance.ctx.getV8WrapperCacheStorage() orelse return null));
-    if (cache.plain_objects.isolate != isolate) return null;
-    const known = cache.plain_objects.find(instance.vtable) orelse return null;
-    if (wrapper_cache.mainRecordOf(instance)) |record| return record.handle();
-    return wrapNew(beside, cache, isolate, known, instance);
-}
-
-fn wrapNew(comptime beside: Beside, cache: *WrapperCache, isolate: *ffi.Isolate, known: *const Table.Entry, instance: *runtime.Instance) ?*ffi.Object {
+fn wrapNew(comptime beside: Beside, cache: *WrapperCache, isolate: *ffi.Isolate, known: *const Table.Entry, instance: *runtime.Instance) ?*wrapper_cache.Cell {
     if (cache.wrapWaits(instance)) return null;
     const facts = &known.facts;
     if (comptime builtin.mode == .debug) audit(isolate, cache, instance, facts);
@@ -284,7 +286,7 @@ fn wrapNew(comptime beside: Beside, cache: *WrapperCache, isolate: *ffi.Isolate,
         holdCopy(cache, isolate, known, record, it.bits, it.held.bytes) catch return null;
     } else if (!young_objects.takeCopy(cache, known.prepared, record, it.bits, it.held.bytes)) holdCopy(cache, isolate, known, record, it.bits, it.held.bytes) catch return null;
     cache.tracedByWrapper(instance);
-    return record.handle();
+    return record;
 }
 
 /// The object that `record` was taken for is on its realm's list of the unwrapped (`WrapperCache.tracedByWrapper`) while its wrapper gets an anchor:

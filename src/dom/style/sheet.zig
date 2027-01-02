@@ -2589,7 +2589,7 @@ const KeySet = struct {
 /// The names of which each element has one that `compound`, a rule's subject, matches; none where it names nothing, and any element may be one.
 pub fn keysOfSubject(compound: *const selector.CompoundSelector) KeySet {
     var keys: KeySet = .{};
-    compoundKeys(compound, 0, &keys);
+    compoundKeys(compound, 0, null, &keys);
     const best = keys.best() orelse return argumentTypes(compound);
     keys = .{};
     keys.add(best);
@@ -2599,6 +2599,11 @@ pub fn keysOfSubject(compound: *const selector.CompoundSelector) KeySet {
 /// How deep :is() and :where() lists nested in each other are read for a
 /// shared key; a deeper one gives none.
 const max_argument_depth = 8;
+
+/// The keys of the last deep list that `&` stands for, in a walk that is in one.
+const LastKeys = selector.nesting.Last(KeySet);
+/// And the types of its arguments; null where one has none, or there are too many.
+const LastTypes = selector.nesting.Last(?KeySet);
 
 /// The most selective key every argument of one of `compound`'s top-level
 /// :is() or :where() names in its subject compound, or null ([rulings
@@ -2626,7 +2631,7 @@ fn sharedArgumentKey(compound: *const selector.CompoundSelector) ?BucketKey {
     var keys: KeySet = .{};
     for (compound.simple_selectors) |*simple| switch (simple.*) {
         .PseudoClass => |pseudo| switch (pseudo.kind) {
-            .Is, .Where => |list| sharedKeys(list, 0, &keys),
+            .Is, .Where => |list| sharedKeys(list, 0, null, &keys),
             else => {},
         },
         else => {},
@@ -2648,7 +2653,7 @@ fn argumentTypes(compound: *const selector.CompoundSelector) KeySet {
         .PseudoClass => |pseudo| switch (pseudo.kind) {
             .Is, .Where => |list| {
                 var types: KeySet = .{};
-                if (typesOf(list, 0, &types)) return types;
+                if (typesOf(list, 0, null, &types)) return types;
             },
             else => {},
         },
@@ -2658,8 +2663,29 @@ fn argumentTypes(compound: *const selector.CompoundSelector) KeySet {
 }
 
 /// Adds to `out` a type of each argument of `list`. False where one has none, or `out` has no room for it.
-fn typesOf(list: *const selector.SelectorList, depth: u8, out: *KeySet) bool {
+fn typesOf(list: *const selector.SelectorList, depth: u8, last: ?*LastTypes, out: *KeySet) bool {
     if (list.selectors.len == 0 or depth == max_argument_depth) return false;
+    return if (list.isDeep()) addDeepTypes(list, depth, last, out) else addTypes(list, depth, last, out);
+}
+
+/// Of each `&` of the rule's own compound they are looked for again, and once for all that are in it.
+noinline fn addDeepTypes(list: *const selector.SelectorList, depth: u8, last: ?*LastTypes, out: *KeySet) bool {
+    var first: LastTypes = .{};
+    const known = last orelse &first;
+    if (known.list != list) {
+        var types: KeySet = .{};
+        const each = addTypes(list, depth, known, &types);
+        known.* = .{ .list = list, .found = if (each) types else null };
+    }
+    const types = if (known.found) |*types| types else return false;
+    for (types.items[0..types.len]) |key| {
+        out.add(key);
+        if (!out.has(key)) return false;
+    }
+    return true;
+}
+
+fn addTypes(list: *const selector.SelectorList, depth: u8, last: ?*LastTypes, out: *KeySet) bool {
     for (list.selectors) |*complex| {
         const compound = &complex.compound;
         const found = for (compound.simple_selectors) |*simple| switch (simple.*) {
@@ -2671,7 +2697,7 @@ fn typesOf(list: *const selector.SelectorList, depth: u8, out: *KeySet) bool {
             else => {},
         } else for (compound.simple_selectors) |*simple| switch (simple.*) {
             .PseudoClass => |pseudo| switch (pseudo.kind) {
-                .Is, .Where => |inner| if (typesOf(inner, depth + 1, out)) break true,
+                .Is, .Where => |inner| if (typesOf(inner, depth + 1, last, out)) break true,
                 else => {},
             },
             else => {},
@@ -2682,14 +2708,30 @@ fn typesOf(list: *const selector.SelectorList, depth: u8, out: *KeySet) bool {
 }
 
 /// Adds to `out` the keys every argument of `list` names.
-fn sharedKeys(list: *const selector.SelectorList, depth: u8, out: *KeySet) void {
+fn sharedKeys(list: *const selector.SelectorList, depth: u8, last: ?*LastKeys, out: *KeySet) void {
     if (list.selectors.len == 0 or depth == max_argument_depth) return;
+    return if (list.isDeep()) addDeepKeys(list, depth, last, out) else addSharedKeys(list, depth, last, out);
+}
+
+/// As `addDeepTypes`.
+noinline fn addDeepKeys(list: *const selector.SelectorList, depth: u8, last: ?*LastKeys, out: *KeySet) void {
+    var first: LastKeys = .{};
+    const known = last orelse &first;
+    if (known.list != list) {
+        var shared: KeySet = .{};
+        addSharedKeys(list, depth, known, &shared);
+        known.* = .{ .list = list, .found = shared };
+    }
+    for (known.found.items[0..known.found.len]) |key| out.add(key);
+}
+
+fn addSharedKeys(list: *const selector.SelectorList, depth: u8, last: ?*LastKeys, out: *KeySet) void {
     var shared: KeySet = .{};
-    compoundKeys(&list.selectors[0].compound, depth + 1, &shared);
+    compoundKeys(&list.selectors[0].compound, depth + 1, last, &shared);
     for (list.selectors[1..]) |*complex| {
         if (shared.len == 0) return;
         var keys: KeySet = .{};
-        compoundKeys(&complex.compound, depth + 1, &keys);
+        compoundKeys(&complex.compound, depth + 1, last, &keys);
         shared.intersect(&keys);
     }
     for (shared.items[0..shared.len]) |key| out.add(key);
@@ -2698,14 +2740,14 @@ fn sharedKeys(list: *const selector.SelectorList, depth: u8, out: *KeySet) void 
 /// Adds to `out` the keys of `compound` (an :is() or :where() argument's
 /// subject compound): its ID, class, attribute-name and type selectors, and
 /// the keys its own top-level :is() and :where() share.
-fn compoundKeys(compound: *const selector.CompoundSelector, depth: u8, out: *KeySet) void {
+fn compoundKeys(compound: *const selector.CompoundSelector, depth: u8, last: ?*LastKeys, out: *KeySet) void {
     for (compound.simple_selectors) |*simple| switch (simple.*) {
         .Id => |s| out.add(.{ .kind = .id, .value = s.id }),
         .Class => |s| out.add(.{ .kind = .class, .value = s.class_name }),
         .Attribute => |s| if (s.namespace == .none) out.add(.{ .kind = .attribute, .value = s.lower_name }),
         .Type => |s| out.add(.{ .kind = .tag, .value = s.lower_name }),
         .PseudoClass => |pseudo| switch (pseudo.kind) {
-            .Is, .Where => |list| sharedKeys(list, depth, out),
+            .Is, .Where => |list| sharedKeys(list, depth, last, out),
             else => {},
         },
         else => {},
@@ -2844,13 +2886,19 @@ pub const Named = union(enum) { attribute: *const selector.AttributeSelector, id
 /// `take(context, named)` for every attribute, ID and class that `complex`
 /// names and every language it asks for, in any of its compounds and in their
 /// arguments' selectors, until one call returns false. False when one did.
+/// (For those of a parent's list once, however often `complex` names it.)
 pub fn eachNamed(complex: *const selector.ComplexSelector, context: anytype, comptime take: fn (@TypeOf(context), Named) Allocator.Error!bool) Allocator.Error!bool {
-    if (!try eachNamedIn(&complex.compound, context, take)) return false;
-    for (complex.combinators) |*pair| if (!try eachNamedIn(&pair.compound, context, take)) return false;
+    var last: selector.nesting.Last(void) = .{};
+    return eachNamedWith(complex, &last, context, take);
+}
+
+fn eachNamedWith(complex: *const selector.ComplexSelector, last: *selector.nesting.Last(void), context: anytype, comptime take: fn (@TypeOf(context), Named) Allocator.Error!bool) Allocator.Error!bool {
+    if (!try eachNamedIn(&complex.compound, last, context, take)) return false;
+    for (complex.combinators) |*pair| if (!try eachNamedIn(&pair.compound, last, context, take)) return false;
     return true;
 }
 
-fn eachNamedIn(compound: *const selector.CompoundSelector, context: anytype, comptime take: fn (@TypeOf(context), Named) Allocator.Error!bool) Allocator.Error!bool {
+fn eachNamedIn(compound: *const selector.CompoundSelector, last: *selector.nesting.Last(void), context: anytype, comptime take: fn (@TypeOf(context), Named) Allocator.Error!bool) Allocator.Error!bool {
     for (compound.simple_selectors) |*simple| {
         const list: ?*const selector.SelectorList = switch (simple.*) {
             .Id => |*id| {
@@ -2887,7 +2935,10 @@ fn eachNamedIn(compound: *const selector.CompoundSelector, context: anytype, com
             .PseudoElement => |pseudo| pseudo.argument,
             .Type, .Universal, .NamespaceURI, .Nesting => null,
         };
-        if (list) |selectors| for (selectors.selectors) |*complex| if (!try eachNamed(complex, context, take)) return false;
+        if (list) |selectors| if (last.of(selectors) == null) {
+            for (selectors.selectors) |*complex| if (!try eachNamedWith(complex, last, context, take)) return false;
+            last.keep(selectors, {});
+        };
     }
     return true;
 }

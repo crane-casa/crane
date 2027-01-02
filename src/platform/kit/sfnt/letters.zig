@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const platform = @import("platform");
+const sorting = @import("sorting");
 const bytes = @import("bytes.zig");
 const sfnt = @import("sfnt.zig");
 const tables = @import("tables.zig");
@@ -53,6 +54,22 @@ pub fn read(allocator: Allocator, face: sfnt.Face, checked: tables.Checked, feat
     const whole: Characters = .{ .map = map, .hmtx = checked.hmtx, .num_metrics = checked.hhea.num_metrics, .num_glyphs = checked.num_glyphs, .instead = try substitutes.read(arena, allocator, face, checked.num_glyphs, features) };
     self.letters.languages = try languagesOf(arena, face);
     self.adjustments = try adjustmentsOf(arena, face, features);
+    self.language = platform.FontFeature.languageIn(features);
+    self.goes_down = self.adjustments.lookups.len != 0 and platform.FontFeature.goDown(features);
+    if (self.goes_down) if (face.find(tag("GSUB"))) |gsub| {
+        self.gsub = if (face.find(tag("fvar")) != null) try arena.dupe(u8, gsub) else gsub;
+    };
+    if (face.find(tag("GPOS"))) |gpos| {
+        const asked = try askedOf(arena, features);
+        const none: []const u8 = &.{};
+        for ([_]*[]const platform.FontHalf{ &self.halves, &self.halves_down }, [_]bool{ false, true }) |out, goes_down| {
+            const found = try glyphs.halves.of(allocator, .{ .gsub = face.find(tag("GSUB")) orelse none, .gpos = gpos, .gdef = face.find(tag("GDEF")) orelse none }, asked, goes_down, Shown{ .characters = &whole });
+            defer allocator.free(found);
+            const own = try arena.alloc(platform.FontHalf, found.len);
+            for (own, found) |*half, its| half.* = .{ .character = its.character, .moves = self.signed(its.moves), .narrows = self.signed(its.narrows) };
+            out.* = own;
+        }
+    }
     self.letters.has_small_capitals = whole.instead != null and try substitutes.hasSmallCapitals(allocator, face, features);
     var few: Few = .{ .allocator = allocator };
     defer few.list.deinit(allocator);
@@ -90,7 +107,7 @@ pub fn read(allocator: Allocator, face: sfnt.Face, checked: tables.Checked, feat
     }
     _ = try self.make(whole, &.{});
     // (Its tables are the file's, which is not ours.)
-    self.adjustments = .{};
+    self.adjustments, self.gsub = .{ .{}, &.{} };
     return &self.letters;
 }
 
@@ -112,6 +129,16 @@ fn adjustmentsOf(arena: Allocator, face: sfnt.Face, features: []const platform.F
     }
     return own;
 }
+
+/// The glyph that a text shows for a character: with what its features and its language have in its place.
+const Shown = struct {
+    characters: *const Characters,
+
+    pub fn glyphOf(self: Shown, character: u21) u16 {
+        const glyph = self.characters.glyphOf(character);
+        return if (self.characters.instead) |instead| instead[glyph] else glyph;
+    }
+};
 
 /// Which glyph a character has, and how wide each is, as the font itself is drawn.
 const Characters = struct {
@@ -195,6 +222,15 @@ const Letters = struct {
     ligatures: platform.FontLigatures = .{},
     /// What the features that a style asks for do to a letter by itself: of a variable font for every instance, and of another one until its letters are read.
     adjustments: glyphs.Adjustments = .{},
+    /// The text is on lines that go down, and what the features do on those to a letter that stands.
+    goes_down: bool = false,
+    /// The language whose rules the text has, by its tag; 0 for none.
+    language: u32 = 0,
+    /// Until its letters are read, or as long as it lives where it has axes: as `adjustments`.
+    gsub: []const u8 = &.{},
+    /// The marks that it can take the empty half of (glyphs/halves.zig). (APPROXIMATION: as the font is drawn itself, where axes move them.)
+    halves: []const platform.FontHalf = &.{},
+    halves_down: []const platform.FontHalf = &.{},
     /// The shapes of letters that are joined, where the font has some of Arabic, Syriac or N'Ko.
     shapes: ?*const joining.Shapes = null,
     /// Of a variable font: what an instance is made of.
@@ -264,6 +300,11 @@ const Letters = struct {
         self.allocator.destroy(self);
     }
 
+    /// In 1/2048 em, to either side.
+    fn signed(self: *const Letters, units: i32) i16 {
+        return std.math.lossyCast(i16, @divTrunc(@as(i64, units) * units_per_em, self.units));
+    }
+
     /// In 1/2048 em.
     fn scaled(self: *const Letters, units: i32) u16 {
         return scaledTo(self.units, @max(units, 0));
@@ -301,7 +342,7 @@ const Letters = struct {
         try self.instances.ensureUnusedCapacity(self.allocator, 1);
         const arena = self.arena.allocator();
         const advances = try arena.create(Advances);
-        advances.* = .{ .pairs = self.kerning.pairs, .ligatures = self.ligatures };
+        advances.* = .{ .pairs = self.kerning.pairs, .ligatures = self.ligatures, .halves = self.halves, .halves_down = self.halves_down };
         const scalars: []f32 = if (self.variation) |*variation| try variation.scalars(self.allocator, place) else &.{};
         defer self.allocator.free(scalars);
         var steps: usize = Variation.most_steps;
@@ -334,19 +375,38 @@ const Letters = struct {
             steps: *usize,
             pages: *Pages,
             moved: ?*const glyphs.marks.Moved,
+            standing: *const glyphs.Substitutes,
+            stands: *std.ArrayList(platform.FontHalf),
 
             fn take(taker: *const @This(), character: u21, glyph: u16) error{OutOfMemory}!void {
-                const own = taker.of.unitsOf(taker.characters, taker.scalars, glyph, taker.steps) +| taker.of.adjustments.moveOf(glyph, taker.moved).advance;
+                const down = if (taker.of.goes_down) taker.of.adjustments.moveOf(taker.standing.instead(glyph), taker.moved).down else 0;
+                if (down != 0 and character <= 0xFFFF) try taker.stands.append(taker.of.allocator, .{ .character = @intCast(character), .moves = 0, .narrows = taker.of.signed(down) });
+                const own = taker.of.unitsOf(taker.characters, taker.scalars, glyph, taker.steps) +| taker.of.adjustments.moveOf(glyph, taker.moved).advance +| down;
                 // (A character is never told as not there: 0xFFFF is that.)
                 try taker.pages.set(character, @min(taker.of.scaled(own), Advances.absent - 1));
             }
         };
+        // On a line that goes down a letter that stands is moved as its form for such lines is.
+        var standing: glyphs.Substitutes = if (self.goes_down) glyphs.Substitutes.standingIn(self.allocator, self.gsub, if (self.language != 0) &.{.{ .tag = @splat(0), .value = self.language }} else &.{}) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadFont => .{},
+        } else .{};
+        defer standing.deinit(self.allocator);
         var stands: glyphs.Place = .{ .count = if (self.variation) |*variation| variation.count else 0 };
         @memcpy(stands.at[0..place.len], place);
         const moved: ?glyphs.marks.Moved = if (self.adjustments.lookups.len == 0) null else .of(self.adjustments.gdef, &stands);
-        const taker: Taker = .{ .moved = if (moved) |*its| its else null, .of = self, .characters = &characters, .scalars = scalars, .steps = &steps, .pages = &pages };
+        var upright: std.ArrayList(platform.FontHalf) = .empty;
+        defer upright.deinit(self.allocator);
+        const taker: Taker = .{ .stands = &upright, .standing = &standing, .moved = if (moved) |*its| its else null, .of = self, .characters = &characters, .scalars = scalars, .steps = &steps, .pages = &pages };
         try eachCharacter(&characters, &taker, Taker.take);
         try pages.finish(arena, advances);
+        // (A map of characters has them in their order, but one of a stranger's may not.)
+        sorting.stable(platform.FontHalf, upright.items, {}, struct {
+            fn before(_: void, a: platform.FontHalf, b: platform.FontHalf) bool {
+                return a.character < b.character;
+            }
+        }.before);
+        advances.stands = try arena.dupe(platform.FontHalf, upright.items);
         var instance: Instance = .{ .at = @splat(0), .advances = advances, .words = null };
         @memcpy(instance.at[0..place.len], place);
         if (self.rules) |*rules| {
