@@ -1733,6 +1733,23 @@ pub const Layout = struct {
         doc.reports.append(self.allocator, .{ .node = node, .reason = .transform }) catch self.overflow(doc);
     }
 
+    /// Protocol 6.9 scrollRange.
+    pub fn scrollRange(self: *Layout, document: LayoutNode, node: LayoutNode) platform.ScrollRange {
+        // (Longer than any page.)
+        const before: platform.Point = .{ .x = -1e9, .y = -1e9 };
+        const behind: platform.Point = .{ .x = 1e9, .y = 1e9 };
+        if (node.id == document.id) {
+            const doc = self.ensure(document) orelse return .{};
+            _ = self.frameOf(document, doc);
+            return .{ .least = clampScroll(doc, before), .most = clampScroll(doc, behind) };
+        }
+        const doc, const index = self.scrollerOf(document, node) orelse return .{};
+        if (!fragments.hasScrollPosition(&doc.tree, index)) return .{};
+        _ = self.frameOf(document, doc);
+        self.measureText(doc, index);
+        return .{ .least = scroll.clamped(&doc.tree, index, before), .most = scroll.clamped(&doc.tree, index, behind) };
+    }
+
     fn scrollElement(self: *Layout, document: LayoutNode, node: LayoutNode, point: platform.Point) void {
         const doc, const index = self.scrollerOf(document, node) orelse return;
         if (!fragments.hasScrollPosition(&doc.tree, index)) return;
@@ -2069,6 +2086,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, point: platform.Point, behavior: platform.ScrollBehavior) void {
             layoutOf(browser).setScrollPosition(document, node, point, behavior);
+        }
+
+        pub fn scrollRange(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.ScrollRange {
+            return layoutOf(browser).scrollRange(document, node);
         }
 
         pub fn clipAround(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, within: LayoutNode) ?platform.Clip {

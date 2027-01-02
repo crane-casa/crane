@@ -354,13 +354,9 @@ const Look = struct {
             break :own box.client;
         };
         const port = scrolling.lessPadding(element, .{ .left = client.x, .top = client.y, .right = client.x + client.width, .bottom = client.y + client.height });
-        // The renderer alone knows how far it goes, and in which direction: there and back, and no event tells of it.
         const at = platform.scrollPosition(self.browser, page, scrolled);
-        defer platform.setScrollPosition(self.browser, page, scrolled, at, .instant);
-        platform.setScrollPosition(self.browser, page, scrolled, .{ .x = -far, .y = -far }, .instant);
-        const least = platform.scrollPosition(self.browser, page, scrolled);
-        platform.setScrollPosition(self.browser, page, scrolled, .{ .x = far, .y = far }, .instant);
-        const most = platform.scrollPosition(self.browser, page, scrolled);
+        // (It was scrolled as far as it goes and back to learn this: on a page with boxes that are placed by anchors each of the three had it laid out once more.)
+        const range = platform.scrollRange(self.browser, page, scrolled);
         return .{
             .id = id,
             .scrolled = scrolled,
@@ -369,12 +365,9 @@ const Look = struct {
             .block = if (isHorizontal(held.style)) 1 else 0,
             .port = .{ .{ .from = port.left, .to = port.right }, .{ .from = port.top, .to = port.bottom } },
             .at = pairOf(at),
-            .range = .{ .{ .from = least.x, .to = most.x }, .{ .from = least.y, .to = most.y } },
+            .range = .{ .{ .from = range.least.x, .to = range.most.x }, .{ .from = range.least.y, .to = range.most.y } },
         };
     }
-
-    /// Longer than any page.
-    const far = 1e9;
 
     /// The scroll container of the box of `id`: "its nearest ancestor scroll container on its associated element's containing block chain" (4.1.2). The page's is the root element.
     /// Null for one that no scroll moves.
