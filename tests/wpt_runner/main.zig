@@ -158,7 +158,7 @@ const wpt_options = @import("wpt_options");
 /// product with detection added, which never is.
 const runner_build: build_mode.RunnerBuild = if (wpt_options.production) .production else .bug_finding;
 /// The build every journal record this process writes names (journal.Build).
-const journal_build: journal.Build = if (wpt_options.production) .production else .bug_finding;
+const journal_build: journal.Build = if (!wpt_options.production) .bug_finding else if (wpt_options.quick) .quick else .production;
 const clock = @import("clock");
 const host = @import("host");
 /// The JavaScript engine, for its diagnostics tier only: the runner prints what
@@ -1932,7 +1932,7 @@ fn run(init: std.process.Init) !u8 {
             build_mode.displayName(wpt_options.c_libraries_mode),
         });
         switch (runner_build) {
-            .production => print("{s}: the PRODUCTION run - Crane's production configuration, the release console's ({s}; the console's platform graph): published and timed\n", .{ runner_build.binaryName(), wpt_options.modes }),
+            .production => if (wpt_options.quick) print("{s}: a run of a QUICK BUILD ({s}): for the answers of a change, never published or timed\n", .{ runner_build.binaryName(), wpt_options.modes }) else print("{s}: the PRODUCTION run - Crane's production configuration, the release console's ({s}; the console's platform graph): published and timed\n", .{ runner_build.binaryName(), wpt_options.modes }),
             .bug_finding => {
                 print("{s}: the BUG-FINDING run ({s}; the console's platform graph, poison-on-free{s}): never published or timed\n", .{
                     runner_build.binaryName(),
@@ -2436,7 +2436,7 @@ fn runShard(allocator: std.mem.Allocator, shard: Shard) !void {
 }
 
 /// What `--capabilities` prints: the options a sweep script may rely on.
-const capabilities = "shared-queue stop-file resume files-per-runner handle-baseline server-places first-page";
+const capabilities = "shared-queue stop-file resume files-per-runner handle-baseline server-places first-page" ++ (if (wpt_options.quick) " quick-build" else "");
 
 /// The exit status of a run its `--stop-file` stopped with files left: what
 /// finished is journalled, and `--resume` runs the rest.

@@ -1332,16 +1332,15 @@ linux-1; macos-1.local to macos-2 moved a 118 MB console in 23 s, its toolchain 
 on both Macs. Against a 13-43 minute build and its slot wait, the 13 Mac rebuilds of the before figure (576 build-
 min, 404 min of wait) become about 13 copies of under half a minute each where the two Macs share a toolchain.
 
-## Counting a change of your own: the counting console
+## Counting a change of your own: a quick build
 
 A lane that makes something cheaper counts its change many times a day, and the release console is the
-most expensive program in the tree to build: Crane's code is optimized twice, the second
-time as one program at link time (GitHub #746). `-Dcounting-console` (GitHub #805) builds the release
-crane's code in its modes, with every check in place, WITHOUT that second optimization and without debug
-information:
+most expensive program in the tree to build. `-Dquick-release` ([building.md](building.md), "A quick build"; GitHub
+#805, #2201) builds the release crane's code in its modes, with every check in place, in parts that are kept
+from build to build: no optimization as one program, no counted profile, no debug information.
 
 ```bash
-crane-remote.sh --os linux <wN-l> 'zig build crane-release perf-bench -Dcounting-console -j2 --summary line && D=$HOME/crane-work/<lane>-bins/count-<sha> && mkdir -p $D && cp -p zig-out/counting/crane zig-out/counting/crane.modes zig-out/bin/perf_bench $D/ && echo "host=$(hostname -s) kind=counting console v8=16.0.141.32 commit=<full sha>" > $D/BUILD_INFO'
+crane-remote.sh --os linux <wN-l> 'zig build crane-release perf-bench -Dquick-release -j2 --summary line && D=$HOME/crane-work/<lane>-bins/count-<sha> && mkdir -p $D && cp -p zig-out/quick/crane zig-out/quick/crane.modes zig-out/bin/perf_bench $D/ && echo "host=$(hostname -s) kind=quick build v8=16.0.141.32 commit=<full sha>" > $D/BUILD_INFO'
 crane-remote.sh --os linux <wN-l> 'B=$HOME/crane-work/<lane>-bins; $B/count-<tip>/perf_bench count --suite=tests/perf/suite.json --root=tests/perf --out=$B/out-<tip> [--only=<row or page>] $B/count-<base> $B/count-<tip>'
 ```
 
@@ -1351,22 +1350,29 @@ instructions alone and prints the rows that moved: those where no launch of one 
 instructions as any launch of the other. All rows are in `<out>/count.tsv`. It needs no quiet host.
 
 - **It is never a release, a cost pair, a smoke or a published number.** Its code is not the code that
-  ships: over the suite it retires 2.8 % more instructions than the release console of the same commit,
-  and single rows are 0.81 to 1.84 of it. So a counting console is compared only with a counting console,
-  and what a change costs the crane that ships is the cost pair's to say.
+  ships: the middle row of the suite takes a fifth more instructions than in the release console of the
+  same commit, one row in ten 4 % more or less than that, one in ten 37 % or more, and single rows up to
+  1.75 of it. So a quick build is compared only with a quick build, and what a change costs the crane that
+  ships is the cost pair's to say.
 - **It says what it is, and the tools refuse it by that name.** It is installed as
-  `zig-out/counting/crane`, never where the release crane goes, and its `crane.modes` begins with
-  `optimize=counting console, never a release:`. `perf_bench window`, `cost`, `report`, `relabel` and the
-  daily check refuse it and every journal it made; a pin set holds counting consoles or release builds,
+  `zig-out/quick/crane`, never where the release crane goes, and its `crane.modes` begins with
+  `optimize=quick build, never a release:`. `perf_bench window`, `cost`, `report`, `relabel` and the
+  daily check refuse it and every journal it made; a pin set holds quick builds or release builds,
   never both; merge_gate takes no smoke built with the option; the release tool packages only a crane
-  whose modes file is the release build's. A freeze's BUILD_INFO carries `kind=counting console`.
-- **What its reading is worth**, measured on 23 December 2026 on five past changes, three of one lane each
-  and two of many lanes together, base and tip built both ways, three launches of each row (357 rows that
-  the release console says did not move, 136 that it says moved by more than 1 %; a row whose launches
-  spread by more than 0.5 % is in neither): 355 of the 357 read within 0.5 % of the release console's
-  ratio; of the 136, 135 moved the same way, and half of them by an amount within 5 % of the change's own
-  size, 114 within 10 %. The worst read a row at 0.765 where the release console read 0.680
-  (`dom.document-get-element-by-id`). So it says which rows a change moves, which way, and about how far.
+  whose modes file is the release build's. A freeze's BUILD_INFO carries `kind=quick build`.
+- **What its reading is worth**: it was right about each move of more than 3 %, and a smaller one it may miss
+  (11 rows, a small sample). Measured on 1 January 2027 on one pair, two commits of main 164 apart, both built both ways, three
+  launches of each row on a busy host, over the 275 of 408 rows whose launches spread by no more than 2 %.
+  Of 251 rows that the release console says moved by 1 % or less, it read 246 within one point of that, and
+  three as moved by 1.0 to 1.5 %. Of 11 rows that moved by more than 3 % it read each the same way, seven
+  within one point, the worst at 0.803 where the release console read 0.866. Of 13 rows that moved by 1 to
+  3 % it saw three, and one it read the other way (`style.rule-change`, 1.014 for 0.985). So "nothing moved"
+  from a quick build means: nothing by more than 3 %.
+- **In one part** (`-Dquick-parts=1`) it is nearer to the release, and each change costs all of LLVM's work
+  again, with 9.5 GB in one process. On the same pair, 287 firm rows: the middle row takes 1.02 of the
+  release's instructions, single rows up to 1.77. Of 265 rows that stood still it read 263 within one point of that,
+  of 11 that moved by more than 3 % each the same way and nine within one point, and of 11 that moved by 1
+  to 3 % it saw five. Take it where a move of a percent or two is the question.
 - **What it does not show**: a change that only the optimization across modules sees - a function that
   link-time inlining takes in, or no longer does - reads differently in the two builds. Read the change
   in the release console's pair before you believe a row that matters.
