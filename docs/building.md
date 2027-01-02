@@ -219,7 +219,7 @@ In billion instructions of all processes together, January 1, 2027, with `-j4`:
 | after one changed line in `src/dom/mutation.zig` | 980 | 929 |
 | after one changed function | 848 | 806 |
 
-The web tests' runner drives that crane and has no browser in it: it has no such parts, and none of it is made again when Crane changes.
+The web tests' runner drives that crane and has no browser in it: a small program, in one piece and with no parts of its own.
 
 After a change it holds 3.2 GB at most, in the one process of the analysis, which is most of what is left of the work.
 
