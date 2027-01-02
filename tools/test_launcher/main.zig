@@ -464,6 +464,7 @@ const usage =
     \\  --filter-note=FILE  write how many tests the patterns took (read by filter_check.zig)
     \\  --asked-note=FILE   write which tests asked for the setting of the suite's second run (asked.zig)
     \\  --asked-of=FILE     leave out who never asked, by the note of the first run of this program and seed
+    \\                      (with --launch-seed=random the seed is that run's)
     \\  --asked-all         with --asked-of: leave nobody out, and fail where one who never asked differs
     \\  --out=FILE        the result file, one JSON line per test (+ FILE.log: failures' output)
     \\  --timings=FILE    an earlier result file: claim the longest batches first
@@ -964,11 +965,20 @@ pub fn main(init: std.process.Init) !void {
 
     const exe = args.exe.?;
     const name = args.name orelse std.fs.path.basename(exe);
+    // Who does the same here as in the first run, by that one's note (asked.zig), which is of one program.
+    const wants_to_know = args.asked_note != null or args.asked_of != null;
+    const program: u64 = if (wants_to_know) seedFromFile(io, args.patched orelse exe) catch |err| launcherFailure(out, "could not read {s}: {f}", .{ name, exe, child_mod.FmtError{ .err = err } }) else 0;
+    const note_of_who_asked: ?[]const u8 = if (args.asked_of) |path| Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 20)) catch null else null;
     const seed: u64 = switch (args.seedSpec()) {
         .value => |v| v,
         .digest => seedFromFile(io, args.patched orelse exe) catch |err|
             launcherFailure(out, "could not read {s} for its seed: {f}", .{ name, exe, child_mod.FmtError{ .err = err } }),
         .random => seed: {
+            // (The note is of one seed too: one that this run drew would be another.)
+            if (note_of_who_asked) |text| if (asked_mod.seedOf(text, program)) |first| {
+                try out.print("test_launcher: {s}: its seed is the first run's, by the note of who asked: 0x{x}\n", .{ name, first });
+                break :seed first;
+            };
             var bytes: [8]u8 = undefined;
             io.random(&bytes);
             break :seed std.mem.readInt(u64, &bytes, .little);
@@ -1002,18 +1012,21 @@ pub fn main(init: std.process.Init) !void {
 
     var others: usize = 0;
 
-    // Who does the same here as in the first run, by that one's note.
-    const wants_to_know = args.asked_note != null or args.asked_of != null;
-    const of: asked_mod.Of = .{ .program = if (wants_to_know) seedFromFile(io, args.patched orelse exe) catch |err| launcherFailure(out, "could not read {s}: {f}", .{ name, exe, child_mod.FmtError{ .err = err } }) else 0, .seed = seed, .names = md.names };
+    const of: asked_mod.Of = .{ .program = program, .seed = seed, .names = md.names };
     const same = try arena.alloc(bool, md.names.len);
     @memset(same, false);
     if (args.asked_of) |path| {
-        const said: asked_mod.Read = if (Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 20))) |text| try asked_mod.read(arena, text, of) else |_| .{ .no = "it cannot be read" };
+        const said: asked_mod.Read = if (note_of_who_asked) |text| try asked_mod.read(arena, text, of) else .{ .no = "it cannot be read" };
         switch (said) {
             .words => |words| for (words, same) |word, *is| {
                 is.* = word == .same;
             },
-            .no => |why| try out.print("test_launcher: {s}: nobody is left out, for the first run's note of who asked says nothing: {s} ({s})\n", .{ name, why, path }),
+            .no => |why| {
+                // (GitHub #2662: every test ran twice, and nobody saw it.)
+                if (args.listen and note_of_who_asked != null and asked_mod.isOfAnother(note_of_who_asked.?, program, args.seedSpec() == .random))
+                    launcherFailure(out, "the first run of this build left a note of who asked of another program ({s})", .{ name, path });
+                try out.print("test_launcher: {s}: nobody is left out, for the first run's note of who asked says nothing: {s} ({s})\n", .{ name, why, path });
+            },
         }
     }
     var left_out: usize = 0;

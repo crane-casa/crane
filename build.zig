@@ -531,7 +531,7 @@ const TestLaunch = struct {
     /// -Dspec and -Dtest-file selecting it with the suite.
     test_runs: *std.ArrayList(*std.Build.Step.Run),
     /// The second runs of a suite, in another form of the browser (`addPageProcessesRun`).
-    second_runs: *std.ArrayList(*std.Build.Step.Run),
+    second_runs: *std.ArrayList(SecondRun),
     /// `zig build test-verify`: the changed test files and their step
     /// (`TestVerify`).
     verify: *TestVerify,
@@ -555,6 +555,8 @@ const TestLaunch = struct {
     /// there.
     filter_notes: *std.ArrayList(FilterNote),
 };
+
+const SecondRun = struct { run: *std.Build.Step.Run, program: *std.Build.Step.Compile };
 
 /// `files`: the directory with all files that a test of the suite's program can be in, null where that is not known.
 const FilterNote = struct { run: *std.Build.Step.Run, suite: []const u8, note: std.Build.LazyPath, files: ?[]const u8 };
@@ -1629,6 +1631,7 @@ fn patchPrograms(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build
         stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
     }
     for (launch.test_exes.items, launch.test_runs.items) |program, run| if (patched.get(program)) |own| run.addPrefixedFileArg("--patched=", own[0].sum);
+    for (launch.second_runs.items) |second| if (patched.get(second.program)) |own| second.run.addPrefixedFileArg("--patched=", own[0].sum);
 }
 
 /// Has LLVM make every Debug program and library that has no debug information. The
@@ -3734,7 +3737,7 @@ fn addPageProcessesRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.
     addSuiteRuntimeInputs(b, run, launch, name, &.{});
     run.setCwd(b.path("."));
     if (std.mem.eql(u8, launch.seed, "random")) run.has_side_effects = true;
-    launch.second_runs.append(b.allocator, run) catch @panic("OOM");
+    launch.second_runs.append(b.allocator, .{ .run = run, .program = test_exe }) catch @panic("OOM");
     return run;
 }
 
@@ -5139,6 +5142,30 @@ pub fn build(b: *std.Build) void {
             test_step.dependOn(&run.step);
             launcher_tests_step.dependOn(&run.step);
         }
+        // Where there is no note to read, all run. And a build that gives the second run of a program the note of another one fails: with seeds that are drawn
+        // both were made in it.
+        const without_note = b.addRunArtifact(launcher);
+        without_note.setName("the launcher's fixture of who asks, second run without a note");
+        without_note.addArtifactArg(asked_fixture);
+        without_note.addArgs(&(.{ "--batch=1", "--launch-seed=7", "--asked-of=tests/test_runner_fixture/no such note" } ++ in_processes));
+        without_note.expectStdOutMatch("nobody is left out, for the first run's note of who asked says nothing: it cannot be read");
+        without_note.expectStdOutMatch("PASS 5  SKIP 1  FAIL 2 ");
+        const of_another = b.addRunArtifact(launcher);
+        of_another.setName("the launcher's fixture, the run before the second run of another program");
+        of_another.addArtifactArg(launcher_fixture);
+        of_another.addArgs(&.{ "--batch=1", "--launch-seed=random", "--filter=*.passes" });
+        of_another.expectStdOutMatch("PASS 1 ");
+        const mistaken = b.addRunArtifact(launcher);
+        mistaken.setName("the launcher's fixture of who asks, behind the run of another program");
+        mistaken.addArtifactArg(asked_fixture);
+        mistaken.addArgs(&.{ "--batch=1", "--listen=-" });
+        isSecondRunOf(b, mistaken, of_another, "random");
+        mistaken.expectStdErrMatch("the first run of this build left a note of who asked of another program");
+        for ([_]*std.Build.Step.Run{ without_note, mistaken }) |run| {
+            run.expectExitCode(1);
+            test_step.dependOn(&run.step);
+            launcher_tests_step.dependOn(&run.step);
+        }
 
         // Every test executable compiled, none run: tests/ directories and
         // src's in-file test roots alike (addSuiteRunWith), and the
@@ -5200,7 +5227,7 @@ pub fn build(b: *std.Build) void {
                 break :test_runs list;
             },
             .second_runs = second_runs: {
-                const list = b.allocator.create(std.ArrayList(*std.Build.Step.Run)) catch @panic("OOM");
+                const list = b.allocator.create(std.ArrayList(SecondRun)) catch @panic("OOM");
                 list.* = .empty;
                 break :second_runs list;
             },
@@ -11330,7 +11357,7 @@ pub fn build(b: *std.Build) void {
         if (program.root_module.root_source_file) |root| if (root == .src_path) run.addArg(b.fmt("--written={s}", .{root.src_path.sub_path}));
     };
     // Who asks for a few tests asks for them in both forms, not for all of the second.
-    if (programs_stay) for (launch.second_runs.items) |run| run.addPassthruArgs();
+    if (programs_stay) for (launch.second_runs.items) |second| second.run.addPassthruArgs();
     if (programs_are_patched) patchPrograms(b, &module_graph, &engine, launch, tests_startup, engine_startup_inputs.items, platform_build.besidePatched(b, target), llvm_parts_exe);
     makeWithLlvm(b);
     compileReleasesApart(b, &module_graph, &engine, &copied_by_llvm, &releases);
