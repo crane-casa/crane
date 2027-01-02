@@ -1111,7 +1111,7 @@ fn writeStatus(w: W, site: *const Site, tot: model.Totals) Error!void {
         try w.writeAll(" (<code>crane/</code>), which the 0.1 gate counts and the WPT numbers never do");
     }
     try w.writeAll(if (site.drawn != null)
-        ". Reference tests have a count of their own, <a href=\"#reference-tests\">at the head of this page</a>. Tests of rendering, of <code>canvas</code>, of scrolling and of focus traversal are not on this worklist"
+        ". Reference tests have a count of their own, <a href=\"#reference-tests\">at the head of this page</a>"
     else
         ". Reftests and tests that need rendering or layout (<code>html/rendering/</code>, <code>canvas</code>, scrolling, focus traversal) are out of scope by design");
     try w.writeAll(", and every total describes this scope and nothing wider.</p>\n<p><strong>About the totals.</strong> Crane passes ");
