@@ -157,7 +157,8 @@ test "on random trees a rule in others is for the elements that one selector fin
     try helpers.onFreshThread(asOneSelectorSays);
 }
 
-/// Rules that ask the elements above for the value of an attribute, and those whose `:has()` asks one below these. `LIST` is ten rules in one another around the last, each of which names the one around it twice.
+/// Rules that ask the elements above for the value of an attribute, and those whose `:has()` asks one below these. `LIST` is three rules in one another around the last, each of which names the
+/// one around it twice: so much that its answers are kept, and so few that the value is no part of what two elements have in common (style/match_sharing.zig `few`).
 const asks_around = [_][]const u8{ "LIST & b", "LIST & > b", "LIST &[data-q] b", "LIST :is(&, .n) b", "LIST :not(&) > b", "LIST &:has(b) b" };
 const asks_below = [_][]const u8{ ".a:has([data-q='1']) b", ".a:not(:has([data-q='1'])) b", ".a:has(:is([data-q='1'], .n)) b", "LIST .a:has(> i&&) b" };
 
@@ -170,16 +171,23 @@ fn valuesBelow() !void {
 }
 
 fn areOfTheirOwn(rules: []const []const u8) !void {
+    for (rules) |rule| {
+        errdefer std.debug.print("{s}\n", .{rule});
+        try isOfItsOwn(rule);
+    }
+}
+
+fn isOfItsOwn(rule: []const u8) !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(
-        \\globalThis.list = `[data-q='1'] { ${'&& { '.repeat(10)}`;
+        \\globalThis.list = `[data-q='1'] { ${'&& { '.repeat(2)}`;
         \\globalThis.asks = (rule) => {
         \\  // The first elements of a page are asked with nothing written down for the ones after them, which the later ones in the same place are: both ask the first `.a`. The others
         \\  // have all in common with it but the value.
-        \\  const of = (value) => `<div class=a data-q=${value}><i data-q=${value}></i>${'<b>x</b>'.repeat(12)}</div>`;
-        \\  document.body.innerHTML = of(1) + of(2) + of(1) + of(2);
-        \\  const text = rule.startsWith('LIST ') ? list + rule.slice(5) + ' { color: rgb(1, 2, 3) }' + ' }'.repeat(11) : rule + ' { color: rgb(1, 2, 3) }';
+        \\  const of = (value, many) => `<div class=a data-q=${value}><i data-q=${value}></i>${'<b>x</b>'.repeat(many)}</div>`;
+        \\  document.body.innerHTML = of(1, 200) + of(2, 3) + of(1, 3) + of(2, 3);
+        \\  const text = rule.startsWith('LIST ') ? list + rule.slice(5) + ' { color: rgb(1, 2, 3) }' + ' }'.repeat(3) : rule + ' { color: rgb(1, 2, 3) }';
         \\  const sheet = new CSSStyleSheet(); sheet.replaceSync(text); document.adoptedStyleSheets = [sheet];
         \\  let all = rule.replace('LIST ', ''); if (all !== rule) all = all.replaceAll('&', "[data-q='1']");
         \\  document.body.innerText;
@@ -187,14 +195,11 @@ fn areOfTheirOwn(rules: []const []const u8) !void {
         \\  return wrong.length ? `${wrong.length} elements, the first of them in the ${[...document.body.children].indexOf(wrong[0].parentNode) + 1}.` : 'ok';
         \\};
     );
-    for (rules) |rule| {
-        errdefer std.debug.print("{s}\n", .{rule});
-        const source = try std.fmt.allocPrint(a, "asks(`{s}`)", .{rule});
-        defer a.free(source);
-        const said = try page.evaluate(source);
-        defer a.free(said);
-        try std.testing.expectEqualStrings("ok", said);
-    }
+    const source = try std.fmt.allocPrint(a, "asks(`{s}`)", .{rule});
+    defer a.free(source);
+    const said = try page.evaluate(source);
+    defer a.free(said);
+    try std.testing.expectEqualStrings("ok", said);
 }
 
 test "a rule that asks the elements above for the value of an attribute is not for what is below another value, whoever asked before (GitHub #2688)" {
