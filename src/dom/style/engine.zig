@@ -4195,8 +4195,7 @@ noinline fn mayBeInScope(res: *const Resolution, matcher: *selector_matching.Sty
 fn checkScopedRejection(res: *Resolution, matcher: *const selector_matching.StyleMatcher, subject: ScopeRoot, contents: *const Contents, rule: *const RuleData, element: *runtime.Instance, pseudo: ?[]const u8) Error!void {
     const aside: @import("../work_counts.zig").Aside = .begin();
     defer aside.end();
-    var check = matcher.*;
-    check.matcher.state_reads = null;
+    var check = matcher.aside();
     const Args = struct { element: *runtime.Instance, complex: ComplexRef, pseudo: ?[]const u8 };
     const found = try scopedProximity(res, &check, subject, contents, rule.scope.?, Args{ .element = element, .complex = rule.complex, .pseudo = pseudo }, struct {
         fn run(args: Args, m: *selector_matching.StyleMatcher) bool {
@@ -11755,8 +11754,7 @@ fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtim
         if (entry.generated != generated or carried) continue;
         const rule = &contents.rules.items[entry.index];
         if (rule.scope != null) continue;
-        var check = matcher.*;
-        check.matcher.state_reads = null;
+        var check = matcher.aside();
         if (check.matches(element, rule.complex, pseudo)) @panic("a rule filed under its :is() arguments' shared key matched an element without that key");
     }
 }
@@ -11785,8 +11783,7 @@ const Above = struct {
             if (rejected) {
                 if (res.engine.rare) |rare| rare.ancestor_filter_rejections += 1;
                 // (One of a scope is asked with its scopes: checkScopedRejection.)
-                var check = matcher.*;
-                check.matcher.state_reads = null;
+                var check = matcher.aside();
                 if (rule.scope == null and check.matches(element, rule.complex, pseudo)) @panic("the ancestor filter rejected a rule that matches");
             }
             if (res.names_above) |names| return names.lack(&rule.ancestor_hashes);
@@ -11883,8 +11880,7 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
             const covered = rule.complex.combinators.len == 0 or matcher.matchesAfterSubject(node, rule.complex);
             if (builtin.mode == .debug) {
                 if (res.engine.rare) |rare| rare.covered_rules += 1;
-                var check = matcher.*;
-                check.matcher.state_reads = null;
+                var check = matcher.aside();
                 if (check.matches(element, rule.complex, pseudo) != covered) @panic("bucket coverage answered another match than the matcher");
             }
             if (!covered) continue;

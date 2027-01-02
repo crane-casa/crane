@@ -3088,7 +3088,10 @@ pub const HasCache = struct {
             /// match that leaves no mark (`StateReads.non_subject`, `checks`).
             non_subject: bool = false,
             checks: bool = false,
-            _: u4 = 0,
+            /// Of such a list too: by a match that says which values it read that are not the path's (`Matcher.mentions`), for the other elements of the path. Another one
+            /// does not say it, and of its answer nobody would know (GitHub #2688).
+            says_values: bool = false,
+            _: u3 = 0,
         };
     };
 
@@ -3771,6 +3774,15 @@ pub const StyleMatcher = struct {
         root: ScopeRoot,
         proximity: u16,
     };
+
+    /// Debug builds: this matcher, for the check of an answer that another way gave. It reports nothing that it reads, so it keeps nothing for those who have to
+    /// know that: its answer of a :has() would be another match's (`HasCache`; GitHub #2688).
+    pub fn aside(self: *const StyleMatcher) StyleMatcher {
+        var check = self.*;
+        check.matcher.state_reads = null;
+        check.matcher.has_cache = null;
+        return check;
+    }
 
     /// What `enterScope` replaced.
     pub const SavedScope = struct { scope: *NodeBase, scoped: bool };
@@ -5565,15 +5577,6 @@ const Matcher = struct {
         return anchored.relativeMatches(node, list);
     }
 
-    /// `anchor`'s :has(`list`) - the featureless host's, whose shadow tree
-    /// `host_root` is, for `:host:has()` - while `cache` is open: a kept
-    /// result and the states its walk read, or a walk whose result and
-    /// reads are kept. The anchor's own flags were recorded before
-    /// (recordHas, recordHostHas), on a hit as on a walk, as all three
-    /// engines set theirs before the lookup; the flags a walk sets on the
-    /// elements it visits are never cleared
-    /// (element_style.ElementStyle.Structure), so a hit needs none of them
-    /// again.
     /// `matchesList` of a list that is deep: each of them is asked for an element once, and its answer kept with those of :has(). A rule names its
     /// parent's list in two places, or asks the elements above for it one after another, and so does its parent: each rule around it would be as much work
     /// again as all that are further out, 2 to the 75th for the most that a sheet may have in one another (GitHub #2665). So a match is at most each of those
@@ -5601,6 +5604,7 @@ const Matcher = struct {
                 .featureless = subject.featureless,
                 .non_subject = if (self.state_reads) |reads| reads.non_subject != 0 else false,
                 .checks = if (debug_checks) (if (self.state_reads) |reads| reads.checks else false) else false,
+                .says_values = self.mentions != null,
             },
         };
         if (cache.get(key)) |value| {
@@ -5627,6 +5631,15 @@ const Matcher = struct {
         return value.matched;
     }
 
+    /// `anchor`'s :has(`list`) - the featureless host's, whose shadow tree
+    /// `host_root` is, for `:host:has()` - while `cache` is open: a kept
+    /// result and the states its walk read, or a walk whose result and
+    /// reads are kept. The anchor's own flags were recorded before
+    /// (recordHas, recordHostHas), on a hit as on a walk, as all three
+    /// engines set theirs before the lookup; the flags a walk sets on the
+    /// elements it visits are never cleared
+    /// (element_style.ElementStyle.Structure), so a hit needs none of them
+    /// again.
     noinline fn matchesHasCached(self: *const Matcher, cache: *HasCache, anchor: *NodeBase, host_root: ?*NodeBase, list: *const SelectorList) bool {
         // Kept only when the :has() is evaluated on an element other than
         // the one being styled - left of a combinator, or in an argument
@@ -5677,6 +5690,8 @@ const Matcher = struct {
             break :blk &own;
         } else null;
         const matched = if (host_root) |root| self.walkHostHasWith(root, anchor, list, walk_reads) else self.walkHasWith(anchor, list, walk_reads);
+        // (Whatever its argument asks for: the :has() itself is read beyond the path, as `recordPseudoClassRead` and `matchesFeaturelessCompound` have noted.)
+        own.beyond_path = true;
         const value = HasCache.Value.of(matched, own);
         if (self.state_reads) |reads| value.giveTo(reads);
         cache.fillAfter(kept, free, key, value);
@@ -5724,6 +5739,7 @@ const Matcher = struct {
         } else null;
         const matched = if (host_root) |root| checker.walkHostHasWith(root, anchor, list, check_reads) else checker.walkHasWith(anchor, list, check_reads);
         if (matched != value.matched) invariant.fail(@src(), "a kept :has() result differs from a walk of its argument now");
+        scratch.beyond_path = true;
         if (self.state_reads != null and @as(u8, @bitCast(HasCache.Value.of(matched, scratch))) != @as(u8, @bitCast(value)))
             invariant.fail(@src(), "a kept :has() result reads other states than a walk of its argument now");
     }

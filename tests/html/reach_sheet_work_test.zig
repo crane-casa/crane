@@ -7,6 +7,8 @@
 //! - Guarded: on random trees each rule applies to the elements that `querySelectorAll()` finds with a selector that says it all in one, before and after a class, a
 //!   place or the focus has changed, and whether the styles are made one by one or all at one time. Four faults put into what is kept of such a walk were
 //!   seen in 37, 18, 13 and 38 runs of 40.
+//! - Guarded: what is kept of such a walk, or of a `:has()`, is for a match that wrote down what it read alone if it was made by one (GitHub #2688): of an attribute's
+//!   value the elements that are in like places know nothing. No rule here had asked for one.
 const std = @import("std");
 const instruction_count = @import("instruction_count");
 const helpers = @import("edges_node_holders_helpers.zig");
@@ -90,23 +92,26 @@ const random_pages =
     \\globalThis.plain = ['&&', '& &', '& > &', '& .X', '&.X', '&.X', '.Y &', '&.X, & .Y', '& .X, &.Y', ':is(&, .Y)', ':is(&, .X) &', '.X', '& .Y &'];
     \\// Here all are one element's but the last, which is another's: what that one is told by it alone says.
     \\globalThis.same = ['&.X', '&.X', '&&', ':is(&, .Y)', '&:has(.Y)']; globalThis.another = ['& &', '& > &', '.X &', '& .X &', '& .X', '&.X &'];
-    \\globalThis.build = (seed) => {
+    \\// And these ask for the value of an attribute, V, which two elements have whose places are the same but for that.
+    \\globalThis.values = ['&[V="1"]', '[V="1"] &', '& [V="2"]', '&:not([V="1"])', '&:has([V="1"])', '[V="2"]:has([V="1"]) &', ':is(&, [V="1"]) .X', '& + [V="1"] .X'];
+    \\globalThis.build = (seed, valued) => {
     \\  // (Names of its own: what the sheets before it said of a name stays said of it.)
-    \\  globalThis.names = [...'abcdefgh'].map((name) => name + seed);
+    \\  globalThis.names = [...'abcdefgh'].map((name) => name + seed); globalThis.value = 'data-v' + seed;
     \\  const r = random(seed), all = [], of = seed % 3, last = of === 2 ? another : of ? plain : forms, others = of === 2 ? same : last; document.body.textContent = '';
-    \\  for (let i = 0; i < 30; i++) { const e = document.createElement(['div', 'p', 'b'][r(3)]); e.className = names.filter(() => r(3)).join(' '); if (r(3) === 0) e.tabIndex = 0;
+    \\  for (let i = 0; i < (valued ? 15 : 30); i++) { const e = document.createElement(['div', 'p', 'b'][r(3)]); e.className = names.filter(() => r(3)).join(' '); if (r(3) === 0) e.tabIndex = 0; if (valued && r(3)) e.setAttribute(value, 1 + r(2));
     \\    (r(4) && all.length ? all[r(all.length)] : document.body).append(e); all.push(e); }
+    \\  if (valued) { document.body.append(...[...document.body.children].map((e) => e.cloneNode(true))); all.splice(0, all.length, ...document.body.querySelectorAll('*')); for (const e of all) if (e.hasAttribute(value)) e.setAttribute(value, 1 + r(2)); }
     \\  globalThis.rules = []; const depth = 3 + r(4);
     \\  const rule = (written, whole, d) => {
     \\    let text = `${written} { --r${rules.push(whole) - 1}: 1; `;
     \\    // One goes on, and now and then it has another beside it that does not.
     \\    for (let more = d < depth ? 1 + (r(3) === 0) : 0; more > 0; more--) {
-    \\      const from = more > 1 || d + 1 >= depth ? last : others; let form; do form = from[r(from.length)].replace(/[XY]/g, () => names[r(names.length)]); while (whole.length * (form.split('&').length - 1) > 3000);
+    \\      const from = valued && r(2) ? values : more > 1 || d + 1 >= depth ? last : others; let form; do form = from[r(from.length)].replace(/[XY]/g, () => names[r(names.length)]).replaceAll('V', value); while (whole.length * (form.split('&').length - 1) > 3000);
     \\      text += rule(form, form.includes('&') ? form.replaceAll('&', `:is(${whole})`) : form.split(',').map((one) => `:is(${whole}) ${one}`).join(), more === 1 ? d + 1 : depth);
     \\    }
     \\    return text + '} ';
     \\  };
-    \\  const first = ['.X', ':is(.X, .Y)', 'div, .X'][r(3)].replace('X', names[0]).replace('Y', names[1]); globalThis.text = rule(first, first, 0); if (rules.length > 16) throw new Error('more rules than are read');
+    \\  const first = (valued && r(2) ? '[V="1"]' : ['.X', ':is(.X, .Y)', 'div, .X'][r(3)]).replace('X', names[0]).replace('Y', names[1]).replace('V', value); globalThis.text = rule(first, first, 0); if (rules.length > 16) throw new Error('more rules than are read');
     \\  globalThis.all = all; globalThis.sheet = new CSSStyleSheet(); sheet.replaceSync(together + text); document.adoptedStyleSheets = [sheet];
     \\};
     \\globalThis.asked = [0, 0];
@@ -123,11 +128,11 @@ const random_pages =
     \\const most = 16; globalThis.together = `* { --all: ${Array.from({ length: most }, (_, n) => `var(--r${n})`).join(' ')}; } `;
     \\for (let n = 0; n < most; n++) CSS.registerProperty({ name: '--r' + n, syntax: '<integer>', inherits: false, initialValue: '0' });
     \\CSS.registerProperty({ name: '--all', syntax: '*', inherits: false });
-    \\globalThis.walk = (seed) => {
-    \\  build(seed); const r = random(seed ^ 0x5bd1e995); let said = look('at first', r(3));
+    \\globalThis.walk = (seed, valued) => {
+    \\  build(seed, valued); const r = random(seed ^ 0x5bd1e995); let said = look('at first', r(3));
     \\  for (let step = 0; step < 20 && said === 'ok'; step++) {
     \\    const e = all[r(all.length)], other = all[r(all.length)], what = seed % 3 === 2 && r(2) ? 0 : r(5);
-    \\    if (what < 2) e.classList.toggle(names[r(names.length)]); else if (what === 2) { if (!e.contains(other)) other.append(e); } else if (what === 3) { if (!e.contains(other)) other.before(e); } else if (r(2)) e.focus(); else document.activeElement.blur();
+    \\    if (valued && r(3) === 0) e.setAttribute(value, 1 + r(2)); else if (what < 2) e.classList.toggle(names[r(names.length)]); else if (what === 2) { if (!e.contains(other)) other.append(e); } else if (what === 3) { if (!e.contains(other)) other.before(e); } else if (r(2)) e.focus(); else document.activeElement.blur();
     \\    said = look(`step ${step}, ${what}`, r(3));
     \\  }
     \\  return said;
@@ -139,8 +144,8 @@ fn asOneSelectorSays() !void {
     defer page.close();
     try page.run(random_pages);
     const first = std.testing.random_seed;
-    for (0..60) |i| {
-        const source = try std.fmt.allocPrint(a, "walk({d})", .{first +% @as(u32, @intCast(i))});
+    for (0..90) |i| {
+        const source = try std.fmt.allocPrint(a, "walk({d}, {})", .{ first +% @as(u32, @intCast(i)), i >= 60 });
         defer a.free(source);
         const said = try page.evaluate(source);
         defer a.free(said);
