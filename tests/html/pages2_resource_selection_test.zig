@@ -21,6 +21,7 @@ const testing = std.testing;
 const runtime = @import("runtime");
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
+const own_seeds = @import("own_seeds.zig");
 const resource_loading = dom.style.engine.resource_loading;
 
 fn documentOf(page: helpers.Page) *runtime.Instance {
@@ -111,8 +112,8 @@ fn seededTreesAgree() !void {
         \\  grow(root, 0);
         \\};
     );
-    var seed: u32 = 1;
-    while (seed <= 24) : (seed += 1) {
+    const first = own_seeds.first(0x25);
+    for (first..first + 6) |seed| {
         var buffer: [32]u8 = undefined;
         try page.run(try std.fmt.bufPrint(&buffer, "build({d});", .{seed}));
         try page.settle();

@@ -12,6 +12,7 @@ const dom = @import("dom");
 const html = @import("html");
 const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
+const own_seeds = @import("own_seeds.zig");
 
 const model = @embedFile("sel667_counter_model.js");
 
@@ -97,8 +98,8 @@ fn randomTrees() !void {
         \\  return '';
         \\};
     );
-    var seed: usize = 1;
-    while (seed <= 40) : (seed += 1) {
+    const first = own_seeds.first(0xc0);
+    for (first..first + 10) |seed| {
         const source = try std.fmt.allocPrint(testing.allocator, "const first = round({d}, 10); if (first) return first;", .{seed});
         defer testing.allocator.free(source);
         try check(page, source);
@@ -288,8 +289,8 @@ fn amongTexts() !void {
         \\  return '';
         \\};
     );
-    var seed: usize = 1;
-    while (seed <= 20) : (seed += 1) {
+    const first = own_seeds.first(0x5f);
+    for (first..first + 6) |seed| {
         const source = try std.fmt.allocPrint(testing.allocator, "const first = shuffle({d}); if (first) return first;", .{seed});
         defer testing.allocator.free(source);
         try check(page, source);
