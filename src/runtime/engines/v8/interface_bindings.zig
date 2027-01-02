@@ -95,15 +95,7 @@ pub fn namespaceIsEngineProvided(comptime name: []const u8) bool {
 
 /// Check if an interface name should be skipped
 pub fn shouldSkipInterface(comptime name: []const u8) bool {
-    // Using a simple array lookup since this is called at comptime
-    // and the skip list is small
-    return comptime blk: {
-        for (interface_skip_list) |skip| {
-            if (std.mem.eql(u8, name, skip)) break :blk true;
-        }
-        if (!interfaceAllowed(name)) break :blk true;
-        break :blk false;
-    };
+    return comptime runtime.rows_by_name.has(interface_skip_list, name) or !interfaceAllowed(name);
 }
 
 /// Is `name` in the -Dinterfaces allow-list?

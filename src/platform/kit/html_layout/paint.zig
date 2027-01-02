@@ -256,7 +256,7 @@ pub const Painter = struct {
         const copies: sheets_mod.Copies = .{ .tree = self.tree, .sheets = sheets };
         if (copies.of(index)) |many| {
             if (self.isMovedAround(many.box)) return .{ 0, sheets.count };
-            if (many.tall) |tall| return .{ tall.first, tall.first + tall.more + 1 };
+            if (many.slices != null or many.tall != null) return .{ many.sheetOf(0), many.sheetOf(many.count - 1) + 1 };
             if (many.isOfSheets()) return .{ 0, sheets.count };
             var out: [2]u32 = .{ sheets.count, 0 };
             for (of_copies.get(many.box).?) |*span| out = .{ @min(out[0], span[0]), @max(out[1], span[1]) };
@@ -528,7 +528,7 @@ pub const Painter = struct {
         // (Then it is moved with that, to any of them.)
         if (self.isMovedAround(many.box)) return true;
         if (many.isOfSheets()) {
-            const sheet = n + if (many.tall) |tall| tall.first else 0;
+            const sheet = many.sheetOf(n);
             return sheet >= some.first and sheet < some.end;
         }
         const span = &some.of_copies.get(many.box).?[n];
