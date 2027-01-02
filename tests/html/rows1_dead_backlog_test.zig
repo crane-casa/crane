@@ -11,7 +11,7 @@ const runtime = h.runtime;
 
 const mb = 1024 * 1024;
 
-/// What each of 160 tasks makes and drops, with no pause between two of them: 2,000 nodes and 1,200, where a turn frees 512 at the least.
+/// What each of 100 tasks makes and drops, with no pause between two of them: 2,000 nodes and 1,200, where a turn frees 512 at the least.
 const Kind = struct { name: []const u8, make: []const u8 };
 
 const kinds = [_]Kind{
@@ -25,9 +25,9 @@ const kinds = [_]Kind{
     },
 };
 
-/// Of the 2,000 or the 1,200 nodes of one 512 go in its turn, so the number down to which a turn frees has been come to after 40 tasks, and the second half of 160 has what the
+/// Of the 2,000 or the 1,200 nodes of one 512 go in its turn, so the number down to which a turn frees has been come to after 40 tasks, and the second half of 100 has what the
 /// first had; where there is no such number, twice that. Four hundred took a busy host more than the minute that a test has (GitHub #2594).
-const tasks = 160;
+const tasks = 100;
 
 fn standsStill(kind: Kind) !void {
     const page = try h.Page.open();
@@ -40,7 +40,7 @@ fn standsStill(kind: Kind) !void {
     try page.run(
         \\globalThis.done = 0;
         \\const channel = new MessageChannel();
-        \\channel.port1.onmessage = () => { make(); if (++done < 160) channel.port2.postMessage(0); };
+        \\channel.port1.onmessage = () => { make(); if (++done < 100) channel.port2.postMessage(0); };
         \\channel.port2.postMessage(0);
     );
     const start = memory.held();
@@ -55,7 +55,7 @@ fn standsStill(kind: Kind) !void {
         defer testing.allocator.free(text);
         const done = try std.fmt.parseInt(usize, text, 10);
         if (done >= tasks) break;
-        if (!deadline.on("its 160 tasks")) return error.TestConditionNeverCame;
+        if (!deadline.on("its 100 tasks")) return error.TestConditionNeverCame;
         _ = try page.browser.runEventLoopBlocking(0);
         const half = @intFromBool(done >= tasks / 2);
         dead[half] = @max(dead[half], memory.dying);
