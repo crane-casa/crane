@@ -103,14 +103,20 @@ pub fn hasTime(server: *devtools.Server) void {
 }
 
 /// As `timeIsOver`, for a page that does not stop when it is asked to, and so is ended by the system: it is asked once more, and not for as long as an abort may
-/// take (BrowserHost.abort_takes_ms). Who waits for its end says so again and again, for each step of that has a time of its own.
-pub fn nothingStopsIt(server: *devtools.Server) void {
+/// take (BrowserHost.abort_takes_ms). Who waits for its end says so again and again, for each step of that has a time of its own. The page of `other` has as long
+/// as a test waits: where the server looks after all of them (`Server.stopHungScripts`) one that is given no processor would be taken for one that hangs.
+pub fn nothingStopsIt(server: *devtools.Server, other: []const u8) void {
     const Task = struct {
+        other: []const u8,
         is_over: *std.Io.Event,
 
         pub fn run(self: *const @This(), its: *devtools.Server) void {
             const now = platform.monotonicMillis();
             for (its.page_watches.items) |*watch| {
+                if (isOf(its, watch, self.other)) {
+                    watch.deadline_ms = now + patience_ms;
+                    continue;
+                }
                 watch.deadline_ms = @min(watch.deadline_ms, now);
                 watch.left = @min(watch.left, 1);
             }
@@ -118,7 +124,53 @@ pub fn nothingStopsIt(server: *devtools.Server) void {
         }
     };
     var is_over: std.Io.Event = .unset;
-    if (server.postTask(Task, .{ .is_over = &is_over })) is_over.waitUncancelable(std.testing.io);
+    if (server.postTask(Task, .{ .other = other, .is_over = &is_over })) is_over.waitUncancelable(std.testing.io);
+}
+
+/// Of the pages that `Server.stopHungScripts` looks after the script of `target` has had its time, and it is asked to stop. From then on that page has as long as
+/// a test waits for coming out of it, and each other one has that from the beginning.
+pub fn scriptIsOver(server: *devtools.Server, target: []const u8) !void {
+    const waiting: @import("give_up").Deadline = .default();
+    while (!wasAsked(server, target)) {
+        try waiting.check("a page's script to be asked to stop");
+        std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+}
+
+/// None of the pages that `Server.stopHungScripts` looks after hangs, and each has as long as a test waits for saying so.
+pub fn nobodyHangs(server: *devtools.Server) void {
+    _ = wasAsked(server, "");
+}
+
+/// Whether the script of `target` was asked to stop, or it runs none any more; if not, it is next.
+fn wasAsked(server: *devtools.Server, target: []const u8) bool {
+    const Task = struct {
+        target: []const u8,
+        was_asked: *bool,
+        is_over: *std.Io.Event,
+
+        pub fn run(self: *const @This(), its: *devtools.Server) void {
+            const now = platform.monotonicMillis();
+            for (its.page_watches.items) |*watch| {
+                if (isOf(its, watch, self.target) and !watch.asked) {
+                    watch.deadline_ms = @min(watch.deadline_ms, now);
+                    self.was_asked.* = false;
+                } else watch.deadline_ms = now + patience_ms;
+            }
+            self.is_over.set(std.testing.io);
+        }
+    };
+    var was_asked = true;
+    var is_over: std.Io.Event = .unset;
+    if (server.postTask(Task, .{ .target = target, .was_asked = &was_asked, .is_over = &is_over })) is_over.waitUncancelable(std.testing.io);
+    return was_asked;
+}
+
+const patience_ms: i64 = @import("give_up").default_ms;
+
+fn isOf(server: *devtools.Server, watch: anytype, target: []const u8) bool {
+    const its = server.pageTargetOf(watch.context, watch.tab) orelse return false;
+    return std.mem.eql(u8, its.id.slice(), target);
 }
 
 /// The processes of `server`'s pages have no longer than a tenth of a second for their own end when the server asks for it: for a page that has none.

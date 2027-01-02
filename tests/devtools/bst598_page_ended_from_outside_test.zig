@@ -193,14 +193,14 @@ test "a page that does not answer, and whose client has left, is ended by itself
         const from = two.mine.rec.log.items.len;
         two.server.stopHungScripts();
         if (hang == .loop) {
-            page_ways.timeIsOver(two.server);
+            try page_ways.scriptIsOver(two.server, two.mine.target);
             try testing.expectEqualStrings("/next", try two.mine.evaluate("location.pathname"));
-            page_ways.hasTime(two.server);
         } else {
             try two.untilEndedBySystem(process);
             _ = try two.mine.untilEnded(from);
         }
         two.server.stopHungScripts();
+        page_ways.nobodyHangs(two.server);
         try two.othersGoOn(if (hang == .loop) &.{} else &.{two.mine.target});
         try testing.expectEqual(0, two.server.closed.load(.acquire));
         if (hang != .loop) try two.mine.comesBack("/next");

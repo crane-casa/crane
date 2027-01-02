@@ -201,7 +201,7 @@ pub const Two = struct {
         const waiting: give_up.Deadline = .default();
         while (lives(id)) {
             try waiting.check("the page's process to be ended");
-            page_ways.nothingStopsIt(self.server);
+            page_ways.nothingStopsIt(self.server, self.other.target);
             std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
         }
     }
