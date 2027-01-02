@@ -69,8 +69,7 @@ const Probe = struct {
     main_frame: []const u8 = "",
     /// Entry ids in the order first seen: an id prints as "e<index>".
     seen: std.ArrayList(i64) = .empty,
-    /// How long a step waits for late work: a second for Chrome, less for
-    /// Crane.
+    /// How long a step waits for late work once what it waits for has come: a second for Chrome, nothing for Crane.
     settle_ms: u32,
 
     fn attach(self: *Probe) !void {
@@ -164,6 +163,19 @@ const Probe = struct {
         try self.settle();
     }
 
+    /// Run `expression` in the page, and wait for the event of what it begins: `method` with `url` at `path`.
+    fn runUntil(self: *Probe, expression: []const u8, method: []const u8, path: []const u8, url: []const u8) !void {
+        const start = self.rec.log.items.len;
+        const params = try std.fmt.allocPrint(self.arena, "{{\"expression\":{f}}}", .{std.json.fmt(expression, .{})});
+        _ = try self.rec.awaitResponse(try self.rec.send("Runtime.evaluate", params, self.session));
+        try self.until(method, path, url, start);
+    }
+
+    fn until(self: *Probe, method: []const u8, path: []const u8, url: []const u8, start: usize) !void {
+        _ = try self.rec.awaitEvent(method, self.session, start, &.{.{ .path = path, .equals = try std.mem.concat(self.arena, u8, &.{ self.origin, url }) }});
+        try self.settle();
+    }
+
     fn reload(self: *Probe) !void {
         const start = self.rec.log.items.len;
         _ = try self.rec.send("Page.reload", "{}", self.session);
@@ -171,7 +183,8 @@ const Probe = struct {
         try self.settle();
     }
 
-    /// Page.navigateToHistoryEntry to entry `index`; `load`: a
+    /// Page.navigateToHistoryEntry to entry `index`; `within`: one of the
+    /// same document, which is at this URL then; null: a
     /// cross-document traversal, waited for as Puppeteer's goBack waits
     /// (LifecycleWatcher, puppeteer aee14430ade2): the main frame's new
     /// document - Page.frameNavigated - then its lifecycle's "load", which
@@ -180,16 +193,15 @@ const Probe = struct {
     /// back/forward cache shows again fires no load event (lane bfh1, GitHub
     /// #534; Crane sends frameStoppedLoading after its pageshow, Chrome before
     /// its frameNavigated).
-    fn go(self: *Probe, index: usize, load: bool) !void {
+    fn go(self: *Probe, index: usize, within: ?[]const u8) !void {
         const start = self.rec.log.items.len;
         const params = try std.fmt.allocPrint(self.arena, "{{\"entryId\":{d}}}", .{try self.entryId(index)});
         _ = try self.rec.result(try self.rec.send("Page.navigateToHistoryEntry", params, self.session));
-        if (load) {
-            const main: []const replay.Check = &.{.{ .path = "params.frame.id", .equals = self.main_frame }};
-            const navigated = try self.rec.awaitEvent("Page.frameNavigated", self.session, start, main);
-            const swapped = std.mem.eql(u8, cdp.stringAt(self.rec.at(navigated), "params.type") orelse "", "BackForwardCacheRestore");
-            if (!swapped) _ = try self.rec.awaitEvent("Page.frameStoppedLoading", self.session, navigated, &.{.{ .path = "params.frameId", .equals = self.main_frame }});
-        }
+        if (within) |url| return self.until("Page.navigatedWithinDocument", "params.url", url, start);
+        const main: []const replay.Check = &.{.{ .path = "params.frame.id", .equals = self.main_frame }};
+        const navigated = try self.rec.awaitEvent("Page.frameNavigated", self.session, start, main);
+        const swapped = std.mem.eql(u8, cdp.stringAt(self.rec.at(navigated), "params.type") orelse "", "BackForwardCacheRestore");
+        if (!swapped) _ = try self.rec.awaitEvent("Page.frameStoppedLoading", self.session, navigated, &.{.{ .path = "params.frameId", .equals = self.main_frame }});
         try self.settle();
     }
 
@@ -217,7 +229,7 @@ fn check(allocator: Allocator, arena: Allocator, client: *cdp.Client, s: *replay
     const start = try probe.history("start");
     try probe.navigate(root);
     const first = try probe.history("navigate /");
-    try probe.run("frames[0].location.href = '/data.json'", false);
+    try probe.runUntil("frames[0].location.href = '/data.json'", "Page.frameNavigated", "params.frame.url", "/data.json");
     const subframe = try probe.history("iframe navigated");
     try probe.run("history.pushState(null, '', '/pushed')", false);
     const pushed = try probe.history("pushState");
@@ -233,7 +245,7 @@ fn check(allocator: Allocator, arena: Allocator, client: *cdp.Client, s: *replay
     const submitted = try probe.history("form submitted");
     try probe.reload();
     const reloaded = try probe.history("reloaded");
-    try probe.go(0, true);
+    try probe.go(0, null);
     // F1 ([ruling bfh1-14]): the root's document, kept when /streamed.html
     // was navigated to from its entry e4 (/pushed#x), is shown again at e1 -
     // its location and URL are e1's (HTML "update document for history step
@@ -246,10 +258,10 @@ fn check(allocator: Allocator, arena: Allocator, client: *cdp.Client, s: *replay
     // one was given before it was left (GitHub #449; `shown_again`).
     try testing.expectEqualStrings("/ /", try probe.value("location.pathname + location.hash + ' ' + new URL(document.URL).pathname + new URL(document.URL).hash"));
     const back_far = try probe.history("navigateToHistoryEntry 0");
-    try probe.go(3, false);
+    try probe.go(3, "/pushed#x");
     const forward_same = try probe.history("navigateToHistoryEntry 3");
     const unknown = try probe.errorOf("Page.navigateToHistoryEntry", "{\"entryId\":987654321}");
-    try probe.run("history.back()", false);
+    try probe.runUntil("history.back()", "Page.navigatedWithinDocument", "params.url", "/pushed");
     const page_back = try probe.history("history.back()");
     const reset = try probe.errorOf("Page.resetNavigationHistory", "{}");
     const after_reset = try probe.history("resetNavigationHistory");
