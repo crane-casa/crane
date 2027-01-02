@@ -5560,6 +5560,7 @@ const Matcher = struct {
 
     /// Debug builds: a check of an answer that a style match has by another way. It reports nothing that it reads, so what it finds of a :has() is not kept beside
     /// the answers of those who do: whoever had it from there would not know what it hangs on (GitHub #2688). In any other build there is none.
+    // inline: in a build that ships its answer is known as the caller is compiled, and neither asks
     inline fn isCheck(self: *const Matcher) bool {
         return debug_checks and self.state_reads == null and !self.class_ids;
     }
