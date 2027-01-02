@@ -3748,6 +3748,10 @@ test "Speedometer 3.1 on a Mac: the same browsers and Safari, on the day that th
     try expectSays(text, "Score a longer bar is better Crane 22.4 Chrome 41.3 Firefox 33.7 Safari 45.9");
     try expectSays(text, "Script 2 tests once Crane 180 ms Chrome 62.0 ms Firefox 80.0 ms Safari 56.0 ms");
     try expectSays(text, "TodoMVC-Vue 30.0 12.0 20.0 11.0 3.00 1.20 2.00 1.10");
+    // The Crane of the time before has its day at its bar, short enough for one line there.
+    const twice = try std.mem.concat(a, speedometer.Line, &.{ &.{try speedLine(a, 20261227, .crane, "7e2d9cb8c71", mac_host, 20.1, .{ 33, 160 })}, speed.macos });
+    for (twice[0..1]) |*l| l.time = "2026-12-27T20:00:00Z";
+    try expectSays(try textOf(a, try sectionOf((try render(a, .{ .linux = &m, .speedometer = .{ .macos = twice } }, .{})).index_html, "speedometer")), "Crane 22.4 Crane Dec 27 20.1 Chrome 41.3");
     // Safari's own window cannot be timed on a Mac whose screen is locked: its engine ran in a view, and the page says so. Of a file that does not, it says nothing.
     const view = "Safari’s figures are those of its engine in a web view of the system.";
     try expectSays(text, view);
