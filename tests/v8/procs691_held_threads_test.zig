@@ -7,6 +7,7 @@ const testing = std.testing;
 const give_up = @import("give_up");
 const clock = @import("clock");
 const test_process = @import("test_process.zig");
+const held_compile = @import("held_compile.zig");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -37,7 +38,7 @@ const Page = struct {
 
     fn report(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
 
-    fn expect(self: Page, expected: []const u8, source: []const u8) !void {
+    pub fn expect(self: Page, expected: []const u8, source: []const u8) !void {
         const got = try engine.evaluateClassicScriptToString(self.realm, .{ .utf8 = source }, "held.js", null, testing.allocator, .{ .report = report });
         defer testing.allocator.free(got);
         try testing.expectEqualStrings(expected, got);
@@ -81,8 +82,8 @@ test "an engine whose threads were held as its agent was made compiles on them o
     _ = engine.agentCopied(page.agent);
     ffi.v8_test_CompileSyncPoint_BlockAt(compile, 60_000);
     defer _ = ffi.v8_test_CompileSyncPoint_Resume(compile);
-    try page.expect("ran", "globalThis.hot = (n) => { let s = 0; for (let i = 0; i < n; i++) s = (s + i * 3) | 0; return s; }; for (let k = 0; k < 20000; k++) hot(1000); 'ran'");
-    if (!ffi.v8_test_CompileSyncPoint_WaitUntilBlocked(compile, 30_000)) return error.V8CompilesNothing;
+    try page.expect("ran", held_compile.hot);
+    try held_compile.untilHeld(compile, page);
 }
 
 /// How many threads this process has: proc_pid_stat(5), field 20.
@@ -175,7 +176,7 @@ test "an engine that gets no thread collects, and compiles what it must, on its 
     // Its compilers have one from the next time that it is asked for.
     ffi.v8_test_CompileSyncPoint_BlockAt(compile, 120_000);
     defer _ = ffi.v8_test_CompileSyncPoint_Resume(compile);
-    try page.expect("ran", "globalThis.hot = (n) => { let s = 0; for (let i = 0; i < n; i++) s = (s + i * 3) | 0; return s; }; for (let k = 0; k < 20000; k++) hot(1000); 'ran'");
+    try page.expect("ran", held_compile.hot);
     const waiting: give_up.Deadline = .default();
     while (!ffi.v8_test_CompileSyncPoint_WaitUntilBlocked(compile, 50)) {
         _ = engine.runEngineTasks(page.agent);
