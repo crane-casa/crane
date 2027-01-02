@@ -23,3 +23,21 @@ test "the first read of a response's or a request's headers looks for no wrapper
         try testing.expectEqual(searches, try fixture.counter("wrapper_searches"));
     }
 }
+
+test "an event of the browser's that no script saw goes without a look for its wrapper" {
+    if (!bind621_page.counts) return error.SkipZigTest;
+    var fixture = try bind621_page.Fixture.start();
+    defer fixture.stop();
+    // (A click of a button that nobody hears, and the focus that goes from one field to another.)
+    inline for (.{ "button.click();", "one.focus(); other.focus();" }) |fires| {
+        const fire = comptime bind621_page.loopOf(fires ++ " k++;");
+        try fixture.expectOk("for (const [name, tag] of [['button', 'button'], ['one', 'input'], ['other', 'input']]) globalThis[name] ??= document.body.appendChild(document.createElement(tag)); 'ok'");
+        try fixture.expectOk(fire);
+        try fixture.collect();
+        const searches = try fixture.counter("wrapper_searches");
+        try fixture.expectOk(fire);
+        errdefer std.debug.print("{s}\n", .{fires});
+        // Of the nodes they are fired at some are asked about: fewer than one for each.
+        try testing.expect(try fixture.counter("wrapper_searches") - searches < 100);
+    }
+}

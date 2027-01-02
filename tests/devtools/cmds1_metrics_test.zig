@@ -119,7 +119,8 @@ test "a client reads what a page has made and what it has spent" {
 
 test "a script's time is the page's from when the client measures it, and no longer" {
     var fx: events.Fixture = .{};
-    try fx.start(.{}, &pages);
+    // (One of its pages takes all the memory that it may.)
+    try fx.start(.{ .js_memory_limit = events.memory_limit }, &pages);
     defer fx.stop();
     const page: Tab = .first(&fx);
     try page.go("/page");

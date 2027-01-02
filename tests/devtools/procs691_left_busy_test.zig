@@ -222,7 +222,7 @@ test "a page whose script never ends is left when its time is over, and ends" {
         if (shares) try tab.expect("true", "!!window.open('/next')");
         const all = processes(&fx);
         const from = fx.rec.log.items.len;
-        _ = try tab.tell("Runtime.evaluate", .{ .expression = "console.log('begins'); for (;;) {}" });
+        _ = try tab.tell("Runtime.evaluate", .{ .expression = "console.log('begins'); for (;;) (() => 0)();" });
         _ = try tab.hears("Runtime.consoleAPICalled", from, &.{});
         limit(&fx, .short);
         _ = try take(tab, way);
@@ -271,7 +271,7 @@ test "a tab has one page at most that was left and goes on, however many were" {
     const all = processes(&fx);
     for (0..10) |i| {
         const from = fx.rec.log.items.len;
-        _ = try tab.tell("Runtime.evaluate", .{ .expression = "console.log('begins'); for (;;) {}" });
+        _ = try tab.tell("Runtime.evaluate", .{ .expression = "console.log('begins'); for (;;) (() => 0)();" });
         _ = try tab.hears("Runtime.consoleAPICalled", from, &.{});
         limit(&fx, .{ .leave_ms = 1 });
         try tab.goOn(if (i % 2 == 0) try elsewhere(tab, "/plain") else "/plain");
@@ -441,7 +441,7 @@ test "a browser context whose tab has left a page that never ends is disposed of
     const tab = try Tab.first(&fx).opened("/plain", context);
     _ = try tab.ok("Runtime.enable", .{});
     const from = fx.rec.log.items.len;
-    _ = try tab.tell("Runtime.evaluate", .{ .expression = "console.log('begins'); for (;;) {}" });
+    _ = try tab.tell("Runtime.evaluate", .{ .expression = "console.log('begins'); for (;;) (() => 0)();" });
     _ = try tab.hears("Runtime.consoleAPICalled", from, &.{});
     limit(&fx, .{ .leave_ms = 1 });
     try tab.goOn(try elsewhere(tab, "/next"));

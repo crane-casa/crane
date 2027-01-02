@@ -192,7 +192,7 @@ pub const Client = struct {
 
     fn consume(self: *Client, n: usize) void {
         const rest = self.pending.items.len - n;
-        std.mem.copyForwards(u8, self.pending.items[0..rest], self.pending.items[n..]);
+        @memmove(self.pending.items[0..rest], self.pending.items[n..]);
         self.pending.shrinkRetainingCapacity(rest);
     }
 
@@ -503,7 +503,7 @@ pub fn maskedFrame(allocator: Allocator, first_byte: u8, payload: []const u8) ![
     }
     const mask = [4]u8{ 0x37, 0xfa, 0x21, 0x3d };
     try out.appendSlice(allocator, &mask);
-    for (payload, 0..) |b, i| try out.append(allocator, b ^ mask[i % 4]);
+    for (try out.addManyAsSlice(allocator, payload.len), payload, 0..) |*masked, b, i| masked.* = b ^ mask[i % 4];
     return out.toOwnedSlice(allocator);
 }
 
