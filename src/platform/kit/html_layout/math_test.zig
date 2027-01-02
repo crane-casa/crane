@@ -308,6 +308,23 @@ test "an operator has its spaces on both sides, by where it stands and by what i
     });
 }
 
+test "a part of a formula that is out of its flow stands in no row: an operator alone in it is one of its own, and not one that nobody says anything of (GitHub #2655)" {
+    const alone = (try placesIn(1, "<div><math><mrow t=m><mo>{</mo></mrow></math></div>", .{"m"}))[0];
+    for ([_][]const u8{ "position:absolute", "position:fixed" }) |style| {
+        var buffer: [256]u8 = undefined;
+        const own = (try placesIn(1, try std.fmt.bufPrint(&buffer, "<div><math><mi>x</mi><mrow t=m style=\"{s}\"><mo>{{</mo></mrow></math></div>", .{style}), .{"m"}))[0];
+        try testing.expectEqual(alone.width, own.width);
+        try testing.expectEqual(alone.height, own.height);
+    }
+}
+
+test "an operator alone in a formula within a formula has the form of where that stands, as in any row (3.2.4.1, 3.2.4.2)" {
+    // (Behind a letter a bar has no spaces, which a `<math>` would add once more; between two it has.)
+    const in_row = (try placesIn(1, "<math t=m><mi>x</mi><mrow><mo>|</mo></mrow></math>", .{"m"}))[0];
+    const in_formula = (try placesIn(1, "<math t=m><mi>x</mi><math><mo>|</mo></math></math>", .{"m"}))[0];
+    try testing.expectEqual(in_row, in_formula);
+}
+
 test "a formula that is an arrow with something over it and nothing else has the spaces that its attributes say, and an operator that is bare or has a script those of the dictionary" {
     const row = struct {
         fn widthOf(markup: []const u8) !f64 {
