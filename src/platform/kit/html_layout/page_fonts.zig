@@ -10,6 +10,7 @@ const std = @import("std");
 const invariant = @import("invariant");
 const platform = @import("platform");
 const text_metrics = @import("text_metrics.zig");
+const trims = @import("trims.zig");
 const emoji = @import("emoji.zig");
 const machine_fonts = @import("machine_fonts.zig");
 const font_kerning = @import("font_kerning.zig");
@@ -346,6 +347,24 @@ pub const PageFonts = struct {
         return self.ofOne(owner, other.owners[second & 0xFF], asSpace(first), asSpace(second));
     }
 
+    /// How much more than an em `character` takes of a line that goes down where it stands upright on it: less than nothing where its style asks its font for that.
+    pub noinline fn standsIn(self: *PageFonts, character: u21) i16 {
+        const font = self.fontOf(character);
+        if (font != .page or font.page.advances.stands.len == 0) return 0;
+        return if (platform.FontHalf.in(font.page.advances.stands, character)) |own| scaledBetween(font.scale(), own.narrows) else 0;
+    }
+
+    /// What the font that shows `character` takes away of it where it is a mark with an empty half (trims.zig).
+    pub noinline fn halfOf(self: *PageFonts, character: u21, on: trims.On) ?platform.FontHalf {
+        const font = self.fontOf(character);
+        var half = switch (font) {
+            .installed => |its| text_metrics.halfOf(its.face, character, on),
+            .page => |face| if (platform.FontHalf.in(if (on.down) face.advances.halves_down else face.advances.halves, character)) |own| own.* else null,
+        } orelse return null;
+        half.moves, half.narrows = .{ scaledBetween(font.scale(), half.moves), scaledBetween(font.scale(), half.narrows) };
+        return half;
+    }
+
     /// How wide `word` is, in 1/2048 em, where the font that has its letters shows it as one glyph: "arrow_forward" in a font of symbols is an arrow. Null for any
     /// other word. (A word that only begins with one that has a glyph - "arrows" - counts letter by letter here, and is the glyph and an "s" in a browser.)
     pub noinline fn unitsOfWord(self: *PageFonts, word: []const u8) ?u16 {
@@ -566,12 +585,12 @@ pub const TestFonts = struct {
 
     fn ignore(_: *LayoutFonts) void {}
 
-    const Of = struct { units: u16, from: u8 = 0, to: u8 = 0xFF, scale: f32 = 1, behind: u8 = 0, ranges: []const platform.LayoutFace.Range = &.{.{ .first = 0, .last = 0x10FFFF }}, pairs: platform.FontPairs = .{}, ligatures: platform.FontLigatures = .{}, takes: bool = true, has_colours: bool = false, tops: []const u16 = &.{1}, syllables: ?platform.FontSyllables = null };
+    const Of = struct { units: u16, from: u8 = 0, to: u8 = 0xFF, scale: f32 = 1, behind: u8 = 0, ranges: []const platform.LayoutFace.Range = &.{.{ .first = 0, .last = 0x10FFFF }}, pairs: platform.FontPairs = .{}, ligatures: platform.FontLigatures = .{}, takes: bool = true, has_colours: bool = false, tops: []const u16 = &.{1}, syllables: ?platform.FontSyllables = null, halves: []const platform.FontHalf = &.{} };
 
     pub fn init(self: *TestFonts, of: []const Of) void {
         for (of, 0..) |one, i| {
             for (&self.pages[i][0], 0..) |*units, character| units.* = if (character >= one.from and character <= one.to) one.units else platform.FontAdvances.absent;
-            self.advances[i] = .{ .tops = one.tops, .pages = &self.pages[i], .average = 900, .widest = 3000, .pairs = one.pairs, .ligatures = one.ligatures, .syllables = one.syllables };
+            self.advances[i] = .{ .tops = one.tops, .pages = &self.pages[i], .average = 900, .widest = 3000, .pairs = one.pairs, .ligatures = one.ligatures, .syllables = one.syllables, .halves = one.halves, .halves_down = one.halves };
             self.faces[i] = .{ .advances = &self.advances[i], .scale = one.scale, .ascent = one.scale, .descent = 0.25 * one.scale, .line_gap = 0, .x_height = 0.5, .cap_height = 0.7, .ranges = one.ranges, .behind = one.behind, .has_colours = one.has_colours, .font = &self.pages[i], .ligatures = one.takes };
         }
         self.fonts = .{ .faces = self.faces[0..of.len], .functions = &functions, .allocator = testing.allocator };

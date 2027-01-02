@@ -131,9 +131,9 @@ pub const Font = struct {
     }
 
     /// The letters that stand in the place of others on a line that goes down (`GSUB` `vert`: a bracket that lies, a full stop in the corner on the right), which the caller frees.
-    pub fn standing(self: *const Font, allocator: Allocator) Allocator.Error!substitutes.Substitutes {
+    pub fn standing(self: *const Font, allocator: Allocator, asked: []const Feature) Allocator.Error!substitutes.Substitutes {
         const gsub = tableOf(self.data, self.face, "GSUB") catch return .{};
-        return substitutes.Substitutes.ofFeature(allocator, gsub, "vert") catch |err| switch (err) {
+        return substitutes.Substitutes.standingIn(allocator, gsub, asked) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BadFont => .{},
         };

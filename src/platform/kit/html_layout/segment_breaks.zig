@@ -114,7 +114,7 @@ pub const zero_width_space = 0x200B;
 
 /// East Asian Fullwidth, Wide or Halfwidth, and neither Hangul, which has spaces between words, nor what only a font makes wide: emoji and the
 /// won sign, which stand below the first block of ideographs or in the plane of pictures.
-fn isIdeographic(cp: u21) bool {
+pub fn isIdeographic(cp: u21) bool {
     return cp >= first_radical and (cp < 0x1F000 or cp > 0x1FFFF) and classes.of(cp).east and !isHangul(cp);
 }
 const first_radical = 0x2E80;
