@@ -39,15 +39,18 @@ with `--delete` into the live tree of whichever host it lands on (`tmp/remote/cr
 
 ## The second list (tests/wpt_guard.txt)
 
-Far more files of the suite pass whole than stand in the worklist, which takes whole directories with what fails in them
+Far more files of the suite pass than stand in the worklist, which takes whole directories with what fails in them
 (GitHub #2390). They are a guard: every comparison behind main runs them beside the worklist, a loss there is a loss like
 any other, and no published number has them.
 
 - `zig build wpt-guard -- --run=<dir> --run=<dir> --run=<dir> --commit=<sha> --date=<date>` writes the list from the
-  journals of three runs. A file is in it when it passed whole in all three, with every one of its pages.
-- Once a week each file outside the worklist runs once, and what passed, or is in the list, twice more. The list grows by that.
+  journals of three runs. A file is in it when every one of its pages ended in all three, and it passed whole in each or with
+  as many subtests in each: that number stands behind it, after a tab. What it does not take goes to `--left`
+  (`tmp/wpt_guard_left.txt`), a line each with the reason, and it says how many there are of each.
+- Once a week each file outside the worklist runs once, and what passed something, or is in the list, twice more. The list grows
+  by that, and a number goes up. It never goes down by itself.
 - A file leaves it when the worklist takes it, when upstream has it no more, or for a reason in the file that `--gone`
-  names. Where one failed and nobody gives a reason, `wpt-guard` names it and writes nothing.
+  names. Where one passes less and nobody gives a reason, `wpt-guard` names it and writes nothing.
 - An update of the suite needs the three runs of the new revision before the first comparison: a file that upstream
   changed and that does not pass any more leaves with that reason.
 
@@ -66,7 +69,9 @@ of today; else it is a loss like a script test's.
 - `--suite=<file>`, every reference test of the suite, takes out what an update of the suite has no more.
 - A pass says that both pages are drawn alike, not that they are right: two empty pages pass too. A change that draws one of
   them for the first time can lose such a test. That is a reason for `--gone`, with what the other browsers show.
-- The published results have them as a number of their own, never added to the script tests'.
+- The published results have them as a number of their own, never added to the script tests' (tools/wpt_site/drawn.zig). Each whole
+  run of the check leaves `wpt-results/reference-tests/newest.tsv`, whose first line says the commit, the suite's revision and the
+  day; `zig build wpt-site` counts it, without the pairs that the list marks as empty.
 
 ## Before the window (no host is touched)
 

@@ -2,7 +2,7 @@
 //! (speedometer.zig): files of their own, one for each round of a machine, one line in it for each engine that the round measured (`Line`).
 //!
 //! In both a higher number is better. JetStream works a score out of its 77 programs, which compute and draw nothing. MotionMark's score is of eight tests, and
-//! some of them show what Crane does not draw yet (GitHub #717): a line has the tests that ran, each with its score, and none of the whole.
+//! seven of them draw what Crane paints only for who asks for the picture (GitHub #2735): a line has the tests that ran, each with its score, and none of the whole.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

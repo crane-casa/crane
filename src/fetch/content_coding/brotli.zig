@@ -27,6 +27,9 @@ pub const Decoder = struct {
     buffer: []u8,
     /// The stream has finished.
     ended: bool = false,
+    /// The sink had enough: the codec has more to write, or there is more to read in `left`.
+    is_held: bool = false,
+    left: std.ArrayList(u8) = .empty,
 
     pub fn init(allocator: Allocator) Error!Decoder {
         const buffer = try allocator.alloc(u8, output_len);
@@ -41,11 +44,18 @@ pub const Decoder = struct {
     pub fn deinit(self: *Decoder) void {
         platform.destroyBrotliDecoder(self.codec);
         self.allocator.free(self.buffer);
+        self.left.deinit(self.allocator);
     }
 
     pub fn push(self: *Decoder, bytes: []const u8, sink: Sink) Error!void {
         if (self.ended) return;
-        var remaining = bytes;
+        self.is_held = false;
+        // What was left when the sink had enough goes before what comes now.
+        var left = self.left;
+        self.left = .empty;
+        defer left.deinit(self.allocator);
+        if (left.items.len != 0) try left.appendSlice(self.allocator, bytes);
+        var remaining = if (left.items.len != 0) left.items else bytes;
         while (true) {
             const buffer = self.buffer;
             const progress = platform.decompressBrotli(self.codec, .from(remaining), buffer) catch |err| return switch (err) {
@@ -66,6 +76,11 @@ pub const Decoder = struct {
                     if (progress.consumed == 0 and progress.produced == 0) return error.InvalidData;
                 },
                 .need_output => {},
+            }
+            if (sink.hasEnough()) {
+                try self.left.appendSlice(self.allocator, remaining);
+                self.is_held = true;
+                return;
             }
         }
     }

@@ -60,6 +60,31 @@
         .command = "zig build check-cross-links -Dtarget=x86_64-linux-gnu.2.31 -Dcpu=baseline -Dchannel=nightly -j2 --summary line && zig build check-cross-links -Dtarget=aarch64-linux-gnu.2.31 -Dcpu=baseline -Dchannel=nightly -fqemu -j2 --summary line",
         .minutes = 60,
     },
+    // The C libraries of the library that ships, compiled and joined for each of its four targets, two on each system: nothing while none of them is another (GitHub #2185).
+    .{
+        .name = "archives",
+        .command = "zig build check-lib-archives -Dtarget=x86_64-linux-gnu.2.31 -Dcpu=baseline -Dchannel=nightly -j4 --summary line && zig build check-lib-archives -Dtarget=aarch64-linux-gnu.2.31 -Dcpu=baseline -fqemu -Dchannel=nightly -j4 --summary line",
+        .when = .{ .paths = .{ "build.zig", "build.zig.zon", "src/**_build*.zig", "src/runtime/engines/*/build/**", "src/**.c", "src/**.cc", "src/**.cpp", "src/**.h", "tools/release/bundle_archive.zig", "tools/release/targets.zig" } },
+        .minutes = 30,
+    },
+    // A landing waits half an hour at the most for a Mac: the integrator's job program ends this one then without having asked, and says so, and the
+    // same behind main asks (`archives-mac-behind`). Where it was asked in front that is nothing.
+    .{
+        .name = "archives-mac",
+        .command = "zig build check-lib-archives -Dtarget=aarch64-macos.13.0 -Dcpu=apple_m1 -Dchannel=nightly -j4 --summary line && zig build check-lib-archives -Dtarget=x86_64-macos.13.0 -Dcpu=baseline -frosetta -Dchannel=nightly -j4 --summary line",
+        .when = .{ .paths = .{ "build.zig", "build.zig.zon", "src/**_build*.zig", "src/runtime/engines/*/build/**", "src/**.c", "src/**.cc", "src/**.cpp", "src/**.h", "tools/release/bundle_archive.zig", "tools/release/targets.zig" } },
+        .system = .macos,
+        .minutes = 30,
+    },
+    .{
+        .name = "archives-mac-behind",
+        .command = "zig build check-lib-archives -Dtarget=aarch64-macos.13.0 -Dcpu=apple_m1 -Dchannel=nightly -j4 --summary line && zig build check-lib-archives -Dtarget=x86_64-macos.13.0 -Dcpu=baseline -frosetta -Dchannel=nightly -j4 --summary line",
+        .when = .{ .paths = .{ "build.zig", "build.zig.zon", "src/**_build*.zig", "src/runtime/engines/*/build/**", "src/**.c", "src/**.cc", "src/**.cpp", "src/**.h", "tools/release/bundle_archive.zig", "tools/release/targets.zig" } },
+        .system = .macos,
+        .stands = .behind,
+        .within = 3,
+        .minutes = 30,
+    },
 
     // What `test` leaves out above: a fifth of its work, and nearly nobody's.
     .{
@@ -163,16 +188,10 @@
         .when = .{ .paths = .{ "src/**", "specs/idl/**", "tools/number_hunt.zig", "tools/number_hunt/**", "build.zig", "build.zig.zon" } },
         .minutes = 120,
     },
-    .{
-        // The library and a C program that is linked with it, for both kinds of Mac, as the nightly makes them (GitHub #2313).
-        .name = "library-mac",
-        .command = "zig build release-tool -j2 && ./zig-out/bin/crane_release library-check --targets=macos-arm64,macos-x86_64",
-        .system = .macos,
-        .stands = .behind,
-        .within = 24,
-        .daily = true,
-        .minutes = 180,
-    },
+    // What a nightly builds for macOS, two programs and two libraries, with its own words and where it makes them, from its own commit: a build that fails
+    // is told in the evening, and not found by a night that publishes nothing then (GitHub #2185, #2313). Each program answers its smoke, and a C
+    // program is linked with each library.
+    .{ .name = "builds-mac", .command = "zig build release-tool -j2 && ./zig-out/bin/crane_release builds-check --targets=macos-arm64,macos-x86_64", .system = .macos, .stands = .behind, .within = 12, .nights = true, .minutes = 240 },
     .{
         .name = "one-process-mac",
         .command = "zig build test -Dplatform-without=page_processes -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j7 --summary line",
@@ -183,6 +202,10 @@
         .daily = true,
         .minutes = 150,
     },
+    // The release of that Crane, as an embedder and iOS have it: its smoke runs its script, its DevTools port and its MCP server (GitHub #2149).
+    // From four on: without an hour it would begin soon after midnight, when the nightly builds.
+    .{ .name = "one-process-starts", .command = "zig build crane-release crane-smoke -j4 -Dplatform-without=page_processes -Dcpu=baseline --summary line", .system = .linuxarm, .stands = .behind, .within = 24, .daily = true, .from = 4, .minutes = 120 },
+    .{ .name = "one-process-starts-mac", .command = "zig build crane-release crane-smoke -j2 -Dplatform-without=page_processes -Dcpu=apple_m1 --summary line", .system = .macos, .stands = .behind, .within = 24, .daily = true, .from = 4, .minutes = 120 },
     // How often each function runs, for the optimizer of what ships (GitHub #2680): where the last counts no longer fit, they are made anew,
     // checked beside the old ones, published and pinned by a landing, before eight, when the night's commit is chosen. It blames nobody and
     // never fails: what it has to say is said to the integrator. In the morning the day's round of the performance suite has the cycles.
