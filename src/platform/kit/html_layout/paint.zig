@@ -227,7 +227,9 @@ pub const Painter = struct {
                 span.* = .{ 0, sheets.count };
                 const inner = if (self.isMovedAround(index)) continue else whole orelse continue;
                 if (many.down) |down| {
-                    const place = sheets.offPaper(self.tree, inner);
+                    // (A header that is moved itself is moved wherever it is said again.)
+                    const place = sheets.offPaper(self.tree, self.matrices().seen(index, inner));
+                    if (!std.math.isFinite(place.y) or !std.math.isFinite(place.height)) continue;
                     const so_far = if (n == 0) 0 else down[n - 1];
                     span.* = sheets.sheetsOf(place.y + so_far, place.y + so_far + place.height, gap);
                     continue;
@@ -884,13 +886,13 @@ pub const Painter = struct {
         const table = self.tree.tableOf(header) orelse return;
         if (!self.tree.collapsing.contains(table)) return;
         try self.open(try self.under(header));
-        try self.edgesIn(table, .{ .in = header });
+        try self.edgesIn(table, header, .{ .in = header });
     }
 
     fn tableEdges(self: *Painter, end: *const TableEnd) Error!void {
         // (The last box in the table may be clipped by one in there, or seen through a group: they are not.)
         try self.open(try self.under(end.part orelse end.table));
-        return self.edgesIn(end.table, if (end.part) |part| .{ .on = try self.placeOf(part) } else .all);
+        return self.edgesIn(end.table, end.part orelse end.table, if (end.part) |part| .{ .on = try self.placeOf(part) } else .all);
     }
 
     /// The borders of `table`, as its lines have them (`linesIn`).
@@ -923,12 +925,12 @@ pub const Painter = struct {
         return table_borders.strips(self.tree, self.doc_allocator, self.scratch(), table, Places{ .painter = self, .space = self.linesIn(table) });
     }
 
-    /// Of all cells of `table`, of those in a part of it, or what is on a rectangle.
-    fn edgesIn(self: *Painter, table: Index, which: union(enum) { all, in: Index, on: Rect }) Error!void {
+    /// Of all cells of `table`, of those in a part of it, or what is on a rectangle. `with`: they are seen where box `with` is, which a matrix may have on another sheet than the table.
+    fn edgesIn(self: *Painter, table: Index, with: Index, which: union(enum) { all, in: Index, on: Rect }) Error!void {
         // (They are the table's: a cell that is hidden has them, and a hidden table has none, as in Chrome 160 and Firefox 162.)
         if (self.tree.get(table).style.visibility != .visible) return;
         const space = self.linesIn(table);
-        const near = self.nearOf(table);
+        const near = self.nearOf(with);
         for (self.strips.get(table) orelse try self.stripsOf(table)) |*strip| {
             const box = self.tree.get(strip.box);
             if (which == .in and !isIn(self.tree, strip.box, which.in)) continue;
