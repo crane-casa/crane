@@ -90,6 +90,8 @@ pub const Change = struct {
     tests: []const []const u8 = &.{},
     /// Of those, the ones that differ from main's at the commit of the failing test already.
     red_tests: []const []const u8 = &.{},
+    /// Whether a test of the launcher (tools/test_launcher/), which cannot repeat its own, differs there too.
+    red_launcher: bool = false,
     /// Which tests of these files are new or changed themselves, at the tip and at that commit; null where the
     /// build of the commit does not know -Dverify-touched.
     touched: ?[]const u8 = null,
@@ -895,6 +897,50 @@ test "a change's jobs come from its files" {
         try testing.expect(std.mem.find(u8, list[2].command, "-Dtest-filter='ab_dirs.test.*'") != null and std.mem.find(u8, list[2].command, "-Dtest-filter='config.test.*'") != null);
     }
     try testing.expectEqualStrings("tests-html check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/platform/kit/html_layout/block.zig"} })));
+}
+
+test "the launcher's own tests run by a step of theirs, at the tip and at the commit of the failing one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    try lane.repository.do(&.{ "switch", "-q", "-C", "lane/x", "main" });
+    try lane.write("tools/test_launcher/order.zig", "test \"a note is kept\" {}\n");
+    lane.red = try lane.repository.commit("red", 1_700_000_200);
+    try lane.write("tools/test_launcher/order.zig", "// repaired\ntest \"a note is kept\" {}\n");
+    lane.tip = try lane.repository.commit("green", 1_700_000_300);
+    const fails = "test\n+- test-launcher\n   +- run test test_launcher 3 pass, 1 fail (4 total)\nerror: 'order.test.a note is kept' failed:\n       expected 1, found 2\nfailed command: x";
+    var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{
+        .{ .name = "launcher", .log = try lane.log(lane.tip, 0, "") },
+        .{ .name = "check", .log = try lane.log(lane.tip, 0, "") },
+        .{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, fails) },
+    } };
+    defer fake.deinit();
+    try testing.expectEqual(0, try lane.prove_(&fake, .{ .red = "HEAD~1", .message = try lane.message() }));
+    try lane.expectSaid("is handed in: 3 jobs passed, 0 tests repeated, 1 seen to fail at ");
+    for (fake.started.items) |j| if (std.mem.eql(u8, j.name, "launcher") or std.mem.eql(u8, j.name, "red")) try testing.expectEqualStrings("zig build test-launcher -j4 --summary line", j.command);
+    // One that fails there and is no test of the change says nothing of it.
+    fake.ends = &.{.{ .name = "red", .exit = 1, .log = try lane.log(lane.red, 1, "test\n+- run test test_launcher 3 pass, 1 fail (4 total)\nerror: 'order.test.another' failed:\nfailed command: x") }};
+    try lane.write("tools/test_launcher/order.zig", "// repaired twice\ntest \"a note is kept\" {}\n");
+    lane.tip = try lane.repository.commit("green again", 1_700_000_400);
+    try testing.expect(try lane.prove_(&fake, .{ .red = "HEAD~2" }) != 0);
+}
+
+test "a test of the launcher beside one of a directory: one command has both at the commit of the failing one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const both = try plan(arena, .{
+        .paths = &.{ "tests/dom/node_test.zig", "tools/test_launcher/order.zig" },
+        .tests = &.{"tests/dom/node_test.zig"},
+        .red_tests = &.{"tests/dom/node_test.zig"},
+        .red_launcher = true,
+    });
+    try testing.expectEqualStrings("tests-dom launcher check red", try listOf(arena, both));
+    try testing.expectEqualStrings("zig build test-verify -Dverify-files=tests/dom/node_test.zig -Dlaunch-timeout=60 test-launcher -j4 --summary line", both[3].command);
 }
 
 test "a changed test is repeated by the command that makes its program, and by one of its own where no directory of the change does" {
