@@ -201,6 +201,10 @@ const Args = struct {
     /// The executable's root file (`--written=FILE`, build.zig's -Dstay): its
     /// tests are compared with those that its files have (written.zig).
     written: ?[]const u8 = null,
+    /// The directory of its root file (`--files=DIR`): what the files there say
+    /// of their tests has to have each of the executable's, since build.zig's
+    /// -Dtest-filter does not make one for a test that no file says (written.zig `unsaid`).
+    files: ?[]const u8 = null,
 
     fn parse(arena: std.mem.Allocator, args: []const []const u8) !Args {
         var a: Args = .{};
@@ -290,6 +294,8 @@ const Args = struct {
                 a.patched = v;
             } else if (value(arg, "--written=")) |v| {
                 a.written = v;
+            } else if (value(arg, "--files=")) |v| {
+                a.files = v;
             } else if (value(arg, "--verify=")) |v| {
                 try verify.append(arena, v);
             } else if (value(arg, "--verify-batched=")) |v| {
@@ -490,6 +496,8 @@ const usage =
     \\  --written=FILE    FILE is its root, and a compiler that stays has made it (build.zig's -Dstay): a test
     \\                    that no file has any more is not run, and nothing is when it lacks one that a
     \\                    file has
+    \\  --files=DIR       the directory of its root file: each of its tests has to be one that a file there
+    \\                    says to be there, as -Dtest-filter reads them before it makes an executable
     \\  --plain=PREFIX    with --many-browsers: the tests whose names start with PREFIX run without the
     \\                    busy Browser (a suite that links no V8 as an executable of its own; repeatable)
     \\
@@ -993,6 +1001,11 @@ pub fn main(init: std.process.Init) !void {
             };
             tsan_skipped[i] = true;
         }
+    }
+    if (args.files) |directory| {
+        const unsaid = written_mod.unsaid(arena, io, directory, md.names) catch |err|
+            launcherFailure(out, "could not read the tests of the files in {s}: {f}", .{ name, directory, child_mod.FmtError{ .err = err } });
+        if (unsaid.len > 0) launcherFailure(out, "no file in {s} says that it has {s} ({d} such tests), so -Dtest-filter would not make this executable for it: tools/test_launcher/written.zig `Said` has to know this kind", .{ name, directory, unsaid[0], unsaid.len });
     }
     const gone: ?[]const bool = if (args.written) |root| found: {
         const found = written_mod.look(arena, io, root, md.names) catch |err|

@@ -126,7 +126,7 @@ zig build test-launch -j4 -Dspec=dom -Dstay                                     
 zig build test-launch -j4 -Dspec=dom -Dstay -- --filter='remove_child_test*'      # after each edit
 ```
 
-What stands after `--` is given to the test launcher. `-Dtest-filter` does the same, but another option is another configuration of the build, which takes longer than the change.
+What stands after `--` is given to the test launcher. `-Dtest-filter='remove_child_test*'` does the same and more: where the names of the files say that a program has no such test, it is not made, and the directory `tests/html` has nine programs. But another pattern is another configuration of the build, which takes a few seconds the first time.
 
 The compiler takes a change up where it was, in a second or two. The tests of `src/dom`, from the save to the linked programs, in the middle of sixty commits of one week in December 2026 that were taken back and put again one after the other, on machines that had other work too:
 

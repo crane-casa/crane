@@ -81,8 +81,9 @@ pub const ServerOptions = @import("server.zig").Options;
 test {
     std.testing.refAllDecls(@This());
     _ = @import("cookies.zig");
-    // A build that has every page in one process comes to it from nowhere (GitHub #2149).
+    // A build that has every page in one process comes to these from nowhere (GitHub #2149, #2641).
     _ = @import("said_by_a_page.zig");
+    _ = @import("webdriver_stores.zig");
     // Every handler compiles: the two dispatchers, instantiated.
     _ = &PageSession.handleMessage;
     _ = &struct {
