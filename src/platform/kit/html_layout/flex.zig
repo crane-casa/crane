@@ -255,6 +255,7 @@ pub fn keepMeasure(ctx: *const block.Context, index: Index, offer: *const block.
     const above, const below = ctx.tree.captionsOf(index);
     return remember(ctx, index, .{
         .captions = above + below,
+        .shrinks = box.flags.shrink,
         .available_width = offer.width,
         .available_height = offer.height orelse nan,
         .given_width = width,

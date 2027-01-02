@@ -45,6 +45,7 @@ const browser_target = @import("browser_target.zig");
 const screens_domain = @import("domains/screens.zig");
 const memory_domain = @import("domains/memory.zig");
 const storage_domain = @import("domains/storage.zig");
+const service_workers_domain = @import("domains/service_workers.zig");
 const permissions_domain = @import("domains/permissions.zig");
 const downloads_domain = @import("domains/downloads.zig");
 const tracing = @import("tracing.zig");
@@ -2967,6 +2968,7 @@ pub const Server = struct {
     fn releaseSession(self: *Server, session: *targets.Session) void {
         permissions_domain.sessionEnded(self, session);
         downloads_domain.sessionEnded(self, session);
+        service_workers_domain.sessionEnded(session);
         tracing.sessionEnded(self, session);
         if (session.kind == .page) if (session.target) |t| if (networkOf(t.context)) |network| network_domain.letTheBrowserGo(network, @intFromPtr(session));
         // A browser session's Fetch goes with it (F3c2c): its entry first,
@@ -3428,7 +3430,7 @@ pub const Server = struct {
         };
         const devtools_side = std.mem.eql(u8, domain, "Target") or std.mem.eql(u8, domain, "Browser") or
             session.kind == .browser or session.kind == .tab or
-            (session.kind == .page and (std.mem.eql(u8, domain, "IO") or std.mem.eql(u8, domain, "Tracing") or screens_domain.has(command.method) or memory_domain.answeredOnDevtoolsThread(command.method) or storage_domain.answeredOnDevtoolsThread(command.method)));
+            (session.kind == .page and (std.mem.eql(u8, domain, "IO") or std.mem.eql(u8, domain, "Tracing") or screens_domain.has(command.method) or memory_domain.answeredOnDevtoolsThread(command.method) or storage_domain.answeredOnDevtoolsThread(command.method) or service_workers_domain.takes(command.method)));
         if (devtools_side) {
             // A command may end its own session (`running`).
             self.running = session;

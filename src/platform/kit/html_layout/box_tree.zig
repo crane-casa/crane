@@ -310,10 +310,21 @@ pub const TextRun = struct {
     first: u32 = 0,
     last: u32 = 0,
     level: u8 = 0,
-    /// How much more room is behind its spaces, and where else it has a place for that, than in its font (inline.zig `Line.spread`): a line that is justified has these too. `spreads_last`: behind its
+    /// How much more room is behind its spaces, and where else it has a place for that, than in its font (inline.zig `Line.spread`): a line that is justified has these too. `Ends.spreads`: behind its
     /// last letter as well, for something else is there on the line.
     spread: f32 = 0,
-    spreads_last: bool = false,
+    ends: Ends = .{},
+    /// The language of a text with such marks (`Ends`).
+    han: platform.LayoutHan = .unsaid,
+
+    pub const Ends = packed struct(u8) {
+        /// (`spread`)
+        spreads: bool = false,
+        /// Its first letter, a mark that opens, has lost its empty half there, and its last one, which closes (trims.zig).
+        halves_first: bool = false,
+        halves_last: bool = false,
+        _: u5 = 0,
+    };
 };
 
 /// More of `Flags`, which has no room left.
@@ -912,6 +923,8 @@ pub const Item = struct {
         baseline: f64 = nan,
         /// How high a table's captions were then, above it and below (`Tree.captionsOf` has them as they were laid out last).
         captions: f64 = 0,
+        /// It was as wide as its contents (`Box.Flags.shrink`): laid out as high as its container makes it, one with a ratio has its width of that (turned.zig `linesOf`).
+        shrinks: bool = false,
         /// `Tree.subgridNumber`.
         tracks: u64 = 0,
 
@@ -5232,6 +5245,11 @@ pub fn isIdeographic(tree: *const Tree, reader: source_mod.Reader, index: Index)
     return reader.isIdeographic(tree.get(boxWithText(tree, index) orelse return false).node);
 }
 
+/// The language of its ideographs (LayoutSource.hanOf).
+pub fn hanOf(tree: *const Tree, reader: source_mod.Reader, index: Index) platform.LayoutHan {
+    return reader.hanOf(tree.get(boxWithText(tree, index) orelse return .unsaid).node);
+}
+
 /// The box whose node has the text that box `index` has: itself, or the nearest one around it that has a node.
 fn boxWithText(tree: *const Tree, index: Index) ?Index {
     var at = index;
@@ -5295,6 +5313,8 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.line_break_ideographic = parent.line_break_ideographic;
     style.hyphens = parent.hyphens;
     style.autospace = parent.autospace;
+    style.spacing_trim = parent.spacing_trim;
+    style.han = parent.han;
     style.hyphen_text = parent.hyphen_text;
     style.hyphen_len = parent.hyphen_len;
     style.tab_size = parent.tab_size;

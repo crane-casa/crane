@@ -163,18 +163,29 @@ pub const NamesAbove = struct {
 };
 
 pub fn leavesMarks(complex: *const selector.ComplexSelector) bool {
-    for (complex.combinators) |*pair| switch (pair.combinator) {
-        .NextSibling, .SubsequentSibling => return true,
-        .Descendant, .Child => if (compoundLeavesMarks(&pair.compound)) return true,
-    };
-    return compoundLeavesMarks(&complex.compound);
+    var last: selector.nesting.Last(bool) = .{};
+    return complexLeavesMarks(complex, &last);
 }
 
-fn compoundLeavesMarks(compound: *const selector.CompoundSelector) bool {
+fn complexLeavesMarks(complex: *const selector.ComplexSelector, last: *selector.nesting.Last(bool)) bool {
+    for (complex.combinators) |*pair| switch (pair.combinator) {
+        .NextSibling, .SubsequentSibling => return true,
+        .Descendant, .Child => if (compoundLeavesMarks(&pair.compound, last)) return true,
+    };
+    return compoundLeavesMarks(&complex.compound, last);
+}
+
+fn listLeavesMarks(list: *const selector.SelectorList, last: *selector.nesting.Last(bool)) bool {
+    if (last.of(list)) |known| return known;
+    for (list.selectors) |*argument| if (complexLeavesMarks(argument, last)) return last.keep(list, true);
+    return last.keep(list, false);
+}
+
+fn compoundLeavesMarks(compound: *const selector.CompoundSelector, last: *selector.nesting.Last(bool)) bool {
     for (compound.simple_selectors) |*simple| switch (simple.*) {
         .PseudoClass => |pseudo| switch (pseudo.kind) {
             .FirstChild, .LastChild, .OnlyChild, .FirstOfType, .LastOfType, .OnlyOfType, .NthChild, .NthLastChild, .NthOfType, .NthLastOfType, .Empty, .InternalFirstInBodyOrCell, .InternalLastInCell, .InternalBlank, .Has => return true,
-            .Is, .Where, .Not => |list| for (list.selectors) |*argument| if (leavesMarks(argument)) return true,
+            .Is, .Where, .Not => |list| if (listLeavesMarks(list, last)) return true,
             else => {},
         },
         else => {},

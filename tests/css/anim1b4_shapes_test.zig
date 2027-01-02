@@ -103,5 +103,10 @@ test "anim1b4: basic shapes and path() data combine by computed value" {
 }
 
 test "anim1b4: combining shapes under every allocation failure" {
-    try sweep("anim1b4_shapes_test", allCases, .{});
+    // (A sweep for each. One of them all goes through the first ones again for each allocation of the later ones, and asks no more.)
+    inline for (cases) |c| try sweep("anim1b4_shapes_test", struct {
+        fn one(allocator: Allocator) !void {
+            try combined(allocator, c[0], c[1], c[2], c[3], c[4], c[5]);
+        }
+    }.one, .{});
 }

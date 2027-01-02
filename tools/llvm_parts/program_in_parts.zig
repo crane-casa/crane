@@ -19,6 +19,7 @@ const Run = Build.Step.Run;
 const LazyPath = Build.LazyPath;
 const ModuleGraph = @import("../module_graph.zig").ModuleGraph;
 const GivenOnce = @import("given_once.zig").GivenOnce;
+const processor = @import("processor.zig");
 const Allocator = std.mem.Allocator;
 
 /// Whether LLVM makes the machine code of `program`, a Debug one.
@@ -53,6 +54,12 @@ pub const Programs = struct {
     /// how to divide it. Any other division would cost speed: LLVM copies a function only into one
     /// that is in the same part.
     first_parts: usize = 1,
+    /// In how many parts a release is made whose objects are kept (`make`; split.zig, `Choice.ofKept`).
+    kept_parts: usize = 1,
+    /// Where the objects are kept for the next build, and for other trees'. Null: in this build's own cache.
+    kept: ?LazyPath = null,
+    /// How many GB of them that directory holds at most. Null: what main.zig says, `most_kept`.
+    kept_gb: ?u16 = null,
     /// A counted profile, which says what of a release runs (what_runs.zig). Null: a release is
     /// one part.
     runs: ?LazyPath = null,
@@ -268,7 +275,13 @@ pub const Programs = struct {
         llvm.addDirectoryArg2(.zig_exe, .{ .make_absolute = true });
         llvm.addArg("build-obj");
         var flags = std.mem.tokenizeScalar(u8, flagsOf(b.allocator, program.root_module), '\t');
-        while (flags.next()) |flag| llvm.addArg(flag);
+        while (flags.next()) |flag| {
+            llvm.addArg(flag);
+            if (!std.mem.eql(u8, flag, "-mcpu")) continue;
+            // By its one name (processor.zig): the object is kept under these arguments.
+            _ = flags.next();
+            llvm.addArg(processor.nameOf(b.allocator, &program.root_module.resolved_target.?.result) catch @panic("OOM"));
+        }
         llvm.addArg("-fno-sanitize-c");
         if (linked.c) llvm.addArg("-lc");
         if (program.pie) |wanted| llvm.addArg(if (wanted) "-fPIE" else "-fno-PIE");
@@ -309,15 +322,15 @@ pub const Programs = struct {
     }
 
     /// Makes `program` in parts. LLVM's object of each part. Of a release the first has what runs and is divided again for
-    /// its machine code (`whatRuns`) where a profile says what that is; else it is one part. Its functions of
-    /// `callconv(hot)` are LLVM's to copy.
+    /// its machine code (`whatRuns`) where a profile says what that is; else it is `kept_parts`. Its functions
+    /// of `callconv(hot)` are LLVM's to copy.
     pub fn make(self: *Programs, program: *Compile) []const LazyPath {
         const b = self.b;
         const root = program.root_module;
         const said = nameOf(program);
         const release = (root.optimize orelse .debug) != .debug;
         const divided = release and self.runs != null;
-        const analysed = self.analyse(program, if (divided) self.first_parts else if (release) 1 else self.parts, release, divided);
+        const analysed = self.analyse(program, if (divided) self.first_parts else if (release) self.kept_parts else self.parts, release, divided);
         const files = analysed.files;
         const sums = analysed.sums;
 
@@ -335,7 +348,8 @@ pub const Programs = struct {
             llvm.setName(b.fmt("LLVM {s}, part {d} of {d}", .{ said, number, files.len }));
             llvm.step.max_rss = if (divided) self.rest_memory else self.llvm_memory;
             llvm.addArg("object");
-            llvm.addDirectoryArg2(.{ .relative = .{ .base = .local_cache, .sub_path = "llvm-parts" } }, .{ .prefix = "--kept=" });
+            llvm.addDirectoryArg2(self.kept orelse .{ .relative = .{ .base = .local_cache, .sub_path = "llvm-parts" } }, .{ .prefix = "--kept=" });
+            if (self.kept_gb) |gb| llvm.addArg(b.fmt("--most={d}", .{gb}));
             // The build reads what is an input to know whether it is another one. The sum says it.
             llvm.addFileArg2(sum, .{ .prefix = "--sum=" });
             llvm.addDirectoryArg2(file.dirname(), .{ .prefix = "--in=" });

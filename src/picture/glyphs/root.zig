@@ -46,7 +46,9 @@ pub const Outline = @import("outline.zig").Outline;
 pub const Ligature = @import("ligatures.zig").Ligature;
 pub const Feature = @import("substitutes.zig").Feature;
 pub const Substitutes = @import("substitutes.zig").Substitutes;
+pub const goDown = @import("substitutes.zig").goDown;
 pub const Adjustments = @import("adjustments.zig").Adjustments;
+pub const halves = @import("halves.zig");
 pub const Mask = @import("coverage.zig").Mask;
 pub const cover = @import("coverage.zig").cover;
 pub const Masks = @import("masks.zig").Masks;
@@ -72,6 +74,7 @@ test {
     _ = @import("rules.zig");
     _ = @import("fractions.zig");
     _ = @import("adjustments.zig");
+    _ = @import("halves.zig");
     _ = @import("syllables.zig");
     _ = @import("words.zig");
     _ = @import("mainland.zig");

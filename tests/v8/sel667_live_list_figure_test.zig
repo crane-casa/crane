@@ -146,23 +146,25 @@ test "GH321: a page that asks for large live lists and drops them keeps few of t
     var page = try fixture.Page.make();
     defer page.end();
     try fixture.ok(page.realm, make("i", "e.className = 'c'"));
-    try fixture.ok(page.realm, "globalThis.asked = 0; 'ok'");
+    // V8 has a limit of its own for what an embedder tells it, 64 MB before a first full collection, and most of that is a buffer's from the
+    // start, which the page keeps.
+    const ballast = 60 * 1024 * 1024;
+    try fixture.ok(page.realm, std.fmt.comptimePrint("globalThis.asked = 0; globalThis.ballast = new ArrayBuffer({d}); 'ok'", .{ballast}));
 
-    // 8,000 lists of the same 1,000 elements, each for a spelling of the
+    // 3,000 lists of the same 1,000 elements, each for a spelling of the
     // class's name no one asked before (the white space after it), read once
-    // and dropped: 128 MB of arrays, on 2 MB of V8's own heap. A young
+    // and dropped: 48 MB of arrays, on less than one of V8's own heap. A young
     // collection takes them, and V8 hears of an array at the first one its
     // list outlives; of what is made between two collections past
-    // `untold_most` it hears at once (node650, GitHub #650), and has a limit
-    // of its own for what an embedder tells it: 64 MB before a first full
-    // collection. So never more than the two waits.
-    const most = runtime.gc.ExternalMemory.untold_most + 64 * 1024 * 1024;
-    comptime std.debug.assert(8_000 * nodes * link_bytes > most + most / 4);
+    // `untold_most` it hears at once (node650, GitHub #650), and then it is
+    // soon at its limit. So never more than the two waits.
+    const most = runtime.gc.ExternalMemory.untold_most + 64 * 1024 * 1024 - ballast;
+    comptime std.debug.assert(3_000 * nodes * link_bytes > most + most / 4);
     const before = try fullCollections();
     var peak: u64 = 0;
-    for (0..40) |_| {
+    for (0..30) |_| {
         try fixture.ok(page.realm,
-            \\for (let i = 0; i < 200; i++) {
+            \\for (let i = 0; i < 100; i++) {
             \\  const name = 'c' + (++asked).toString(2).replace(/0/g, ' ').replace(/1/g, '\t');
             \\  if (document.getElementsByClassName(name).length !== 1000) throw new Error(name);
             \\}
@@ -170,6 +172,6 @@ test "GH321: a page that asks for large live lists and drops them keeps few of t
         );
         peak = @max(peak, try figure());
     }
-    std.debug.print("GH321: 8,000 dropped lists of {d} elements: V8 ran {d} full collections, never more than {d} B were behind live wrappers\n", .{ nodes, try fullCollections() - before, peak });
+    std.debug.print("GH321: 3,000 dropped lists of {d} elements: V8 ran {d} full collections, never more than {d} B were behind live wrappers\n", .{ nodes, try fullCollections() - before, peak });
     try testing.expect(peak < most);
 }

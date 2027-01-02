@@ -111,7 +111,7 @@ test "a transition that a frame starts has one style for that frame, for its lay
     , "asked");
     try page.until("read.length >= 4");
     try page.expect("read.join() + ' ' + all().length + ' ' + all().every((a) => a.startTime !== null && !a.pending)", "true,true,true,true 40 true");
-    try testing.expectEqual(@as(u64, 40), counts.animated_styles);
+    try testing.expectEqual(@as(u64, 40), counts.animated_styles + counts.styles_moved);
 }
 
 test "the values between are those of the computed ends, in the order in which one needs the other" {

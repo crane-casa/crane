@@ -2083,6 +2083,22 @@ pub const Engine = struct {
         return null;
     }
 
+    /// The lowest allocated slot at or above `from`, below `slots`.
+    fn findAllocated(map: *const [map_words]u64, from: usize, slots: usize) ?usize {
+        var w = from / 32;
+        const last = (slots + 31) / 32;
+        while (w < last) : (w += 1) {
+            const word = @atomicLoad(u64, &map[w], .monotonic);
+            // An allocated slot is 01.
+            var found = word & ~(word >> 1) & 0x5555_5555_5555_5555;
+            if (w == from / 32) found &= ~((@as(u64, 1) << @intCast((from % 32) * 2)) - 1);
+            if (found == 0) continue;
+            const slot = w * 32 + @ctz(found) / 2;
+            return if (slot < slots) slot else null;
+        }
+        return null;
+    }
+
     // ------------------------------------------------------------------
     // Violations
     // ------------------------------------------------------------------
@@ -6036,11 +6052,9 @@ pub const Engine = struct {
                         const index = c.spans[it.at];
                         const span = e.entry(index);
                         if (span.state == .active and span.used != 0) {
-                            const map = e.slotMap(index);
-                            while (it.slot < span.slots) {
-                                const slot = it.slot;
-                                it.slot += 1;
-                                if (slotGet(map, slot) == .allocated) return @ptrFromInt(e.spanAddress(index) + slot * it.apart);
+                            if (findAllocated(e.slotMap(index), it.slot, span.slots)) |slot| {
+                                it.slot = slot + 1;
+                                return @ptrFromInt(e.spanAddress(index) + slot * it.apart);
                             }
                         }
                         it.at += 1;

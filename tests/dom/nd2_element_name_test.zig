@@ -438,7 +438,7 @@ fn churn(page: *Page, first: usize, end: usize, shape: Shape) !void {
 
 fn expectFlat(comptime shape: Shape) !void {
     var counted: CountedPage = undefined;
-    try counted.open("nd2_element_name_test: a hundred thousand " ++ @tagName(shape) ++ " names");
+    try counted.open("nd2_element_name_test: twenty thousand " ++ @tagName(shape) ++ " names");
     var closed = false;
     defer if (!closed) counted.close() catch {};
     const page = &counted.page;
@@ -449,27 +449,27 @@ fn expectFlat(comptime shape: Shape) !void {
     const live_warm = counted.live();
     const arena_warm = page.scope.arena.stats().bytes_in_use;
 
-    // (A byte that each of them left would be more than the 64 KB below: a million of them asked no more, GitHub #2043.)
-    try churn(page, 1_000, 100_000, shape);
+    // (A byte that each of them left would be more than the 16 KB below: a million of them, and 64 KB, asked no more, GitHub #2043.)
+    try churn(page, 1_000, 20_000, shape);
 
     const names_at_end = tableCount(&page.scope);
     const live_end = counted.live();
     const arena_end = page.scope.arena.stats().bytes_in_use;
-    if (names_at_end != names_at_start or live_end > live_warm + 64 * 1024 or arena_end > arena_warm + 64 * 1024) {
+    if (names_at_end != names_at_start or live_end > live_warm + 16 * 1024 or arena_end > arena_warm + 16 * 1024) {
         std.debug.print("{s}: names {d} -> {d}; Browser live bytes {d} -> {d}; arena in use {d} -> {d}\n", .{ @tagName(shape), names_at_start, names_at_end, live_warm, live_end, arena_warm, arena_end });
     }
     try testing.expectEqual(names_at_start, names_at_end);
-    try testing.expect(live_end <= live_warm + 64 * 1024);
-    try testing.expect(arena_end <= arena_warm + 64 * 1024);
+    try testing.expect(live_end <= live_warm + 16 * 1024);
+    try testing.expect(arena_end <= arena_warm + 16 * 1024);
     closed = true;
     try counted.close();
 }
 
-test "a hundred thousand createElement('x-' + i), each dropped, leave the Browser's name table and memory where they started" {
+test "twenty thousand createElement('x-' + i), each dropped, leave the Browser's name table and memory where they started" {
     try expectFlat(.create_element);
 }
 
-test "a hundred thousand prefixed createElementNS('urn:x', 'p:x' + i), each dropped, leave the name table and memory where they started" {
+test "twenty thousand prefixed createElementNS('urn:x', 'p:x' + i), each dropped, leave the name table and memory where they started" {
     try expectFlat(.create_element_ns_prefixed);
 }
 

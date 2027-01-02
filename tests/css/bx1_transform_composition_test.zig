@@ -83,10 +83,10 @@ test "specialized transform operations retain finite mixed order composition" {
 }
 
 test "transform operation composition releases every allocation failure" {
-    try sweep("bx1_transform_composition_test", allocationFailure, .{});
-}
-
-fn allocationFailure(allocator: h.Allocator) !void {
-    inline for (probe_cases) |case| try h.check(allocator, "transform", case[0], case[1], true);
-    inline for (finite_cases) |case| try h.check(allocator, "transform", case[0], case[1], true);
+    // (A sweep for each. One of them all goes through the first ones again for each allocation of the later ones, and asks no more.)
+    inline for (probe_cases ++ finite_cases) |case| try sweep("bx1_transform_composition_test", struct {
+        fn one(allocator: h.Allocator) !void {
+            try h.check(allocator, "transform", case[0], case[1], true);
+        }
+    }.one, .{});
 }
