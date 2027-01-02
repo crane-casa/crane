@@ -47,7 +47,7 @@ pub const SelectorList = struct {
     shared_owner: ?*@import("nesting.zig").SharedList = null,
 
     /// Whether so much is in this list, which `&` stands for, and in those that it names itself that a walk goes into it once (`nesting.Last`).
-    pub inline fn isDeep(self: *const SelectorList) bool {
+    pub fn isDeep(self: *const SelectorList) callconv(invariant.hot) bool {
         const owner = self.shared_owner orelse return false;
         return owner.isDeep();
     }

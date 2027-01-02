@@ -6,6 +6,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const p = @import("parser.zig");
 const Allocator = std.mem.Allocator;
 
@@ -95,7 +96,7 @@ pub const SharedList = struct {
     /// Debug build takes those for deep that are in a few others.)
     const deep_from: u32 = if (builtin.mode == .debug) 3 else 64;
 
-    pub inline fn isDeep(self: *const SharedList) bool {
+    pub fn isDeep(self: *const SharedList) callconv(hot) bool {
         return self.weight > deep_from;
     }
 
@@ -211,12 +212,12 @@ pub fn Last(comptime Found: type) type {
         found: Found = undefined,
 
         /// What was found in `list`, if that is the last one.
-        pub inline fn of(self: *const @This(), list: *const p.SelectorList) ?Found {
+        pub fn of(self: *const @This(), list: *const p.SelectorList) callconv(hot) ?Found {
             return if (self.list == list) self.found else null;
         }
 
         /// `found` in `list`, which is the last one from here on if it is deep.
-        pub inline fn keep(self: *@This(), list: *const p.SelectorList, found: Found) Found {
+        pub fn keep(self: *@This(), list: *const p.SelectorList, found: Found) callconv(hot) Found {
             if (list.isDeep()) self.* = .{ .list = list, .found = found };
             return found;
         }

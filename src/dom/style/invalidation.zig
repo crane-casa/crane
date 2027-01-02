@@ -134,6 +134,7 @@ const details_contents = @import("../details_contents.zig");
 const attribute_names = @import("../attribute_names.zig");
 const attribute_values = @import("../attribute_values.zig");
 const invariant = @import("invariant");
+const dropping = @import("dropping");
 const NameId = attribute_names.NameId;
 const NameSet = attribute_names.NameSet;
 const ValueId = attribute_values.ValueId;
@@ -1178,7 +1179,7 @@ pub const Features = struct {
         defer self.parents_read.clearAndFree(self.allocator);
         for (contents.rules.items) |*rule| {
             if (which == .that_may_apply and !contents.mayApply(rule)) continue;
-            self.parents_read.clearRetainingCapacity();
+            dropping.all(&self.parents_read);
             // A part is in the shadow tree of the element that its rule's subject compound names: that one stands to it as an ancestor does
             // (`x-card.big::part(title)`), and what the rule is for are elements with the attribute.
             const of_part = hasPseudoElement(&rule.complex.compound, "part");
@@ -1191,7 +1192,7 @@ pub const Features = struct {
         }
         self.subject = .whole;
         self.rule = null;
-        self.parents_read.clearRetainingCapacity();
+        dropping.all(&self.parents_read);
         for (contents.conditions.items) |condition| if (condition.container) |container| {
             if (container.style_queries.len != 0) self.asks_styles = true;
         };

@@ -3308,7 +3308,7 @@ pub const HasCache = struct {
 
     /// `fill` after a walk, before which the cache had `kept` entries. The walk of a :has() keeps none of another, which is not valid inside it, so `free`
     /// is still the key's slot; but it may have kept answers of `Matcher.matchesParent`.
-    inline fn fillAfter(self: *HasCache, kept: u32, free: usize, key: Key, value: Value) void {
+    fn fillAfter(self: *HasCache, kept: u32, free: usize, key: Key, value: Value) callconv(hot) void {
         if (self.count == kept) self.fill(free, key, value) else self.put(key, value);
     }
 
