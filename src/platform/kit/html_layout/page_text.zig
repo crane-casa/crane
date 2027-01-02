@@ -1814,13 +1814,12 @@ pub fn cutLine(line: *Line, text: Text, style: *const LayoutStyle, words: []cons
 
 /// `lines` of a control's `text`, which its layout has from left to right, as they are seen: where a text goes both ways, a line for each part of one that goes the same way, one behind the other
 /// from the left (UAX #9). In `scratch`.
-///
-/// (The caret of a control, and who looks for the letter at a point of one, have its lines from left to right yet.)
 pub fn bothWays(text: Text, style: *const LayoutStyle, lines: []const Line, scratch: Allocator) Allocator.Error![]const Line {
     const is_rtl = style.direction == .rtl;
-    const is_any = is_rtl or for (text.own) |byte| {
+    var at_byte: usize = 0;
+    const is_any = is_rtl or while (at_byte < text.own.len) {
         // (No letter below U+0590 goes the other way.)
-        if (byte >= 0xD6) break true;
+        if (text.own[at_byte] < 0xD6) at_byte += 1 else if (bidi.turns(text_metrics.decoded(text.own, &at_byte))) break true;
     } else false;
     if (!is_any or lines.len == 0) return lines;
     var out: std.ArrayList(Line) = .empty;
@@ -1886,12 +1885,12 @@ pub fn bothWays(text: Text, style: *const LayoutStyle, lines: []const Line, scra
 }
 
 /// Whether the letters of `line` run from right to left.
-fn isTurned(line: *const Line) bool {
+pub fn isTurned(line: *const Line) bool {
     return line.level & 1 == 1;
 }
 
 /// `x` on a line that `isTurned`, as if it were not; and back.
-fn turned(line: *const Line, x: f64) f64 {
+pub fn turned(line: *const Line, x: f64) f64 {
     return line.left + line.right - x;
 }
 

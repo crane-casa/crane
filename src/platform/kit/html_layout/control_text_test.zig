@@ -237,6 +237,70 @@ test "the caret of a field is on its one line, which stands in its middle" {
     try testing.expectEqual(null, f.layout.textPlace(TestTree.document, .{ .id = div }, .{ .kind = .offset }));
 }
 
+test "a caret in a text that runs to the left, or both ways, stands beside its letter as it is seen, and a point finds that one" {
+    const Case = struct {
+        name: []const u8 = "input",
+        direction: LayoutStyle.Direction = .ltr,
+        by_letters: bool = false,
+        text: []const u8,
+        /// An offset, and how far from the left the caret is before the letter there.
+        carets: []const [2]f64,
+        /// How far from the left a point is on the first line, and the offset that it finds.
+        points: []const [2]f64 = &.{},
+    };
+    const cases = [_]Case{
+        .{ .direction = .rtl, .text = "\u{5D0}\u{5D1}\u{5D2}", .carets = &.{ .{ 0, 100 }, .{ 2, 90 }, .{ 4, 80 }, .{ 6, 70 } }, .points = &.{ .{ 97, 0 }, .{ 93, 2 }, .{ 83, 4 }, .{ 72, 6 }, .{ 5, 6 } } },
+        .{ .text = "\u{5D0}\u{5D1}\u{5D2}", .carets = &.{ .{ 0, 30 }, .{ 2, 20 }, .{ 6, 0 } }, .points = &.{ .{ 2, 6 }, .{ 8, 4 }, .{ 28, 0 } } },
+        .{ .direction = .rtl, .text = "abc", .carets = &.{ .{ 0, 70 }, .{ 1, 80 }, .{ 3, 100 } }, .points = &.{ .{ 72, 0 }, .{ 88, 2 }, .{ 98, 3 } } },
+        // Between the two kinds of letters an offset is before the letter behind it.
+        .{ .text = "a \u{5D0}\u{5D1}\u{5D2} d", .carets = &.{ .{ 0, 0 }, .{ 1, 10 }, .{ 2, 50 }, .{ 4, 40 }, .{ 6, 30 }, .{ 8, 50 }, .{ 9, 60 }, .{ 10, 70 } }, .points = &.{ .{ 2, 0 }, .{ 22, 8 }, .{ 28, 6 }, .{ 43, 4 }, .{ 48, 2 }, .{ 53, 8 }, .{ 68, 10 } } },
+        // `dir=auto`: by the first letter of each paragraph.
+        .{ .name = "textarea", .by_letters = true, .text = "\u{5D0}\u{5D1} c\nd \u{5D0}", .carets = &.{ .{ 0, 40 }, .{ 2, 30 }, .{ 5, 0 }, .{ 7, 0 }, .{ 9, 30 } }, .points = &.{ .{ 38, 0 }, .{ 2, 5 } } },
+        // Lines that wrap.
+        .{ .name = "textarea", .direction = .rtl, .text = "\u{5D0}\u{5D1}\u{5D2}\u{5D3} \u{5D4}\u{5D5}\u{5D6}\u{5D7}\u{5D8}\u{5D9}", .carets = &.{ .{ 0, 100 }, .{ 6, 70 }, .{ 9, 100 }, .{ 11, 90 }, .{ 21, 40 } }, .points = &.{.{ 93, 2 }} },
+    };
+    var f = try open();
+    defer f.deinit();
+    for (cases) |case| {
+        var style = if (case.name.len == 5) field(100, 20) else area(100, 60);
+        style.direction = case.direction;
+        if (case.by_letters) style.unicode_bidi = .plaintext;
+        _ = try control(&f, case.name, style, case.text);
+    }
+    try f.start();
+    for (cases, 4..) |case, id| {
+        errdefer std.debug.print("\"{s}\"\n", .{case.text});
+        const rect = try f.rect(id);
+        for (case.carets) |row| {
+            errdefer std.debug.print("before byte {d}\n", .{row[0]});
+            const place = try ask(&f, id, .{ .kind = .offset, .offset = @intFromFloat(row[0]) });
+            try testing.expectEqual(row[1], place.caret.x - rect.x);
+        }
+        for (case.points) |row| {
+            errdefer std.debug.print("at {d}\n", .{row[0]});
+            const place = try ask(&f, id, .{ .kind = .point, .point = .{ .x = rect.x + row[0], .y = rect.y + 10 } });
+            try testing.expectEqual(row[1], @as(f64, @floatFromInt(place.offset)));
+            // The line is all of it.
+            try testing.expectEqual(0, place.first);
+        }
+    }
+    // ... or behind the one before it, for who asks for that: of "a " and three letters of Hebrew.
+    try testing.expectEqual(20, (try ask(&f, 7, .{ .kind = .offset, .offset = 2, .upstream = true })).caret.x - (try f.rect(7)).x);
+    try testing.expectEqual(20, (try ask(&f, 7, .{ .kind = .offset, .offset = 8, .upstream = true })).caret.x - (try f.rect(7)).x);
+    // One that is wider than its field begins at the right.
+    var style = field(100, 20);
+    style.direction = .rtl;
+    const long = try control(&f, "input", style, comptime many("\u{5D0}", 15));
+    f.inserted(3, long);
+    const rect = try f.rect(long);
+    try testing.expectEqual(150, metrics(&f, long).scroll_width);
+    try testing.expectEqual(100, (try ask(&f, long, .{ .kind = .offset })).caret.x - rect.x);
+    try testing.expectEqual(20, (try ask(&f, long, .{ .kind = .point, .point = .{ .x = rect.x + 1, .y = rect.y + 10 } })).offset);
+    f.layout.setScrollPosition(TestTree.document, .{ .id = long }, .{ .x = -1000 }, .instant);
+    try testing.expectEqual(platform.Point{ .x = -50 }, f.layout.scrollPosition(TestTree.document, .{ .id = long }));
+    try testing.expectEqual(30, (try ask(&f, long, .{ .kind = .point, .point = .{ .x = rect.x + 1, .y = rect.y + 10 } })).offset);
+}
+
 test "a caret among lines that go down lies across them, beside its letter" {
     const modes = [_]LayoutStyle.WritingMode{ .vertical_rl, .vertical_lr, .sideways_lr };
     // Of 24 pixels 7 are over a letter and 7 under it.

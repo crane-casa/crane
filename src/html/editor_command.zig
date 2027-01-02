@@ -13,8 +13,10 @@ const std = @import("std");
 
 pub const EditorCommand = struct {
     does: Does,
-    /// To the end, and not to the start.
+    /// To the end, and not to the start; or to the right, and not to the left.
     forward: bool = false,
+    /// To a side, as the letters are seen: in a text that runs from right to left the next one is at the left (caret_sides.zig).
+    by_side: bool = false,
     /// The selection goes along.
     extend: bool = false,
 
@@ -69,8 +71,8 @@ const list = blk: {
         .{ "undo", .{ .does = .undo } },
         .{ "redo", .{ .does = .redo } },
     };
-    // Each that moves the caret has a twin that takes the selection along. Left is back
-    // and right is on, and a paragraph is a line, as for the keys (user_input.zig).
+    // Each that moves the caret has a twin that takes the selection along. A paragraph is a
+    // line, as for the keys (user_input.zig).
     for ([_]struct { []const u8, EditorCommand.Does, bool }{
         .{ "moveLeft", .move_character, false },
         .{ "moveRight", .move_character, true },
@@ -92,9 +94,10 @@ const list = blk: {
         .{ "moveToEndOfDocument", .move_to_text_edge, true },
     }) |motion| {
         const name, const does, const forward = motion;
+        const by_side = std.mem.find(u8, name, "Left") != null or std.mem.find(u8, name, "Right") != null;
         all = all ++ .{
-            .{ name, EditorCommand{ .does = does, .forward = forward } },
-            .{ name ++ "AndModifySelection", EditorCommand{ .does = does, .forward = forward, .extend = true } },
+            .{ name, EditorCommand{ .does = does, .forward = forward, .by_side = by_side } },
+            .{ name ++ "AndModifySelection", EditorCommand{ .does = does, .forward = forward, .by_side = by_side, .extend = true } },
         };
     }
     break :blk all;
@@ -108,7 +111,8 @@ test "a command is found by its name, as AppKit and Blink write it" {
         .{ "selectAll:", .{ .does = .select_all } },
         .{ "moveToEndOfLine", .{ .does = .move_to_line_edge, .forward = true } },
         .{ "moveToBeginningOfDocumentAndModifySelection", .{ .does = .move_to_text_edge, .extend = true } },
-        .{ "moveWordRightAndModifySelection", .{ .does = .move_word, .forward = true, .extend = true } },
+        .{ "moveWordRightAndModifySelection", .{ .does = .move_word, .forward = true, .by_side = true, .extend = true } },
+        .{ "moveWordForward", .{ .does = .move_word, .forward = true } },
         .{ "deleteWordBackward", .{ .does = .delete_word } },
         .{ "scrollToEndOfDocument", null },
         .{ "moveToEndOfLineAndModifySelectionAndMore", null },
