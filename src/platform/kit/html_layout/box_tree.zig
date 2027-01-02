@@ -912,6 +912,8 @@ pub const Item = struct {
         baseline: f64 = nan,
         /// How high a table's captions were then, above it and below (`Tree.captionsOf` has them as they were laid out last).
         captions: f64 = 0,
+        /// It was as wide as its contents (`Box.Flags.shrink`): laid out as high as its container makes it, one with a ratio has its width of that (turned.zig `linesOf`).
+        shrinks: bool = false,
         /// `Tree.subgridNumber`.
         tracks: u64 = 0,
 

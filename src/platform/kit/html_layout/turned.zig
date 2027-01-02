@@ -131,23 +131,6 @@ pub fn definiteLines(ctx: *const block.Context, index: Index) ?f64 {
     return @max(0, height - percentSides(ctx.tree, index, if (ctx.sides.box == index) ctx.sides.of else ctx.known.around[0] orelse 0)[1]);
 }
 
-/// The room that `widths` has the lines of box `index` in, where nothing says how long they are, for what it answers is kept by that; null where nobody knows it. In its own layout its margins and its paddings in
-/// percent are of what it is in, and leave so much less; who is around it has them for nothing. (So a box may have two widths here too, and be as wide as an item was before a change; GitHub #1483.)
-pub fn roomOf(ctx: *const block.Context, index: Index) ?f64 {
-    if (ctx.known.box != index) return block.definiteHeight(ctx, ctx.tree.get(index).parent);
-    const style = ctx.tree.get(index).style;
-    const basis = ctx.known.around[0] orelse 0;
-    if (basis == 0 or !style_mod.hasPercentSides(style)) return ctx.known.around[1];
-    const taken = sidesAlong(style, basis) - sidesAlong(style, 0);
-    // (Less than nothing is no room that anybody has.)
-    return if (ctx.known.around[1]) |room| room - taken else if (taken == 0) null else -@abs(taken);
-}
-
-fn sidesAlong(style: *const platform.LayoutStyle, basis: f64) f64 {
-    const margins, const pad = .{ style_mod.margins(style, basis), style_mod.paddings(style, basis) };
-    return (margins[top] orelse 0) + (margins[bottom] orelse 0) + pad[top] + pad[bottom];
-}
-
 /// What a grid asks of a box that is to stand by one of its lines: which one, of the box when its content box is `width` wide.
 pub const Asked = struct { baseline: box_tree.AskedBaseline, width: f64 };
 
@@ -305,16 +288,16 @@ fn percentsOf(style: *const platform.LayoutStyle, of: f64) [2]f64 {
     return .{ all[left] + all[right] - none[left] - none[right], all[top] + all[bottom] - none[top] - none[bottom] };
 }
 
-/// Whether nothing says how wide `box` is, but what is in it. (A table that says it is asked for its least width all the same, and counts as one that shrinks.)
-fn isByContents(box: *const box_tree.Box, style: *const platform.LayoutStyle, given_width: f64, basis: ?f64) bool {
-    return box.flags.shrink and std.math.isNan(given_width) and style.width.kind != .stretch and style_mod.resolve(style, style.width, basis) == null;
+/// Whether nothing says how wide a box of `style` is, but what is in it: `shrinks` has of it how it was laid out (`Box.Flags.shrink`). (A table that says it is asked for its least width all the same, and counts as one that shrinks.)
+fn isByContents(shrinks: bool, style: *const platform.LayoutStyle, given_width: f64, basis: ?f64) bool {
+    return shrinks and std.math.isNan(given_width) and style.width.kind != .stretch and style_mod.resolve(style, style.width, basis) == null;
 }
 
 /// The same of box `index` as it is laid out now: one that is stretched has a width in the style of `level`, and one that is positioned may have it from its insets.
 fn isWideByContents(ctx: *const block.Context, index: Index, level: *const block.Midway, available: *const block.Available) bool {
     const box = ctx.tree.get(index);
     if (box.out_of_flow.isPositioned() and ctx.placing.width != null) return false;
-    return isByContents(box, level.style, block.givenTo(ctx.tree, index).width, available.width);
+    return isByContents(box.flags.shrink, level.style, block.givenTo(ctx.tree, index).width, available.width);
 }
 
 /// How long the lines of turned box `own` are where `index` around it has a ratio and says nothing of its height. One that has a width goes by that, and its lines are no shorter than
@@ -397,7 +380,7 @@ pub noinline fn linesOf(ctx: *block.Context, index: Index) Allocator.Error!?bloc
     const measured = &tree.itemOf(index).?.measured;
     const box = tree.get(index);
     const pad = style_mod.paddings(box.style, measured.available_width);
-    const is_by_contents = isByContents(box, box.style, measured.given_width, measured.available_width);
+    const is_by_contents = isByContents(measured.shrinks, box.style, measured.given_width, measured.available_width);
     // (Its width says it then: `byRatio`.)
     if (box.style.aspect_ratio > 0 and !is_by_contents) return null;
     const offered = tree.itemOf(own).?.offered;
