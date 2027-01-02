@@ -117,6 +117,32 @@ test "markdown: nested, ordered, reversed and task lists" {
     );
 }
 
+test "markdown: an ordered list whose numbers are longer than a marker can be" {
+    var page = try Page.init();
+    defer page.deinit();
+    // CommonMark 5.2: nine digits at most, and none below 0.
+    try page.expectMarkdown(
+        \\<!doctype html><body><ol start="9223372036854775807"><li>a</li><li>b</li></ol>
+        \\<p>and</p><ol><li value="9223372036854775807">c</li><li>d</li><li value="2">e</li></ol>
+        \\<p>and</p><ol reversed start="-9223372036854775808"><li>f</li><li>g</li></ol></body>
+    , .{},
+        \\999999999. a
+        \\999999999. b
+        \\
+        \\and
+        \\
+        \\999999999. c
+        \\999999999. d
+        \\2. e
+        \\
+        \\and
+        \\
+        \\0. f
+        \\0. g
+        \\
+    );
+}
+
 test "markdown: code blocks with languages from markup, inline code, white-space: pre outside pre" {
     var page = try Page.init();
     defer page.deinit();
