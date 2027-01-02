@@ -65,6 +65,8 @@ pub const PageFonts = struct {
     alone: []?*const Face = &.{},
     /// Whether a font of the list has a glyph for a whole word (`unitsOfWord`).
     has_words: bool = false,
+    /// Whether a font of the list has fractions, which its style asks for (fractions.zig).
+    has_fractions: bool = false,
     /// The face with its letters shown in another way, once that was asked for.
     shown_faces: std.EnumArray(Face.How, ?*const Face) = .initFill(null),
     /// The same fonts where each is as large as `font-size-adjust` has it, by what that measures them, once that was asked for.
@@ -136,6 +138,9 @@ pub const PageFonts = struct {
         for (fonts.faces) |*face| if (face.advances.ligatures.words.len != 0 and (face.ligatures or face.advances.ligatures.are_required)) {
             self.has_words = true;
         };
+        for (fonts.faces) |*face| if (face.advances.has_fractions) {
+            self.has_fractions = true;
+        };
         const primary = for (list.items, 0..) |font, i| {
             if (font == .installed or font.page.isFor(' ')) break i;
         } else invariant.fail(@src(), "the list ends with an installed font");
@@ -155,7 +160,8 @@ pub const PageFonts = struct {
         for (&self.face.advances, first.units[0x20..]) |*own, units| own.* = units;
         self.face.letters = @splat(0);
         for (0..0x80) |byte| if (std.ascii.isAlphanumeric(@intCast(byte))) {
-            self.face.letters[byte] = first.units[byte];
+            // (A digit is then as wide as what stands around it makes it.)
+            if (!self.has_fractions or !std.ascii.isDigit(@intCast(byte))) self.face.letters[byte] = first.units[byte];
         };
         try self.pairAscii(arena, first);
         self.face.kerning = &self.kerning;

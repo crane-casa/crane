@@ -240,6 +240,8 @@ pub const ElementTransitions = struct {
     completed: std.ArrayListUnmanaged(Completed) = .empty,
     /// The inherited properties whose value an effect of an element above made the last time that the style was made (`noteAbove`).
     above: std.ArrayListUnmanaged(Above) = .empty,
+    /// The properties of which a transition runs, or has run, and whose value moved where the style was made again for an animation alone (`noteMoved`).
+    moved: std.ArrayListUnmanaged(struct { part: u8, longhand: Longhand }) = .empty,
     /// The element left the document since its transitions started (its
     /// removing steps): the next sweep cancels them.
     removed: bool = false,
@@ -267,6 +269,14 @@ pub const ElementTransitions = struct {
         for (self.above.items) |one| one.deinit(allocator);
         self.above.deinit(allocator);
         self.above_at.deinit(allocator);
+        self.moved.deinit(allocator);
+    }
+
+    fn movedAt(self: *const ElementTransitions, pseudo: ?[]const u8, longhand: Longhand) ?usize {
+        const part = partOf(pseudo);
+        return for (self.moved.items, 0..) |one, i| {
+            if (one.part == part and one.longhand == longhand) break i;
+        } else null;
     }
 
     /// The newest transition of the page when the style of `pseudo`, or of the element, was noted last (`noteAbove`).
@@ -764,6 +774,25 @@ fn noteOne(element: *runtime.Instance, pseudo: ?[]const u8, style: *const Comput
     try set.above.append(allocator, .{ .part = partOf(pseudo), .property = property, .own = made.own.retained() });
 }
 
+/// The style of (element, pseudo) was made again for an animation above alone, `after`, and was `before`: each value that is another one is no change of style, by whatever way it came down, a font size of its parent
+/// in em too, which `Made` does not see. A transition that runs to another value is not turned round for it then, whenever something else of the element changes (GitHub #2654). The text has the declarative
+/// animations of now in the before-change style and, inherited from the parent's, in the after-change style (CSS Transitions 1 3), so that they are no difference between the two. But its step 4 compares where a
+/// running transition goes with the after-change style alone, and turns it round at the next style change event, of which it says: "this specification does not define when a style change event occurs". What a
+/// page is would hang on that: docs/deviations.md.
+pub fn noteMoved(element: *runtime.Instance, pseudo: ?[]const u8, before: *const ComputedStyle, after: *const ComputedStyle) void {
+    if (before == after) return;
+    const set = setOf(element) orelse return;
+    if (set.running.items.len == 0 and set.completed.items.len == 0) return;
+    inline for (0..css.computed_style.groups.count) |g| {
+        const a, const b = .{ before.slots[g], after.slots[g] };
+        if (a != b) for (comptime css.computed_style.groups.members(g), 0..) |l, i| {
+            if (css.computed_style.identical(a[i], b[i]) or css.interpolation.animationType(l) == .not_animatable or set.movedAt(pseudo, l) != null) continue;
+            // (Without memory for it, it may be turned round.)
+            set.moved.append(element.ctx.allocator, .{ .part = partOf(pseudo), .longhand = l }) catch return;
+        };
+    }
+}
+
 fn partOf(pseudo: ?[]const u8) u8 {
     const name = pseudo orelse return 0;
     return 1 + @as(u8, @truncate(std.hash.Wyhash.hash(0, name) % 255));
@@ -1014,6 +1043,11 @@ const Run = struct {
             }
         }
         if (is_of_above) return;
+        // (Nor by what one made of it at another time, where it is as it was then: `noteMoved`.)
+        if (p == .longhand) if (setOf(self.element)) |set| if (set.movedAt(self.pseudo, p.longhand)) |index| {
+            if (match != null and before.eql(after)) return;
+            _ = set.moved.swapRemove(index);
+        };
         const completed: ?usize = if (setOf(self.element)) |set| set.completedFor(self.pseudo, p) else null;
 
         // 1.

@@ -5789,6 +5789,8 @@ pub const FontAdvances = struct {
     joins: FontJoins = .{},
     /// Of a face that has rules for the letters of a script of India, or of one whose letters are joined.
     syllables: ?FontSyllables = null,
+    /// A style asks for fractions, and the face has some: a run of digits and strokes is asked of `syllables` too, character by character (src/picture/glyphs/fractions.zig).
+    has_fractions: bool = false,
 
     /// In a page: the face does not have the character.
     pub const absent: u16 = 0xFFFF;

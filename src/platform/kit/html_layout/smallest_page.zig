@@ -323,6 +323,7 @@ fn printValue(style: *const LayoutStyle, comptime name: []const u8, value: anyty
     if (T == platform.LayoutLength) return printLength(style, name, &value);
     if (T == platform.LayoutDisplay) return std.debug.print(" {s}={t}/{t}/{t}/{t}", .{ name, value.box, value.outer, value.inner, value.internal });
     if (T == ?*const platform.LayoutGrid) return if (value) |grid| printGrid(style, grid);
+    if (T == ?*const platform.LayoutAnchors) return if (value) |anchors| printAnchors(anchors);
     switch (@typeInfo(T)) {
         .@"enum" => std.debug.print(" {s}={t}", .{ name, value }),
         .optional => if (value) |own| std.debug.print(" {s}={any}", .{ name, if (@typeInfo(@TypeOf(own)) == .pointer and @typeInfo(@TypeOf(own)).pointer.size == .one) own.* else own }),
@@ -349,6 +350,23 @@ fn printGrid(style: *const LayoutStyle, grid: *const platform.LayoutGrid) void {
         std.debug.print("){s}", .{if (tracks.subgrid) "subgrid" else ""});
     }
     std.debug.print(" grid={any}", .{grid.*});
+}
+
+/// (A name as its number and its tree's.)
+fn printAnchors(anchors: *const platform.LayoutAnchors) void {
+    std.debug.print(" anchors=(", .{});
+    for ([_]?[*]const platform.LayoutAnchors.Name{ anchors.names, anchors.scopes, anchors.around }, [_]u32{ anchors.name_count, anchors.scope_count, anchors.around_count }, [_][]const u8{ "names", "scopes", "around" }) |list, count, name| {
+        if (count != 0) if (list) |all| {
+            std.debug.print("{s}", .{name});
+            for (all[0..count]) |one| std.debug.print(" {d}:{d}", .{ one.name, one.tree });
+            std.debug.print(", ", .{});
+        };
+    }
+    if (anchors.questions) |all| for (all[0..anchors.question_count], 0..) |*one, n| std.debug.print("question {d}: {any}, ", .{ n, one.* });
+    for (anchors.optionsOf()) |*option| std.debug.print("option {any}, ", .{option.*});
+    const plain: platform.LayoutAnchors = .{};
+    inline for (.{ "default", "default_name", "implicit", "area", "order", "sight" }) |name| if (!std.meta.eql(@field(anchors, name), @field(plain, name))) std.debug.print("{s} {any}, ", .{ name, @field(anchors, name) });
+    std.debug.print(")", .{});
 }
 
 fn sameStyle(a: *const LayoutStyle, b: *const LayoutStyle) bool {

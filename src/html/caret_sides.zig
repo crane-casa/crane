@@ -7,6 +7,9 @@
 //! the specification leaves it to that ("caret affinity based on the direction of cursor movement").
 //!
 //! A text with no such letter, and every vertical one, goes forward to the right, and nothing is asked of the layout.
+//!
+//! In a field the two keys do the same (GitHub #1340), as in Firefox 162. In Chrome 160 they go through its text in one direction, the field's, whatever
+//! is beside the caret.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -19,6 +22,8 @@ const form_associated = @import("form_associated.zig");
 const layout_reads = @import("layout_reads.zig");
 const line_axes = @import("line_axes.zig");
 const page_text = @import("page_text.zig");
+
+const field_caret = @import("field_caret.zig");
 
 const Instance = runtime.Instance;
 const Position = page_text.Position;
@@ -33,6 +38,26 @@ pub const Step = union(enum) {
     to: struct { position: Position, upstream: bool },
 };
 
+/// `Step` by the bytes of one text.
+pub const InText = union(enum) {
+    along: struct { at: usize, is_forward: bool },
+    to: struct { at: usize, upstream: bool },
+};
+
+/// Whose letters they are: a Text node's, or those that a field shows.
+const Letters = union(enum) {
+    text: *Instance,
+    field: *const field_caret.Shown,
+
+    /// Where a caret before byte `at` is, or behind the letter before that.
+    fn caretAt(self: Letters, at: usize, upstream: bool) ?platform.Rect {
+        return switch (self) {
+            .text => |text| (layout_reads.textPlace(text, .{ .kind = .offset, .offset = at, .upstream = upstream }) orelse return null).caret,
+            .field => |field| field.caretAt(at, upstream),
+        };
+    }
+};
+
 /// By a letter, from a caret at `focus`, which `upstream` says is behind the letter before it.
 pub fn step(focus: Position, upstream: bool, side: Side) Step {
     const is_right = side == .right;
@@ -42,7 +67,31 @@ pub fn step(focus: Position, upstream: bool, side: Side) Step {
     const data = dom.character_data.dataOf(focus.node) orelse return .{ .along = .{ .from = focus, .is_forward = is_right != block_turns } };
     const at = infra.wtf8.positionOfCodeUnit(data, focus.offset).byte;
     const along: Step = .{ .along = .{ .from = focus, .is_forward = is_right != turnsAt(data, at, block_turns) } };
-    return if (!hasTurned(data, at)) along else onLine(focus.node, data, at, upstream, is_right, block_turns) orelse along;
+    if (!hasTurned(data, at)) return along;
+    return switch (onLine(.{ .text = focus.node }, focus.node.ctx.allocator, data, at, upstream, is_right, block_turns) orelse return along) {
+        .along => |from| .{ .along = .{ .from = positionAt(focus.node, data, from.at), .is_forward = from.is_forward } },
+        .to => |place| .{ .to = .{ .position = positionAt(focus.node, data, place.at), .upstream = place.upstream } },
+    };
+}
+
+/// The same in a field, whose text is `data`, from the caret before its byte `at`.
+pub fn stepInField(field: *const field_caret.Shown, at: usize, upstream: bool, side: Side) InText {
+    const is_right = side == .right;
+    if (line_axes.LineAxes.of(field.field) != .across) return .{ .along = .{ .at = at, .is_forward = is_right } };
+    const data = field.text.asSlice();
+    const turns = runsLeft(field.field);
+    // (A password is shown in dots, which go the way of the field whatever they stand for.)
+    if (field.is_password) return .{ .along = .{ .at = at, .is_forward = is_right != turns } };
+    const along: InText = .{ .along = .{ .at = at, .is_forward = is_right != turnsAt(data, at, turns) } };
+    return if (!hasTurned(data, at)) along else onLine(.{ .field = field }, field.field.ctx.allocator, data, at, upstream, is_right, turns) orelse along;
+}
+
+/// By a word in a field: the direction of its text there. And to an end of its line, or of what is selected: its own.
+pub fn isForwardInField(field: *Instance, data: []const u8, at: usize, by: enum { word, line }, side: Side) bool {
+    const is_right = side == .right;
+    if (line_axes.LineAxes.of(field) != .across) return is_right;
+    const turns = runsLeft(field);
+    return is_right != if (by == .line) turns else turnsAt(data, at, turns);
 }
 
 /// By a word, and as far as that one is asked: the direction of the text at the focus.
@@ -73,14 +122,23 @@ const Letter = struct {
     turns: bool,
 
     /// Null for what is not shown.
-    fn of(text: *Instance, first: usize, last: usize, allocator: std.mem.Allocator) ?Letter {
-        const rects = layout_reads.textRects(text, first, last, allocator) catch return null;
-        defer allocator.free(rects);
-        if (rects.len == 0 or rects[0].width <= 0) return null;
-        const place = layout_reads.textPlace(text, .{ .kind = .offset, .offset = first }) orelse return null;
-        const left = rects[0].x;
-        const right = rects[rects.len - 1].x + rects[rects.len - 1].width;
-        return .{ .first = first, .last = last, .left = left, .right = right, .middle = rects[0].y + rects[0].height / 2, .turns = @abs(place.caret.x - right) < @abs(place.caret.x - left) };
+    fn of(letters: Letters, first: usize, last: usize, allocator: std.mem.Allocator) ?Letter {
+        const begin = letters.caretAt(first, false) orelse return null;
+        const left, const right, const middle = switch (letters) {
+            .text => |text| rect: {
+                const rects = layout_reads.textRects(text, first, last, allocator) catch return null;
+                defer allocator.free(rects);
+                if (rects.len == 0 or rects[0].width <= 0) return null;
+                break :rect .{ rects[0].x, rects[rects.len - 1].x + rects[rects.len - 1].width, rects[0].y + rects[0].height / 2 };
+            },
+            .field => rect: {
+                const end = letters.caretAt(last, true) orelse return null;
+                // (A line break is on the line that it ends, and what is behind it on the next.)
+                if (end.y != begin.y or end.x == begin.x) return null;
+                break :rect .{ @min(begin.x, end.x), @max(begin.x, end.x), begin.y + begin.height / 2 };
+            },
+        };
+        return .{ .first = first, .last = last, .left = left, .right = right, .middle = middle, .turns = @abs(begin.x - right) < @abs(begin.x - left) };
     }
 };
 
@@ -91,10 +149,8 @@ const near = 0.75;
 const reach = 2048;
 
 /// The step over the letter that is seen beside the caret. Null: no layout shows the text there.
-fn onLine(text: *Instance, data: []const u8, at: usize, upstream: bool, is_right: bool, block_turns: bool) ?Step {
-    const allocator = text.ctx.allocator;
-    // (`first` and `last` of a place are of the run that it is in, and a line may have several.)
-    const place = layout_reads.textPlace(text, .{ .kind = .offset, .offset = at, .upstream = upstream }) orelse return null;
+fn onLine(whose: Letters, allocator: std.mem.Allocator, data: []const u8, at: usize, upstream: bool, is_right: bool, block_turns: bool) ?InText {
+    const caret = whose.caretAt(at, upstream) orelse return null;
     // Where the letters begin, and the last one ends; `own` is the one behind the caret.
     var edges: std.ArrayList(usize) = .empty;
     defer edges.deinit(allocator);
@@ -110,8 +166,8 @@ fn onLine(text: *Instance, data: []const u8, at: usize, upstream: bool, is_right
         if (edge <= at) own = edges.items.len;
         edges.append(allocator, edge) catch return null;
     }
-    const letters: Around = .{ .text = text, .edges = edges.items, .own = own, .allocator = allocator };
-    var x = place.caret.x;
+    const letters: Around = .{ .whose = whose, .edges = edges.items, .own = own, .allocator = allocator };
+    var x = caret.x;
     if (upstream) if (letters.get(.before, 0)) |before| {
         x = if (before.turns) before.left else before.right;
     };
@@ -127,7 +183,7 @@ fn onLine(text: *Instance, data: []const u8, at: usize, upstream: bool, is_right
             continue;
         }
         const letter = letters.get(way, far) orelse continue;
-        if (letter.middle < place.caret.y or letter.middle > place.caret.y + place.caret.height) {
+        if (letter.middle < caret.y or letter.middle > caret.y + caret.height) {
             goes.* = false;
             continue;
         }
@@ -135,16 +191,16 @@ fn onLine(text: *Instance, data: []const u8, at: usize, upstream: bool, is_right
         if (@abs((if (is_right) letter.left else letter.right) - x) >= near) continue;
         // Over a letter to the right is behind it, where it runs to the right.
         const is_behind = is_right != letter.turns;
-        return .{ .to = .{ .position = positionAt(text, data, if (is_behind) letter.last else letter.first), .upstream = is_behind } };
+        return .{ .to = .{ .at = if (is_behind) letter.last else letter.first, .upstream = is_behind } };
     };
     // The end of the line that is seen there: on from the end of it that the text has.
     const is_forward = is_right != block_turns;
-    return .{ .along = .{ .from = positionAt(text, data, if (is_forward) line[0] else line[1]), .is_forward = is_forward } };
+    return .{ .along = .{ .at = if (is_forward) line[0] else line[1], .is_forward = is_forward } };
 }
 
 /// The letters on both sides of a caret, in the order of the text.
 const Around = struct {
-    text: *Instance,
+    whose: Letters,
     edges: []const usize,
     own: usize,
     allocator: std.mem.Allocator,
@@ -158,7 +214,7 @@ const Around = struct {
     fn get(self: *const Around, way: Way, far: usize) ?Letter {
         if (!self.has(way, far)) return null;
         const first = if (way == .behind) self.own + far else self.own - far - 1;
-        return .of(self.text, self.edges[first], self.edges[first + 1], self.allocator);
+        return .of(self.whose, self.edges[first], self.edges[first + 1], self.allocator);
     }
 };
 

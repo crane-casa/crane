@@ -478,6 +478,11 @@ fn dumpBoxes(tree: *root.box_tree.Tree, index: root.box_tree.Index, depth: usize
     std.debug.print("[{d}] node {d} {s} rel {d},{d} abs {d},{d} {d}x{d} m={d},{d} b={d} laid={} frags={d}", .{ index, box.node.id, @tagName(box.kind), box.x, box.y, at.x, at.y, box.width, box.height, box.margin[0], box.margin[3], box.baseline, box.flags.laid_out, box.fragment_count });
     if (box.part() != .none) std.debug.print(" {s}", .{@tagName(box.part())});
     if (box.style.display.inner.isNoFlow()) std.debug.print(" {t}", .{box.style.display.inner});
+    if (tree.formulaOf(index)) |record| {
+        std.debug.print(" {t} ink={d},{d}", .{ record.facts.kind, record.ink[0], record.ink[1] });
+        const own = &record.operator;
+        if (record.facts.kind == .operator) std.debug.print(" \"{u}\" stretchy={} target={any}{s}", .{ own.character orelse ' ', own.stretchy, own.target, if (own.sign != null) " (a sign)" else "" });
+    }
     if (tree.itemOf(index)) |item| std.debug.print(" widths={d}..{d} line={d}->{d} room={d} held={}", .{ item.least, item.most, item.across.height, item.across.width, item.measured.available_height, item.widths_hold });
     if (box.fragment_count > 0) {
         const r = tree.fragmentsOf(box)[0];
@@ -7948,6 +7953,10 @@ test "a fuzz round that once differed (version 58): a formula in a cell was as h
     try fuzzRoundWith(0x441fc688f80c7d84, 58, .{ .changes = 40 });
 }
 
+test "a fuzz round that once differed (version 58): an operator alone in a part of a formula that is positioned kept what it was in the formula's row, and had nothing in a whole layout (GitHub #2655)" {
+    try fuzzRoundWith(0x1795b1a5304ea6bf, 58, .{ .changes = 40 });
+}
+
 test "fuzz (version 58): formulas and their tables in everything, and everything in them (GitHub #2435)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x52435);
     for (0..40) |n| try fuzzRoundWith(prng.random().int(u64), 58, .{ .paints = n % 4 == 0, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
@@ -8650,4 +8659,9 @@ test "fuzz: a layout in which an allocation fails keeps nothing that the next on
 
 test "a fuzz round that once differed (version 47): a table with a padding in percent, whose lines cross its grid's, has another width by its contents in its own layout, and that was kept as the grid's (GitHub #2628)" {
     try fuzzRoundWith(0xfc706aabe425f041, 47, .{ .paths = true });
+}
+
+test "a fuzz round that once differed (version 47): an element of a drawing kept a name to what is in it, which a layout knew only of one that had no box before (GitHub #2648)" {
+    var asked: usize = 0;
+    try fuzzRoundWith(0xb5846f878ab9c39c, 47, .{ .anchors = &asked, .changes = 40 });
 }

@@ -329,7 +329,7 @@ fn isMatch(tree: *const Tree, index: Index, asks: *const LayoutAnchors, anchor: 
     const says = tree.nodeStyle(anchor).anchors orelse return false;
     const own = for (says.namesOf()) |own| {
         // (Each of the two is kept to the same part of the page.)
-        if (asks.finds(name, own) and (!tree.anchors.has_scopes or scopeOf(tree, anchor, own) == scopeAround(tree, index, own))) break true;
+        if (asks.finds(name, own) and (!tree.anchors.has_scopes and tree.drawings.count() == 0 or scopeOf(tree, anchor, own) == scopeAround(tree, index, own))) break true;
     } else false;
     return own and isAcceptable(tree, index, anchor);
 }
@@ -354,11 +354,27 @@ fn scopeOf(tree: *const Tree, index: Index, name: LayoutAnchors.Name) u64 {
 /// The nearest element without a box, between box `index` and the box that it is in, that keeps `name` to what is in it.
 fn boxlessScope(tree: *const Tree, index: Index, name: LayoutAnchors.Name) u64 {
     const node = tree.get(index).node;
-    if (tree.anchors.boxless.count() == 0 or node.id == 0) return 0;
+    if (node.id == 0) return 0;
+    const parent = tree.get(index).parent;
+    if (parent != none and tree.get(parent).isDrawing()) return scopeInDrawing(tree, node, name);
+    if (tree.anchors.boxless.count() == 0) return 0;
     const source = tree.anchors.source orelse return 0;
     var around = source.parent(source.context, node);
     while (around.id != 0 and tree.contents.contains(around.id)) : (around = source.parent(source.context, around)) {
         if (tree.anchors.boxless.get(around.id)) |scopes| if (keeps(scopes, name)) return around.id;
+    }
+    return 0;
+}
+
+/// The same between a foreignObject element, `node`, and the svg element whose drawing it is in: nothing in a drawing has a box, and the layout reads no style of it but for this.
+/// (So has it Firefox 162. In Chrome 159 what is in a drawing is no anchor of a box outside; Safari 27.3 was not asked.)
+noinline fn scopeInDrawing(tree: *const Tree, node: platform.LayoutNode, name: LayoutAnchors.Name) u64 {
+    const source = tree.anchors.source orelse return 0;
+    var around = source.parent(source.context, node);
+    while (around.id != 0 and tree.of(around) == null) : (around = source.parent(source.context, around)) {
+        var style: platform.LayoutStyle = .{};
+        if (!source.style(source.context, around, &style)) continue;
+        if (style.anchors) |says| if (keeps(says.scopesOf(), name)) return around.id;
     }
     return 0;
 }

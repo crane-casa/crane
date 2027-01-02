@@ -16,11 +16,13 @@
 //! system and the others where scroll bars lie over the page.
 
 const std = @import("std");
+const dropping = @import("dropping");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const fragments = @import("fragments.zig");
 const inline_layout = @import("inline.zig");
+const page_text = @import("page_text.zig");
 const replaced = @import("replaced.zig");
 const scroll = @import("scroll.zig");
 const source_mod = @import("source.zig");
@@ -53,6 +55,10 @@ pub const Laid = struct {
     key: u64 = 0,
     /// At least one, or none where there were too many to keep (`most_kept`).
     lines: std.ArrayList(Line) = .empty,
+    /// The same as they are seen (page_text.zig `bothWays`): of each line its parts from left to right. None where every line is one from left to right, and `goes` says
+    /// whether anybody has looked.
+    parts: std.ArrayList(Line) = .empty,
+    goes: enum { unknown, right, both_ways } = .unknown,
     /// How far they go, from the content box's origin.
     left: f64 = 0,
     right: f64 = 0,
@@ -66,10 +72,34 @@ pub const Laid = struct {
 
     pub fn deinit(self: *Laid, allocator: Allocator) void {
         self.lines.deinit(allocator);
+        self.parts.deinit(allocator);
     }
 
     fn trim(self: *Laid, allocator: Allocator) void {
-        if (self.lines.capacity > most_kept) self.lines.clearAndFree(allocator);
+        if (self.lines.capacity <= most_kept and self.parts.capacity <= most_kept) return;
+        self.lines.clearAndFree(allocator);
+        self.parts.clearAndFree(allocator);
+        self.goes = .unknown;
+    }
+
+    /// The parts of line `own` of `text`, which has lines, from left to right.
+    fn partsOf(self: *Laid, own: usize, text: Text, style: *const platform.LayoutStyle, allocator: Allocator, scratch: Allocator) Allocator.Error![]const Line {
+        const lines = self.lines.items;
+        if (self.goes == .unknown) {
+            dropping.all(&self.parts);
+            const seen = try page_text.bothWays(text, style, lines, scratch);
+            if (seen.ptr != lines.ptr) try self.parts.appendSlice(allocator, seen);
+            self.goes = if (seen.ptr == lines.ptr) .right else .both_ways;
+        }
+        if (self.goes == .right) return lines[own..][0..1];
+        // (What is on a line begins behind all that is on the lines before it.)
+        const from = std.sort.partitionPoint(Line, self.parts.items, lines[own].first, isBefore);
+        const to = if (own + 1 == lines.len) self.parts.items.len else std.sort.partitionPoint(Line, self.parts.items, lines[own + 1].first, isBefore);
+        return self.parts.items[from..to];
+    }
+
+    fn isBefore(first: u32, part: Line) bool {
+        return part.first < first;
     }
 };
 
@@ -121,7 +151,8 @@ pub const Asked = struct {
         const doc = self.doc;
         const out = &doc.control;
         out.node = 0;
-        out.lines.clearRetainingCapacity();
+        dropping.all(&out.lines);
+        out.goes = .unknown;
         out.made += 1;
         defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
         const scratch = doc.scratch.allocator();
@@ -179,7 +210,7 @@ pub const Asked = struct {
         kept.own = own;
         kept.shown = if (is_same) own else try scratch.dupe(u8, text.shown);
         if (text.starts) |starts| kept.starts = (try scratch.dupe(u32, starts[0 .. text.own.len + 1])).ptr;
-        return .{ .text = kept, .lines = try @import("page_text.zig").bothWays(kept, style, lines, scratch), .style = style };
+        return .{ .text = kept, .lines = try page_text.bothWays(kept, style, lines, scratch), .style = style };
     }
 
     /// Protocol 6.9 textPlace, in the control: `frame` is the read's.
@@ -191,7 +222,9 @@ pub const Asked = struct {
         const origin = self.originIn(frame);
         const end: u32 = @intCast(text.own.len);
         const style = styleOf(self.boxOf());
-        const Found = struct { line: usize, offset: u32 };
+        const Found = struct { line: usize, offset: u32, part: ?*const Line = null };
+        defer _ = self.doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
+        const scratch = self.doc.scratch.allocator();
         const found: Found = switch (at.kind) {
             .offset => found: {
                 const offset: u32 = @intCast(@min(at.offset, end));
@@ -209,7 +242,13 @@ pub const Asked = struct {
                 if (y < lines[0].top) break :found .{ .line = 0, .offset = lines[0].first };
                 if (y >= lines[last].top + lines[last].height) break :found .{ .line = last, .offset = lines[last].last };
                 const own = std.sort.partitionPoint(Line, lines, y, isAbove);
-                break :found .{ .line = own, .offset = @intCast(lettersOf(&lines[own], &style, text).nearestTo(point.x - origin.x)) };
+                const parts = try self.doc.control.partsOf(own, text, &style, self.allocator, scratch);
+                const x = point.x - origin.x;
+                var part = &parts[0];
+                for (parts[1..]) |*other| {
+                    if (other.left <= x) part = other;
+                }
+                break :found .{ .line = own, .offset = @intCast(lettersOf(part, &style, text).nearestTo(if (page_text.isTurned(part)) page_text.turned(part, x) else x)), .part = part };
             },
             // Who asks of a control goes from line to line by the rectangle and the bytes of each.
             else => return null,
@@ -217,12 +256,23 @@ pub const Asked = struct {
         const on = &lines[found.line];
         const font = Font.of(&style);
         const wraps = found.line + 1 < lines.len and lines[found.line + 1].first == on.last;
+        // Between two parts one offset is at two places: before the letter behind it, and behind the one before it, which `upstream` asks for.
+        const part = found.part orelse part: {
+            const parts = try self.doc.control.partsOf(found.line, text, &style, self.allocator, scratch);
+            var ends: ?*const Line = null;
+            var begins: ?*const Line = null;
+            for (parts) |*part| {
+                if (part.last == found.offset and part.first != part.last) ends = part else if (part.first <= found.offset and found.offset <= part.last) begins = part;
+            }
+            break :part (if (at.upstream) ends orelse begins else begins orelse ends) orelse &parts[0];
+        };
+        const edge = lettersOf(part, &style, text).edgeAt(found.offset);
         return .{
             .node = self.boxOf().node,
             .offset = found.offset,
             .upstream = wraps and found.offset == on.last,
             .wraps = wraps,
-            .caret = origin.rect(.{ .x = lettersOf(on, &style, text).edgeAt(found.offset), .y = on.top + on.baseline - font.ascent(), .height = font.ascent() + font.descent() }),
+            .caret = origin.rect(.{ .x = if (page_text.isTurned(part)) page_text.turned(part, edge) else edge, .y = on.top + on.baseline - font.ascent(), .height = font.ascent() + font.descent() }),
             .line = origin.rect(.{ .x = on.left, .y = on.top, .width = @max(0, on.right - on.left), .height = on.height }),
             .first = on.first,
             .last = on.last,
@@ -330,9 +380,10 @@ fn isAbove(y: f64, line: Line) bool {
     return line.top + line.height <= y;
 }
 
-/// The letters of `line`, from the content box's left.
+/// The letters of `line`, or of a part of one, from the content box's left: as if they ran to the right.
 fn lettersOf(line: *const Line, style: *const platform.LayoutStyle, text: Text) Letters {
     var letters: Letters = .of(style, text, line.first, line.last, line.left);
+    letters.line = line.first;
     letters.most = line.right;
     letters.hyphen = line.hyphen;
     letters.tab = .{ .stops = .{ .from = 0, .tabs = Font.of(style).tabsOf(style) } };

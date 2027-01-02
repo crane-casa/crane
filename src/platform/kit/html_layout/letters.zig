@@ -9,6 +9,7 @@ const joining = @import("glyphs").joining;
 const justified = @import("justified.zig");
 const segment_breaks = @import("segment_breaks.zig");
 const syllabic = @import("syllabic.zig");
+const fractions = @import("fractions.zig");
 const text_metrics = @import("text_metrics.zig");
 
 const LayoutStyle = platform.LayoutStyle;
@@ -129,7 +130,7 @@ pub const Letters = struct {
         const last = text_metrics.lastLetter(shown);
         const next_letter = self.letterAt(after);
         const joined_width = if (own[from] >= 0xD8 and joining.isJoining(last)) self.widthOfJoined(from, len, next_letter) else null;
-        var width = joined_width orelse (if (own[from] >= 0xE0) self.widthInWord(from, len, next_letter) else null) orelse self.font.width(shown) + self.font.between(last, next_letter);
+        var width = joined_width orelse (if (fractions.isIn(self.font.face, last)) self.widthInFraction(from, len, last, next_letter) else if (own[from] >= 0xE0) self.widthInWord(from, len, next_letter) else null) orelse self.font.width(shown) + self.font.between(last, next_letter);
         if (joined_width == null and joining.isJoining(last)) {
             const face = self.font.face;
             const own_before = self.letterBefore(from);
@@ -167,6 +168,13 @@ pub const Letters = struct {
         const units = syllabic.unitsIn(self.font.face, own, from, from + len) orelse return null;
         const width = @as(f64, @floatFromInt(units)) * self.font.size / text_metrics.units_per_em + self.font.letter_spacing;
         return if (syllabic.isOne(next_letter)) width else width + self.font.between(text_metrics.lastLetter(own[from..][0..len]), next_letter);
+    }
+
+    /// The width of the letter at `from`, which is `letter`, in the number that it is a part of (fractions.zig). Null where that is none.
+    noinline fn widthInFraction(self: *const Letters, from: usize, len: usize, letter: u21, next_letter: u21) ?f64 {
+        const run = fractions.runAround(self.font.face, self.text.own, from) orelse return null;
+        const width = @as(f64, @floatFromInt(run.unitsIn(from, from + len))) * self.font.size / text_metrics.units_per_em + self.font.letter_spacing;
+        return if (fractions.isOne(next_letter)) width else width + self.font.between(letter, next_letter);
     }
 
     /// The width of the letter at `from`, which is joined by the rules of its font (syllabic.zig `Joined`): its part of the word that it is in, as far as that is on its line. Null for any other.
