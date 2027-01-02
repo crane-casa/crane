@@ -230,7 +230,7 @@ noinline fn prepare(ctx: *block.Context, index: Index) Allocator.Error!void {
         defer is_first = false;
         const core = coreOf(tree, child) orelse continue;
         // (That one is told by what is around this one.)
-        if (own == core and kind != .math) continue;
+        if (own == core) continue;
         // 3.2.4.2, steps 2 to 5 of "the algorithm for determining the form of an embellished operator".
         try give(ctx, core, child, if (counts and count > 1 and is_first) .prefix else if (counts and count > 1 and child == last) .postfix else if (isScripted(kind) and !is_first) .postfix else .infix);
     }
@@ -286,10 +286,10 @@ fn onlyCharacter(text: []const u8) ?u21 {
     return if (at == text.len) character else null;
 }
 
-/// Whether box `index` stands in an element of a formula that puts it where its name says.
+/// Whether box `index` stands in an element of a formula that puts it where its name says. (One that is out of the flow does not: it is a formula of its own.)
 fn isInFormula(tree: *const Tree, index: Index) bool {
     const parent = tree.get(index).parent;
-    return parent != box_tree.none and isFormula(tree.get(parent).style);
+    return tree.get(index).inFlow() and parent != box_tree.none and isFormula(tree.get(parent).style);
 }
 
 /// Whether the children of such an element stand in a row by 3.3.1.2, which makes those as high as one another that stretch.
