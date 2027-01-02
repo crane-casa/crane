@@ -80,6 +80,13 @@ pub const Player = struct {
         return false;
     }
 
+    /// (One that blends may cut out what is under it, whatever it shows itself.)
+    fn isUnseenLayer(self: *const Player, command: dl.Command) bool {
+        if (command.op != .layer) return false;
+        const layer = &self.list.tables.layer[command.index];
+        return layer.opacity <= 0 and layer.mode == .normal;
+    }
+
     /// Where the `pop` is that ends command `from`.
     pub fn endOf(commands: []const dl.Command, from: usize) usize {
         var depth: usize = 0;
@@ -138,8 +145,8 @@ pub const Player = struct {
                 continue;
             }
             if (command.op.holds()) {
-                // What nobody sees is not in the document.
-                if (self.now.clip.isEmpty()) {
+                // What nobody sees is not in the document, where a search would find its letters: what is in a group with opacity 0 is in no PDF of Chrome 160, Firefox 162 and Safari 27.3.
+                if (self.now.clip.isEmpty() or self.isUnseenLayer(command)) {
                     i = endOf(commands, i);
                     continue;
                 }
