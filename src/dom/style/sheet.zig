@@ -864,12 +864,34 @@ pub const RulesOf = union(enum) {
     rule: *Rule,
 };
 
+/// A layer that a sheet declares. It has its own name alone, and not those of what it stands in, which would be as much as the square of the sheet.
+pub const Layer = struct {
+    parent: LayerOf,
+    /// Empty for one without a name, which is none but itself. OWNED by its `Contents`.
+    name: []const u8,
+
+    /// What a layer is found by.
+    pub const Key = struct { parent: LayerOf, name: []const u8 };
+
+    pub fn Map(comptime Value: type) type {
+        return std.HashMapUnmanaged(Key, Value, struct {
+            pub fn hash(_: @This(), key: Key) u64 {
+                return std.hash.Wyhash.hash(@backingInt(key.parent), key.name);
+            }
+
+            pub fn eql(_: @This(), a: Key, b: Key) bool {
+                return a.parent == b.parent and std.mem.eql(u8, a.name, b.name);
+            }
+        }, std.hash_map.default_max_load_percentage);
+    }
+};
+
 /// A layer of a sheet, an index into `Contents.layers`, or none, in no more room than the number: a sheet may have a hundred thousand rules.
 pub const LayerOf = enum(u32) {
     none = std.math.maxInt(u32),
     _,
 
-    fn of(at: ?u32) LayerOf {
+    pub fn of(at: ?u32) LayerOf {
         return @fromBackingInt(at orelse return .none);
     }
 
@@ -1140,9 +1162,8 @@ pub const Contents = struct {
     /// agent's.
     gathered: u32 = 0,
     conditions: std.ArrayList(Condition) = .empty,
-    /// The sheet's layer names, as dotted paths (anonymous layers get a
-    /// name no author can write), in order of first declaration.
-    layers: std.ArrayList([]u8) = .empty,
+    /// The sheet's layers, in order of first declaration: each behind the one that it stands in.
+    layers: std.ArrayList(Layer) = .empty,
     imports: std.ArrayList(ImportRule) = .empty,
     /// The @scope rules, in order (RuleData.scope indexes this).
     scopes: std.ArrayList(ScopeData) = .empty,
@@ -1377,6 +1398,7 @@ pub const Contents = struct {
         try self.rules.ensureTotalCapacityPrecise(allocator, room.selectors);
         try self.conditions.ensureTotalCapacityPrecise(allocator, room.conditions);
         var compiler: Compiler = .{ .contents = self };
+        defer compiler.named_layers.deinit(self.allocator);
         try compiler.ruleList(items, null, null);
         return self;
     }
@@ -1481,7 +1503,7 @@ pub const Contents = struct {
             }
         }
         self.conditions.deinit(a);
-        for (self.layers.items) |name| a.free(name);
+        for (self.layers.items) |layer| a.free(layer.name);
         self.layers.deinit(a);
         self.layer_uses.deinit(a);
         self.imports.deinit(a);
@@ -2056,7 +2078,8 @@ pub const ElementKeys = struct {
 const Compiler = struct {
     contents: *Contents,
     position: u32 = 0,
-    anonymous_layers: u32 = 0,
+    /// The layers that have a name, by that and what they stand in.
+    named_layers: Layer.Map(u32) = .empty,
     /// Inside an @starting-style rule.
     starting: bool = false,
     /// The innermost @scope rule being indexed (`Contents.scopes`).
@@ -2269,42 +2292,27 @@ const Compiler = struct {
     /// Cascade 5 6.4.2: a layer named `name` inside `parent` - its index,
     /// declared now if it is new. An empty name is a new anonymous layer.
     fn declareLayer(self: *Compiler, parent: ?u32, name: []const u8) Allocator.Error!?u32 {
-        const a = self.contents.allocator;
-        var full: std.ArrayList(u8) = .empty;
-        defer full.deinit(a);
-        if (parent) |p| {
-            try full.appendSlice(a, self.contents.layers.items[p]);
-            try full.append(a, '.');
+        if (name.len == 0) return try self.addLayer(parent, "");
+        for (name) |c| if (c == ' ' or c == '\t' or c == '\n') return parent;
+        // Declaring "a.b" also declares "a".
+        var within = parent;
+        var segments = std.mem.splitScalar(u8, name, '.');
+        while (segments.next()) |segment| {
+            const known = try self.named_layers.getOrPut(self.contents.allocator, .{ .parent = .of(within), .name = segment });
+            if (!known.found_existing) {
+                errdefer _ = self.named_layers.remove(known.key_ptr.*);
+                known.value_ptr.* = try self.addLayer(within, segment);
+                known.key_ptr.name = self.contents.layers.items[known.value_ptr.*].name;
+            }
+            within = known.value_ptr.*;
         }
-        if (name.len == 0) {
-            self.anonymous_layers += 1;
-            try full.print(a, "\x00anonymous{d}", .{self.anonymous_layers});
-            return try self.addLayer(full.items);
-        } else {
-            for (name) |c| if (c == ' ' or c == '\t' or c == '\n') return parent;
-            try full.appendSlice(a, name);
-        }
-        // Declaring "a.b" also declares "a". (What it stands in is declared.)
-        var start: usize = full.items.len - name.len;
-        var result: ?u32 = parent;
-        while (true) {
-            const dot = std.mem.indexOfScalarPos(u8, full.items, start, '.');
-            const prefix = if (dot) |d| full.items[0..d] else full.items;
-            result = try self.layerIndex(prefix);
-            start = (dot orelse break) + 1;
-        }
-        return result;
+        return within;
     }
 
-    fn layerIndex(self: *Compiler, path: []const u8) Allocator.Error!u32 {
-        for (self.contents.layers.items, 0..) |existing, i| if (std.mem.eql(u8, existing, path)) return @intCast(i);
-        return self.addLayer(path);
-    }
-
-    fn addLayer(self: *Compiler, path: []const u8) Allocator.Error!u32 {
-        const copy = try self.contents.allocator.dupe(u8, path);
+    fn addLayer(self: *Compiler, parent: ?u32, name: []const u8) Allocator.Error!u32 {
+        const copy = try self.contents.allocator.dupe(u8, name);
         errdefer self.contents.allocator.free(copy);
-        try self.contents.layers.append(self.contents.allocator, copy);
+        try self.contents.layers.append(self.contents.allocator, .{ .parent = .of(parent), .name = copy });
         return @intCast(self.contents.layers.items.len - 1);
     }
 
@@ -3186,7 +3194,7 @@ test "@starting-style: its style rules are indexed in order, marked; its name-de
         // One order of appearance for both: no new ordering.
         try testing.expectEqual(@as(u32, @intCast(i)), rule.position);
     }
-    try testing.expectEqualStrings("inner", contents.layers.items[0]);
+    try testing.expectEqualStrings("inner", contents.layers.items[0].name);
     try testing.expectEqual(@as(usize, 1), contents.keyframes_rules.items.len);
     const plain = try Contents.parse(testing.allocator, "a { color: red }", .{});
     defer plain.destroy();
@@ -3231,9 +3239,10 @@ test "layers: names declared in order, nested names dotted, statements first" {
         \\d { color: red }
     , .{});
     defer contents.destroy();
-    try testing.expectEqualStrings("reset", contents.layers.items[0]);
-    try testing.expectEqualStrings("base", contents.layers.items[1]);
-    try testing.expectEqualStrings("reset.type", contents.layers.items[2]);
+    for ([_][]const u8{ "reset", "base", "type", "" }, [_]?u32{ null, null, 0, null }, contents.layers.items) |name, parent, layer| {
+        try testing.expectEqualStrings(name, layer.name);
+        try testing.expectEqual(parent, layer.parent.index());
+    }
     try testing.expectEqual(@as(?u32, 1), contents.rules.items[0].layer.index());
     try testing.expectEqual(@as(?u32, 2), contents.rules.items[1].layer.index());
     try testing.expect(contents.rules.items[2].layer.index() != null);
@@ -3250,7 +3259,10 @@ test "a long sheet is indexed to its end" {
     defer contents.destroy();
     try testing.expectEqual(@as(usize, before + 4), contents.layers.items.len);
     for (contents.rules.items[0..3], [_]u32{ 0, 1, 3 }) |*rule, after| try testing.expect(rule.layer.index().? == before + after);
-    for ([_][]const u8{ "z", "z.y", "z.y.x" }, [_]u32{ 0, 2, 3 }) |name, after| try testing.expectEqualStrings(name, contents.layers.items[before + after]);
+    for ([_][]const u8{ "z", "", "y", "x" }, [_]?u32{ null, 0, 0, 2 }, contents.layers.items[before..]) |name, parent, layer| {
+        try testing.expectEqualStrings(name, layer.name);
+        try testing.expectEqual(if (parent) |after| before + after else null, layer.parent.index());
+    }
 }
 
 test "the index of a sheet has no more room than a few times its text" {
