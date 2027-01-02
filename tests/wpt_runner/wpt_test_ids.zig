@@ -171,9 +171,49 @@ pub fn browserVersion(allocator: std.mem.Allocator, version: []const u8, short_c
     return std.fmt.allocPrint(allocator, "{s}+{s}", .{ version, short_commit });
 }
 
+/// What `crane --version` says of itself (tools/crane_channel.zig writeVersionLine), "crane 9.8.7 (0123abcde)": its version and its commit, which is empty where the build did not know it. BORROWED from `line`.
+/// Null: it is no such line.
+pub fn versionOf(line: []const u8) ?struct { version: []const u8, commit: []const u8 } {
+    var words = std.mem.tokenizeAny(u8, line, " \n");
+    _ = words.next() orelse return null;
+    const version = words.next() orelse return null;
+    const commit = words.next() orelse return null;
+    if (commit.len < 2 or commit[0] != '(' or commit[commit.len - 1] != ')') return null;
+    const sha = commit[1 .. commit.len - 1];
+    return .{ .version = version, .commit = if (std.mem.eql(u8, sha, "unknown")) "" else sha };
+}
+
 // ---------------------------------------------------------------------------
 
 const testing = std.testing;
+
+/// The commit that a frozen program's BUILD_INFO names: the first word of it that is one, nine digits of it. BORROWED. Null: it names none.
+pub fn commitIn(build_info: []const u8) ?[]const u8 {
+    var words = std.mem.tokenizeAny(u8, build_info, " \t\r\n=");
+    return while (words.next()) |word| {
+        if (word.len < 9 or word.len > 40) continue;
+        for (word) |byte| {
+            if (!std.ascii.isHex(byte)) break;
+        } else break word[0..9];
+    } else null;
+}
+
+test "the commit that a frozen program's BUILD_INFO names" {
+    for ([_]struct { []const u8, ?[]const u8 }{
+        .{ "main 1c223bac8f00dfacec0ffee0123456789abcdef0 (abbase.sh freeze 6:52 PM ET 2027-01-01 on linux-1 Linux x86_64)\n", "1c223bac8" },
+        .{ "tree=train-27a3bc123 27a3bc123def (train freeze)", "27a3bc123" },
+        .{ "tree=lane/x kind=quick build host=linux-1", null },
+        .{ "", null },
+    }) |case| try testing.expectEqualDeep(case[1], commitIn(case[0]));
+}
+
+test "the version and the commit that a crane says of itself" {
+    const said = versionOf("crane 9.8.7 (0123abcde)\nmore (x)").?;
+    try testing.expectEqualStrings("9.8.7", said.version);
+    try testing.expectEqualStrings("0123abcde", said.commit);
+    try testing.expectEqualStrings("", versionOf("crane 9.8.7-dev (unknown)").?.commit);
+    for ([_][]const u8{ "", "crane 9.8.7", "crane 9.8.7 0123abcde" }) |line| try testing.expectEqual(null, versionOf(line));
+}
 
 test "Label.parse takes apart every label shape runLabel produces" {
     try testing.expectEqual(@as(?[]const u8, null), Label.parse(null).global);
