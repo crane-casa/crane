@@ -2327,6 +2327,21 @@ const AttributeChange = struct {
         return (table.classNames(value) catch return null).tokens();
     }
 
+    /// Whether two classes that the element had, and has, have changed places. (So it is too without the memory to look.)
+    fn putsInAnotherOrder(self: *const AttributeChange) bool {
+        var alone_before: [1]ValueId = undefined;
+        var alone_after: [1]ValueId = undefined;
+        const before = self.classesOf(self.old, &alone_before) orelse return true;
+        const after = self.classesOf(self.new, &alone_after) orelse return true;
+        var last: usize = 0;
+        for (before) |class| {
+            const at = std.mem.indexOfScalar(ValueId, after, class) orelse continue;
+            if (at < last) return true;
+            last = at;
+        }
+        return false;
+    }
+
     /// Whether some selector may mention the attribute's name, or a class or an ID that it had or has: a look at each by
     /// its number. False is the answer for nearly every change.
     inline fn isMentioned(self: *const AttributeChange, numbers: *const Numbers, which: Modelled) bool {
@@ -2879,6 +2894,13 @@ inline fn styleOf(node: *NodeBase) ?*element_style.ElementStyle {
     return element_style.existingOfNode(node);
 }
 
+/// The change `of`, one of the classes of an element, leaves it the rules that it has. But they are found in the order of its classes, and what is kept of its last match has the order of
+/// before (engine.KeptMatch; GitHub #2669). That is kept of one element: no other looks at its classes for it.
+fn noteOrder(engine: *engine_mod.StyleEngine, of: *const AttributeChange) void {
+    const kept = (engine.rare orelse return).kept_match orelse return;
+    if (kept.node == of.node and of.putsInAnotherOrder()) kept.node = null;
+}
+
 /// Whether no style of `node` or of a pseudo-element of it is there: an attribute of its own that no other element's style asks
 /// for makes none another, and the first style that it gets is made from what it has then. A page gives a new element its
 /// classes and its data after it put it in the document as often as before.
@@ -3108,6 +3130,7 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
         if (which == .style) {
             if (invalidateOwn(node, document_base, engine, styleOf(node))) handled(engine);
         } else if (hasNoStyle(node) or features.isUnread(&of, which)) {
+            if (which == .class) noteOrder(engine, &of);
             if (!form_hears) {
                 engine.domChangesUnread(1);
                 return false;
@@ -3121,6 +3144,7 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     var change = changeOf(features, numbers, which, &of);
     // A class more or less beside one that is mentioned, and no rule for it.
     if (change.relation == Relation{} and reads.isNobodyElse() and !form_hears and (hasNoStyle(node) or features.isUnread(&of, which))) {
+        if (which == .class) noteOrder(engine, &of);
         engine.domChangesUnread(1);
         return false;
     }
