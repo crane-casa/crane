@@ -95,8 +95,9 @@ pub fn screenOrigin(document: *Instance) Point {
     };
 }
 
-/// Whether `element` has a box with a size: a point of any other is nowhere in it.
+/// Whether `element` has a box with a size: a point of any other is nowhere in it. (Without a layout nobody knows, and each may have one.)
 pub fn hasSize(element: *Instance) bool {
+    if (platform.capabilities.layout == .unsupported) return true;
     const box = borderBox(element) orelse return false;
     return box.width != 0 and box.height != 0;
 }

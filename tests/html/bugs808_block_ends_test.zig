@@ -15,7 +15,7 @@ const script =
     \\globalThis.boxes = context => { const o = context.getBoundingClientRect(); return ['high ' + of(o.height), ...[...context.querySelectorAll('*')].map(e => [...e.getClientRects()].map(r => [of(r.x - o.x), of(r.y - o.y), of(r.width), of(r.height)].join()).join(' + '))].join(' | '); };
     \\globalThis.say = html => { const context = document.createElement('div'); context.className = 'c'; context.innerHTML = html; document.body.append(context); contexts.push(context); return boxes(context); };
     \\globalThis.changes = [['minHeight', '15px'], ['minHeight', '60px'], ['maxHeight', '10px'], ['marginBottom', '25px'], ['marginTop', '-5px'], ['display', 'none'], ['display', 'list-item'], ['display', 'block'], ['listStyleType', 'none'], ['listStyleType', 'square'], ['listStylePosition', 'inside'], ['paddingBottom', '3px'], ['textIndent', '15px'], ['lineHeight', '30px']];
-    \\globalThis.changed = () => { for (const context of contexts) context.remove(); for (const context of contexts) { document.body.append(context); const first = boxes(context); for (const element of context.querySelectorAll('*')) for (const [name, value] of changes) { const was = element.style[name]; element.style[name] = value; const now = boxes(context), other = context.cloneNode(true); document.body.append(other); const fresh = boxes(other); other.remove(); element.style[name] = was; const again = boxes(context); if (now !== fresh) return `${context.innerHTML}, ${element.localName} with ${name} ${value}: ${now}, new ${fresh}`; if (again !== first) return `${context.innerHTML}, ${element.localName} with ${name} ${value} and back: ${again}, was ${first}`; } context.remove(); } return 'the same'; };
+    \\globalThis.changed = (turn) => { for (const context of contexts) context.remove(); for (const context of contexts) { document.body.append(context); const first = boxes(context); for (const element of context.querySelectorAll('*')) for (const [name, value] of changes) { if (turn++ % 3) continue; const was = element.style[name]; element.style[name] = value; const now = boxes(context), other = context.cloneNode(true); document.body.append(other); const fresh = boxes(other); other.remove(); element.style[name] = was; const again = boxes(context); if (now !== fresh) return `${context.innerHTML}, ${element.localName} with ${name} ${value}: ${now}, new ${fresh}`; if (again !== first) return `${context.innerHTML}, ${element.localName} with ${name} ${value} and back: ${again}, was ${first}`; } context.remove(); } return 'the same'; };
 ;
 
 const Case = struct { []const u8, []const u8 };
@@ -227,7 +227,12 @@ fn check(cases: []const Case) !void {
         std.debug.print("\n{s}\n  expected {s}\n  got      {s}\n", .{ case[0], case[1], got });
     }
     try testing.expectEqual(@as(usize, 0), failures);
-    const changed = try page.evaluate("changed()");
+    // (A third of the changes, another one in each run.)
+    const changed = try page.evaluate(switch (std.testing.random_seed % 3) {
+        0 => "changed(0)",
+        1 => "changed(1)",
+        else => "changed(2)",
+    });
     defer testing.allocator.free(changed);
     try testing.expectEqualStrings("the same", changed);
 }

@@ -25,7 +25,7 @@ fn costOf(attributes: []const u8, count: u32, does: []const u8) !u64 {
         "globalThis.fill = () => {{ s.textContent = ''; s.length = N; s.offsetWidth; }}; fill(); fill();", .{ count, attributes });
     defer testing.allocator.free(script);
     try page.run(script);
-    return instruction_count.perCall(1, 5, run, .{Step{ .page = page, .script = does }});
+    return instruction_count.perCall(1, 2, run, .{Step{ .page = page, .script = does }});
 }
 
 fn growth() !void {

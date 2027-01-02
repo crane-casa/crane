@@ -12,6 +12,7 @@
 const std = @import("std");
 const give_up = @import("give_up");
 const test_process = @import("test_process.zig");
+const held_compile = @import("held_compile.zig");
 const runtime = @import("runtime");
 const v8 = @import("v8");
 const ffi = v8.ffi;
@@ -990,6 +991,15 @@ fn expectEval(r: runtime.Context, source: []const u8, expected: []const u8) !voi
     defer std.testing.allocator.free(got);
     try std.testing.expectEqualStrings(expected, got);
 }
+
+/// `expectEval` in one realm, as held_compile.zig asks for it.
+const Evaluates = struct {
+    realm: runtime.Context,
+
+    pub fn expect(self: Evaluates, expected: []const u8, source: []const u8) !void {
+        return expectEval(self.realm, source, expected);
+    }
+};
 
 fn evalOwned(r: runtime.Context, source: []const u8) !protocol.Owned {
     var reports: ProtocolReports = .{};
@@ -3355,14 +3365,11 @@ fn expectLeftPageTaken(point: [*:0]const u8) !void {
         std.testing.allocator.free(made);
     }
     try std.testing.expect(heapHeld() >= threshold + 4 * megabyte);
-    try expectEval(b, "globalThis.hot = (n) => { let s = 0; for (let i = 0; i < n; i++) s = (s + i * 3) | 0; return s; }; for (let k = 0; k < 20000; k++) hot(1000); 'ran'", "ran");
+    try expectEval(b, held_compile.hot, "ran");
     // A job is held at the point now: V8's synchronization points are live
     // in this build (they are not compiled out of a release V8). Bounded: a
     // build where no job ever arrives fails here, it does not hang.
-    if (!ffi.v8_test_CompileSyncPoint_WaitUntilBlocked(point, 30_000)) {
-        std.debug.print("no compile job reached {s} within 30 s\n", .{std.mem.span(point)});
-        return error.NoCompileJobHeld;
-    }
+    try held_compile.untilHeld(point, Evaluates{ .realm = b });
 
     // The page is left while the job runs, and the agent's next engine-task
     // step sends the navigation's collection. A collection that waits for the
@@ -3419,10 +3426,7 @@ test "protocol: what a page let go of is taken by the collection that a test ask
     held_job.arm();
     defer held_job.release();
     try expectEval(page, "globalThis.other = { n: 1 }; globalThis.seen = new WeakRef(other); globalThis.hot = (n) => { let s = 0; for (let i = 0; i < n; i++) s = (s + other.n) | 0; return s; }; for (let k = 0; k < 20000; k++) hot(1000); 'ran'", "ran");
-    if (!ffi.v8_test_CompileSyncPoint_WaitUntilBlocked(turbofan_phase, 30_000)) {
-        std.debug.print("no compile job reached {s} within 30 s\n", .{turbofan_phase});
-        return error.NoCompileJobHeld;
-    }
+    try held_compile.untilHeld(turbofan_phase, Evaluates{ .realm = page });
 
     // As in `expectLeftPageTaken`: a collection that waits for the job has it go on.
     var resumer: ResumeOnWait = .{ .job = &held_job, .isolate = test_isolate.?, .ends_before = ffi.v8_Debug_ConcurrentCompileEnds(test_isolate.?) };

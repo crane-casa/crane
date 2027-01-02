@@ -104,7 +104,7 @@ V8's wrapper, one large C++ file, is compiled once for all programs of a Debug b
 
 ### A Debug build in parts
 
-Where LLVM makes the code of a Debug build, the build does not have the compiler make the whole program in one process. Zig's own work on it is one process, which ends with a file of the whole program for LLVM. `tools/llvm_parts` cuts the file into 64 parts and compares them with it. LLVM then makes an object of each part, a process each, and one more links them. A part has nothing in it that another part changes, so after a change LLVM gets only the parts that the change is in, one or two of them, and the build takes the objects of all others from the time before. So is every Debug `crane`, `crane-lib` and `crane-webdriver` made, and every test program with the browser in it.
+Where LLVM makes the code of a Debug build, the build does not have the compiler make the whole program in one process. Zig's own work on it is one process, which ends with a file of the whole program for LLVM. `tools/llvm_parts` cuts the file into 64 parts and compares them with it. LLVM then makes an object of each part, a process each, and one more links them. A part has nothing in it that another part changes, so after a change LLVM gets only the parts that the change is in, one or two of them, and the build takes the objects of all others from the time before. So is every Debug `crane` and `crane-lib` made, and every test program with the browser in it.
 
 LLVM makes it on every target but x86-64 Linux, where the compiler has a back end of its own for a Debug program. There only a program without debug information (`-Dstrip-programs`, `-Dstrip-tests`) and one with the thread checker go through LLVM: without debug information that back end can take the wrong branch after a comparison of two floats ([#1861](https://github.com/crane-casa/crane/issues/1861)).
 
@@ -126,7 +126,7 @@ zig build test-launch -j4 -Dspec=dom -Dstay                                     
 zig build test-launch -j4 -Dspec=dom -Dstay -- --filter='remove_child_test*'      # after each edit
 ```
 
-What stands after `--` is given to the test launcher. `-Dtest-filter` does the same, but another option is another configuration of the build, which takes longer than the change.
+What stands after `--` is given to the test launcher. `-Dtest-filter='remove_child_test*'` does the same and more: where the names of the files say that a program has no such test, it is not made, and the directory `tests/html` has nine programs. But another pattern is another configuration of the build, which takes a few seconds the first time.
 
 The compiler takes a change up where it was, in a second or two. The tests of `src/dom`, from the save to the linked programs, in the middle of sixty commits of one week in December 2026 that were taken back and put again one after the other, on machines that had other work too:
 
@@ -140,9 +140,10 @@ A change of the build itself begins the programs from nothing, and on x86_64 one
 
 - **On Linux x86_64** the compiler makes the machine code itself, and puts the changed functions into the program that it linked before (`tools/llvm_parts/patched.zig`). The program has the names of its functions, and a trace may say wrong lines: the launcher says so when a test fails.
 - **On arm64 and on macOS** LLVM makes the code. It gets the parts of the program that are others, one to four of 64, and the program is linked anew.
-- **It holds memory:** about 3 GB for the tests of `dom`, 6 for those of `html`. A compiler ends when nobody has asked it for 20 minutes, when the machine has less than 4 GB left, or when more than eight stay in one cache.
+- **It holds memory:** about 3 GB for the tests of `dom`, 6 for those of `html`. A compiler ends when nobody has asked it for 20 minutes, when the machine has less than 4 GB left, or when more than sixteen stay in one cache: then the one that nobody asked for the longest time.
 - **It is right:** `zig build check-llvm-parts`, one of the lints, changes a small program twenty times and compares what the compiler that stays makes of it with what one from nothing does, part for part, and on x86_64 by what the two programs say. The test launcher reads the files too: it runs no test that was taken out of its file, and nothing of a program that lacks a test which its files have.
-- **An edit that may give a type another layout begins from nothing,** and the build says the place. A compiler that stays keeps constants of the old layout, and nothing that it says tells of them, so the tool reads the sources itself: the types of all members, and what they name ([`tools/llvm_parts/layouts.zig`](../tools/llvm_parts/layouts.zig)). It takes 20 thousandths of a second. After a file was saved in the middle of a build the next one begins from nothing too, because nobody knows which text the compiler read. Of 330 commits of the last days of 2026, one in four has such an edit in it.
+- **An edit that may give a type another layout begins from nothing,** and the build says the place. A compiler that stays keeps constants of the old layout, and nothing that it says tells of them, so the tool reads the sources itself: the types of all members, and what they name ([`tools/llvm_parts/layouts.zig`](../tools/llvm_parts/layouts.zig)). A type with a member more or less that no other one holds is the exception: it is a new type to the compiler, which goes on. It takes 20 thousandths of a second. After a file was saved in the middle of a build the next one begins from nothing too, because nobody knows which text the compiler read. Of 330 commits of the last days of 2026, one in four has such an edit in it.
+- **It may end by itself,** by a fault of its own in the middle of an edit. Another takes its place, and who asked has the answer all the same. One that ends from nothing too has met a program at which the linker that puts changes into programs ends, as there are in Zig 0.17.1 for x86_64. The linker of a build without `-Dstay` makes that one from nothing, and a line says so. Each end stands in `llvm-parts/stay/ended` of the cache.
 - **It is not for everything.** A program with the thread checker is made from nothing all the same: one that was patched keeps marks of functions that the checker would leave out. The check before a merge is made without it.
 
 ### A release in five steps
@@ -186,14 +187,9 @@ In billion instructions and GB for each process, with a counted profile that fit
 | in one part: the second | 1,880, 10.0 GB | 1,785, 10.1 GB | 1,773, 6.2 GB |
 | in one part: the machine code, in eight processes | 3,255, up to 2.6 GB each | 3,026, up to 3.4 GB each | 2,924, up to 2.2 GB each |
 
-The WebDriver browser is made in the same steps by `crane-webdriver-release` (GitHub #2475). As one compile (`crane-webdriver -Doptimize=ReleaseSafe`) nearly all of it was the work of one process, which nothing else could help. Whole builds from an empty cache, with debug information, January 1, 2027:
+`crane-webdriver` has no browser in it (GitHub #2610): it starts a `crane` for each session, the one beside it or that of `--crane=<path>`, and drives it over its DevTools pipe ([docs/devtools.md](devtools.md)), as chromedriver, geckodriver and safaridriver drive theirs. From an empty cache it is built in two minutes, with 0.8 GB in the largest process, and is a program of 1 MB. So whoever needs both builds `crane-release crane-webdriver-release`, and the browser that WebDriver drives is the one that ships. Until January 1, 2027 it was a browser of its own, which took as long as the release.
 
-| | the largest process | held at once | billion instructions | the wait, on a machine that did nothing else |
-| :--- | :--- | :--- | :--- | :--- |
-| Linux x86_64, `-j2`: one compile | 24.5 GB | 24.6 GB | 14,450 | |
-| the same in parts | 8.0 GB | 8.0 GB | 11,810 | |
-| Linux arm64, `-j6`: one compile | 36.7 GB | 36.8 GB | 12,968 | 22 minutes |
-| the same in parts | 8.1 GB | 14.4 GB | 10,304 | 13 minutes |
+**Where no program may start another one** (`-Dplatform-without=page_processes`, and iOS) `crane-webdriver` has the browser in it, with every session in the one process, by the same code of a session (`src/webdriver/in_process.zig`). A program that has Crane built in takes that module for a WebDriver server of its own. Such a build of it is as large as the browser and is made in one compile.
 
 ## Getting V8
 
@@ -244,15 +240,15 @@ zig build build-cost -j2 -- --build=crane -- zig build crane -j2  # what a build
 zig build check-release-linkage -j2  # the release CLI loads only the system's libraries (with -Dtarget=<arch>-linux-gnu.2.31: and needs no newer glibc)
 zig build crane-release -j2 -Dstrip-programs  # without debug information, for a machine that only runs it ("A crash of a stripped program", below)
 zig build crane-lib-release -j2      # libcrane.a + include/crane.h
-zig build crane-webdriver -j2        # the WebDriver browser (zig-out/bin/crane-webdriver)
-zig build crane-webdriver-release -j2 # the same as crane-release is built: optimized, in parts
+zig build crane-webdriver -j2        # the WebDriver server (zig-out/bin/crane-webdriver), which starts the crane beside it: build that too
+zig build crane-webdriver-release -j2 # the same, optimized, beside the crane of crane-release
 zig build test -j2                   # unit and integration tests, codegen-check, every boundary lint
 zig build wpt-runner -j2             # the production WPT runner (the same build as crane-release)
 ```
 
 ### What the shipped build checks
 
-The release crane, the production WPT runner, the WebDriver browser of `crane-webdriver-release` and the embeddable library (`crane-lib-release`'s `libcrane.a`) are one configuration ([`tests/wpt_runner/build_mode.zig`](../tests/wpt_runner/build_mode.zig), `releaseRunner`; `releaseLibrary` for the library, which differs only in that no archive is optimized at link time): ReleaseSafe, so Crane's Zig keeps its safety checks, and Crane's own C++ (`v8_wrapper.cpp`) and the C libraries keep the C sanitizer's undefined-behaviour checks as traps. libcurl's own sources have none in any build (`libcurl_sanitize_c` in `src/platform/kit/curl/curl_build.zig` says why). Two things are checked in every other build and not in this one, each by a decision of the user's:
+The release crane, the production WPT runner and the embeddable library (`crane-lib-release`'s `libcrane.a`) are one configuration ([`tests/wpt_runner/build_mode.zig`](../tests/wpt_runner/build_mode.zig), `releaseRunner`; `releaseLibrary` for the library, which differs only in that no archive is optimized at link time): ReleaseSafe, so Crane's Zig keeps its safety checks, and Crane's own C++ (`v8_wrapper.cpp`) and the C libraries keep the C sanitizer's undefined-behaviour checks as traps. libcurl's own sources have none in any build (`libcurl_sanitize_c` in `src/platform/kit/curl/curl_build.zig` says why). Two things are checked in every other build and not in this one, each by a decision of the user's:
 
 | Without checks | Where it says so | Decided |
 |---|---|---|

@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const test_process = @import("test_process.zig");
+const held_compile = @import("held_compile.zig");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -73,7 +74,7 @@ const Tab = struct {
         self.scope.deinit();
     }
 
-    fn expect(self: *Tab, expected: []const u8, source: []const u8) !void {
+    pub fn expect(self: *Tab, expected: []const u8, source: []const u8) !void {
         const got = try engine.evaluateClassicScriptToString(self.realm, .{ .utf8 = source }, "room.js", null, std.testing.allocator, .{ .report = report });
         defer std.testing.allocator.free(got);
         try std.testing.expectEqualStrings(expected, got);
@@ -148,8 +149,8 @@ fn collectsBesideACompile(collection: Collection, filling: Filling) !void {
     defer if (held) {
         _ = ffi.v8_test_CompileSyncPoint_Resume(compile);
     };
-    try tab.expect("ran", "globalThis.hot = (n) => { let s = 0; for (let i = 0; i < n; i++) s = (s + i * 3) | 0; return s; }; for (let k = 0; k < 20000; k++) hot(1000); 'ran'");
-    if (!ffi.v8_test_CompileSyncPoint_WaitUntilBlocked(compile, 60_000)) return error.V8CompilesNothing;
+    try tab.expect("ran", held_compile.hot);
+    try held_compile.untilHeld(compile, &tab);
     if (filling == .garbage) try tab.expect("let go", "filling = null; 'let go'");
     try std.testing.expect(tab.holdsMuch());
 

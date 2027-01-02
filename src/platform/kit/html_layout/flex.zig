@@ -1761,6 +1761,8 @@ const Flex = struct {
         }
         self.items = self.items[0..kept];
         self.aside = aside[0..apart];
+        // (Each is laid out as if nothing was in it, which is not what its strut is of: a change in it that shows in the one only is heard by the container all the same, `isMeasuredOtherwise`.)
+        for (self.aside) |*item| self.ctx.tree.itemOf(item.box).?.measured_before = true;
         for (self.aside) |*item| {
             const strut = if (kept == 0) &self.strut else &self.items[item.behind -| 1].strut;
             strut.* = @max(strut.*, item.strut);

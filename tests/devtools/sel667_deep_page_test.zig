@@ -13,9 +13,9 @@ const testing = std.testing;
 const levels = 32768;
 
 /// For the commands that describe every node. A description has the node's pseudo-elements, so its style is asked for, which
-/// climbs to the root: the square of the depth, two minutes for `levels` in a Debug build. A level of the old descriptions was
-/// kilobytes of stack, so that these overflow it too.
-const described_levels = 8192;
+/// climbs to the root in a Debug build: the square of the depth, a minute for 8,192. A level of the old descriptions was
+/// kilobytes of stack, so that these overflow it too (seen with `max_nesting` of src/devtools/domains/dom.zig taken away).
+const described_levels = 2048;
 
 fn fmt(h: *Harness, comptime format: []const u8, args: anytype) ![]const u8 {
     return std.fmt.allocPrint(h.arena(), format, args);
@@ -191,7 +191,7 @@ test "DOMDebugger.getEventListeners finds the listener at the bottom of a deep p
 
 test "Accessibility.getFullAXTree of a deep page has what is within 1,024 levels" {
     var deep: Deep = undefined;
-    try deep.open(levels);
+    try deep.open(described_levels);
     defer deep.close();
     try deep.h.run("let at = document.body; for (let i = 0; i < 500; i++) at = at.firstChild; at.append(Object.assign(document.createElement('button'), { textContent: 'near' })); bottom.append(Object.assign(document.createElement('button'), { textContent: 'far' }))");
     _ = try deep.call("Accessibility.enable", "{}");

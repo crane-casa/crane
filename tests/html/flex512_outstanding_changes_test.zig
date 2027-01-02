@@ -21,10 +21,10 @@ fn jumps() !void {
         \\  read(p);
         \\  const begun = document.getAnimations().filter((t) => t !== animation).map((t) => t.transitionProperty + (t.effect.pseudoElement ?? '')).join();
         \\  if (begun) throw new Error([laid_out, before, end].join(', ') + ': ' + begun);
-        \\  // A change of what the element itself has begins them as ever.
+        \\  // A change of what the element itself has begins them as ever, and in its ::before, which inherits it (so in Chrome 160, Firefox 162 and Safari 27.3; GitHub #2652).
         \\  p.style.color = 'rgb(1, 2, 3)'; read(p);
         \\  const own = document.getAnimations().filter((t) => t !== animation).map((t) => t.transitionProperty + (t.effect.pseudoElement ?? '')).sort().join();
-        \\  if (own !== 'color') throw new Error([laid_out, before, end].join(', ') + ': its own: ' + own);
+        \\  if (own !== 'color,color::before') throw new Error([laid_out, before, end].join(', ') + ': its own: ' + own);
         \\}
     );
 }

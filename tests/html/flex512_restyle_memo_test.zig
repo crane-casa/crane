@@ -65,24 +65,28 @@ test "what an ancestor's class makes of the rows of a list is known from the sec
     try helpers.onFreshThread(togglesTaken);
 }
 
-const rounds = 8;
-/// A page whose every element has a transition has no style that is known: the pages go on until one had some.
+/// Pages that had a style that was known: others in each run, of which a day has some hundreds. Three in four have none, as those whose every element has a
+/// transition: such a page says nothing here, and is left after its first steps.
+const rounds = 2;
 const most_rounds = 60;
-const steps = 60;
+/// Of a page whose body has a class put on and taken off behind each change: what is for the rows of its lists is known from the second row on.
+const steps = 24;
+/// Of one that changes alone, in which an element is seldom as the one before it was.
+const steps_alone = 60;
 
 fn pagesAgree() !void {
     if (builtin.mode != .debug) return error.SkipZigTest;
     var random = std.Random.DefaultPrng.init(testing.random_seed);
-    var known: usize = 0;
-    for (0..most_rounds) |round| {
-        if (round >= rounds and known != 0) break;
-        known += try pageAgrees(random.random().int(u32));
+    var had_some: usize = 0;
+    for (0..most_rounds) |_| {
+        if (try pageAgrees(random.random().int(u32), steps, true) != 0) had_some += 1;
+        if (had_some == rounds) break;
     }
-    try testing.expect(known != 0);
+    try testing.expectEqual(rounds, had_some);
 }
 
 /// How many styles were known in the page of `seed`.
-fn pageAgrees(seed: u32) !usize {
+fn pageAgrees(seed: u32, comptime count: usize, comptime turns: bool) !usize {
     if (builtin.mode != .debug) return error.SkipZigTest;
     errdefer std.debug.print("seed {d}\n", .{seed});
     // (Documents of their own: one in which nothing was known for a while asks for it more and more rarely.)
@@ -97,21 +101,29 @@ fn pageAgrees(seed: u32) !usize {
     try made.run(begin);
     try taken.run(begin);
     (try rareOf(taken)).takes_known = true;
-    for (0..steps) |step| {
+    for (0..count) |step| {
         const all = step % 6 == 5;
-        for ([_]helpers.Page{ made, taken }) |page| try page.run(if (all) "change(); globalThis.seen = read(true)" else "change(); read(false)");
+        for ([_]helpers.Page{ made, taken }) |page| {
+            try page.run("change();");
+            if (turns) {
+                var turn: [160]u8 = undefined;
+                try page.run(try std.fmt.bufPrint(&turn, "for (let i = 0; i < 2; i++) {{ read(false); document.body.classList.toggle('{c}'); }}", .{"abcde"[step % 5]}));
+            }
+            try page.run(if (all) "globalThis.seen = read(true)" else "read(false)");
+        }
         if (!all) continue;
         const a = try made.evaluate("seen");
         defer testing.allocator.free(a);
         const b = try taken.evaluate("seen");
         defer testing.allocator.free(b);
         try testing.expectEqualStrings(a, b);
+        if (turns and (try rareOf(taken)).known_restyles == 0) break;
     }
     return (try rareOf(taken)).known_restyles;
 }
 
 fn pageOfAnimations() !void {
-    _ = try pageAgrees(2954880502);
+    _ = try pageAgrees(2954880502, steps_alone, false);
 }
 
 test "a random page that once was not the same: an animation above began a transition where a change was told of more elements than it reached (GitHub #2481)" {

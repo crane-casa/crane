@@ -118,6 +118,8 @@ pub const Lander = struct {
     /// The changes that it takes, with its own reverts; null: whatever is handed in.
     only: ?[]const []const u8 = null,
     now: i64 = 0,
+    /// Which of the checks behind main is looked at next (behind.zig `turn`).
+    behind_next: usize = 0,
 
     pub const Step = enum { again, wait, idle };
 
@@ -1126,8 +1128,6 @@ fn oldFails(arena: Allocator, name: []const u8, commit: []const u8) !jobs_.Fake.
     return .{ .name = try std.fmt.allocPrint(arena, "{s}@{s}", .{ name, commit[0..12] }), .exit = 1, .log = "crane-remote: tree {commit} clean\ntest\n+- test tests-fetch 3 pass, 1 fail (4 total)\nerror: 'old_test.test.x' failed:\n       FAIL old_test.test.x (first run: fail, batch 0 position 0, seed 0x1; alone: fail fail)\nfailed command: x\ncrane-remote: exit 1 at 3:51 PM ET 2026-12-28\n" };
 }
 
-const ask_for_old = std.fmt.comptimePrint("alone-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, "old_test.test.x")))});
-
 test "who alone reaches a test that fails each time is asked about beside the round, which begins again without him" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -1138,7 +1138,8 @@ test "who alone reaches a test that fails each time is asked about beside the ro
     try d.init(arena, &tmp.sub_path, true);
     const first = try oneFails(&d, arena);
     // The trees take their time to answer.
-    d.fake.slow = &.{ask_for_old};
+    const ask_for_old = try round_.questionName(arena, "old_test.test.x", "0x1");
+    d.fake.slow = try arena.dupe([]const u8, &.{ask_for_old});
     d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{ try oldFails(arena, "tests", first.round.head()), try oldFails(arena, ask_for_old, first.round.members[0].merge) });
     for (0..12) |_| _ = try d.lander.step(arena);
     // The others are on main before anybody has said whose it is, and nobody takes the one that is asked about.
@@ -1165,7 +1166,8 @@ test "who was suspected and did not do it lands with the next round, and who did
     var d: Desk = undefined;
     try d.init(arena, &tmp.sub_path, true);
     const first = try oneFails(&d, arena);
-    d.fake.slow = &.{ask_for_old};
+    const ask_for_old = try round_.questionName(arena, "old_test.test.x", "0x1");
+    d.fake.slow = try arena.dupe([]const u8, &.{ask_for_old});
     // The network's own tree passes, and so does main: it is the DOM.
     d.fake.ends = try arena.dupe(jobs_.Fake.End, &.{try oldFails(arena, "tests", first.round.head())});
     for (0..20) |_| if ((try d.lander.fileText(arena, "aside.json")) == null) {
@@ -1624,7 +1626,7 @@ const Seeds = struct {
 
     fn end(arena: Allocator, comptime job: []const u8, test_: []const u8, commit: []const u8, exit: u8, said: []const u8) !jobs_.Fake.End {
         return .{
-            .name = try std.fmt.allocPrint(arena, "{s}@{s}", .{ if (test_.len == 0) job else try std.fmt.allocPrint(arena, job ++ "-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, test_)))}), commit[0..12] }),
+            .name = try std.fmt.allocPrint(arena, "{s}@{s}", .{ if (test_.len == 0) job else if (comptime std.mem.eql(u8, job, "alone")) try round_.questionName(arena, test_, "0x78a47b904d5e97a1") else try std.fmt.allocPrint(arena, job ++ "-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, test_)))}), commit[0..12] }),
             .exit = exit,
             .log = try std.fmt.allocPrint(arena, "crane-remote: tree {{commit}} clean\n{s}crane-remote: exit {d} at 3:51 PM ET 2026-12-28\n", .{ said, exit }),
         };

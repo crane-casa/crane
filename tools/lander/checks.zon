@@ -16,11 +16,10 @@
 //   daily     behind: once a day, on the commit that a nightly would be made from. Nothing waits for it:
 //             that commit is proven without it, and main does not go back for what it finds
 //   twice     behind: at noon, on main's newest commit, and on the night's; a nightly waits for it.
-//             What it finds is taken out, and main does not go back for it. Since January 1, 2027
-//             for eight that had 97 of the 254 hours which the checks behind main took in a day, and
-//             took nothing out from December 28 on. If one of them takes a landing out before
-//             January 15, 2027, it follows each landing again, as it did: `within` 5 (3 for
-//             release-mac and test262), no `twice`
+//             What it finds is taken out, and main does not go back for it. For a check that takes
+//             x86-64 processors and finds little. On January 1, 2027 those of the Macs and of arm64
+//             Linux were so for half a day: their hosts stood nearly idle meanwhile, one check looked at
+//             sixty landings at once, and what had landed wrong lay on main the longer
 //   apart     a landing whose work is speed or memory is measured by itself
 //   minutes   its job's limit
 //
@@ -44,6 +43,9 @@
         .retry = "zig build crane-check lints check-src-tests -j4 --summary line",
         .minutes = 90,
     },
+    // One test by its name, as the lander asks whose a failure is, and one file, as somebody at work does. On January 1, 2027 a change of the build made
+    // each such run fail, and all else passed: neither the tests of a directory nor all of them ask for one by its name.
+    .{ .name = "by-name", .command = "zig build test-launch -Dspec=url -Dtest-filter='basic_parser_encoding_test.test.only the query*' -Dlaunch-seed=random -j4 --summary line && zig build test-launch -Dspec=url -Dtest-file=tests/url/basic_parser_encoding_test.zig -Dlaunch-seed=random -j4 --summary line", .minutes = 30 },
     .{ .name = "browser", .command = "zig build test-browser -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .minutes = 60 },
     .{
         .name = "links",
@@ -80,8 +82,7 @@
         .retry = "zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dcpu=apple_m1 -Dcrane-git-sha=again-$(date +%s) --summary line",
         .system = .macos,
         .stands = .behind,
-        .within = 12,
-        .twice = true,
+        .within = 3,
         .minutes = 120,
     },
     .{
@@ -96,9 +97,9 @@
     .{ .name = "test262", .command = "zig build test262 -Dtest262 -j2 --summary line", .stands = .behind, .within = 12, .twice = true, .when = .{ .paths = .{ "src/runtime/**", "src/html/microtask*", "src/html/module_script.zig", "build.zig.zon", "tools/test262/**" } }, .minutes = 120 },
 
     .{ .name = "tests-mac", .command = "zig build test -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j7 --summary line", .retry = "zig build crane-check lints check-src-tests -j4 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 150 },
-    .{ .name = "browser-mac", .command = "zig build test-browser -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .system = .macos, .stands = .behind, .within = 12, .twice = true, .minutes = 90 },
-    .{ .name = "repeated-mac", .command = "zig build test-verify -Dverify-files={tests} -j5 --summary line", .when = .tests, .system = .macos, .stands = .behind, .within = 12, .twice = true, .minutes = 120 },
-    .{ .name = "runner-mac", .command = "zig build wpt-runner -j2 --summary line", .system = .macos, .stands = .behind, .within = 12, .twice = true, .minutes = 90 },
+    .{ .name = "browser-mac", .command = "zig build test-browser -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 90 },
+    .{ .name = "repeated-mac", .command = "zig build test-verify -Dverify-files={tests} -j5 --summary line", .when = .tests, .system = .macos, .stands = .behind, .within = 5, .minutes = 120 },
+    .{ .name = "runner-mac", .command = "zig build wpt-runner -j2 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 90 },
     // As somebody builds it from source with `zig build crane -Doptimize=ReleaseSafe`. The releases above are made in
     // parts, and in one piece the compiler meets the types in another order: on December 29, 2026 only this one failed
     // (GitHub #2185). The compiler says so without LLVM, whose work on the program took forty minutes more.
@@ -108,14 +109,13 @@
         .command = "zig build check-cross-links -Dtarget=aarch64-macos.13.0 -Dcpu=apple_m1 -Dchannel=nightly -j2 --summary line && zig build check-cross-links -Dtarget=x86_64-macos.13.0 -Dcpu=baseline -Dchannel=nightly -frosetta -j2 --summary line",
         .system = .macos,
         .stands = .behind,
-        .within = 12,
-        .twice = true,
+        .within = 5,
         .minutes = 60,
     },
     // Every program that a changed test is in, made anew with the checker: over eighteen landings of a day that took three hours.
     .{ .name = "threads", .command = "zig build test-verify -Dverify-files={tests} -Dsanitize-thread -j6 --summary line", .when = .tests, .stands = .behind, .within = 5, .minutes = 300 },
-    .{ .name = "threads-mac", .command = "zig build test-verify -Dverify-files={tests} -Dsanitize-thread -j6 --summary line", .when = .tests_of_macos, .system = .macos, .stands = .behind, .within = 12, .twice = true, .minutes = 180 },
-    .{ .name = "tests-arm", .command = "zig build test -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j8 --summary line", .retry = "zig build crane-check lints check-src-tests -j4 --summary line", .system = .linuxarm, .stands = .behind, .within = 12, .twice = true, .minutes = 120 },
+    .{ .name = "threads-mac", .command = "zig build test-verify -Dverify-files={tests} -Dsanitize-thread -j6 --summary line", .when = .tests_of_macos, .system = .macos, .stands = .behind, .within = 5, .minutes = 180 },
+    .{ .name = "tests-arm", .command = "zig build test -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j8 --summary line", .retry = "zig build crane-check lints check-src-tests -j4 --summary line", .system = .linuxarm, .stands = .behind, .within = 5, .minutes = 120 },
     // Crane with every page in its one process, as iOS and a program that it is built into have it (GitHub #2149).
     .{ .name = "one-process", .command = "zig build test -Dplatform-without=page_processes -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j8 --summary line", .retry = "zig build check-tests -Dplatform-without=page_processes -Dstrip-tests -j4 --summary line", .system = .linuxarm, .stands = .behind, .within = 5, .minutes = 120 },
     .{

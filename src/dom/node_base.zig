@@ -545,8 +545,11 @@ pub const NodeBase = extern struct {
 
         /// A navigation canceled what the document loads while its rendering waited for that, and the render-blocking set no longer says for what (dom.document_rendering.leave). Not carried on adopt.
         left_blocked: bool = false,
+        /// Whether the document ever had an element with a contenteditable attribute, or was in design mode (dom.editors_seen; carried on adopt): until it
+        /// was, no node of it is in an editing host, and nobody walks up to look for one.
+        editors_seen: bool = false,
 
-        _unused: u7 = 0,
+        _unused: u6 = 0,
 
         /// The generic steps' eight facts, as one number (dom.node_steps' `Facts`).
         pub const StepFacts = u8;
@@ -571,6 +574,7 @@ pub const NodeBase = extern struct {
             .shadow_trees_seen = true,
             .form_owners_seen = true,
             .adopting_roots_seen = true,
+            .editors_seen = true,
         };
 
         /// DOM "adopt": what `old` has seen, a document its nodes move into has from now on.

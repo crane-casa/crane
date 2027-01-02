@@ -287,13 +287,7 @@ pub const Storage = struct {
 
     /// Check if the new value would exceed the quota
     fn checkQuota(self: *const Self, key_name: []const u8, new_value: []const u8, old_value: ?[]const u8) StorageError!void {
-        // Calculate current usage
-        var current_usage: u64 = 0;
-        var iter = self.map.backing_map.iterator();
-        while (iter.next()) |entry| {
-            current_usage += entry.key_ptr.len;
-            current_usage += entry.value_ptr.len;
-        }
+        const current_usage = self.map.usage();
 
         // Calculate the change in storage
         var new_usage = current_usage;

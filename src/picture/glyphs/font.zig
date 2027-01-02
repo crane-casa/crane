@@ -13,6 +13,7 @@ const ligatures = @import("ligatures.zig");
 const marks = @import("marks.zig");
 const morx = @import("morx.zig");
 const substitutes = @import("substitutes.zig");
+const Adjustments = @import("adjustments.zig").Adjustments;
 pub const Feature = substitutes.Feature;
 const Map = @import("characters.zig").Map;
 const list = @import("display_list");
@@ -34,6 +35,8 @@ pub const Font = struct {
     shapes: Shapes,
     ligatures: ligatures.Ligatures = .{},
     substitutes: substitutes.Substitutes = .{},
+    /// How far a style's features move a letter by itself.
+    adjustments: Adjustments = .{},
     /// Where a variable font stands on its axes.
     place: variations.Place = .{},
     /// Its letters are in colours: small pictures, or layers of others.
@@ -106,6 +109,10 @@ pub const Font = struct {
 
     /// Has the letters from here on that `features` ask for.
     pub fn ask(self: *Font, allocator: Allocator, features: []const Feature) Allocator.Error!void {
+        const none: []const u8 = &.{};
+        self.adjustments.deinit(allocator);
+        self.adjustments = .{};
+        self.adjustments = try .of(allocator, self.table("GPOS") catch none, self.table("GDEF") catch none, features);
         const gsub = tableOf(self.data, self.face, "GSUB") catch return;
         const all = if (self.has_colours) try std.mem.concat(allocator, Feature, &.{ &composes, features }) else features;
         defer if (self.has_colours) allocator.free(all);
@@ -146,12 +153,19 @@ pub const Font = struct {
     pub fn deinit(self: *Font, allocator: Allocator) void {
         self.ligatures.deinit(allocator);
         self.substitutes.deinit(allocator);
+        self.adjustments.deinit(allocator);
         self.* = undefined;
     }
 
     /// The letter for `character`: 0, the one for what a font has not got, for one of those.
     pub fn glyphOf(self: *const Font, character: u21) u16 {
         const glyph = self.substitutes.instead(self.characters.glyphOf(character));
+        return if (glyph < self.glyph_count) glyph else 0;
+    }
+
+    /// The one that it has without what a style's features have in its place.
+    pub fn ownGlyphOf(self: *const Font, character: u21) u16 {
+        const glyph = self.characters.glyphOf(character);
         return if (glyph < self.glyph_count) glyph else 0;
     }
 

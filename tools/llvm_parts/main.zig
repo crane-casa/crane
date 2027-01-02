@@ -727,14 +727,15 @@ fn analyseByOneThatStays(arena: Allocator, io: Io, by_build: []const []const u8,
     const here = try std.process.currentPathAlloc(io, arena);
     const place: stay.Place = try .of(arena, directory, try nameOf(arena, io, here, given));
     const tool = try std.process.executablePathAlloc(io, arena);
-    const stream = try stay.ask(arena, io, place, tool, given, try argumentsFor(arena, given, &forLlvm(try writesTo(arena, place.whole)), &.{"-fincremental"})) orelse return null;
+    const asked = try stay.ask(arena, io, place, tool, given, try argumentsFor(arena, given, &forLlvm(try writesTo(arena, place.whole)), &.{"-fincremental"})) orelse return null;
+    const stream = asked.stream;
     // Until then the file is this process's.
     defer stream.close(io);
     var buffer: [1 << 16]u8 = undefined;
     var reader = stream.reader(io, &buffer);
     const said = try (hear(arena, &reader.interface, given) catch |err| if (err == error.ReadFailed) return null else return err).orEnd(io);
     if (!said.all or said.inputs.len == 0) {
-        std.debug.print("llvm_parts: the compiler that stayed has ended; the program is analysed from nothing\n", .{});
+        try stay.noteEnd(arena, io, place, given, asked);
         return null;
     }
     const inputs = try arena.dupe([]const u8, said.inputs);

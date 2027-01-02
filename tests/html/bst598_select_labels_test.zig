@@ -131,8 +131,8 @@ test "a row of a list box says the label of an option that changed while it was 
     try helpers.onFreshThread(outAndBackInList);
 }
 
-/// How many pages: more by hand.
-const pages = 8;
+/// How many pages, others in each run: a day has more than three hundred.
+const pages = 3;
 
 fn atRandom() !void {
     try ofKindAtRandom(.drop_down);

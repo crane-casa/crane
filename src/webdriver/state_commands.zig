@@ -854,16 +854,7 @@ pub const PermissionWait = struct {
 // WebAuthn 11.3-11.10: the WebDriver extension commands
 // ============================================================================
 
-pub const WebAuthnCommand = enum {
-    add_virtual_authenticator,
-    remove_virtual_authenticator,
-    add_credential,
-    get_credentials,
-    remove_credential,
-    remove_all_credentials,
-    set_user_verified,
-    set_credential_properties,
-};
+pub const WebAuthnCommand = @import("wire.zig").WebAuthnCommand;
 
 /// Run WebAuthn extension command `command` on the current top-level
 /// browsing context's tab - its virtual authenticator environment, enabled

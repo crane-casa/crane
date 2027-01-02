@@ -349,8 +349,8 @@ pub const ToBrowser = union(enum) {
     dialog_closed: TabId,
 
     /// What the browser holds of a session's domain from here on, ahead of the answer to the command
-    /// that changed it (PageSession.beforeAnswer).
-    kept: struct { line: Line, state: KeptState },
+    /// that changed it (PageSession.beforeAnswer) and together with it: `comes_with_answer`.
+    kept: struct { line: Line, state: KeptState, comes_with_answer: bool },
     /// What has changed of a tab's session history, and its window.
     history: struct { tab: TabId, change: held_tab.HistoryChange },
     window: struct { tab: TabId, bounds: browser.viewport.WindowBounds },

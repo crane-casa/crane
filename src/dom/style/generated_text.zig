@@ -361,7 +361,7 @@ pub const GeneratedText = struct {
         while (self.waiting.pop()) |number| {
             if (self.texts.getPtr(number)) |text| text.is = .unread;
             const resolved = layout_source.resolve(document, .{ .id = number }) orelse continue;
-            if (element_style.existingOf(resolved.node)) |state| state.layout.markPseudo(@tagName(resolved.pseudo));
+            if (element_style.existingOf(resolved.node)) |state| state.layout.markPseudo(layout_source.pseudoName(resolved.pseudo));
             layout_source.changedIn(document_node, resolved.node, .style);
         }
         return true;

@@ -160,3 +160,15 @@ test "a target whose archive is not published has none to compare with" {
     try testing.expectError(error.NoArchive, checks.publishedArchives(a, "15.7.1", &.{"linux-arm64"}, "v8-15.7.1-linux-arm64-dynamic.tar.gz sha256:" ++ &@as([64]u8, @splat('0')) ++ "\n"));
     try testing.expectError(error.NoArchive, checks.publishedArchives(a, "15.7.1", &.{"linux-arm64"}, "v8-15.7.1-linux-arm64-static.tar.gz sha256:\n"));
 }
+
+test "a program holds the startup data that its generator writes when it runs again, or is not released" {
+    const anew = try testing.allocator.alloc(u8, 100_000);
+    defer testing.allocator.free(anew);
+    for (anew, 0..) |*byte, i| byte.* = @truncate(i *% 31 >> 3);
+    const program = try std.mem.concat(testing.allocator, u8, &.{ "before", anew, "after" });
+    defer testing.allocator.free(program);
+    try testing.expectEqual(null, checks.startupDataProblem(program, anew));
+    program[6 + 50_000] +%= 1;
+    try testing.expect(std.mem.containsAtLeast(u8, checks.startupDataProblem(program, anew).?, 1, "cannot be repeated"));
+    try testing.expect(std.mem.containsAtLeast(u8, checks.startupDataProblem(program, "").?, 1, "no startup data"));
+}

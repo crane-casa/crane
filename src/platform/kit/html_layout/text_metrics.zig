@@ -47,6 +47,7 @@ const compositions = glyphs.compositions;
 const PageFonts = @import("page_fonts.zig").PageFonts;
 const conjuncts = @import("conjuncts.zig");
 const syllabic = @import("syllabic.zig");
+const fractions = @import("fractions.zig");
 
 pub const units_per_em: f64 = 2048;
 
@@ -612,6 +613,10 @@ pub const Font = struct {
                 i = end;
                 continue;
             };
+            if (fractions.isIn(self.face, cp)) if (read.addFraction(self.face, text, from)) |end| {
+                i = end;
+                continue;
+            };
             if (!spaces_pair and cp == ' ') read.before = 0;
             read.add(self.face, cp);
             if (!spaces_pair and cp == ' ') read.before = 0;
@@ -700,6 +705,7 @@ pub const Reading = struct {
             if (compositions.mayEnd(cp)) if (self.composes(face, cp)) return;
             if (syllabic.isOne(cp)) self.has_syllables = true;
         }
+        if (fractions.isIn(face, cp)) self.has_syllables = true;
         const own = unitsOf(face, cp);
         // (What has no width of its own is no letter.)
         if (own == 0) return if (cp == joining.joiner or joining.isJoining(self.before)) self.parts(face, cp);
@@ -721,6 +727,18 @@ pub const Reading = struct {
         if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, run.characters[0]));
         self.letters += syllabic.lettersOf(text, &run);
         self.before = lastLetter(text[from..run.end]);
+        self.is_joined = false;
+        self.emoji.count = 0;
+        return run.end;
+    }
+
+    /// The same of a number that is a fraction (fractions.zig).
+    noinline fn addFraction(self: *Reading, face: *const Face, text: []const u8, from: usize) ?usize {
+        const run = fractions.runAround(face, text, from) orelse return null;
+        self.units += run.unitsIn(from, run.end) + face.kerning.between(self.before, run.characters[0]);
+        if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, run.characters[0]));
+        self.letters += @intCast(run.count);
+        self.before = run.characters[run.count - 1];
         self.is_joined = false;
         self.emoji.count = 0;
         return run.end;
@@ -1138,7 +1156,7 @@ noinline fn unitsPast(face: *const Face, cp: u21) u16 {
 /// The same for one that is a letter of the text, an emoji too.
 fn unitsAsText(face: *const Face, cp: u21) u16 {
     // Ideographs and kana: no table has one, and each is an em wide.
-    if (cp >= 0x2E80 and cp <= 0xA4CF) return 2048;
+    if (cp >= 0x2E80 and cp <= 0xA4CF and !isKorean(cp)) return 2048;
     if (face.square) return if (isZeroWidth(cp)) 0 else 2048;
     if (font_advances.of(face.past, face.instead, cp)) |units| return units;
     if (isZeroWidth(cp)) return 0;
@@ -1148,9 +1166,9 @@ fn unitsAsText(face: *const Face, cp: u21) u16 {
         if (!letter.is_alike) if (machine_fonts.unitsOf(face, cp)) |units| return units;
         return unitsOf(plain, letter.letter);
     }
-    // (What is an em wide in all fonts, nobody asks of the machine's; the syllables of Korean are a little less in most, and the signs of emoji more.)
+    // (What is an em wide in all fonts, nobody asks of the machine's; the syllables and the letters of Korean are a little less in most, and the signs of emoji more.)
     const is_wide = isWide(cp);
-    if (!is_wide or cp >= 0xAC00 and cp <= 0xD7A3 or cp >= 0x1F000 and cp <= 0x1FFFF) if (machine_fonts.unitsOf(face, cp)) |units| return units;
+    if (!is_wide or isKorean(cp) or cp >= 0x1F000 and cp <= 0x1FFFF) if (machine_fonts.unitsOf(face, cp)) |units| return units;
     if (is_wide) return 2048;
     // Anything else: the face's lowercase 'n', a typical letter.
     return face.advances['n' - 0x20];
@@ -1259,6 +1277,11 @@ pub fn coveredBy(face: *const Face, cp: u21) ?[4]f64 {
     if (math_letters.of(cp)) |letter| if (letter.is_alike) return coveredBy(faceOfPlain(face, &letter), letter.letter);
     const own: f64 = @floatFromInt(unitsOf(face, cp));
     return if (isWide(cp)) .{ 0.05 * own, -0.08 * own, 0.95 * own, 0.84 * own } else .{ 0, 0, own, face.cap_height };
+}
+
+/// A syllable of Korean, or one of its letters by itself.
+fn isKorean(cp: u21) bool {
+    return cp >= 0xAC00 and cp <= 0xD7A3 or cp >= 0x3131 and cp <= 0x318E or cp >= 0x1100 and cp <= 0x115F;
 }
 
 /// CJK and full-width forms (East Asian Wide/Fullwidth's main blocks): 1 em.

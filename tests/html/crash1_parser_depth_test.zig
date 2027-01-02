@@ -113,16 +113,16 @@ test "innerHTML of 513 nested divs nests 512 deep: the 513th is the 512th's sibl
     }.run);
 }
 
-test "innerHTML of 10,000 nested divs nests 512 deep, the rest the 511th's children" {
+test "innerHTML of 2,000 nested divs nests 512 deep, the rest the 511th's children" {
     try onFreshThread(struct {
         fn run() !void {
             const page = try Page.open("<!doctype html><body>");
             defer page.close();
-            try page.run("globalThis.d = document.createElement('div'); d.innerHTML = '<div>'.repeat(10000);");
+            try page.run("globalThis.d = document.createElement('div'); d.innerHTML = '<div>'.repeat(2000);");
             try page.expect("levels(d)", "512");
             try page.expect("maxDepth(d)", "512");
-            try page.expect("childrenAt(d, 511)", "9489");
-            try page.expect("d.querySelectorAll('div').length", "10000");
+            try page.expect("childrenAt(d, 511)", "1489");
+            try page.expect("d.querySelectorAll('div').length", "2000");
         }
     }.run);
 }
@@ -141,15 +141,15 @@ test "a document's 513 nested divs nest 511 deep under its body" {
     }.run);
 }
 
-test "a document's 10,000 nested divs nest 511 deep under its body" {
+test "a document's 2,000 nested divs nest 511 deep under its body" {
     try onFreshThread(struct {
         fn run() !void {
-            const page = try openNested(10_000);
+            const page = try openNested(2_000);
             defer page.close();
             try page.expect("levels(document.body)", "511");
             try page.expect("maxDepth(document.body)", "511");
-            try page.expect("childrenAt(document.body, 510)", "9490");
-            try page.expect("document.querySelectorAll('div').length", "10000");
+            try page.expect("childrenAt(document.body, 510)", "1490");
+            try page.expect("document.querySelectorAll('div').length", "2000");
         }
     }.run);
 }

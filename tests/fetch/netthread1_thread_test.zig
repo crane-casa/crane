@@ -420,6 +420,8 @@ test "an idle network thread does not spin: no turn while nothing is in flight" 
     defer server.stop();
     var context = network.NetworkContext.init(testing.allocator);
     defer context.deinit();
+    // It looks over the idle connections every five seconds: not in this test.
+    context.keeping.look_ns = std.time.ns_per_hour;
     var scheduler = NetworkScheduler.init(testing.allocator);
     defer scheduler.deinit();
 
@@ -434,20 +436,22 @@ test "an idle network thread does not spin: no turn while nothing is in flight" 
     }
     try testing.expectEqual(@as(usize, 1), done.calls);
     const thread = context.networkThread().?;
-    // Settled: what the end set off (a turn for the last news) is over.
-    var before = thread.turns.load(.acquire);
-    const waiting: give_up.Deadline = .default();
-    while (waiting.on("now == before")) {
-        clock.sleep(std.time.ns_per_ms);
+    // From here on nobody wakes it. But the transfer that ended did, a moment
+    // ago: it told when to look over the idle connections, and a thread that
+    // the system lets wait comes to that only now (GitHub #1953). So it may
+    // take two turns yet, whenever that is: one for a wait that was over and
+    // had not been counted, and one for a wake-up that came in the middle of a
+    // turn. A third is a turn that nothing asked for.
+    const before = thread.turns.load(.acquire);
+    var seen = before;
+    // counted wait: half a second without a turn is the end, and a third turn the failure.
+    while (true) {
+        clock.sleep(500 * std.time.ns_per_ms);
         const now = thread.turns.load(.acquire);
-        if (now == before) break;
-        before = now;
+        if (now == seen) break;
+        seen = now;
+        try testing.expect(now - before <= 2);
     }
-    // Then half a second with nothing in flight: no turn at all - its wait
-    // has no timeout of its own, and curl keeps no timer for an idle
-    // connection.
-    clock.sleep(500 * std.time.ns_per_ms);
-    try testing.expectEqual(before, thread.turns.load(.acquire));
 }
 
 const Stream = struct {
