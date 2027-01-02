@@ -20,7 +20,7 @@ const dom = @import("dom");
 
 pub const State = interfaces.PermissionStatus.State;
 pub const ImplError = error{InvalidStateError};
-pub const construction_args = .{ "permission_descriptor", "permission_state", "permission_key", "permission_key_owner" };
+pub const construction_args = .{ "permission_descriptor", "permission_state", "permission_asked", "permission_key", "permission_key_owner" };
 
 pub const InternalState = struct {
     allocator: std.mem.Allocator,
@@ -61,6 +61,10 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
             internal.state = try store.listenOwned(instance, key, allocator, descriptor, internal.state, deliverChange);
             args.permission_key_owner.* = null;
             internal.store = store;
+            // Changed since the page asked: it is told of that as of any other change.
+            if (comptime @hasField(@TypeOf(args), "permission_asked")) if (args.permission_asked != internal.state and store.tellLater(instance, internal.state)) {
+                internal.state = args.permission_asked;
+            };
         };
     } else if (comptime @hasField(@TypeOf(args), "permission_key")) {
         if (args.permission_key) |key| if (internal.query) |descriptor| if (instance.ctx.browser_scope) |scope| {
