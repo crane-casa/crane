@@ -430,6 +430,8 @@ pub fn hashStyle(style: *const LayoutStyle) u64 {
             std.hash.autoHash(&hasher, .{ option.is_none, if (option.style) |its| hashStyle(its) else 0 });
             for (option.tactics[0..option.tactic_count]) |tactic| std.hash.autoHash(&hasher, tactic);
         }
+        // (With how many there are of each: a name of its own is no scope, nor one of those around it.)
+        std.hash.autoHash(&hasher, .{ anchors.name_count, anchors.scope_count, anchors.around_count });
         for ([_][]const LayoutAnchors.Name{ anchors.namesOf(), anchors.scopesOf(), anchors.aroundOf() }) |names| for (names) |name| std.hash.autoHash(&hasher, .{ name.name, name.tree });
         for (anchors.questionsOf()) |*question| std.hash.autoHash(&hasher, .{ question.name.name, question.name.tree, question.what, @as(u64, @bitCast(question.part)) });
     }
