@@ -835,7 +835,10 @@ pub fn get_headers(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // Its guard is "request", or "request-no-cors" for a no-cors request
     // (constructor step 32.2; the mode cannot change after).
     const guard: fetch.internal.HeaderGuard = internal.headers_guard orelse if (internal.request.mode == .no_cors) .request_no_cors else .request;
-    return interfaces.Headers.initWith(internal.allocator, instance.ctx, .{
+    //
+    // (`try`, and not the answer handed on whole: it is written in two stores then, and a copy of both in one load waits for all that is
+    // written before them, five hundred cycles on a Cortex-X925; docs/lessons/performance-find-a-store-forwarding-stall-*.)
+    return try interfaces.Headers.initWith(internal.allocator, instance.ctx, .{
         .header_list = &internal.request.header_list,
         .guard = guard,
         .owner = instance,

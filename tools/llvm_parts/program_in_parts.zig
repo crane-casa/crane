@@ -103,6 +103,8 @@ pub const Programs = struct {
         copied: []const LazyPath = &.{},
         /// Of a release a sum of the name of each function that it has (what_runs.zig).
         names: ?LazyPath = null,
+        /// And the names of its errors, by their values (error_names.zig).
+        errors: ?LazyPath = null,
     };
 
     /// Zig's analysis of `program`, for LLVM in `parts` parts; with `copied`, the functions that
@@ -130,11 +132,12 @@ pub const Programs = struct {
             if (copied) names[i] = analysis.addOutputFileArg2(b.fmt("part{d}.csv", .{i}), .{ .prefix = "--copied=" });
         }
         const sums_of_names = if (copied and !self.as_it_is) analysis.addOutputFileArg2("names.sums", .{ .prefix = "--names=" }) else null;
+        const errors = if (copied and !self.as_it_is) analysis.addOutputFileArg2("errors.txt", .{ .prefix = "--errors=" }) else null;
         self.say(analysis, program);
         analysis.addArg("--");
         self.arguments(analysis, program);
         analysis.expectExitCode(0);
-        return .{ .files = files, .sums = sums, .copied = names, .names = sums_of_names };
+        return .{ .files = files, .sums = sums, .copied = names, .names = sums_of_names, .errors = errors };
     }
 
     /// A release as LLVM has worked on it before its link.
@@ -145,8 +148,9 @@ pub const Programs = struct {
         /// optimizes them once, in the process that makes it: the second time is for what runs, and
         /// for what the engine's adapter is copied into.
         rest: []const LazyPath,
-        /// `Analysed.names`.
+        /// `Analysed.names` and `Analysed.errors`.
         names: LazyPath,
+        errors: LazyPath,
     };
 
     /// What LLVM is told when it makes the machine code of `Code.rest`: the target's words
@@ -198,7 +202,7 @@ pub const Programs = struct {
             llvm.addArg("-c");
             llvm.expectExitCode(0);
         };
-        return .{ .parts = made, .rest = rest, .names = analysed.names.? };
+        return .{ .parts = made, .rest = rest, .names = analysed.names.?, .errors = analysed.errors.? };
     }
 
     /// What the functions of the program `said` are made of, whose code these files are (made_of.zig).
