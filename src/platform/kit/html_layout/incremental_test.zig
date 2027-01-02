@@ -8581,3 +8581,7 @@ test "fuzz: a layout in which an allocation fails keeps nothing that the next on
     errdefer std.debug.print("{d} failures\n", .{failures});
     try testing.expect(failures > 500);
 }
+
+test "a fuzz round that once differed (version 47): a table with a padding in percent, whose lines cross its grid's, has another width by its contents in its own layout, and that was kept as the grid's (GitHub #2628)" {
+    try fuzzRoundWith(0xfc706aabe425f041, 47, .{ .paths = true });
+}
