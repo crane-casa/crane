@@ -17,11 +17,12 @@ fn storageIsUsedAgain() !void {
     const page = try helpers.Page.open();
     defer page.close();
     const slab = &page.browser.scope.slab;
-    // One long loop, with the collections that V8 thinks of itself: what is dead then is storage for the next ones, but the newest.
-    const count = 60_000;
+    // With the collections that V8 thinks of itself, by garbage of the engine's own behind the nodes: what is dead then is storage for the next ones, but the newest.
+    const count = 15_000;
+    const garbage = "for (let i = 0; i < 2200; i++) globalThis.last = new Array(1000).fill(i);";
     for ([_][]const u8{ "new Text('x')", "new Text('text ' + i)", "new Comment('x')", "new DocumentFragment()" }) |make| {
         errdefer std.debug.print("of {s}\n", .{make});
-        const source = try std.fmt.allocPrint(testing.allocator, "(function () {{ for (let i = 0; i < {d}; i++) {{ {s}; }} }})();", .{ count, make });
+        const source = try std.fmt.allocPrint(testing.allocator, "(function () {{ for (let i = 0; i < {d}; i++) {{ {s}; }} }})(); {s}", .{ count, make, garbage });
         defer testing.allocator.free(source);
         // The first round makes what the count begins with.
         try page.run(source);

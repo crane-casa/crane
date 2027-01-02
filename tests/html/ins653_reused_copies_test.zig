@@ -91,22 +91,24 @@ const rounds = [_]Round{
     .{ .what = "a fragment", .make = "document.createDocumentFragment().nodeType;", .nodes = 1, .interfaces = 1 },
 };
 
-fn script(allocator: std.mem.Allocator, make: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator, "(function () {{ for (let i = 0; i < {d}; i++) {{ {s} }} }})();", .{ copies, make });
+fn script(allocator: std.mem.Allocator, count: usize, make: []const u8) ![]u8 {
+    return std.fmt.allocPrint(allocator, "(function () {{ for (let i = 0; i < {d}; i++) {{ {s} }} }})();", .{ count, make });
 }
 
 fn engages() !void {
+    // Half as many again as may be asked of the heap (`newest`).
+    const of_each = 1500;
     for (rounds) |round| {
         const page = try openPage();
         defer page.close();
         const scope = try scopeOf(page);
-        const source = try script(testing.allocator, round.make);
+        const source = try script(testing.allocator, of_each, round.make);
         defer testing.allocator.free(source);
         errdefer std.debug.print("{s}\n", .{round.what});
-        try testing.expect(try askedOf(scope, page, source) >= copies * round.nodes);
+        try testing.expect(try askedOf(scope, page, source) >= of_each * round.nodes);
         try page.run("TestUtils.gc();");
         for (0..2) |_| {
-            try rests(scope, copies * round.nodes * 9 / 10);
+            try rests(scope, of_each * round.nodes * 9 / 10);
             // All but the newest of each interface were written into dead ones.
             try askedAtMost(round.interfaces * newest, try askedOf(scope, page, source));
             try page.run("TestUtils.gc();");
