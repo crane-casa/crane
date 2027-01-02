@@ -179,6 +179,15 @@ test "a page that has used eight servers over HTTP/2 finds its connection to eac
 test "a request that is answered while its thread waits leaves the other connections alone" {
     // Such a request (a synchronous one, some scripts) runs on a multi handle
     // of its own, whose number curl sets to five.
+    try leavesTheOthersAlone(null);
+}
+
+test "so does one whose wait somebody else may end, as in every page of a browser" {
+    var blocking: fetch.internal.BlockingWait = .{};
+    try leavesTheOthersAlone(&blocking);
+}
+
+fn leavesTheOthersAlone(blocking: ?*fetch.internal.BlockingWait) !void {
     var servers: Servers = .{};
     defer servers.stop();
     try servers.start(9);
@@ -194,7 +203,7 @@ test "a request that is answered while its thread waits leaves the other connect
         request.cache_mode = .no_store;
         // The pool of the others.
         request.credentials_mode = .omit;
-        var result = try fetch.algorithms.fetch(testing.allocator, request, .{});
+        var result = try fetch.algorithms.fetch(testing.allocator, request, .{ .blocking = blocking });
         defer result.deinit();
         try testing.expectEqual(@as(u16, 200), result.response.status);
     }
