@@ -39,9 +39,9 @@ const Found = layouts_of.Found;
 
 const idle = 20 * std.time.ns_per_min;
 const least_memory = 4 << 30;
-/// The programs of one test directory, two of most and seven of the engine adapter's, and the one that
-/// writes the engine's startup data.
-const most = 8;
+/// The programs of one test directory, nine of `tests/html`, and the one that writes the engine's startup
+/// data, and room for a few more: with fewer places than programs each of them ends another one's compiler.
+const most = 16;
 
 pub const Request = enum(u8) { update = 'u', end = 'e' };
 
@@ -80,7 +80,11 @@ pub const Asked = struct {
 /// `tool`: this program. Null when none can be had.
 pub fn ask(arena: Allocator, io: Io, place: Place, tool: []const u8, argv: []const []const u8, text: []const u8) !?Asked {
     try Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(place.socket) orelse ".");
-    if (connect(io, place.socket)) |stream| return .{ .stream = stream, .is_new = false };
+    if (connect(io, place.socket)) |stream| {
+        // `makeRoom` goes by that. (It may end at this moment, and its file with it.)
+        Io.Dir.cwd().setTimestampsNow(io, place.socket, .{}) catch |err| if (err != error.FileNotFound) return err;
+        return .{ .stream = stream, .is_new = false };
+    }
     // One that was ended from outside leaves its socket.
     try drop(io, place.socket);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = place.arguments, .data = text });
@@ -317,7 +321,7 @@ fn availableIn(text: []const u8) ?u64 {
 }
 
 /// Ends those beside `socket` that are too many, the longest unused first: a socket's file
-/// is as old as its process, and who is asked again is seldom the oldest.
+/// is as old as the last question that its process was asked (`ask`).
 fn makeRoom(arena: Allocator, io: Io, socket: []const u8) !void {
     const directory = std.fs.path.dirname(socket) orelse ".";
     var dir = try Io.Dir.cwd().openDir(io, directory, .{ .iterate = true });
