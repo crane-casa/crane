@@ -15,7 +15,12 @@ pub fn total(commands: []const Command) f64 {
     var sum: f64 = 0;
     var pieces: Pieces = .{ .commands = commands };
     while (pieces.next()) |piece| sum += piece.length(0, 1);
-    return sum;
+    return numberOf(sum);
+}
+
+/// `sum`, and 0 for a path whose points are so far away that no number has its length.
+fn numberOf(sum: f64) f64 {
+    return if (std.math.isNan(sum)) 0 else sum;
 }
 
 /// A path with the length of each of its lines and curves, for one that is asked again.
@@ -35,7 +40,7 @@ pub const Measured = struct {
             try lengths.append(allocator, length);
             sum += length;
         }
-        return .{ .commands = commands, .lengths = try lengths.toOwnedSlice(allocator), .total = sum };
+        return .{ .commands = commands, .lengths = try lengths.toOwnedSlice(allocator), .total = numberOf(sum) };
     }
 
     pub fn pointAt(self: Measured, distance: f64) ?Point {
