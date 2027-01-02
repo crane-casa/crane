@@ -19,6 +19,8 @@ pub const script =
     \\    'filter': ['none', 'blur(3px)', 'hue-rotate(-90deg)'], 'box-shadow': ['none', '1px 1px red', 'inset 2px 2px 3px blue'], '--v': ['1px', '3px'], '--l': ['1px', '30px'], 'padding-left': ['0px', 'var(--l)', '5px'],
     \\  };
     \\  const names = Object.keys(values);
+    \\  // (A keyframe has the names that a script has for a property: one with a hyphen says nothing.)
+    \\  const keyframeName = (name) => name.startsWith('--') ? name : name.replace(/-./g, (part) => part[1].toUpperCase());
     \\  const declaration = () => { const name = pick(names); return `${name}: ${pick(values[name])}`; };
     \\  const timing = () => pick(['linear', 'ease', 'cubic-bezier(0.3, 2, 0.6, 1)', 'cubic-bezier(0.3, -2, 0.6, 3)', 'cubic-bezier(0, 2, 1, 2)', 'steps(3, end)', 'step-start', 'step-end', 'steps(2, jump-none)', 'steps(4, jump-both)', 'linear(0, 1.5 30%, -0.5 60%, 1)', 'linear(1, 0)']);
     \\  const duration = () => pick(['0s', '1e-7s', '1e-7s', '100s', '100s', '1e6s']), delay = () => pick(['0s', '0s', '0s', '0s', '-1e-8s', '-1s', '-50s', '-50s', '-1e6s', '1e-7s', '5s']);
@@ -60,7 +62,7 @@ pub const script =
     \\      case 8: { const name = pick(names); return [where + 'without ' + name, all((e) => e.style.removeProperty(name))]; }
     \\      case 9: case 10: { const t = transition(); return [where + 'transition: ' + t, all((e) => { e.style.transition = t; })]; }
     \\      case 11: return [where + 'without transition', all((e) => { e.style.transition = ''; })];
-    \\      case 12: { const name = pick(names), value = pick(values[name]), d = r(2) * 1e5; return [where + `animates ${name} to ${value} in ${d}`, all((e) => e.animate({ [name]: value }, { duration: d, fill: 'both' }))]; }
+    \\      case 12: { const name = pick(names), value = pick(values[name]), d = r(2) * 1e5; return [where + `animates ${name} to ${value} in ${d}`, all((e) => e.animate({ [keyframeName(name)]: value }, { duration: d, fill: 'both' }))]; }
     \\      case 13: { const goes = r(3); return [where + (goes ? 'goes and comes' : 'moves'), () => { if (goes) { three.forEach(({ e }) => e.remove()); document.body.offsetWidth; } three.forEach(({ box, e }) => box.append(e)); }]; }
     \\      case 14: { const display = pick(['none', '']); return [where + 'box display: ' + display, () => three.forEach(({ box }) => { box.style.display = display; })]; }
     \\      // (A script is handed those of all three: from here on they are the same kind.)
