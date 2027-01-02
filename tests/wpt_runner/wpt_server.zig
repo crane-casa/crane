@@ -316,8 +316,62 @@ pub const WptServer = struct {
     /// ended, and ours is begun, where no runner uses it: `locks`, a directory that every runner of the host has, has a file for each server, which its users
     /// lock. Else this one stops, and says so. (A runner from before that is no user that anybody knows of.)
     pub fn startForUse(self: *WptServer, locks: ?std.Io.Dir) !void {
-        _ = locks;
-        try self.start();
+        const began = clock.Timer.start();
+        while (true) {
+            try self.start();
+            const users = try Users.open(locks, self.port);
+            errdefer users.leave();
+            if (self.handsOutOurs()) {
+                // (A runner that replaces it is waited for, and may be of another mind.)
+                try users.join();
+                if (self.handsOutOurs()) {
+                    self.users = users;
+                    return;
+                }
+            } else if (self.we_spawned) {
+                std.log.warn("the web test server that this runner began on :{d} does not hand out its scripts", .{self.port});
+                return error.ServerWithOtherScripts;
+            } else if (try users.alone()) {
+                // (Between the look at it and the lock somebody may have put the right one there.)
+                if (!self.handsOutOurs()) try self.replace();
+                try users.stay();
+                self.users = users;
+                return;
+            } else if (began.read() >= @as(u64, self.others_window_ms) * std.time.ns_per_ms) {
+                std.log.warn("the web test server on :{d} hands out another {s} or {s} than this runner was made with, and another runner uses it: " ++
+                    "run this again when no other run is under way, or land the scripts first", .{ self.port, std.fs.path.basename(report_url_path), std.fs.path.basename(vendor_url_path) });
+                return error.ServerWithOtherScripts;
+            }
+            users.leave();
+            clock.sleep(probe_interval_ms * std.time.ns_per_ms);
+        }
+    }
+
+    /// The server ends, which nobody uses, and ours takes its place.
+    fn replace(self: *WptServer) !void {
+        const pid = self.pid orelse {
+            std.log.warn("the web test server on :{d} hands out another {s} or {s} than this runner was made with, and {s}/{s} does not say which process it is: " ++
+                "end it and the next runner begins one with its own scripts, or land the scripts first where that server hands out main's", .{ self.port, std.fs.path.basename(report_url_path), std.fs.path.basename(vendor_url_path), self.wpt_root, LOCKFILE_NAME });
+            return error.ServerWithOtherScripts;
+        };
+        std.log.warn("the web test server on :{d} (pid {d}) hands out other scripts than this runner was made with, and nobody uses it: it is ended, and another one begun", .{ self.port, pid });
+        self.launcher.end(self.launcher.context, pid);
+        const asked = clock.Timer.start();
+        for ([_]u16{ self.port, self.https_port, self.h2_port }) |port| while (answersOn(port)) {
+            if (asked.read() >= ready_timeout_ms * std.time.ns_per_ms) {
+                std.log.warn("the web test server (pid {d}) did not end: :{d} still answers", .{ pid, port });
+                return error.ServerWithOtherScripts;
+            }
+            clock.sleep(probe_interval_ms * std.time.ns_per_ms);
+        };
+        self.deleteLockfileNaming(.{ .pid = pid, .port = self.port });
+        self.pid = null;
+        {
+            const spawn_lock = try SpawnLock.acquire(self.wpt_root);
+            defer spawn_lock.release();
+            if (!try self.adoptExisting(0)) try self.spawnServer();
+        }
+        if (!self.handsOutOurs()) return error.ServerWithOtherScripts;
     }
 
     /// Start the WPT server, or adopt the one that is running.
