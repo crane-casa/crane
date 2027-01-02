@@ -181,9 +181,11 @@ const Entry = struct {
     target: ?same_object.Link,
     /// The ID that a reference into this document names (`DocumentState.ids`); `.empty` for none.
     id: ValueId,
-    /// What a queued task will do for it; null when none is. (A task is found by a walk over all that wait, and a page parses its icons one
-    /// after another: each looked through the ones before it.)
+    /// What is still to be done for it, by its task or by a read that comes first (`instanceRootOf`); null for nothing.
     waits: ?Reason = null,
+    /// A task of the loop comes for it. It has nothing to do where a read came first. (Nobody looks for it: that is a walk over all that wait, and each of a page's
+    /// icons looked through the others.)
+    is_queued: bool = false,
 };
 
 /// Why a rebuild was asked for.
@@ -212,11 +214,9 @@ pub fn invalidate(use: *Instance, reason: Reason) void {
 /// `invalidate` for the use element of `entry`.
 fn tell(entry: *Entry, reason: Reason) void {
     if (!entry.use.isLive()) return;
-    if (entry.waits) |before| {
-        if (before == .check) entry.waits = reason;
-        return;
-    }
-    if (RebuildTask.queue(.{entry.use.instance}, .{})) entry.waits = reason else log.debug("a use shadow tree rebuild was not queued", .{});
+    if (!entry.is_queued and !RebuildTask.queue(.{entry.use.instance}, .{})) return log.debug("a use shadow tree rebuild was not queued", .{});
+    entry.is_queued = true;
+    if (entry.waits != .full) entry.waits = reason;
 }
 
 /// `use` left `document` (removed from it, or adopted into another): no
@@ -227,7 +227,6 @@ pub fn forget(use: *Instance, document: *Instance) void {
     const state = stateOf(document, false) orelse return;
     if (state.entries.fetchSwapRemove(use)) |gone| {
         if (instance_bridge.getNodeBase(document)) |base| state.unname(base, gone.value.id);
-        if (gone.value.waits != null) if (RebuildTask.pending(use)) |task| task.cancel();
     }
     _ = state.external.swapRemove(use);
 }
@@ -245,6 +244,9 @@ const RebuildPayload = struct {
 
     pub fn steps(_: *RebuildPayload, held: []const node_holds.TaskHold) void {
         const use = held[0].get() orelse return;
+        const document = (interfaces.Node.get_ownerDocument(use) catch return) orelse return;
+        const entry = entryFor(stateOf(document, false) orelse return, use) orelse return;
+        entry.is_queued = false;
         rebuild(use, .shown) catch |err| log.debug("use shadow tree not built: {}", .{err});
     }
 };
@@ -409,7 +411,7 @@ fn rebuild(use: *Instance, for_: enum { shown, picture }) !void {
     const node = instance_bridge.getNodeBase(use) orelse return;
     const document = (try interfaces.Node.get_ownerDocument(use)) orelse return;
     const state = stateOf(document, false) orelse return;
-    // One that left its document has none, and no task (`forget`).
+    // One that left its document has none (`forget`).
     const waiting = entryFor(state, use) orelse return;
     const reason = waiting.waits orelse return;
     waiting.waits = null;
@@ -634,12 +636,7 @@ fn externalSource(use: *Instance) ?same_object.Link {
 /// update makes it in Blink and WebKit, and such a read asks for one there.
 /// Null for a use element that shows nothing.
 pub fn instanceRootOf(use: *NodeBase) ?*NodeBase {
-    const element = use.registeredInstance() orelse return null;
-    if (RebuildTask.pending(element)) |task| {
-        task.cancel();
-        // (What it waits for is in its entry.)
-        rebuild(element, .shown) catch |err| log.debug("use shadow tree not built: {}", .{err});
-    }
+    if (waits(use)) rebuild(use.registeredInstance().?, .shown) catch |err| log.debug("use shadow tree not built: {}", .{err});
     return presentRootOf(use);
 }
 
@@ -653,7 +650,9 @@ pub fn presentRootOf(use: *NodeBase) ?*NodeBase {
 
 /// Whether the tree of `use` is still to be made or made again, which `instanceRootOf` does at once.
 pub fn waits(use: *NodeBase) bool {
-    return RebuildTask.pending(use.registeredInstance() orelse return false) != null;
+    const document = (use.getNodeDocument() orelse return false).registeredInstance() orelse return false;
+    const entry = entryFor(stateOf(document, false) orelse return false, use.registeredInstance() orelse return false) orelse return false;
+    return entry.waits != null;
 }
 
 /// The use element whose user-agent shadow root `root` is, if it is one.
