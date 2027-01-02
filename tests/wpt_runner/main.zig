@@ -201,19 +201,21 @@ pub const debug = struct {
 /// back their default actions and unblocked (a fault inside the handler then
 /// ends the process with that signal, instead of spinning forever on macOS)
 /// and a SIGALRM deadline is armed for any other hang
-/// (tools/crash_handler.zig PanicHandler). A gc_bench built for chat3's
+/// (tools/crash_handler.zig BoundedStdHandler). A gc_bench built for chat3's
 /// CPU spun 3 h 28 min in its fault handler on chat.local, holding the host.
-pub const panic = crash_handler.PanicHandler(.{ .std = fatal_deadline_s });
+pub const panic = std.debug.FullPanic(crash_handler.BoundedStdHandler(fatal_deadline_s).panic);
 const crash_handler = @import("crash_handler");
 /// Seconds a crash's banner and stack trace may take.
 const fatal_deadline_s = 15;
 
+/// Custom log function that suppresses error logs in non-verbose mode.
+/// This prevents the engine adapter's errors from cluttering the test output.
 pub const std_options: std.Options = .{
     // Control log level based on -Dwpt-debug build flag
     // When debug is disabled (default), only show warnings and errors
     // When debug is enabled, show all log levels including debug
     .log_level = if (wpt_options.debug_enabled) .debug else .warn,
-    .logFn = @import("log_function").logFn,
+    .logFn = wptLogFn,
     // No thread-local signal stack: Zig std's default (`signal_stack_size`,
     // 1 << 18) is a 256 KB thread-local array, which every thread that touches
     // any thread-local pays for - V8's worker threads included, which never use
@@ -248,21 +250,30 @@ pub fn detachThreadSignalStack(handle: usize) void {
     @import("platform").detachSignalStack(.{ .handle = handle });
 }
 
-/// Before each line of the log (src/base/log_function.zig): whether it is written. In
-/// non-verbose mode the error lines of the engine adapter are not: a test that fails has
-/// them, and they would clutter the output.
-pub fn beforeLogLine(level: std.log.Level, scope: []const u8) bool {
+fn wptLogFn(
+    comptime level: std.log.Level,
+    comptime scope: @TypeOf(.enum_literal),
+    comptime format: []const u8,
+    args: anytype,
+) void {
     runner_allocator.noteLog(level, scope);
-    return verbose_mode or level != .err or !std.mem.eql(u8, scope, @tagName(engine.log_scope));
-}
 
-/// A double free (or a mismatched free) names the file it happened in.
-/// The leak reports at the end are named by printLeaksByFile instead.
-/// Never under the attribution's lock: it is held only around its map,
-/// and the DebugAllocator reports from inside the child's free.
-pub fn afterLogLine(level: std.log.Level, scope: []const u8, format: []const u8) void {
-    if (level != .err or !std.mem.eql(u8, scope, runner_allocator.debug_allocator_scope) or std.mem.find(u8, format, "leaked") != null) return;
-    if (attribution) |*a| std.log.defaultLog(.err, .wpt_runner, "the DebugAllocator report above came while running {s}", .{a.currentFile()});
+    // In non-verbose mode, suppress error-level logs from the engine adapter.
+    // These are expected during test execution (test failures cause JS errors)
+    if (!verbose_mode and level == .err and scope == engine.log_scope) {
+        return;
+    }
+
+    // Use default implementation for everything else
+    std.log.defaultLog(level, scope, format, args);
+
+    // A double free (or a mismatched free) names the file it happened in.
+    // The leak reports at the end are named by printLeaksByFile instead.
+    // Never under the attribution's lock: it is held only around its map,
+    // and the DebugAllocator reports from inside the child's free.
+    if (level == .err and scope == .DebugAllocator and comptime std.mem.indexOf(u8, format, "leaked") == null) {
+        if (attribution) |*a| std.log.defaultLog(.err, .wpt_runner, "the DebugAllocator report above came while running {s}", .{a.currentFile()});
+    }
 }
 
 /// The attribution's summary, before the DebugAllocator's leak reports: one

@@ -32,7 +32,7 @@ pub const build_info: crash_handler.BuildInfo = .{
     .git_sha = "deadbeef0",
 };
 
-pub const panic = crash_handler.PanicHandler(.{ .crane = build_info });
+pub const panic = crash_handler.PanicHandler(build_info);
 
 pub const debug = struct {
     pub const handleSegfault = crash_handler.handleSegfault;

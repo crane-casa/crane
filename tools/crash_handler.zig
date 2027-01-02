@@ -1,7 +1,7 @@
 //! Custom panic and fatal-signal crash handler for the shipped `crane` CLI.
 //!
 //! Exports:
-//! - `PanicHandler(comptime whose)` -> `pub const panic = crash_handler.PanicHandler(.{ .crane = build_info });`
+//! - `PanicHandler(comptime info)` -> `pub const panic = crash_handler.PanicHandler(build_info);`
 //! - `handleSegfault` -> `pub const debug = struct { pub const handleSegfault = crash_handler.handleSegfault; };`
 //! - `SelfInfo` -> beside it, in a program its linker optimizes as one: std's trace reader, able to name a function inlined from another unit.
 //! - `installSignalHandlers(info)` -> installs POSIX handlers for SIGSEGV, SIGABRT,
@@ -1543,23 +1543,12 @@ pub fn writeFooter(writer: *std.Io.Writer) std.Io.Writer.Error!void {
     try writer.writeAll("========================================================================\n");
 }
 
-/// Whose panic a program has: Crane's, with what the program says of itself, or Zig std's, in so
-/// many seconds (`BoundedStdHandler`).
-pub const Whose = union(enum) { crane: BuildInfo, std: u32 };
-
-/// Build a `root.panic` namespace carrying `whose` at comptime so even an
+/// Build a `root.panic` namespace carrying `info` at comptime so even an
 /// early panic before `main` reports the exact Crane version and commit SHA.
-/// It is for every program around the browser, std's panic too: each function with a check in it
-/// calls this one by its name, so the browser is the same functions in all of them, and a build
-/// makes those once (GitHub #2040).
-pub fn PanicHandler(comptime whose: Whose) type {
+pub fn PanicHandler(comptime info: BuildInfo) type {
     const Impl = struct {
         fn call(msg: []const u8, first_trace_addr: ?usize) noreturn {
             @branchHint(.cold);
-            const info = switch (whose) {
-                .crane => |info| info,
-                .std => |seconds| BoundedStdHandler(seconds).panic(msg, first_trace_addr),
-            };
             unblockFatalSignals();
 
             const prev = crash_stage.swap(1, .seq_cst);
@@ -1987,7 +1976,6 @@ fn stderrTakesAWrite() bool {
 /// (`writeLoadedAt`), then std's handler. A tool declares
 ///     pub const debug = struct { pub const handleSegfault = crash_handler.BoundedStdHandler(15).handleSegfault; };
 ///     pub const panic = std.debug.FullPanic(crash_handler.BoundedStdHandler(15).panic);
-/// or, with the browser in it, `crash_handler.PanicHandler(.{ .std = 15 })`.
 pub fn BoundedStdHandler(comptime deadline_s: u32) type {
     return struct {
         pub fn handleSegfault(addr: ?usize, name: []const u8, opt_ctx: ?std.debug.CpuContextPtr) noreturn {

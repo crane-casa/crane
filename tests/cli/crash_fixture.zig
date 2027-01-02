@@ -12,7 +12,7 @@ pub const build_info: crash_handler.BuildInfo = .{
     .git_sha = "deadbeef0",
 };
 
-pub const panic = crash_handler.PanicHandler(.{ .crane = build_info });
+pub const panic = crash_handler.PanicHandler(build_info);
 
 pub const debug = struct {
     pub const handleSegfault = segfaultHandler;
@@ -482,5 +482,5 @@ fn cliPanicAtShortDeadline() noreturn {
         info.fatal_deadline_s = 1;
         break :info info;
     };
-    crash_handler.PanicHandler(.{ .crane = short_deadline }).call("intentional crash fixture panic", null);
+    crash_handler.PanicHandler(short_deadline).call("intentional crash fixture panic", null);
 }
