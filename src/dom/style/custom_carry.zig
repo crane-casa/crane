@@ -253,7 +253,13 @@ pub fn carry(job: *Job, from: *NodeBase, serial: u32, old: ?*CustomProperties, s
         const state = element_style.existingOfNode(child) orelse continue;
         const cached = if (state.cached) |*c| c else continue;
         // Resolved again when it is read, and so is what has its values from it.
-        if (cached.@"volatile" or cached.parent_serial != at.serial) continue;
+        if (cached.@"volatile") continue;
+        // This one too, for what the element above was last made again for: an animation's sake alone maybe, which is no style change event. Now there is one, and nothing else
+        // says so of it, as that element keeps its numbers: its transitions would not begin, nor those below it (GitHub #2676).
+        if (cached.parent_serial != at.serial) {
+            if (!cached.invalidated and !invalidation.markReader(child, state, job.document, from)) return false;
+            continue;
+        }
         if (!cached.validFor(job.key, cached.deps.was_focused)) {
             // Not where only a state made it stale: it stands again once that is back.
             if (cached.awaitsState(job.key) and !invalidation.markReader(child, state, job.document, from)) return false;
@@ -273,7 +279,9 @@ pub fn carry(job: *Job, from: *NodeBase, serial: u32, old: ?*CustomProperties, s
         // Its pseudo-elements' styles have theirs from it. The element is resolved again
         // where one of them reads a name, and all of them with it: an update walks elements.
         const boxes_stand = for (state.pseudo.items) |*pseudo| {
-            if (pseudo.cached.@"volatile" or pseudo.cached.parent_serial != cached.serial) continue;
+            if (pseudo.cached.@"volatile") continue;
+            // (As of a child.)
+            if (pseudo.cached.parent_serial != cached.serial) if (pseudo.cached.invalidated) continue else break false;
             if (!pseudo.cached.validFor(job.key, false)) if (pseudo.cached.awaitsState(job.key)) break false else continue;
             if (job.reads(&pseudo.cached, was, cached.style.custom)) break false;
             try job.give(&pseudo.cached, was, cached.style.custom);

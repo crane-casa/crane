@@ -19,6 +19,8 @@ pub const script =
     \\    'filter': ['none', 'blur(3px)', 'hue-rotate(-90deg)'], 'box-shadow': ['none', '1px 1px red', 'inset 2px 2px 3px blue'], '--v': ['1px', '3px'], '--l': ['1px', '30px'], 'padding-left': ['0px', 'var(--l)', '5px'],
     \\  };
     \\  const names = Object.keys(values);
+    \\  // (A keyframe has the names that a script has for a property: one with a hyphen says nothing.)
+    \\  const keyframeName = (name) => name.startsWith('--') ? name : name.replace(/-./g, (part) => part[1].toUpperCase());
     \\  // What an element in each row has by a rule of its own, whatever goes on above it: values that what is above it has too now and then, and a transition that none of them ever begins.
     \\  const own = { 'color': 'rgb(255, 0, 0)', 'font-size': '20px', 'line-height': '20px', 'visibility': 'visible', '--l': '1px', '--v': '1px' }, owns = Object.values(own).join('|');
     \\  const declaration = () => { const name = pick(names); return `${name}: ${pick(values[name])}`; };
@@ -63,7 +65,7 @@ pub const script =
     \\      case 8: { const name = pick(names); return [where + 'without ' + name, all((e) => e.style.removeProperty(name))]; }
     \\      case 9: case 10: { const t = transition(); return [where + 'transition: ' + t, all((e) => { e.style.transition = t; })]; }
     \\      case 11: return [where + 'without transition', all((e) => { e.style.transition = ''; })];
-    \\      case 12: { const name = pick(names), value = pick(values[name]), d = r(2) * 1e5; return [where + `animates ${name} to ${value} in ${d}`, all((e) => e.animate({ [name]: value }, { duration: d, fill: 'both' }))]; }
+    \\      case 12: { const name = pick(names), value = pick(values[name]), d = r(2) * 1e5; return [where + `animates ${name} to ${value} in ${d}`, all((e) => e.animate({ [keyframeName(name)]: value }, { duration: d, fill: 'both' }))]; }
     \\      case 13: { const goes = r(3); return [where + (goes ? 'goes and comes' : 'moves'), () => { if (goes) { three.forEach(({ e }) => e.remove()); document.body.offsetWidth; } three.forEach(({ box, e }) => box.append(e)); }]; }
     \\      case 14: { const display = pick(['none', '']); return [where + 'box display: ' + display, () => three.forEach(({ box }) => { box.style.display = display; })]; }
     \\      // (A script is handed those of all three: from here on they are the same kind.)
