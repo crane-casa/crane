@@ -18,8 +18,12 @@ const dropping = @import("dropping");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const fragments = @import("fragments.zig");
+const moves = @import("moved.zig");
 
 const Allocator = std.mem.Allocator;
+const tiny = @import("column_units.zig").tiny;
+/// As many sheets as what is moved may come to: where a page ends that goes on without an end (column_breaks.zig `most_columns`).
+const most = 10_000;
 const Index = box_tree.Index;
 const LayoutStyle = platform.LayoutStyle;
 const Rect = platform.Rect;
@@ -48,6 +52,8 @@ pub const Sheets = struct {
     tall: std.AutoArrayHashMapUnmanaged(Index, Tall) = .empty,
     /// What stands on lines one of which is higher than a sheet: on which sheets, and where the layout has what is there.
     lined: std.AutoArrayHashMapUnmanaged(Index, std.ArrayList(Slice)) = .empty,
+    /// The boxes that `position: relative` or a transform moves over an end of their sheet, each the outermost one: on which sheets, and that where the layout has it (`findMoved`).
+    moved: std.AutoArrayHashMapUnmanaged(Index, std.ArrayList(Slice)) = .empty,
     /// The headers and the footers of tables that are said again, and how much further down or up each time.
     headers: std.AutoArrayHashMapUnmanaged(Index, std.ArrayList(f64)) = .empty,
 
@@ -57,7 +63,13 @@ pub const Sheets = struct {
     pub const Tall = struct { first: u32, more: u32, at: u32 };
 
     /// Sheet `sheet` has what of a line goes on there that is on sheet `at` in the layout.
-    pub const Slice = struct { at: u32, sheet: u32 };
+    pub const Slice = struct {
+        at: u32,
+        sheet: u32,
+        /// From where to where that is in the layout, down the page: of a box with a piece on each sheet the next one's may be as near.
+        from: f64 = -std.math.inf(f64),
+        to: f64 = std.math.inf(f64),
+    };
 
     pub fn deinit(self: *Sheets) void {
         self.all.deinit(self.allocator);
@@ -68,6 +80,8 @@ pub const Sheets = struct {
         for (self.lined.values()) |*all| all.deinit(self.allocator);
         self.lined.deinit(self.allocator);
         self.headers.deinit(self.allocator);
+        self.forgetMoved();
+        self.moved.deinit(self.allocator);
     }
 
     /// The layout begins again.
@@ -176,6 +190,155 @@ pub const Sheets = struct {
         for (slices) |*one| self.uses(one.sheet);
     }
 
+    fn forgetMoved(self: *Sheets) void {
+        for (self.moved.values()) |*all| all.deinit(self.allocator);
+        dropping.all(&self.moved);
+    }
+
+    /// The layout is done: what `position: relative` and the transforms move goes on on the sheets that it comes to, and there are as many as that takes, as Chrome 160, Firefox 162 and Safari 27.3
+    /// print it. (CSS Overflow 3 2.2 counts a box where it is moved to, and CSS Paged Media 3 says nothing of it.)
+    ///
+    /// APPROXIMATION: a box that is transformed and on several sheets stays within what each of its pieces has there, and the borders of a table that collapse are where nothing moved it.
+    pub fn findMoved(self: *Sheets, tree: *const Tree, frame: fragments.Frame) Allocator.Error!void {
+        if (!tree.any_moved and tree.offsets.count() == 0) return;
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        var finder: Finder = .{ .sheets = self, .tree = tree, .frame = frame, .gap = self.gap(), .scratch = arena.allocator() };
+        var left: std.ArrayList(Index) = .empty;
+        try left.append(self.allocator, self.page);
+        defer left.deinit(self.allocator);
+        while (left.pop()) |index| {
+            defer _ = arena.reset(.retain_capacity);
+            if (!try finder.look(index)) continue;
+            var it = tree.children(index);
+            while (it.next()) |child| try left.append(self.allocator, child);
+        }
+    }
+
+    const Finder = struct {
+        sheets: *Sheets,
+        tree: *const Tree,
+        frame: fragments.Frame,
+        gap: f64,
+        /// For one box.
+        scratch: Allocator,
+
+        /// Whether what is in box `index` is to be looked at too, and is not done with it.
+        fn look(self: *Finder, index: Index) Allocator.Error!bool {
+            const tree = self.tree;
+            const box = tree.get(index);
+            if (box.out_of_flow == .fixed) return false;
+            const is_parted = if (tree.piecesOf(index)) |pieces| pieces.len > 1 else false;
+            // (Down the page: to the side it stays on its sheet.)
+            const down = self.movedDown(index);
+            const clips = fragments.clipsAt(tree, index)[if (tree.page.crosses) 0 else 1] or fragments.isScrollContainer(tree, index);
+            if (box.isTransformed() or clips or self.sheets.tall.contains(index)) {
+                // All of it is moved as one; and what is moved in a box that clips it does not leave that.
+                if (!is_parted and (box.isTransformed() or down != 0)) if (try self.reachOf(index, down)) |found| {
+                    const slices = try self.slicesOf(&.{found});
+                    if (slices.len != 0) {
+                        const entry = try self.sheets.moved.getOrPutValue(self.sheets.allocator, index, .empty);
+                        try entry.value_ptr.appendSlice(self.sheets.allocator, slices);
+                        for (slices) |*one| self.sheets.uses(one.sheet);
+                    }
+                };
+                return false;
+            }
+            if (down == 0 or self.sheets.lined.contains(index)) return true;
+            var places: std.ArrayList(Place) = .empty;
+            for (try fragments.placesOf(tree, self.frame, index, self.scratch)) |place| {
+                const own = self.sheets.offPaper(tree, place);
+                if (own.width > 0 and own.height > 0) try places.append(self.scratch, .{ .from = own.y, .to = own.y + own.height, .at = self.sheets.nearestTo(own.y - down, self.gap) });
+            }
+            const slices = try self.slicesOf(places.items);
+            if (slices.len != 0) try self.sheets.keepLines(index, slices);
+            return true;
+        }
+
+        /// From where to where something is, as the lines of the page have it, and the sheet that it would be on if nothing moved it.
+        const Place = struct { from: f64, to: f64, at: u32 };
+
+        /// By how much `position: relative` has box `index` further down the page, with all that it is in.
+        fn movedDown(self: *const Finder, index: Index) f64 {
+            const tree = self.tree;
+            if (tree.offsets.count() == 0) return 0;
+            var by: platform.Point = .{};
+            var at = index;
+            while (at != box_tree.none) : (at = tree.containingBlock(at)) {
+                const own = tree.relativeOffsetOf(at);
+                by = .{ .x = by.x + own.x, .y = by.y + own.y };
+            }
+            const none = self.sheets.offPaper(tree, .{});
+            return self.sheets.offPaper(tree, .{ .x = by.x, .y = by.y }).y - none.y;
+        }
+
+        /// Around all that is seen of box `index` and of what goes with it. Null: nothing has a size, or it would be on several sheets.
+        fn reachOf(self: *const Finder, index: Index, down: f64) Allocator.Error!?Place {
+            const tree = self.tree;
+            const matrices: moves.Matrices = .{ .tree = tree, .frame = self.frame };
+            var at: ?u32 = null;
+            var out: ?[2]f64 = null;
+            var left: std.ArrayList(Index) = .empty;
+            try left.append(self.scratch, index);
+            while (left.pop()) |one| {
+                for (try fragments.placesOf(tree, self.frame, one, self.scratch)) |place| {
+                    const sheet = self.sheets.nearestTo(self.sheets.offPaper(tree, place).y - down, self.gap);
+                    if (at != null and at.? != sheet) return null;
+                    at = sheet;
+                    if (!(place.width > 0 and place.height > 0)) continue;
+                    const seen = self.sheets.offPaper(tree, matrices.seen(one, place));
+                    if (!std.math.isFinite(seen.y + seen.height)) continue;
+                    const was = out orelse .{ seen.y, seen.y + seen.height };
+                    out = .{ @min(was[0], seen.y), @max(was[1], seen.y + seen.height) };
+                }
+                if (fragments.clipsAt(tree, one)[if (tree.page.crosses) 0 else 1] or fragments.isScrollContainer(tree, one)) continue;
+                var it = tree.children(one);
+                while (it.next()) |child| if (tree.isHeldIn(child, index)) try left.append(self.scratch, child);
+            }
+            const all = out orelse return null;
+            return .{ .from = all[0], .to = all[1], .at = at.? };
+        }
+
+        /// The sheets that these come to. None, where each stays on its own.
+        fn slicesOf(self: *const Finder, places: []const Place) Allocator.Error![]const Slice {
+            const sheets = self.sheets;
+            var out: std.ArrayList(Slice) = .empty;
+            var leaves = false;
+            for (places) |*place| {
+                const top = sheets.areaOf(place.at).y;
+                if (place.from >= top - tiny and place.to <= top + sheets.heightOf(place.at) + tiny) {
+                    try self.add(&out, place, place.at);
+                    continue;
+                }
+                leaves = true;
+                // How far down it is below all sheets before the first one: nothing is between two of them.
+                const from = sheets.heightBefore(place.at) + place.from - top;
+                const to = from + place.to - place.from;
+                var above: f64 = 0;
+                for (0..most) |sheet| {
+                    if (above >= to - tiny) break;
+                    above += sheets.heightOf(@intCast(sheet));
+                    if (above > from + tiny) try self.add(&out, place, @intCast(sheet));
+                }
+            }
+            return if (leaves) out.items else &.{};
+        }
+
+        fn add(self: *const Finder, out: *std.ArrayList(Slice), place: *const Place, sheet: u32) Allocator.Error!void {
+            // (What sticks out of it goes on as far as anything does.)
+            const from, const to = .{ place.from - self.gap / 2, place.to + self.gap / 2 };
+            var k = out.items.len;
+            while (k > 0 and out.items[k - 1].at == place.at) {
+                k -= 1;
+                const own = &out.items[k];
+                if (own.sheet != sheet) continue;
+                own.from, own.to = .{ @min(own.from, from), @max(own.to, to) };
+                return;
+            }
+            try out.append(self.scratch, .{ .at = place.at, .sheet = sheet, .from = from, .to = to });
+        }
+    };
+
     /// How much further down what goes on on sheet `sheet` is there than in the layout, which has it on sheet `at`: nothing is between two sheets in what nobody parts.
     fn between(self: *const Sheets, at: u32, sheet: u32) f64 {
         return self.areaOf(sheet).y - self.areaOf(at).y - (self.heightBefore(sheet) - self.heightBefore(at));
@@ -240,6 +403,7 @@ pub const Sheets = struct {
         dropping.all(&self.tall);
         for (self.headers.values()) |*all| dropping.all(all);
         for (self.lined.values()) |*all| dropping.all(all);
+        self.forgetMoved();
     }
 
     /// `rect` of the page's lines as it lies in the list.
@@ -423,7 +587,8 @@ pub const Copies = struct {
         const has_tall = sheets.tall.count() != 0;
         const has_headers = sheets.headers.count() != 0;
         const has_lined = sheets.lined.count() != 0;
-        if (!tree.has_fixed and !has_tall and !has_headers and !has_lined) return null;
+        const has_moved = sheets.moved.count() != 0;
+        if (!tree.has_fixed and !has_tall and !has_headers and !has_lined and !has_moved) return null;
         var out: ?Many = null;
         if (has_lined) if (sheets.lined.get(index)) |all| if (all.items.len != 0) {
             out = .{ .box = index, .count = @intCast(all.items.len), .slices = all.items };
@@ -438,6 +603,9 @@ pub const Copies = struct {
             };
             if (has_headers) if (sheets.headers.get(at)) |all| if (all.items.len != 0 and tree.isHeldIn(index, at)) {
                 out = .{ .box = at, .count = @intCast(all.items.len + 1), .down = all.items };
+            };
+            if (has_moved) if (sheets.moved.get(at)) |all| if (all.items.len != 0 and tree.isHeldIn(index, at)) {
+                out = .{ .box = at, .count = @intCast(all.items.len), .slices = all.items };
             };
             if (is_top) break;
         }
@@ -454,6 +622,10 @@ pub const Copies = struct {
         const area: ?Rect = if (at != null) area: {
             // (Beside what is printed on it is seen as anything else is that sticks out.)
             var own = sheets.areaOf(sheet);
+            if (many.slices) |slices| {
+                const from, const to = .{ @max(own.y, slices[n].from + down), @min(own.y + own.height, slices[n].to + down) };
+                own.y, own.height = .{ from, @max(0, to - from) };
+            }
             own.x -= platform.max_layout_length;
             own.width += 2 * platform.max_layout_length;
             break :area sheets.onPaper(self.tree, own);
