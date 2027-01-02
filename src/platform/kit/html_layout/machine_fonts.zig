@@ -170,7 +170,9 @@ pub fn linesOf(face: *const Face, character: u21) ?*const Face {
     // A font with one ideograph has those of its page, and one with one kana has all.
     const one: u21 = switch (character) {
         0x3040...0x30FF => 0x3042,
-        0x2E80...0x303F, 0x3100...0xA4CF => 0x4E00,
+        // (The letters of Korean are in the fonts of its syllables.)
+        0x3131...0x318E => 0xAC00,
+        0x2E80...0x303F, 0x3100...0x3130, 0x318F...0xA4CF => 0x4E00,
         else => character,
     };
     const table = &machine.whose[if (is_picture) pictures else kindOf(face)];
