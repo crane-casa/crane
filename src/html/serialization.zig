@@ -82,20 +82,20 @@ fn isVoid(name: []const u8) bool {
 
 const Declaration = struct { prefix: []const u8, namespace: ?[]const u8 };
 
-/// A prefix that stands for a namespace; one that is hidden has another behind it that says something else.
-const Binding = struct { prefix: []const u8, namespace: ?[]const u8, is_hidden: bool = false };
+/// What a prefix stands for; one that is hidden has another behind it that says something else.
+const Binding = struct { namespace: ?[]const u8, is_hidden: bool = false };
 
-const Names = latest.Latest([]const u8, latest.Letters);
-const AttributeNames = latest.Latest(latest.Expanded, latest.Expanded.Context);
+const AttributeNames = latest.Latest(latest.Expanded, void, latest.Expanded.Context);
 
 const Writer = struct {
     allocator: std.mem.Allocator,
     well_formed: bool,
     output: std.ArrayList(u8) = .empty,
-    bindings: std.ArrayList(Binding) = .empty,
-    /// The prefixes of `bindings`, and their namespaces ("" for none), at the same places.
-    prefixes: Names = .{},
-    namespaces: Names = .{},
+    /// The prefixes that stand for something here, and their namespaces ("" for none) at the same places.
+    prefixes: latest.Latest([]const u8, Binding, latest.Letters) = .{},
+    namespaces: latest.Latest([]const u8, void, latest.Letters) = .{},
+    /// The names of the attributes that the element being written has so far; filled only when `well_formed`.
+    attribute_names: AttributeNames = .{},
     generated: std.ArrayList([]u8) = .empty,
     prefix_index: usize = 1,
     /// The containers whose children are being written, innermost last: the
@@ -147,9 +147,9 @@ const Writer = struct {
         };
         self.open.deinit(self.allocator);
         self.output.deinit(self.allocator);
-        self.bindings.deinit(self.allocator);
         self.prefixes.deinit(self.allocator);
         self.namespaces.deinit(self.allocator);
+        self.attribute_names.deinit(self.allocator);
         for (self.generated.items) |s| self.allocator.free(s);
         self.generated.deinit(self.allocator);
     }
@@ -298,7 +298,7 @@ const Writer = struct {
             .prefix_string = null,
             .prefix = null,
             .name = "",
-            .scope_start = self.bindings.items.len,
+            .scope_start = self.prefixes.len(),
         };
         var end_owned = true;
         defer if (end_owned) end.deinit();
@@ -375,9 +375,8 @@ const Writer = struct {
         try self.qualified(prefix, name);
         if (declare) |binding| try self.namespaceAttribute(binding);
         index = 0;
-        var names: AttributeNames = .{};
-        defer names.deinit(self.allocator);
-        while (dom.element_attributes.at(value, index)) |attr| : (index += 1) try self.xmlAttribute(&names, attr, scope_start, ignore_default);
+        self.attribute_names.clear(self.allocator);
+        while (dom.element_attributes.at(value, index)) |attr| : (index += 1) try self.xmlAttribute(attr, scope_start, ignore_default);
         // XML element steps 14–17.
         const empty = (try interfaces.Node.get_firstChild(value)) == null;
         if (empty and (!same(ns, html_ns) or isVoid(name) or std.mem.eql(u8, name, "menuitem"))) {
@@ -404,10 +403,11 @@ const Writer = struct {
         // but redeclares it instead. Blink's NamespaceContext does this
         // with a prefix-to-URI map alongside its URI-to-prefix candidates.
         // https://wpt.fyi/results/domparsing/XMLSerializer-serializeToString.html?sha=df642c4142
-        if (prefix) |own| if (self.localPrefix(0, own)) |binding| if (same(binding.namespace, namespace)) return binding.prefix;
+        if (prefix) |own| if (self.found(own, namespace)) return own;
         var next = self.namespaces.find(namespace orelse "");
         while (next) |at| {
-            if (!self.bindings.items[at].is_hidden) return self.bindings.items[at].prefix;
+            const bound = &self.prefixes.entries.items[at];
+            if (!bound.value.is_hidden) return bound.key;
             next = self.namespaces.entries.items[at].before;
         }
         return null;
@@ -416,28 +416,26 @@ const Writer = struct {
     /// The binding of `prefix` in scope, where it is none before `start`.
     fn localPrefix(self: *const Writer, start: usize, prefix: []const u8) ?*const Binding {
         const at = self.prefixes.find(prefix) orelse return null;
-        return if (at >= start) &self.bindings.items[at] else null;
+        return if (at >= start) &self.prefixes.entries.items[at].value else null;
     }
 
     /// `prefix` stands for `namespace` from here on, until `unbind`. Both are BORROWED until then.
     fn bind(self: *Writer, prefix: []const u8, namespace: ?[]const u8) std.mem.Allocator.Error!void {
-        try self.bindings.ensureUnusedCapacity(self.allocator, 1);
-        const at = self.bindings.items.len;
+        const at = self.prefixes.len();
+        const hides = try self.prefixes.push(self.allocator, prefix, .{ .namespace = namespace });
         errdefer self.prefixes.popTo(at);
-        const hides = try self.prefixes.push(self.allocator, prefix);
-        _ = try self.namespaces.push(self.allocator, namespace orelse "");
-        if (hides) |hidden| self.bindings.items[hidden].is_hidden = true;
-        self.bindings.appendAssumeCapacity(.{ .prefix = prefix, .namespace = namespace });
+        _ = try self.namespaces.push(self.allocator, namespace orelse "", {});
+        if (hides) |hidden| self.prefixes.entries.items[hidden].value.is_hidden = true;
     }
 
     /// The bindings from `start` on end, with their element.
     fn unbind(self: *Writer, start: usize) void {
+        if (self.prefixes.len() == start) return;
         for (self.prefixes.entries.items[start..]) |*ended| if (ended.before) |hidden| {
-            self.bindings.items[hidden].is_hidden = false;
+            self.prefixes.entries.items[hidden].value.is_hidden = false;
         };
         self.prefixes.popTo(start);
         self.namespaces.popTo(start);
-        self.bindings.shrinkRetainingCapacity(start);
     }
 
     fn generatePrefix(self: *Writer, namespace: ?[]const u8) ![]const u8 {
@@ -464,9 +462,9 @@ const Writer = struct {
         try self.attribute(if (binding.prefix.len == 0) null else "xmlns", if (binding.prefix.len == 0) "xmlns" else binding.prefix, binding.namespace orelse "");
     }
 
-    fn xmlAttribute(self: *Writer, names: *AttributeNames, attr: dom.element_attributes.Attribute, start: usize, ignore_default: bool) !void {
+    fn xmlAttribute(self: *Writer, attr: dom.element_attributes.Attribute, start: usize, ignore_default: bool) !void {
         // XML attributes steps 3.1–3.4: uniqueness by (namespace, local name).
-        if (self.well_formed and try names.push(self.allocator, .{ .namespace = attr.namespace, .local = attr.local_name }) != null) return error.InvalidStateError;
+        if (self.well_formed and try self.attribute_names.push(self.allocator, .{ .namespace = attr.namespace, .local = attr.local_name }, {}) != null) return error.InvalidStateError;
         var prefix: ?[]const u8 = null;
         if (attr.namespace) |ns| {
             prefix = self.preferred(attr.prefix, ns);

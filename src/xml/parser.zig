@@ -208,7 +208,7 @@ const OpenElement = struct {
     bindings_mark: usize,
 };
 
-/// An attribute's value, in `Parser.values`; its name, as it is written, is in `Parser.raw_names`.
+/// An attribute's value, in `Parser.values`; its key is its name as it is written.
 const RawValue = struct { start: usize, end: usize };
 
 /// One attribute's, by its name in an element's `Declarations`.
@@ -231,14 +231,12 @@ pub const Parser = struct {
     frames: std.ArrayList(Frame) = .empty,
     elements: std.ArrayList(OpenElement) = .empty,
     /// The prefixes in scope, "" for the default namespace, and what each stands for: null where `xmlns=""` undeclares the default one.
-    prefixes: latest.Latest([]const u8, latest.Letters) = .{},
-    prefix_uris: std.ArrayList(?[]const u8) = .empty,
+    prefixes: latest.Latest([]const u8, ?[]const u8, latest.Letters) = .{},
     text_buffer: std.ArrayList(u8) = .empty,
     values: std.ArrayList(u8) = .empty,
-    raw_names: latest.Latest([]const u8, latest.Letters) = .{},
-    raw_values: std.ArrayList(RawValue) = .empty,
+    raw_attributes: latest.Latest([]const u8, RawValue, latest.Letters) = .{},
     /// The attributes of a tag that have a prefix.
-    prefixed: latest.Latest(latest.Expanded, latest.Expanded.Context) = .{},
+    prefixed: latest.Latest(latest.Expanded, void, latest.Expanded.Context) = .{},
     attributes: std.ArrayList(Attribute) = .empty,
     entities: std.StringHashMapUnmanaged(Entity) = .empty,
     parameter_entities: std.StringHashMapUnmanaged(Entity) = .empty,
@@ -278,11 +276,9 @@ pub const Parser = struct {
         self.frames.deinit(a);
         self.elements.deinit(a);
         self.prefixes.deinit(a);
-        self.prefix_uris.deinit(a);
         self.text_buffer.deinit(a);
         self.values.deinit(a);
-        self.raw_names.deinit(a);
-        self.raw_values.deinit(a);
+        self.raw_attributes.deinit(a);
         self.prefixed.deinit(a);
         self.attributes.deinit(a);
         self.entities.deinit(a);
@@ -298,7 +294,6 @@ pub const Parser = struct {
         self.frames.clearRetainingCapacity();
         self.elements.clearRetainingCapacity();
         self.prefixes.clear(self.allocator);
-        self.prefix_uris.clearRetainingCapacity();
         self.text_buffer.clearRetainingCapacity();
         self.entities.clearRetainingCapacity();
         self.parameter_entities.clearRetainingCapacity();
@@ -1047,8 +1042,7 @@ pub const Parser = struct {
         p.pos += 1;
         const qualified = p.name() orelse return self.fail("StartTag: invalid element name", .{});
         const decls: ?*const Declarations = if (self.attribute_declarations.count() == 0) null else self.attribute_declarations.getPtr(qualified);
-        self.raw_names.clear(self.allocator);
-        self.raw_values.clearRetainingCapacity();
+        self.raw_attributes.clear(self.allocator);
         self.values.clearRetainingCapacity();
         var empty = false;
         while (true) {
@@ -1080,8 +1074,7 @@ pub const Parser = struct {
                 if (!decl.cdata) self.normalizeAttributeSpaces(value_start);
             };
             // WFC: Unique Att Spec.
-            if (try self.raw_names.push(self.allocator, attr_name) != null) return self.fail("Attribute {s} redefined", .{attr_name});
-            try self.raw_values.append(self.allocator, .{ .start = value_start, .end = self.values.items.len });
+            if (try self.raw_attributes.push(self.allocator, attr_name, .{ .start = value_start, .end = self.values.items.len }) != null) return self.fail("Attribute {s} redefined", .{attr_name});
         }
         const line = self.lineAt();
         cur.pos = p.pos;
@@ -1089,13 +1082,12 @@ pub const Parser = struct {
         // Namespace defaults must be present before processNamespaces.
         if (decls) |of_element| for (of_element.keys(), of_element.values()) |declared, decl| {
             const default = decl.default orelse continue;
-            if (self.raw_names.find(declared) != null) continue;
+            if (self.raw_attributes.find(declared) != null) continue;
             // One declaration gives them to any number of elements: they are replacement text, as an entity's is.
             try self.spend(declared.len + default.len);
             const value_start = self.values.items.len;
             try self.values.appendSlice(self.allocator, default);
-            _ = try self.raw_names.push(self.allocator, declared);
-            try self.raw_values.append(self.allocator, .{ .start = value_start, .end = self.values.items.len });
+            _ = try self.raw_attributes.push(self.allocator, declared, .{ .start = value_start, .end = self.values.items.len });
         };
         const name = try self.processNamespaces(qualified);
         const Sink = @typeInfo(@TypeOf(sink)).pointer.child;
@@ -1105,7 +1097,7 @@ pub const Parser = struct {
         if (self.elements.items.len >= max_element_depth) return self.fail("Excessive node nesting.", .{});
         if (empty) {
             if (@hasDecl(Sink, "endElement")) try sink.endElement(name.element);
-            self.unbind(name.mark);
+            self.prefixes.popTo(name.mark);
         } else {
             try self.elements.append(self.allocator, .{ .name = name.element, .line = line, .bindings_mark = name.mark });
         }
@@ -1278,7 +1270,7 @@ pub const Parser = struct {
         cur.pos = p.pos;
         const Sink = @typeInfo(@TypeOf(sink)).pointer.child;
         if (@hasDecl(Sink, "endElement")) try sink.endElement(open.name);
-        self.unbind(open.bindings_mark);
+        self.prefixes.popTo(open.bindings_mark);
         _ = self.elements.pop();
     }
 
@@ -1291,10 +1283,10 @@ pub const Parser = struct {
     /// and its attributes (Namespaces in XML §5-§6), into `attributes`.
     fn processNamespaces(self: *Parser, qualified: []const u8) anyerror!Processed {
         const mark = self.prefixes.len();
-        errdefer self.unbind(mark);
-        for (self.raw_names.entries.items, self.raw_values.items) |*named, raw| {
-            const written = named.key;
-            const value = self.values.items[raw.start..raw.end];
+        errdefer self.prefixes.popTo(mark);
+        for (self.raw_attributes.entries.items) |*raw| {
+            const written = raw.key;
+            const value = self.values.items[raw.value.start..raw.value.end];
             if (std.mem.eql(u8, written, "xmlns")) {
                 // A default namespace declaration; "" undeclares it.
                 if (std.mem.eql(u8, value, xml_namespace) or std.mem.eql(u8, value, xmlns_namespace)) {
@@ -1326,9 +1318,9 @@ pub const Parser = struct {
 
         self.attributes.clearRetainingCapacity();
         self.prefixed.clear(self.allocator);
-        for (self.raw_names.entries.items, self.raw_values.items) |*named, raw| {
-            const written = named.key;
-            const value = self.values.items[raw.start..raw.end];
+        for (self.raw_attributes.entries.items) |*raw| {
+            const written = raw.key;
+            const value = self.values.items[raw.value.start..raw.value.end];
             var name: Name = undefined;
             if (std.mem.eql(u8, written, "xmlns")) {
                 name = .{ .qualified = written, .prefix = null, .local = "xmlns", .namespace = xmlns_namespace };
@@ -1341,7 +1333,7 @@ pub const Parser = struct {
                     name.namespace = self.lookup(prefix) orelse return self.fail("Namespace prefix {s} for {s} on {s} is not defined", .{ prefix, parts.local, element.local });
                     // Namespace constraint: Attributes Unique. Two that are one have a prefix each, for one without is in no namespace; and a
                     // declaration is in one that no prefix has.
-                    const same = try self.prefixed.push(self.allocator, .{ .local = parts.local, .namespace = name.namespace.? });
+                    const same = try self.prefixed.push(self.allocator, .{ .local = parts.local, .namespace = name.namespace.? }, {});
                     if (same != null) return self.fail("Namespaced Attribute {s} in '{s}' redefined", .{ parts.local, name.namespace.? });
                 }
             }
@@ -1352,24 +1344,16 @@ pub const Parser = struct {
 
     /// `prefix`, "" for the default namespace, stands for `uri` from here to the end of the element.
     fn bind(self: *Parser, prefix: []const u8, uri: ?[]const u8) Allocator.Error!void {
-        try self.prefix_uris.ensureUnusedCapacity(self.allocator, 1);
-        _ = try self.prefixes.push(self.allocator, prefix);
-        self.prefix_uris.appendAssumeCapacity(uri);
-    }
-
-    /// The bindings from `mark` on end, with their element.
-    fn unbind(self: *Parser, mark: usize) void {
-        self.prefixes.popTo(mark);
-        self.prefix_uris.shrinkRetainingCapacity(mark);
+        _ = try self.prefixes.push(self.allocator, prefix, uri);
     }
 
     fn lookup(self: *const Parser, prefix: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, prefix, "xml")) return xml_namespace;
-        return self.prefix_uris.items[self.prefixes.find(prefix) orelse return null];
+        return self.prefixes.entries.items[self.prefixes.find(prefix) orelse return null].value;
     }
 
     fn lookupDefault(self: *const Parser) ?[]const u8 {
-        return self.prefix_uris.items[self.prefixes.find("") orelse return null];
+        return self.prefixes.entries.items[self.prefixes.find("") orelse return null].value;
     }
 
     fn intern(self: *Parser, uri: []const u8) anyerror![]const u8 {

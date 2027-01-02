@@ -3,11 +3,12 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
+const hot = @import("invariant").hot;
 
 const few = 16;
 
-/// `Context` has the functions `hash(Key) u32` and `eql(Key, Key) bool`. The keys are BORROWED while they are there.
-pub fn Latest(comptime Key: type, comptime Context: type) type {
+/// Each key has a value beside it. `Context` has the functions `hash(Key) u32` and `eql(Key, Key) bool`. The keys are BORROWED while they are there.
+pub fn Latest(comptime Key: type, comptime Value: type, comptime Context: type) type {
     return struct {
         const Self = @This();
 
@@ -25,6 +26,7 @@ pub fn Latest(comptime Key: type, comptime Context: type) type {
 
         pub const Entry = struct {
             key: Key,
+            value: Value,
             /// Where the same key was last before it.
             before: ?usize,
         };
@@ -39,7 +41,7 @@ pub fn Latest(comptime Key: type, comptime Context: type) type {
         }
 
         /// Where `key` is last; null for nowhere.
-        pub fn find(self: *const Self, key: Key) ?usize {
+        pub fn find(self: *const Self, key: Key) callconv(hot) ?usize {
             if (self.entries.items.len > few) if (self.table.get(key)) |at| return at;
             var at = @min(self.entries.items.len, few);
             while (at > 0) {
@@ -50,29 +52,40 @@ pub fn Latest(comptime Key: type, comptime Context: type) type {
         }
 
         /// `key` is behind all others from here on. Where it was last before; null where it was not there.
-        pub fn push(self: *Self, allocator: Allocator, key: Key) Allocator.Error!?usize {
+        pub fn push(self: *Self, allocator: Allocator, key: Key, value: Value) callconv(hot) Allocator.Error!?usize {
             const before = self.find(key);
             const at = self.entries.items.len;
-            try self.entries.ensureUnusedCapacity(allocator, 1);
-            if (at >= few) try self.table.put(allocator, key, at);
-            self.entries.appendAssumeCapacity(.{ .key = key, .before = before });
+            const entry = try self.entries.addOne(allocator);
+            entry.* = .{ .key = key, .value = value, .before = before };
+            if (at >= few) self.table.put(allocator, key, at) catch |err| {
+                _ = self.entries.pop();
+                return err;
+            };
             return before;
         }
 
         /// Those from `start` on go.
-        pub fn popTo(self: *Self, start: usize) void {
-            while (self.entries.items.len > start) {
-                const ended = self.entries.pop().?;
-                if (self.entries.items.len < few) continue;
+        pub fn popTo(self: *Self, start: usize) callconv(hot) void {
+            if (self.entries.items.len > few) self.dropFromTable(start);
+            self.entries.items.len = start;
+        }
+
+        noinline fn dropFromTable(self: *Self, start: usize) void {
+            var at = self.entries.items.len;
+            while (at > @max(start, few)) {
+                at -= 1;
+                const ended = &self.entries.items[at];
                 const before = ended.before orelse 0;
                 if (before >= few) self.table.getPtr(ended.key).?.* = before else _ = self.table.swapRemove(ended.key);
             }
         }
 
         /// All go at once. (To empty a table takes as long as it has room, so a large one goes: each tag behind a long one would pay for it.)
-        pub fn clear(self: *Self, allocator: Allocator) void {
-            self.entries.clearRetainingCapacity();
-            if (self.table.capacity() > 256) self.table.clearAndFree(allocator) else if (self.table.count() != 0) self.table.clearRetainingCapacity();
+        pub fn clear(self: *Self, allocator: Allocator) callconv(hot) void {
+            if (self.entries.items.len > few) {
+                if (self.table.capacity() > 256) self.table.clearAndFree(allocator) else self.table.clearRetainingCapacity();
+            }
+            self.entries.items.len = 0;
         }
     };
 }
@@ -84,7 +97,7 @@ pub const Letters = struct {
     }
 
     pub fn eql(a: []const u8, b: []const u8) bool {
-        return std.mem.eql(u8, a, b);
+        return a.len == b.len and std.mem.eql(u8, a, b);
     }
 };
 
@@ -99,7 +112,7 @@ pub const Expanded = struct {
         }
 
         pub fn eql(a: Expanded, b: Expanded) bool {
-            if (!std.mem.eql(u8, a.local, b.local)) return false;
+            if (!Letters.eql(a.local, b.local)) return false;
             const left = a.namespace orelse return b.namespace == null;
             return std.mem.eql(u8, left, b.namespace orelse return false);
         }
@@ -111,7 +124,7 @@ test "names come and go, a few or many" {
     const random = prng.random();
     const all = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
     for ([_]usize{ 3, 15, 17, 60 }) |most| {
-        var names: Latest([]const u8, Letters) = .{};
+        var names: Latest([]const u8, usize, Letters) = .{};
         defer names.deinit(testing.allocator);
         // The same kept as a list, and looked through.
         var plain: std.ArrayList([]const u8) = .empty;
@@ -141,11 +154,12 @@ test "names come and go, a few or many" {
                     plain.shrinkRetainingCapacity(left);
                 },
                 else => if (plain.items.len < most) {
-                    try testing.expectEqual(last(plain.items, name), try names.push(testing.allocator, name));
+                    try testing.expectEqual(last(plain.items, name), try names.push(testing.allocator, name, plain.items.len));
                     try plain.append(testing.allocator, name);
                 },
             }
             try testing.expectEqual(plain.items.len, names.len());
+            for (names.entries.items, 0..) |entry, at| try testing.expectEqual(at, entry.value);
         }
     }
 }
