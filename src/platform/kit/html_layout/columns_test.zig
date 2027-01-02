@@ -10179,3 +10179,41 @@ test "what sticks out of a column in one item of a row is of the height of that,
         },
     });
 }
+
+test "what is wider than its column lies over what is in the next one, in the order that CSS 2 has (CSS Multicol 1 3.5, GitHub #1603)" {
+    // "Column boxes do not establish new stacking contexts." Chrome 160, Firefox 162 and Safari 27.3 paint one column after the other: the piece of `a` in the second column is over `b` there, and so at 75, 85, 145 and 155 a click is
+    // on `a`. A float or an inline block in the place of `b` lies over it in Chrome and Firefox too, and a positioned one in all three.
+    var page = try test_page.Page.init(
+        \\<div t=c style="columns:3;column-gap:30px;width:180px;height:100px;column-fill:auto"><div t=a style="height:250px"><div style="height:30px"></div><div t=b style="width:180px;height:40px"></div></div></div>
+    , "");
+    defer page.deinit();
+    const from = try page.bounds(page.host);
+    for ([_]f64{ 10, 50, 60, 75, 85, 120, 145, 155 }) |x| {
+        const hits = try page.layout.hitTest(TestTree.document, .{ .x = from.x + x, .y = from.y + 35 }, .all, testing.allocator);
+        defer testing.allocator.free(hits);
+        try testing.expectEqual(page.node("b"), hits[0].id);
+    }
+}
+
+test "what keeps two lines together in columns (CSS Fragmentation 3 3.3, GitHub #1603)" {
+    try test_page.expectPieces(&.{
+        // `widows` is 2 where nobody says it, and so the second line is not alone. In Chrome 160, Firefox 162 and Safari 27.3 `f` is 10 px high, with a line in each of two columns. Chrome gives up `widows` where `orphans` is
+        // less than that and there is no third line; the other two do not apply the initial value, and Safari has 20 px as well once `widows: 2` is written there.
+        .{
+            .what = "`orphans: 1` alone",
+            .page =
+            \\<div t=f style="columns:2;column-gap:0;width:100px;orphans:1">AAA BBB</div>
+            ,
+            .browser = "f=0,0,100,20",
+        },
+        // `s` has two lines in it, and the empty container above them is none, as no empty block is: so it goes to the third column with both. In the three browsers it begins in the second one, for Chrome counts the container as a
+        // line, and Firefox and Safari ask for no two of them.
+        .{
+            .what = "an empty container of columns beside them",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;width:400px"><canvas width=1 height=20></canvas><div t=d><br><section t=s><span><div t=e style="columns:2"></div><br>kkkk</span><div></div>eeeee fff</section></div></div>
+            ,
+            .browser = "c=0,0,400,22 | d=100,0,100,22 + 200,0,100,22 + 300,0,100,10 | s=200,0,100,22 + 300,0,100,10 | e=200,0,100,0",
+        },
+    });
+}
