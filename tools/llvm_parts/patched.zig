@@ -44,8 +44,9 @@ pub const Asked = struct {
 
 const asks = [_][]const u8{ "-fno-llvm", "-fno-lld", "-fnew-linker", "-fincremental", "--listen=-" };
 
-/// The same program through LLVM and its linker, from nothing.
-const by_llvm = [_][]const u8{ "-fllvm", "-flld", "--listen=-" };
+/// The same program from nothing, by the same back end and the linker that a build without -Dstay has. That one
+/// puts nothing into a program that is there already.
+const by_other_linker = [_][]const u8{ "-fno-llvm", "-fno-lld", "-fno-new-linker", "--listen=-" };
 
 /// Makes the program.
 pub fn make(arena: Allocator, io: Io, by_build: Asked) !void {
@@ -105,12 +106,12 @@ fn update(arena: Allocator, io: Io, asked: Asked, place: stay.Place, more: []con
         const since = try main.clock(arena, io, asked.directory);
         // One that was there already may have come to its end by what it had kept of earlier edits:
         // another begins from nothing. One that ends there too ends by the program itself: the
-        // compiler's own back end has such programs (GitHub #2036). LLVM makes that one, until
+        // linker that can patch has such programs (GitHub #2036). The other linker has that one, until
         // an edit that the other has no fault with.
         const first = try fromOneThatStays(arena, io, place, asked.given, text);
         const last = if (first == .ended_at_an_edit) try fromOneThatStays(arena, io, place, asked.given, text) else first;
-        if (last == .ended_from_nothing) std.debug.print("llvm_parts: {s}: the compiler's own back end ends at this program, by a fault of its own; LLVM makes it, which takes longer (the next edit may have it go on)\n", .{stay.rootOf(asked.given)});
-        const said = if (last == .said) last.said else try main.once(arena, io, asked.given, try std.mem.concat(arena, u8, &.{ place.arguments, ".once" }), try main.argumentsFor(arena, asked.given, &by_llvm, more));
+        if (last == .ended_from_nothing) std.debug.print("llvm_parts: {s}: the compiler ends at this program, by a fault of its linker that puts changes into programs; the other linker makes it from nothing (the next edit may have it go on)\n", .{stay.rootOf(asked.given)});
+        const said = if (last == .said) last.said else try main.once(arena, io, asked.given, try std.mem.concat(arena, u8, &.{ place.arguments, ".once" }), try main.argumentsFor(arena, asked.given, &by_other_linker, more));
         // Each file is what it was when the compiler began to read, so `Asked.sum` is of what it read.
         if (said.wrong() or !try main.savedMeanwhile(io, &.{ main.directoryOf(asked.given, "--global-cache-dir"), asked.directory }, said.inputs, since, again)) return said;
     }
