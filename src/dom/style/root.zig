@@ -107,7 +107,7 @@ pub fn sheetFlagsChanged(document: *@import("runtime").Instance, record: *sheet.
 /// rule's among its sheet's, outermost first). The loader has already
 /// decoded the response using CSS Syntax 3 section 3.2, before scanning
 /// its @imports; these Unicode characters must not be decoded again.
-pub fn deliverSheet(owner: *@import("runtime").Instance, path: []const u16, arrived: *const hooks.Arrived) void {
+pub fn deliverSheet(owner: *@import("runtime").Instance, path: []const u32, arrived: *const hooks.Arrived) void {
     // CSS Cascade 5 section 2.2: even an import inserted after loading
     // inherits the parent's resulting encoding, not the document's.
     if (path.len == 0) return hooks.linkSheetArrived(owner, arrived);
@@ -119,7 +119,7 @@ pub fn deliverSheet(owner: *@import("runtime").Instance, path: []const u16, arri
 /// it becomes the rule's sheet. `owner` is the node the sheet tree loads
 /// for (its realm parses the sheet's url()s). A sheet an inserted @import's
 /// load holds (`root`, held by the loader) may no longer be `owner`'s.
-pub fn deliverImport(owner: *@import("runtime").Instance, root: *SheetRecord, path: []const u16, arrived: *const hooks.Arrived) void {
+pub fn deliverImport(owner: *@import("runtime").Instance, root: *SheetRecord, path: []const u32, arrived: *const hooks.Arrived) void {
     const allocator = owner.ctx.allocator;
     const parent = root.importAt(path[0 .. path.len - 1]) orelse return;
     var options = arrived.options();
