@@ -593,6 +593,17 @@ test "a scroll container is parted" {
     try expect("<div t=a style=\"overflow:hidden\"><div t=b style=\"height:150px\"></div></div>", "a=0:0,0,200,100 a=1:0,0,200,50 b=0:0,0,200,100 b=1:0,0,200,50 2");
 }
 
+test "what is in a scroll container below its end makes no sheet (GitHub #2697)" {
+    const lines = "<div t=x style=\"height:40px\"></div><div style=\"height:300px\"></div>";
+    try expect("<div t=s style=\"overflow:auto;height:50px\">" ++ lines ++ "</div><div t=e style=\"height:10px\"></div>", "s=0:0,0,200,50 x=0:0,0,200,40 e=0:0,50,200,10 1");
+    try expect("<div t=s style=\"overflow:auto;max-height:50px\">" ++ lines ++ "</div><div t=e style=\"height:10px\"></div>", "s=0:0,0,200,50 x=0:0,0,200,40 e=0:0,50,200,10 1");
+    // One that is higher than what is left of the sheet has as many as it needs.
+    try expect("<div t=d style=\"height:80px\"></div><div t=s style=\"overflow:auto;height:150px\">" ++ lines ++ "</div><div t=e style=\"height:10px\"></div>", "d=0:0,0,200,80 s=0:0,80,200,20 s=1:0,0,200,100 s=2:0,0,200,30 x=0:0,80,200,20 x=1:0,0,200,20 e=2:0,30,200,10 3");
+    // Lines, and what is placed in it.
+    try expect("<div t=s style=\"overflow:auto;max-height:25px\">" ++ comptime times("X<br>", 30) ++ "</div><div t=e style=\"height:10px\"></div>", "s=0:0,0,200,25 e=0:0,25,200,10 s=0:0,0,10,10 s=0:0,10,10,10 s=0:0,20,10,5 1");
+    try expect("<div t=s style=\"overflow:hidden;position:relative;height:50px\"><div t=x style=\"position:absolute;top:0;width:10px;height:350px\"></div></div>", "s=0:0,0,200,50 x=0:0,0,10,50 1");
+}
+
 test "what is in a box that clips it is seen on whatever sheet that is" {
     try expect("<div t=a style=\"height:120px\"></div><div t=b style=\"overflow:hidden;height:30px\"><div t=c style=\"height:10px\"></div></div>", "a=0:0,0,200,100 a=1:0,0,200,20 b=1:0,20,200,30 c=1:0,20,200,10 2");
 }
