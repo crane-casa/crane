@@ -5733,7 +5733,8 @@ noinline fn readUnsized(element: *runtime.Instance, pseudo: ?[]const u8, walk: ?
     if (if (reader orelse rare.tree_reader) |r| r.recalculation != null else false) {
         if (containers.outdated) return null;
         const layout = @import("../layout_source.zig");
-        const box: layout.Pseudo = if (pseudo) |p| std.meta.stringToEnum(layout.Pseudo, p) orelse return null else .none;
+        // (One that no layout has a number for is told of with its element.)
+        const box: layout.Pseudo = if (pseudo) |p| layout.pseudoNamed(p) else .none;
         try containers.waiting.append(engine.allocator, layout.idOf(element, box));
         return null;
     }
@@ -5868,7 +5869,7 @@ fn reportWaiting(document: *runtime.Instance, containers: *container_sizes.Conta
         // container that decides it, one of what is in that.
         var in_it = false;
         if (resolved.pseudo != .none) if (element_style.existingOf(resolved.node)) |state| {
-            state.layout.markPseudo(@tagName(resolved.pseudo));
+            state.layout.markPseudo(layout.pseudoName(resolved.pseudo));
             if (state.cached) |cached| in_it = css.container_values.sizeType(cached.style.get(.container_type)) != null;
         };
         layout.changedIn(document_node, resolved.node, if (in_it) .inherited else .style);
