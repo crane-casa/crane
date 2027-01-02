@@ -167,6 +167,8 @@ pub const Options = struct {
     /// `--capabilities`: print what this runner supports and exit, so a script
     /// can tell a runner with the shared queue from a frozen one without it.
     capabilities: bool = false,
+    /// `--published`: the run's numbers are given to others, so its record has to name the commit of what ran; without one nothing runs.
+    published: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) Options {
         return Options{
@@ -492,6 +494,8 @@ pub fn parseArgsDiagnosed(allocator: std.mem.Allocator, args: []const []const u8
             options.first_page = arg["--first=".len..];
         } else if (std.mem.eql(u8, arg, "--capabilities")) {
             options.capabilities = true;
+        } else if (std.mem.eql(u8, arg, "--published")) {
+            options.published = true;
         } else if (std.mem.startsWith(u8, arg, "-")) {
             diag.unknown_option = arg;
             return error.UnknownOption;
@@ -1081,7 +1085,10 @@ test "the shared queue's options: a child's queue, runner and spawn; the stop fi
 
     var caps = try parseArgs(testing.allocator, &.{"--capabilities"});
     defer caps.deinit();
-    try testing.expect(caps.capabilities);
+    try testing.expect(caps.capabilities and !caps.published);
+    var given = try parseArgs(testing.allocator, &.{"--published"});
+    defer given.deinit();
+    try testing.expect(given.published);
 
     var plain = try parseArgs(testing.allocator, &.{"dom/"});
     defer plain.deinit();

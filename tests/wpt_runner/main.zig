@@ -61,6 +61,9 @@
 //!   again are given, and each repetition of a `--repeat` series, never a run
 //!   whose numbers count (docs/wpt.md, "Asked
 //!   Again").
+//! - `--published` - The run's numbers go to others: its record names the
+//!   commit of what ran, which `crane --version` says, or the BUILD_INFO
+//!   beside it where the build did not know; with neither nothing runs.
 //! - `--handle-baseline=path` - The bug-finding runner's per-file V8 handle
 //!   caps (handle_gate.zig; default tools/wpt_handle_leaks_baseline.txt from
 //!   the run's directory, or 0 / 0 for every file when there is none). Each
@@ -68,8 +71,9 @@
 //!   wpt_build_compare reconciles with the run's OK files.
 //! - `--capabilities` - Print what this runner supports (`shared-queue
 //!   stop-file resume files-per-runner handle-baseline server-places
-//!   first-page`) and exit: how a sweep script tells it from a frozen runner
-//!   without them.
+//!   first-page`, and `drives-crane` of the production runner, whose `crane`
+//!   has to lie beside it: GitHub #2040) and exit: how a sweep script tells it
+//!   from a frozen runner without them.
 //!
 //! Flakiness (repeat.zig):
 //! - `--repeat=N` - Run the worklist (normally one file: name it as an
@@ -133,7 +137,7 @@ const build_mode = @import("build_mode.zig");
 const config = @import("config.zig");
 const test_parser = @import("test_parser.zig");
 const test_harness = @import("test_harness.zig");
-const browser_adapter = @import("browser_adapter.zig");
+const browser_adapter = if (wpt_options.production) @import("driven_adapter.zig") else @import("browser_adapter.zig");
 const result_reporter = @import("result_reporter.zig");
 const wpt_server = @import("wpt_server.zig");
 const wpt_manifest = @import("manifest.zig");
@@ -164,12 +168,42 @@ const host = @import("host");
 /// The JavaScript engine, for its diagnostics tier only: the runner prints what
 /// the adapter reports (heap statistics, its counters) and never reaches the
 /// engine itself.
-const engine = @import("engine");
+///
+/// The runner that drives a finished `crane` (`wpt_options.production`, GitHub #2040) has none in it, and reports none of them.
+const engine = if (wpt_options.production) struct {
+    pub const Agent = opaque {};
+    const Support = enum { unsupported, supported };
+    pub const capabilities = .{ .heap_snapshots = Support.unsupported, .heap_statistics = Support.unsupported, .diagnostic_counters = Support.unsupported };
+    pub const name = "none";
+    pub const log_scope = .none;
+    pub fn initializeBeforeThreadCreation() void {}
+} else @import("engine");
+/// What a run's browser is made with.
+fn browserOf(options: *const Options) browser_adapter.Make {
+    if (wpt_options.production) return .{ .program = wpt_options.browser_program, .process_per_tab = options.process_per_tab };
+    return .{ .poison_freed_state = poisoning != null, .process_per_tab = options.process_per_tab };
+}
+
+/// The `crane` that this runner drives, OWNED: it lies beside it. Null: the browser is in this program.
+fn drivenProgram(allocator: std.mem.Allocator) !?[]u8 {
+    if (!wpt_options.production) return null;
+    const itself = try std.process.executablePathAlloc(host.io(), allocator);
+    defer allocator.free(itself);
+    return try std.fs.path.join(allocator, &.{ std.fs.path.dirname(itself) orelse ".", wpt_options.browser_program });
+}
+
+/// The process of the browser in this program (crane.Process).
+const BrowserProcess = if (wpt_options.production) struct {
+    fn init(_: struct { system_fonts: bool }) !BrowserProcess {
+        return .{};
+    }
+    fn deinit(_: *BrowserProcess) void {}
+} else @import("browser").Process;
 
 /// The mode Crane's modules are compiled in, asked of one of them. The build's
 /// own word for it stands in `wpt_options`, and in the text beside the results;
 /// a runner in which the two differ is not made (GitHub #940).
-const crane_modules_mode = @import("runtime").compiled_mode;
+const crane_modules_mode = if (wpt_options.production) wpt_options.crane_modules_mode else @import("runtime").compiled_mode;
 comptime {
     if (!std.mem.eql(u8, @tagName(crane_modules_mode), @tagName(wpt_options.crane_modules_mode)))
         @compileError("Crane's modules are compiled in mode " ++ @tagName(crane_modules_mode) ++ ", and the build says " ++ @tagName(wpt_options.crane_modules_mode));
@@ -234,7 +268,7 @@ pub const std_options: std.Options = .{
 // line under this runner's log level is never written (it was `log.info`,
 // the runner logs `.warn`).
 comptime {
-    if (!std.log.logEnabled(@import("browser").Browser.heap_rung_log_level, .browser)) @compileError(std.fmt.comptimePrint(
+    if (!wpt_options.production and !std.log.logEnabled(@import("browser").Browser.heap_rung_log_level, .browser)) @compileError(std.fmt.comptimePrint(
         "src/browser/Browser.zig logs its heap rung line at .{t}, below this runner's log level (.{t}): the bug-finding gate would never see a Browser off the full rung",
         .{ @import("browser").Browser.heap_rung_log_level, std_options.log_level },
     ));
@@ -871,14 +905,14 @@ pub fn executeTests(
     // GitHub #211): a frozen or moved runner carries it, and nothing is
     // searched for beside it or in the working directory (GitHub #105).
     // (The same letters are as wide on every machine that runs the tests.)
-    var process = try @import("browser").Process.init(.{ .system_fonts = false });
+    var process = try BrowserProcess.init(.{ .system_fonts = false });
     defer process.deinit();
 
     // Create BrowserAdapter for tests. Following Chromium's approach:
     // - Single V8 isolate per browser instance
     // - New V8 context per test (navigation)
     // Context isolation is handled by the browser, not the test runner
-    var browser = try browser_adapter.BrowserAdapter.init(allocator, options.wpt_root, .{ .poison_freed_state = poisoning != null, .process_per_tab = options.process_per_tab });
+    var browser = try browser_adapter.BrowserAdapter.init(allocator, options.wpt_root, browserOf(&options));
     defer browser.deinit();
 
     var progress = ProgressTracker.init(allocator, total, options.verbose);
@@ -1285,7 +1319,7 @@ pub fn executeTests(
         // behind, whatever its status (journal.Status.restartsBrowser).
         if (will_restart) {
             browser.deinit();
-            browser = try browser_adapter.BrowserAdapter.init(allocator, options.wpt_root, .{ .poison_freed_state = poisoning != null, .process_per_tab = options.process_per_tab });
+            browser = try browser_adapter.BrowserAdapter.init(allocator, options.wpt_root, browserOf(&options));
             handle_before = null;
             try openFirstPage(allocator, options, browser, server, &heartbeat, deadline, discovery.base_index + file_offset);
         }
@@ -1466,7 +1500,7 @@ const FileTally = struct {
 
     /// Journal this file. `agent`: the page's, whose heap the record reports;
     /// `heap_rung`: its Browser's heap reservation (`heapRungOf`).
-    fn record(self: *const FileTally, j: *journal.Journal, path: []const u8, agent: ?*engine.Agent, heap_rung: journal.HeapRung) !void {
+    fn record(self: *const FileTally, j: *journal.Journal, path: []const u8, agent: ?*engine.Agent, heap_rung: ?journal.HeapRung) !void {
         const heap = readHeap(agent);
         const ownership = readOwnership() orelse Ownership{};
         try j.record(.{
@@ -1504,6 +1538,7 @@ const HeapReading = struct { used_kb: u64 = 0, native_contexts: u64 = 0 };
 /// between a leak and a collector that has not run yet. It costs a full GC per
 /// file, so it is for diagnosis, not sweeps.
 fn readHeap(agent_or_null: ?*engine.Agent) HeapReading {
+    if (wpt_options.production) return .{};
     const agent = agent_or_null orelse return .{};
     if (heapGcRequested()) engine.requestGarbageCollection(agent);
     // `CRANE_HEAP_SNAPSHOT=<path>` writes a heap snapshot there after each
@@ -1550,6 +1585,7 @@ fn readHandleSnapshot() ?handle_gate.Snapshot {
 /// The agent the current page's realm lives in - the page's Window's - read
 /// from the browser without touching the engine; null before the first page.
 fn currentAgent(browser: *browser_adapter.BrowserAdapter) ?*engine.Agent {
+    if (wpt_options.production) return null;
     const page = browser.wpt_browser.browser.current_context orelse return null;
     const window = page.window_instance orelse return null;
     return window.ctx.agent;
@@ -1560,7 +1596,9 @@ fn currentAgent(browser: *browser_adapter.BrowserAdapter) ?*engine.Agent {
 /// whose records name a rung below full, or none (build_compare.zig
 /// `HeapRungs`; audit report-B H1) - a reading of the Browser itself, in
 /// either build, not a log line.
-fn heapRungOf(browser: *browser_adapter.BrowserAdapter) journal.HeapRung {
+fn heapRungOf(browser: *browser_adapter.BrowserAdapter) ?journal.HeapRung {
+    // (A `crane` with less than the full one says so on stderr, which nobody reads for this: what is hardened there the bug-finding run checks.)
+    if (wpt_options.production) return null;
     const Rung = @import("runtime").BrowserScope.Heap.Rung;
     // Every rung the heap can have has its name in the journal.
     comptime for (std.enums.values(Rung)) |r| {
@@ -1932,7 +1970,7 @@ fn run(init: std.process.Init) !u8 {
             build_mode.displayName(wpt_options.c_libraries_mode),
         });
         switch (runner_build) {
-            .production => print("{s}: the PRODUCTION run - Crane's production configuration, the release console's ({s}; the console's platform graph): published and timed\n", .{ runner_build.binaryName(), wpt_options.modes }),
+            .production => print("{s}: the PRODUCTION run - the crane beside it, a program of its own, in the configuration that ships ({s}): published and timed\n", .{ runner_build.binaryName(), wpt_options.modes }),
             .bug_finding => {
                 print("{s}: the BUG-FINDING run ({s}; the console's platform graph, poison-on-free{s}): never published or timed\n", .{
                     runner_build.binaryName(),
@@ -2066,8 +2104,19 @@ fn run(init: std.process.Init) !u8 {
     report.manifest = &report_manifest;
     {
         var revision_known = false;
-        const detected = try result_reporter.RunInfo.detect(allocator, options.wpt_root, wpt_options.crane_version, &revision_known);
+        const program = try drivenProgram(allocator);
+        defer if (program) |path| allocator.free(path);
+        const detected = result_reporter.RunInfo.detect(allocator, options.wpt_root, wpt_options.crane_version, program, &revision_known) catch |err| {
+            if (err != error.NoBrowser) return err;
+            print("{s}: there is no crane that says its version at {s}: build crane-release, and keep both programs together\n", .{ runner_build.binaryName(), program.? });
+            return 2;
+        };
         report.run_info = detected;
+        if (options.published and std.mem.indexOfScalar(u8, detected.browser_version, '+') == null) {
+            print("{s}: --published, and nothing says which commit {s} is of: neither it nor a BUILD_INFO beside it\n", .{ runner_build.binaryName(), program orelse "this runner" });
+            return 2;
+        }
+        if (program) |path| if (!options.isChild()) print("{s}: drives {s}, version {s}\n", .{ runner_build.binaryName(), path, detected.browser_version });
         if (!revision_known) {
             print("\nwptreport: {s}/{s} is absent or not a 40-character commit; " ++
                 "revision is \"\" and the report is NOT uploadable to wpt.fyi.\n", .{ options.wpt_root, result_reporter.upstream_revision_file });
@@ -2436,7 +2485,7 @@ fn runShard(allocator: std.mem.Allocator, shard: Shard) !void {
 }
 
 /// What `--capabilities` prints: the options a sweep script may rely on.
-const capabilities = "shared-queue stop-file resume files-per-runner handle-baseline server-places first-page";
+const capabilities = "shared-queue stop-file resume files-per-runner handle-baseline server-places first-page" ++ if (wpt_options.production) " drives-crane published" else "";
 
 /// The exit status of a run its `--stop-file` stopped with files left: what
 /// finished is journalled, and `--resume` runs the rest.
@@ -2508,7 +2557,7 @@ const QueueLauncher = struct {
         switch (term) {
             .exited => |code| {
                 if (code == 0) return .{ .how = .clean };
-                if (code == renderer_crashed_exit_code) return work_queue.Exit.crashed("{s}", .{"renderer crashed: out of memory"});
+                if (code == renderer_crashed_exit_code) return work_queue.Exit.crashed("{s}", .{if (wpt_options.production) "the page crashed, or the browser ended or stood still: what it said last is in the log" else "renderer crashed: out of memory"});
             },
             else => {},
         }

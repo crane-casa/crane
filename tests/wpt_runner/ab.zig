@@ -872,8 +872,14 @@ pub fn writeCrashes(w: *Io.Writer, step: []const u8, crashes: []const FoundCrash
 /// the bug-finding runner and wpt_build_compare when the A/B runs its `bug`
 /// step. Every other file it lists is checked too (window_common
 /// sumsProblem): the snapshot file beside a runner from before GitHub #211.
+/// A runner that drives a `crane` (GitHub #2040, `drives_crane`) needs that
+/// beside it, and the two are the side.
 pub const runner_files = [_][]const u8{"wpt_runner"};
 pub const bug_files = [_][]const u8{ "wpt_runner", "wpt_runner_bug_finding", "wpt_build_compare" };
+
+/// The program that the production runner drives, and the word with which that says so (main.zig `capabilities`).
+const crane_file = "crane";
+const drives_crane = "drives-crane";
 
 pub const Frozen = struct {
     dir: []const u8,
@@ -883,7 +889,9 @@ pub const Frozen = struct {
     runner: []const u8,
     bug_runner: []const u8,
     build_compare: []const u8,
+    /// The runner's, or that of its and its crane's.
     runner_sha256: [64]u8,
+    has_crane: bool,
     worklist: []const u8,
     known: []const u8,
     /// The tree's tools/wpt_handle_leaks_baseline.txt and
@@ -917,6 +925,9 @@ pub fn checkFrozen(arena: Allocator, io: Io, dir: []const u8, commit: []const u8
     const nested = try std.fs.path.join(arena, &.{ dir, "zig-out", "bin" });
     const bin = if (exists(io, try std.fs.path.join(arena, &.{ nested, "SHA256SUMS" }))) nested else dir;
     if (try common.sumsProblem(arena, io, bin, if (need_bug) &bug_files else &runner_files)) |p| return bad(arena, "{s}", .{p});
+    const its_crane = try std.fs.path.join(arena, &.{ bin, crane_file });
+    const has_crane = exists(io, its_crane);
+    if (has_crane) if (try common.sumsProblem(arena, io, bin, &.{crane_file})) |p| return bad(arena, "{s}", .{p});
     const worklist = try std.fs.path.join(arena, &.{ dir, "worklist.txt" });
     if (!exists(io, worklist)) return bad(arena, "{s} missing", .{worklist});
     const known = try std.fs.path.join(arena, &.{ dir, "wpt_build_differences.txt" });
@@ -932,6 +943,14 @@ pub fn checkFrozen(arena: Allocator, io: Io, dir: []const u8, commit: []const u8
     const runner = try std.fs.path.join(arena, &.{ bin, "wpt_runner" });
     var sha: [64]u8 = undefined;
     try common.sha256File(io, runner, &sha);
+    if (has_crane) {
+        var both: [128]u8 = undefined;
+        both[0..64].* = sha;
+        try common.sha256File(io, its_crane, both[64..]);
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(&both, &digest, .{});
+        sha = std.fmt.bytesToHex(digest, .lower);
+    }
     return .{ .ok = .{
         .dir = dir,
         .commit = commit,
@@ -940,6 +959,7 @@ pub fn checkFrozen(arena: Allocator, io: Io, dir: []const u8, commit: []const u8
         .bug_runner = try std.fs.path.join(arena, &.{ bin, "wpt_runner_bug_finding" }),
         .build_compare = try std.fs.path.join(arena, &.{ bin, "wpt_build_compare" }),
         .runner_sha256 = sha,
+        .has_crane = has_crane,
         .worklist = worklist,
         .known = known,
         .handle_baseline = handle_baseline,
@@ -1504,6 +1524,8 @@ const Window = struct {
     /// runners that take the number (server_share.zig).
     places: u32 = 0,
     take_places: []const []const u8 = &.{},
+    /// The runners that have to say which commit ran (`drives_crane`).
+    drivers: []const []const u8 = &.{},
     /// What a run that asks files again is given beside its list: the page that each new browser opens first (`first_page`), when both
     /// sides' runners take one.
     again: []const []const u8 = &.{},
@@ -1585,6 +1607,10 @@ const Window = struct {
         }
         for (w.take_places) |x| if (std.mem.eql(u8, x, runner)) {
             try argv.append(w.arena, try std.fmt.allocPrint(w.arena, "--server-places={d}", .{w.places}));
+            break;
+        };
+        for (w.drivers) |x| if (std.mem.eql(u8, x, runner)) {
+            try argv.append(w.arena, "--published");
             break;
         };
         try argv.appendSlice(w.arena, extra);
@@ -1805,6 +1831,12 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
     // as many as there are.
     const tip_says = try capabilitiesOf(arena, io, tip.runner);
     const base_says = if (base) |b| try capabilitiesOf(arena, io, b.runner) else "";
+    var drivers: std.ArrayList([]const u8) = .empty;
+    for ([_]?Frozen{ tip, base }, [_][]const u8{ tip_says, base_says }) |side, says| if (side) |its| if (std.mem.indexOf(u8, says, drives_crane) != null) {
+        try drivers.append(arena, its.runner);
+        if (!its.has_crane) return input(&w, "{s}: its runner drives a crane, and there is none beside it: freeze zig-out/bin/crane with it, and name it in SHA256SUMS", .{its.bin});
+    };
+    w.drivers = drivers.items;
     const tip_takes = std.mem.indexOf(u8, tip_says, "server-places") != null;
     const base_takes = std.mem.indexOf(u8, base_says, "server-places") != null;
     const old = !tip_takes or (generation == null and !base_takes);
@@ -2932,6 +2964,18 @@ test "a frozen dir: its runners' sums, its worklist, its commit; nested or flat"
     try testing.expect(std.mem.endsWith(u8, ok.runner, "zig-out/bin/wpt_runner"));
     try testing.expect(std.mem.endsWith(u8, ok.handle_baseline, "wpt_handle_leaks_baseline.txt"));
     try testing.expect(std.mem.indexOf(u8, (try checkFrozen(a, io, dir, "0aa42fcdc", true)).problem, "does not name commit 0aa42fcdc") != null);
+    // A crane beside the runner is part of the side: named in the sums, and two sides with one runner are two where their cranes are.
+    try tmp.dir.writeFile(io, .{ .sub_path = "zig-out/bin/crane", .data = "one" });
+    try testing.expect(std.mem.indexOf(u8, (try checkFrozen(a, io, dir, "97ab1aaf2", true)).problem, "does not cover crane") != null);
+    var of_crane: [2][64]u8 = undefined;
+    for ([_][]const u8{ "one", "two" }, &of_crane) |bytes, *its| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "zig-out/bin/crane", .data = bytes });
+        var hex: [64]u8 = undefined;
+        try common.sha256File(io, try std.fs.path.join(a, &.{ dir, "zig-out/bin/crane" }), &hex);
+        try tmp.dir.writeFile(io, .{ .sub_path = "zig-out/bin/SHA256SUMS", .data = try std.fmt.allocPrint(a, "{s}{s}  crane\n", .{ sums.written(), &hex }) });
+        its.* = (try checkFrozen(a, io, dir, "97ab1aaf2", true)).ok.runner_sha256;
+    }
+    try testing.expect(!std.mem.eql(u8, &ok.runner_sha256, &of_crane[0]) and !std.mem.eql(u8, &of_crane[0], &of_crane[1]));
     try tmp.dir.deleteFile(io, "worklist.txt");
     try testing.expect(std.mem.indexOf(u8, (try checkFrozen(a, io, dir, "97ab1aaf2", true)).problem, "worklist.txt missing") != null);
 }

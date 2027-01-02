@@ -153,7 +153,7 @@ you touched current; only a sweep catches what moved elsewhere.
 
 ### The two runs: production and bug-finding
 
-**WPT runs Crane only in its production configuration** (the user, 2026-11-09: "I want our WPT to only ever run Crane with the exact same configuration and memory setup that Crane would have running in a production environment. We should never special case something" - "architect ours like the way browsers do it"): two builds of one tree. The PRODUCTION run, `wpt_runner` (`zig build wpt-runner`), is the release console's build and platform graph exactly, and it alone feeds generations, the site, A/B pass counts and every timing. The BUG-FINDING run, `wpt_runner_bug_finding`, adds detection only (debug allocator, poison-on-free, Debug checks, the full C sanitizer). It is never published or timed; its gate is no crash, poison read, leak or assertion, and any subtest that differs between the two runs is a bug, listed with an owner in `tools/wpt_build_differences.txt`, which only goes down (.claude/rules/wpt-workflow.md). (Moved here from AGENTS.md on 2026-11-27 so that file stays under the 24 KB cap some agent harnesses put on rules files; AGENTS.md keeps the one-line rule.)
+**WPT runs Crane only in its production configuration** (the user, 2026-11-09: "I want our WPT to only ever run Crane with the exact same configuration and memory setup that Crane would have running in a production environment. We should never special case something" - "architect ours like the way browsers do it"): two builds of one tree. The PRODUCTION run, `wpt_runner` (`zig build wpt-runner`), drives the release `crane` itself, and it alone feeds generations, the site, A/B pass counts and every timing. The BUG-FINDING run, `wpt_runner_bug_finding`, adds detection only (debug allocator, poison-on-free, Debug checks, the full C sanitizer). It is never published or timed; its gate is no crash, poison read, leak or assertion, and any subtest that differs between the two runs is a bug, listed with an owner in `tools/wpt_build_differences.txt`, which only goes down (.claude/rules/wpt-workflow.md). (Moved here from AGENTS.md on 2026-11-27 so that file stays under the 24 KB cap some agent harnesses put on rules files; AGENTS.md keeps the one-line rule.)
 
 **WPT runs Crane only in its production configuration, the way browsers run
 it** (the user, 2026-11-09, 15:38 ET: "I want our WPT to only ever run Crane
@@ -167,15 +167,20 @@ which never feed a score: their expectations carry per-build conditions
 is measured only on release builds. Crane does the same with two builds of one
 tree (`tests/wpt_runner/build_mode.zig` `RunnerBuild`, pinned by its tests):
 
-- **The PRODUCTION run: `wpt_runner`** (the `wpt-runner` step). It is Crane
-  exactly as its own browser, the release console, runs. Every part is
-  ReleaseSafe, the C code is at ReleaseSafe's own sanitizer (`.trap`; two
-  exceptions, each the user's ruling: docs/building.md "What the shipped build
-  checks"), it
-  allocates with libc's malloc (the allocator the console passes to
-  Browser.init), and it links the console's platform graph (linux, darwin),
-  the very graph the release console links. It has no poisoning, no debug
-  allocator and no test-only hooks, and its banner says so. **It alone
+- **The PRODUCTION run: `wpt_runner`** (the `wpt-runner` step, which makes the
+  `crane` of `crane-release` with it). Since January 2027 (GitHub #2040) the
+  web tests run in **the very program that ships**: the runner has no browser
+  in it, starts the `crane` that lies beside it, and drives it over its
+  DevTools pipe, as any client does (docs/devtools.md). **Whoever copies
+  `wpt_runner` copies `crane` with it, and names both in SHA256SUMS.** Each
+  file has a window of its own in the one browser context, as in the session
+  that wptrunner has of a browser: what earlier files fetched and stored is
+  there, and their windows, cookies, cookie controls and permissions are not.
+  A file that timed out, erred or left a service worker registration ends its
+  browser. A page that crashes, or a browser that ends, is CRASH for
+  its file; a browser that stands still is ended by the runner, and TIMEOUT:
+  there is no dump to look for. A run's record (`browser_version`) has the
+  version and the commit that this `crane` says of itself. **It alone
   feeds:** generation sweeps and the progress site, every lane A/B's pass
   counts, cost pairs, perf pairs and every timing gate. Its journal records
   carry `"build":"production"`.
@@ -226,7 +231,8 @@ tree (`tests/wpt_runner/build_mode.zig` `RunnerBuild`, pinned by its tests):
   of Crane's shipped remote end (src/webdriver), running wptrunner's executor
   loop (tests/wpt_runner/testdriver_client.zig: the resume script through
   Execute Async Script, each action as WebDriver commands, the answer by
-  `window.postMessage`). No realm gets a native of the runner's: a page's
+  `window.postMessage`). The production runner has the same loop over the
+  DevTools pipe (tests/wpt_runner/driven_browser.zig, `Crane.webDriverCommand`). No realm gets a native of the runner's: a page's
   realm is the shipped browser's. The pool hosts' persistent servers alias
   both files from main's tests/wpt_runner/resources.
 

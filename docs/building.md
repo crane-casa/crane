@@ -243,12 +243,12 @@ zig build crane-lib-release -j2      # libcrane.a + include/crane.h
 zig build crane-webdriver -j2        # the WebDriver server (zig-out/bin/crane-webdriver), which starts the crane beside it: build that too
 zig build crane-webdriver-release -j2 # the same, optimized, beside the crane of crane-release
 zig build test -j2                   # unit and integration tests, codegen-check, every boundary lint
-zig build wpt-runner -j2             # the production WPT runner (the same build as crane-release)
+zig build wpt-runner -j2             # the production WPT runner, and the crane of crane-release, which it drives: both in zig-out/bin
 ```
 
 ### What the shipped build checks
 
-The release crane, the production WPT runner and the embeddable library (`crane-lib-release`'s `libcrane.a`) are one configuration ([`tests/wpt_runner/build_mode.zig`](../tests/wpt_runner/build_mode.zig), `releaseRunner`; `releaseLibrary` for the library, which differs only in that no archive is optimized at link time): ReleaseSafe, so Crane's Zig keeps its safety checks, and Crane's own C++ (`v8_wrapper.cpp`) and the C libraries keep the C sanitizer's undefined-behaviour checks as traps. libcurl's own sources have none in any build (`libcurl_sanitize_c` in `src/platform/kit/curl/curl_build.zig` says why). Two things are checked in every other build and not in this one, each by a decision of the user's:
+The release crane, which the production WPT runner drives, and the embeddable library (`crane-lib-release`'s `libcrane.a`) are one configuration ([`tests/wpt_runner/build_mode.zig`](../tests/wpt_runner/build_mode.zig), `releaseRunner`; `releaseLibrary` for the library, which differs only in that no archive is optimized at link time): ReleaseSafe, so Crane's Zig keeps its safety checks, and Crane's own C++ (`v8_wrapper.cpp`) and the C libraries keep the C sanitizer's undefined-behaviour checks as traps. libcurl's own sources have none in any build (`libcurl_sanitize_c` in `src/platform/kit/curl/curl_build.zig` says why). Two things are checked in every other build and not in this one, each by a decision of the user's:
 
 | Without checks | Where it says so | Decided |
 |---|---|---|
@@ -257,7 +257,7 @@ The release crane, the production WPT runner and the embeddable library (`crane-
 
 Leaving the checks out of anything else, Crane's own C++ above all, is a new decision for the user. The unit tests, the bug-finding runner and the library's Debug build (`crane-lib`) check everything, V8's headers included. What that means for a crash: an empty V8 handle in the shipped build is a fault at address 0, where the bug-finding runner names the failed check.
 
-The configure step refuses a build that differs from its configuration here, by name: `wpt_runner compiles the engine's header code with the C sanitizer's checks; its modes say without`.
+The configure step refuses a build that differs from its configuration here, by name: `crane compiles the engine's header code with the C sanitizer's checks; its modes say without`.
 
 V8's own `CHECK`s are all in the archives, and they are silent: one that fails ends the process in a trap (SIGTRAP), with no message, as Chrome's V8 does (`is_official_build`; the profiles fit only code of that shape). What it was is in a list instead, `checks.tsv` beside the archives. The test runner reads it when a test ends so and prints the check above the trace; the crash banner does where the list lies beside the program; and one command reads a crash log's entry, below.
 
@@ -303,4 +303,4 @@ zig build wpt -j2 -- dom/nodes/
 ./zig-out/bin/wpt_runner --from-file=tests/wpt_0_1_worklist.txt --wpt-root=tests/wpt --parallel=4 --output=wpt-results/my-run
 ```
 
-WPT judges two builds of one tree: the **production** runner (`wpt_runner`, Crane as `crane-release` builds it), which alone gives the counts and timings, and the **bug-finding** runner (`wpt_runner_bug_finding`: a leak-checking allocator, poison-on-free, Debug checks, the C sanitizers), whose results never count and which must find no crash, leak or poisoned read. [`wpt.md`](wpt.md) has the rest.
+WPT judges two builds of one tree: the **production** runner (`wpt_runner`, which drives the `crane` of `crane-release` beside it), which alone gives the counts and timings, and the **bug-finding** runner (`wpt_runner_bug_finding`: a leak-checking allocator, poison-on-free, Debug checks, the C sanitizers), whose results never count and which must find no crash, leak or poisoned read. [`wpt.md`](wpt.md) has the rest.
