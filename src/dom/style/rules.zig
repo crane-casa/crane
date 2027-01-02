@@ -207,7 +207,7 @@ pub const Import = struct {
     /// The rule's index among its sheet's @import rules as parsed: the
     /// index the loader delivers the fetched sheet by (css.import_rules
     /// counts the same rules). Null for a rule insertRule() made.
-    index: ?u16 = null,
+    index: ?u32 = null,
     /// The style sheet fetched for the rule (CSSOM "associated CSS style
     /// sheet"), counted; null until it arrives, or when it failed.
     child: ?*SheetRecord = null,
@@ -2019,7 +2019,7 @@ pub const SheetBuilder = struct {
     out: *std.ArrayList(*Rule),
     imports: ?*std.ArrayList(?*Rule),
     position: Position = .imports_allowed,
-    import_count: u16 = 0,
+    import_count: u32 = 0,
     /// Where it is kept what the rules ask of the page (`readSheet`).
     asks: ?*Asks = null,
 
@@ -2059,8 +2059,8 @@ pub const SheetBuilder = struct {
         // The loader (css.import_rules) fetches every @import standing where
         // one may, with no block - even one CSS then drops for its layer() or
         // supports() - and delivers it by that count: the indices agree.
-        const index: ?u16 = if (is_import and position == .imports_allowed and !item.has_block) self.import_count else null;
-        if (index != null) self.import_count +|= 1;
+        const index: ?u32 = if (is_import and position == .imports_allowed and !item.has_block) self.import_count else null;
+        if (index != null) self.import_count += 1;
         const next = advance(position, item);
         if (next == .top) try self.leavePreamble();
         self.position = next;
@@ -2169,7 +2169,7 @@ test "a sheet's rules: kinds, CSS's ordering constraints, dropped rules" {
     try testing.expectEqual(kinds.len, rules.items.len);
     for (kinds, rules.items) |k, r| try testing.expectEqual(k, r.kind());
     try testing.expectEqualStrings("x.css", rules.items[1].data.import.href);
-    try testing.expectEqual(@as(?u16, 0), rules.items[1].data.import.index);
+    try testing.expectEqual(@as(?u32, 0), rules.items[1].data.import.index);
     try testing.expectEqualStrings("svg", rules.items[2].data.namespace.prefix);
     try testing.expectEqual(@as(usize, 1), rules.items[4].children().?.items.len);
     try testing.expect(rules.items[4].children().?.items[0].parent_rule == rules.items[4]);
