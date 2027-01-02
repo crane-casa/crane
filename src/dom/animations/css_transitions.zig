@@ -244,8 +244,8 @@ pub const ElementTransitions = struct {
     /// removing steps): the next sweep cancels them.
     removed: bool = false,
 
-    /// When each part was looked at for that: no more than that is asked at each frame of such an animation.
-    above_at: std.ArrayListUnmanaged(struct { part: u8, animations: u64 }) = .empty,
+    /// When each part was looked at for that: no more than that is asked at each frame of such an animation. `generation`: of the newest transition of the page then.
+    above_at: std.ArrayListUnmanaged(struct { part: u8, animations: u64, generation: u64 }) = .empty,
 
     const Above = struct {
         /// Of the element, or of which pseudo-element (`partOf`).
@@ -253,8 +253,6 @@ pub const ElementTransitions = struct {
         property: Property,
         /// What the element would have without that effect. One reference.
         own: TransitionValue,
-        /// Of the transition above that made it (`Made.generation`).
-        generation: u64,
 
         fn deinit(self: Above, allocator: Allocator) void {
             self.property.deinit(allocator);
@@ -641,8 +639,6 @@ const Made = struct {
     own: TransitionValue,
     /// The value without the transitions that have begun since the element had its last style, borrowed.
     after: TransitionValue,
-    /// Of the newest transition that is among those effects; 0 where none is.
-    generation: u64 = 0,
     /// Whether the value is that of an element above whose transition is on it, or of which an effect has made it another one.
     is_of_above: bool = false,
 
@@ -659,7 +655,6 @@ const Made = struct {
             const base = cached.base orelse continue;
             const own = valueIn(base, p);
             const transition = if (setOf(one)) |set| (if (runningFor(set, null, p)) |animation| transitionOf(animation) else null) else null;
-            if (transition) |its| made.generation = @max(made.generation, its.generation);
             if (transition != null) made.is_of_above = true;
             if (own.eql(made.own)) continue;
             made.is_of_above = true;
@@ -673,9 +668,9 @@ const Made = struct {
 
 /// The last style of an element, for whether a transition above it is younger.
 const Since = union(enum) {
-    /// An effect above made the value then, or a transition with this generation.
+    /// The newest transition of the page then.
     generation: u64,
-    /// None did. A transition begins at the value that its element had, which is what the one below had of it.
+    /// Nobody noted when it was. A transition begins at the value that its element had, which is what the one below had of it.
     value: TransitionValue,
 
     fn isBefore(self: Since, transition: *const Transition) bool {
@@ -743,9 +738,9 @@ pub fn noteAbove(element: *runtime.Instance, pseudo: ?[]const u8, style: *const 
             };
         }
     }
-    if (!has_any) return;
+    if (!has_any and setOf(element) == null) return;
     const set = ensureSet(element) catch return;
-    set.above_at.append(element_style.existingOf(element).?.allocator, .{ .part = part, .animations = now }) catch {};
+    set.above_at.append(element_style.existingOf(element).?.allocator, .{ .part = part, .animations = now, .generation = registry.transition_generation }) catch {};
 }
 
 /// `on`: the style of the element above an effect of which is on `p`.
@@ -758,7 +753,7 @@ fn noteOne(element: *runtime.Instance, pseudo: ?[]const u8, style: *const Comput
     const allocator = element_style.existingOf(element).?.allocator;
     const property = try p.own(allocator);
     errdefer property.deinit(allocator);
-    try set.above.append(allocator, .{ .part = partOf(pseudo), .property = property, .own = made.own.retained(), .generation = made.generation });
+    try set.above.append(allocator, .{ .part = partOf(pseudo), .property = property, .own = made.own.retained() });
 }
 
 fn partOf(pseudo: ?[]const u8) u8 {
@@ -1092,8 +1087,12 @@ const Run = struct {
 
     /// Whether the effects of the elements above alone moved the value of `p`, an inherited one: without them it is what it was. Where it is not, `after` is the value of the after-change style.
     fn ofAbove(self: *const Run, p: PropertyRef, before: TransitionValue, after: *TransitionValue) bool {
-        const known = if (setOf(self.element)) |set| set.aboveFor(self.pseudo, p) else null;
-        const made: Made = .of(self.element, self.pseudo, self.event.after, p, if (known) |one| .{ .generation = one.generation } else .{ .value = before });
+        const set = setOf(self.element);
+        const known = if (set) |its| its.aboveFor(self.pseudo, p) else null;
+        const since: Since = if (set) |its| (for (its.above_at.items) |one| {
+            if (one.part == partOf(self.pseudo)) break .{ .generation = one.generation };
+        } else .{ .value = before }) else .{ .value = before };
+        const made: Made = .of(self.element, self.pseudo, self.event.after, p, since);
         if (known == null and !made.is_of_above) return false;
         if (made.own.eql(if (known) |one| one.own else before)) return true;
         after.* = made.after;

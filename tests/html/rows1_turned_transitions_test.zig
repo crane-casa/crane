@@ -41,12 +41,14 @@ test "a transition that has no time left ends with its events in the next frame"
     try helpers.onFreshThread(standsStill);
 }
 
-const pages = 6;
+/// Pages that were not the same once (GitHub #2652), and how many new ones each run draws.
+const found = [_]u32{ 2854008725, 1519701953, 3534364294, 2736112522, 910835787, 2285410346, 3051605092 };
+const drawn = 6;
 
 fn saysTheSame() !void {
     var random = std.Random.DefaultPrng.init(testing.random_seed);
-    for (0..pages) |_| {
-        const seed = random.random().int(u32);
+    for (0..found.len + drawn) |i| {
+        const seed = if (i < found.len) found[i] else random.random().int(u32);
         errdefer std.debug.print("the page of seed {d}, in a run of 0x{x}\n", .{ seed, testing.random_seed });
         const page = try Page.open();
         defer page.close();
