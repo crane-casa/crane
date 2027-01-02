@@ -3009,8 +3009,8 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
     }
     const height: ?f64 = if (style_mod.contentSize(style, style.height, available.height, extra_v)) |h| style_mod.clamp(style, h, style.min_height, style.max_height, available.height, extra_v) else null;
     const own = style_mod.contentSize(style, style.width, available.width, extra_h);
-    // (One that is to `stretch` is as wide as there is room for it, whatever is in it, its alignment and its ratio say: so its layout has it, and Chrome 159. Firefox 162 has `-moz-available` in its place, which it
-    // puts below the float.)
+    // (One that is to `stretch` is as wide as there is room for it, whatever is in it, its alignment and its ratio say: CSS Sizing 3 4.2, "use the space available to line boxes (i.e. excluding floats) in place
+    // of the containing block". So its layout has it, and Chrome 159. Safari 27.3 puts one whose lines go down below the float; Firefox 162 does not know the value.)
     const stretches = style.width.kind == .stretch;
     const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style) or holdsTable(ctx.tree, child) or (!stretches and (crossesLines(style) or (isOfContents(asksAcross(ctx.tree, box)) and (style.aspect_ratio <= 0 or height == null))))));
     const sizes: ?Intrinsic = if (asks) try widthsAs(ctx, .{ .box = child, .height = height, .quirk_height = height }) else null;

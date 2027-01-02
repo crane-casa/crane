@@ -9009,7 +9009,7 @@ test "the root element begins its lines where the body says, also where the same
     }
 }
 
-test "a space that is combined across its line is a letter behind something on the line and none where the line begins, also when that comes, goes or leaves the flow" {
+test "a space that is combined across its line is a letter behind something on the line and none where the line begins, also when that comes, goes or leaves the flow (GitHub #2693)" {
     for ([_]bool{ false, true }) |is_in_contents| for ([_]enum { box, words, contents }{ .box, .words, .contents }) |kind| {
         errdefer std.debug.print("in a box that is none: {}, behind {t}\n", .{ is_in_contents, kind });
         var f = try Fixture.init();
@@ -9056,7 +9056,7 @@ test "a space that is combined across its line is a letter behind something on t
     };
 }
 
-test "a block that is to `stretch` stands beside a float wherever there is room for its frame, whatever its contents need and however it is aligned, on a page made anew and after a change" {
+test "a block that is to `stretch` stands beside a float wherever there is room for its frame, whatever its contents need and however it is aligned, on a page made anew and after a change (GitHub #2692)" {
     for ([_]enum { start, aligned, across, by_ratio }{ .start, .aligned, .across, .by_ratio }) |kind| {
         errdefer std.debug.print("{t}\n", .{kind});
         var f = try Fixture.init();
@@ -9081,7 +9081,7 @@ test "a block that is to `stretch` stands beside a float wherever there is room 
         const block = try f.tree.element(body, "div", style);
         const inner = try f.tree.element(block, "i", sized(test_tree.block(), 750, 10));
         try f.start();
-        // (The window is 800 px wide. Chrome 159: 700 px beside the float in the first two; Firefox 162 has `-moz-available` in its place, and that below the float.)
+        // (The window is 800 px wide. So in Chrome 159; Safari 27.3 has the aligned one 50 px further right, over the float, and the one whose lines go down below it; Firefox 162 does not know `stretch`.)
         for ([_]f64{ 10, 760, 20 }) |width| {
             const at = try f.rect(block);
             try testing.expectEqual([3]f64{ 0, 0, 700 }, [3]f64{ at.x, at.y, at.width });
@@ -9092,12 +9092,12 @@ test "a block that is to `stretch` stands beside a float wherever there is room 
     }
 }
 
-test "a fuzz round that once differed (version 52): a box came before a combined space that had none at the beginning of the line" {
+test "a fuzz round that once differed (version 52): a box came before a combined space that had none at the beginning of the line (GitHub #2693)" {
     var asked: usize = 0;
     try fuzzRoundWith(0x43d5c45ad0282c8a, 52, .{ .marks = true, .changes = 40, .anchors = &asked });
 }
 
-test "a fuzz round that once differed (version 47): a block that is to `stretch` was put below a float for what was in it, and stayed there when that was smaller" {
+test "a fuzz round that once differed (version 47): a block that is to `stretch` was put below a float for what was in it, and stayed there when that was smaller (GitHub #2692)" {
     var asked: usize = 0;
     try fuzzRoundWith(0x8b74798ace2786b6, 47, .{ .marks = false, .changes = 1, .anchors = &asked });
 }
