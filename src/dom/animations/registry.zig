@@ -256,6 +256,9 @@ pub const Registry = struct {
     /// (css_transitions.Run.start). Kept per tab (its frame clock's): the
     /// browsing contexts of one tab share it.
     transition_generation: u64 = 0,
+    /// How often an effect was given something, or stopped or began to apply by more than the time (`valuesChanged`, `effectChanged`, `effectTurned`): who remembers what the effects above
+    /// an element are on looks again then (css_transitions.noteAbove).
+    changes: u64 = 0,
     watcher: ?Watcher = null,
     /// How fast the time of the tab's document timelines goes beside the clock (`setRate`).
     rate: f64 = 1,
@@ -461,6 +464,7 @@ pub fn of(realm: runtime.Context) ?*Registry {
 /// element's style key moves (and only theirs).
 pub fn valuesChanged(realm: runtime.Context) void {
     const registry = of(realm) orelse return;
+    registry.changes +%= 1;
     registry.targets.moved();
     registry.valuesMoved(realm);
 }
@@ -470,6 +474,12 @@ pub fn effectMoved(effect: *model.Effect) void {
     const registry = of(effect.instance.ctx) orelse return;
     registry.targets.giveTime(registry.allocator, effect);
     registry.valuesMoved(effect.instance.ctx);
+}
+
+/// `effect`'s animation plays the other way from now on.
+pub fn effectTurned(effect: *model.Effect) void {
+    (of(effect.instance.ctx) orelse return).changes +%= 1;
+    effectMoved(effect);
 }
 
 /// `animation` was given something, or somebody has to look at it: frames do again.
@@ -498,6 +508,7 @@ pub fn effectChanged(effect: *model.Effect) void {
     effect.seen_at = effect.place();
     if (effect.animationModel()) |animation| wake(animation);
     if (of(effect.instance.ctx)) |registry| {
+        registry.changes +%= 1;
         registry.targets.give(registry.allocator, effect);
         registry.valuesMoved(effect.instance.ctx);
     }
@@ -511,7 +522,9 @@ pub fn noEffectChanged(animation: *model.Animation) void {
     wake(animation);
     if (animation.css != null and @import("css_events.zig").isToTell(animation)) if (animation.documentForTiming()) |document| requestFrameFor(document);
     const realm = animation.instance.ctx;
-    if (of(realm)) |registry| registry.valuesMoved(realm);
+    const registry = of(realm) orelse return;
+    registry.changes +%= 1;
+    registry.valuesMoved(realm);
 }
 
 /// The target of `effect` has other values, or none any more: whoever waits for

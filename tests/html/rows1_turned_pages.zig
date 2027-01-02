@@ -47,7 +47,7 @@ pub const script =
     \\  const told = (a) => { const at = a.effect?.getComputedTiming(); return [a.transitionProperty ?? a.constructor.name, a.effect?.pseudoElement, a.playState, a.pending, a.currentTime, a.startTime === null, a.playbackRate, a.replaceState, at?.progress, at?.duration, at?.delay, at?.easing, JSON.stringify(a.effect?.getKeyframes())].join(); };
     \\  // (The three are at other places of the page, so a box may differ by a last digit.)
     \\  const alike = (a, b) => a === b || a?.startsWith('box ') && b?.startsWith('box ') && a.split(' ').every((n, i) => i === 0 || Math.abs(n - b.split(' ')[i]) < 0.01);
-    \\  const same = (what, three) => { for (let other = 1; other < asks; other++) { const a = three[0].split('\n'), b = three[other].split('\n'), k = a.findIndex((line, i) => !alike(line, b[i])); if (k < 0 && a.length === b.length) continue; if (faults.length < 4) faults.push(`seed ${seed}, frame ${frame}, ${what}: ${a[k]}\n  and ${ways[other]}: ${b[k]}`); return; } };
+    \\  const same = (what, three) => { for (let other = 1; other < asks; other++) { const a = three[0].split('\n'), b = three[other].split('\n'), k = a.findIndex((line, i) => !alike(line, b[i])); if (k < 0 && a.length === b.length) continue; const at = k < 0 ? a.length : k; if (faults.length < 4) faults.push(`seed ${seed}, frame ${frame}, ${what}: ${a[at]}\n  and ${ways[other]}: ${b[at]}`); return; } };
     \\  let frame = 0;
     \\  // (What a script reads makes the styles that getAnimations() makes: of what no box shows too.)
     \\  const show = () => { for (const { three } of rows) { three.map(say); three[2].box.getAnimations({ subtree: true }); } };
@@ -67,7 +67,10 @@ pub const script =
     \\      case 15: case 16: {
     \\        const how = pick(['finish', 'cancel', 'pause', 'play', 'reverse', 'time', 'rate', 'short', 'target', 'commit', 'effect']), at = pick([0, 1e3, 5e4, 1e5, -1, 1e9]), which = r(3);
     \\        const does = { finish: (a) => a.finish(), cancel: (a) => a.cancel(), pause: (a) => a.pause(), play: (a) => a.play(), reverse: (a) => a.reverse(), time: (a) => { a.currentTime = at; }, rate: (a) => { a.playbackRate = at ? -1 : 2; }, short: (a) => a.effect.updateTiming({ duration: 0 }), target: (a) => { a.effect.target = null; }, commit: (a) => a.commitStyles(), effect: (a) => { a.effect = null; } }[how];
-    \\        return [where + `animations from ${which} on: ${how} ${at}`, () => { for (const { box } of three) for (const a of box.getAnimations({ subtree: true }).slice(which)) try { does(a); } catch {} }];
+    \\        return [where + `animations from ${which} on: ${how} ${at}`, () => {
+    \\          // (Each of the three has its styles brought up to date before and behind it: commitStyles() does so for all of them in the middle.)
+    \\          three.map(say); const lists = three.map(({ box }) => box.getAnimations({ subtree: true }).slice(which)); for (const list of lists) for (const a of list) try { does(a); } catch {} three.map(say);
+    \\        }];
     \\      }
     \\      case 17: return [where + 'lists', () => same('the animations', three.map(({ box }) => box.getAnimations({ subtree: true }).map(told).join('\n')))];
     \\    }
