@@ -557,7 +557,7 @@ touched: both its sides run the harness of one tree.
 | `load.news`, `load.docs`, `load.app` | a real-world-shaped page loaded 10 times in one tab: from the document's time origin to its load event, or to when its script says it is ready (the app's data rendered) | |
 | `load.after-rows` | a small page that asks the server 24 times and makes a list of the answers, loaded in a tab that comes from a page of 12,000 rows: ten such pages one after the other, each of which makes the rows once it has been timed (GitHub #2121). What the browser does with the page that was left is in it | |
 | `memory.idle-page` | one small page, left alone 3 s: the footprint | |
-| `startup.idle-page` | from launching the engine to that page's load event: start-up, reported apart so no other row includes it | |
+| `startup.idle-page` | from launching the engine to that page's load event: start-up, reported apart so no other row includes it. The runner's own fork is in it, which copies the page tables of all that the runner holds: with the rows of 21 rounds, 876 MB of them, a start of Crane took 48 to 105 ms where it takes 17 to 22 without, the fork alone 18 to 21 ms and not 0.3 (linux-1 under load, January 2, 2027, GitHub #2711). So the runner gives those rows back before it starts an engine (`runner.zig` `Before`), and the page shows no start of rounds 28L to 32L, 34L and 35L (`linux_report.zig` `rounds_of_longer_starts`) | |
 | `memory.page-growth` | 30 documents in one tab, each with 2,000 elements and listeners: the footprint the chain levels off at (each run's median over the second half of its steps), with that half's slope per page beside it - what each further page still keeps. Until lane perf2 batch 7 it was the slope over all 30 steps, which reads a footprint that levels off later as more growth (a tip below its base at every step read 1.175 of it); every round is read the new way from its journals' series | |
 | `memory.instances` | 1 to 4 engines side by side on a small page: the footprint's slope per added instance | |
 | `elements.*` | memory per element, a suite of its own (`tests/perf/elements.json`): see "Memory per element" | |
@@ -2799,7 +2799,16 @@ or a text of the head that names Chrome without Firefox. In order:
    - **Crane day by day** (`Series`): a bar a day, that day's last round, by the US Eastern calendar; at most the last
      twelve days up to the latest round's, a blank slot for a day without a round. Chrome's and Firefox's latest values
      stand as lines across. All of it is over **the tests that every round has had** (107 for the time from 14L to 26L):
-     Crane's in each round, and Chrome's and Firefox's in each round that timed them. While the first round's value is
+     Crane's in each round, and Chrome's and Firefox's in each round that timed them. And it is **the same work in each of
+     them** (`alike`, GitHub #2711: on January 2, 2027 a test whose page makes 25 times the calls was 71 of the 82 ms that
+     the line went up by). Where a test's page or its calls changed between two rounds, one program has run both pages: the
+     Crane of the older round, which runs again beside the newer one's. Takes it the same instructions a call, to 3 in 100,
+     the test stays, and each round's figure is brought to the calls of the latest; for memory the page's own figure has to
+     be the same, to 10 in 100. Else the test is in no day, and so is one where that build did not run again. The caption
+     counts those left out, and both kinds are named under every round in numbers. A day whose figure is more than 3 in 100
+     away from the day before's says what made the step (`writeStep`): the three tests that did most of it, and how much
+     the older build, run again beside the newer, took more or less than on its own day, which is not Crane's. The latest
+     day's is under the chart, the earlier ones behind a summary. While the first round's value is
      higher than the chart, the caption names it. Where the machine (`standing.zig` `sameMachine`) or the way of
      measuring (`report.zig` `ownTasksFrom`) changed between two days of the chart, it says on which: that day's step is
      not all Crane's. Every round in numbers is behind a summary, and there what of the machine changed before which;

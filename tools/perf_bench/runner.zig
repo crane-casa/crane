@@ -94,7 +94,7 @@ pub const Config = struct {
     /// (standing.zig, GitHub #1162), and the journal has no row of it. Null:
     /// every engine runs on every page. Of the default pass alone, whose
     /// flags and settings the rows carry.
-    before: ?[]const journal.Record = null,
+    before: ?Before = null,
     /// What `before` says: the pages on which a browser is not launched. The
     /// run writes it.
     standing: []const Skip = &.{},
@@ -201,6 +201,17 @@ pub fn mergeJournals(arena: Allocator, parts: []const []const u8, pages: []const
     }
     return out.items;
 }
+
+/// The rows of the rounds before this one, and the memory that they are in.
+/// The run gives it back once it has its plan, before it starts an engine
+/// (GitHub #2711): a start is a fork of the runner (std's `spawn`), which copies
+/// the page tables of all that the runner holds, and the launch is timed from
+/// before it. With the 200 MB of journals of 21 rounds read, each start of each
+/// browser was some 40 ms longer, and a little more with every round.
+pub const Before = struct {
+    records: []const journal.Record,
+    memory: *std.heap.ArenaAllocator,
+};
 
 /// What the workers of one run share (`Config.at_once`).
 const Shared = struct {
@@ -1003,7 +1014,14 @@ pub const Runner = struct {
         self.journal_writer = self.journal_file.writer(self.io, &self.journal_buf);
         var plan_arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer plan_arena.deinit();
-        if (self.config.before) |before| try self.planRound(plan_arena.allocator(), before);
+        if (self.config.before) |before| {
+            defer {
+                before.memory.deinit();
+                before.memory.* = .init(before.memory.child_allocator);
+                self.config.before = null;
+            }
+            try self.planRound(plan_arena.allocator(), before.records);
+        }
         defer self.config.standing = &.{};
         var shared: Shared = .{};
         self.shared = &shared;
@@ -2844,6 +2862,31 @@ fn fetchingEngine(a: Allocator, dir: Io.Dir, root: []const u8, name: []const u8)
     return std.fmt.allocPrint(a, "{s}/{s}", .{ root, path });
 }
 
+/// An allocator that writes a line into `launches` when the last that was taken from it has been given back.
+const SaysGone = struct {
+    child: Allocator,
+    dir: Io.Dir,
+    live: usize = 0,
+
+    fn allocator(self: *SaysGone) Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = Allocator.noResize, .remap = Allocator.noRemap, .free = free } };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const self: *SaysGone = @ptrCast(@alignCast(ctx));
+        const p = self.child.rawAlloc(len, alignment, ra) orelse return null;
+        self.live += 1;
+        return p;
+    }
+
+    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ra: usize) void {
+        const self: *SaysGone = @ptrCast(@alignCast(ctx));
+        self.child.rawFree(memory, alignment, ra);
+        self.live -= 1;
+        if (self.live == 0) self.dir.writeFile(testing.io, .{ .sub_path = "launches", .data = "the rows are gone\n" }) catch {};
+    }
+};
+
 test "a series: a browser runs again on the page that changed and its other figures stand; a changed browser runs on every page; Crane always does (GitHub #1162)" {
     if (!proc.supported) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -2866,15 +2909,20 @@ test "a series: a browser runs again on the page that changed and its other figu
     const sha_a = "abababababababababababababababababababababababababababababababab";
     const sha_b = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
     var series: std.ArrayList(journal.Record) = .empty;
-    // Three rounds: the first; one with another two.html; one with another browser.
+    // Three rounds: the first; one with another two.html; one with another browser. The rows of those before are gone when
+    // the first engine starts: the runner forks for each, and a fork takes as long as there is memory to copy the tables of
+    // (GitHub #2711).
     for ([_][]const u8{
         "ours /one.html\ntheirs /one.html\nours /two.html\ntheirs /two.html\n",
-        "ours /one.html\nours /two.html\ntheirs /two.html\n",
-        "ours /one.html\ntheirs /one.html\nours /two.html\ntheirs /two.html\n",
+        "the rows are gone\nours /one.html\nours /two.html\ntheirs /two.html\n",
+        "the rows are gone\nours /one.html\ntheirs /one.html\nours /two.html\ntheirs /two.html\n",
     }, 1..) |expected, round| {
         if (round == 2) try tmp.dir.writeFile(io, .{ .sub_path = "pages/two.html", .data = "another two" });
         try tmp.dir.writeFile(io, .{ .sub_path = "launches", .data = "" });
         const out_dir = try std.fmt.allocPrint(a, "{s}/out{d}", .{ root, round });
+        var gone: SaysGone = .{ .child = testing.allocator, .dir = tmp.dir };
+        var memory: std.heap.ArenaAllocator = .init(gone.allocator());
+        defer memory.deinit();
         var runner: Runner = .init(testing.allocator, io, .{
             .suite = .{ .format = suite_mod.format_name, .pages = &pages },
             .root = try std.fmt.allocPrint(a, "{s}/pages", .{root}),
@@ -2888,7 +2936,7 @@ test "a series: a browser runs again on the page that changed and its other figu
             },
             .host = .{ .name = "h", .os = "Linux", .arch = "x86_64", .cpu = "c", .cores = 32, .memory_bytes = 1 },
             .environ = &environ,
-            .before = series.items,
+            .before = .{ .records = try memory.allocator().dupe(journal.Record, series.items), .memory = &memory },
             .max_failed_in_a_row = 0,
         });
         try testing.expectEqual(Outcome.complete, try runner.run());
