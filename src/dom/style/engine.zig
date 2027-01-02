@@ -3379,8 +3379,9 @@ pub const StyleEngine = struct {
             .import => |index| {
                 const import_rule = &contents.imports.items[index];
                 if (!import_rule.media.matches(media)) continue;
-                const child = import_rule.child orelse continue;
                 const child_layer: ?u32 = if (import_rule.layer) |l| try layers.declareIn(parent_layer, contents.layers.items, layer_nodes, l) else parent_layer;
+                // No sheet, yet or ever: its layer stands all the same.
+                const child = import_rule.child orelse continue;
                 try self.addSheet(document, child, child_layer, media, layers, pending, depth + 1);
             },
         };
