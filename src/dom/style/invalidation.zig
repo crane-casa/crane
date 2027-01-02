@@ -2895,10 +2895,10 @@ inline fn styleOf(node: *NodeBase) ?*element_style.ElementStyle {
 }
 
 /// The change `of`, one of the classes of an element, leaves it the rules that it has. But they are found in the order of its classes, and what is kept of its last match has the order of
-/// before (engine.KeptMatch; GitHub #2669).
-fn noteOrder(of: *const AttributeChange) void {
-    const state = styleOf(of.node) orelse return;
-    if (of.putsInAnotherOrder()) state.known.rules_moved = true;
+/// before (engine.KeptMatch; GitHub #2669). That is kept of one element: no other looks at its classes for it.
+fn noteOrder(engine: *engine_mod.StyleEngine, of: *const AttributeChange) void {
+    const kept = (engine.rare orelse return).kept_match orelse return;
+    if (kept.node == of.node and of.putsInAnotherOrder()) kept.node = null;
 }
 
 /// Whether no style of `node` or of a pseudo-element of it is there: an attribute of its own that no other element's style asks
@@ -3130,7 +3130,7 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
         if (which == .style) {
             if (invalidateOwn(node, document_base, engine, styleOf(node))) handled(engine);
         } else if (hasNoStyle(node) or features.isUnread(&of, which)) {
-            if (which == .class) noteOrder(&of);
+            if (which == .class) noteOrder(engine, &of);
             if (!form_hears) {
                 engine.domChangesUnread(1);
                 return false;
@@ -3144,7 +3144,7 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     var change = changeOf(features, numbers, which, &of);
     // A class more or less beside one that is mentioned, and no rule for it.
     if (change.relation == Relation{} and reads.isNobodyElse() and !form_hears and (hasNoStyle(node) or features.isUnread(&of, which))) {
-        if (which == .class) noteOrder(&of);
+        if (which == .class) noteOrder(engine, &of);
         engine.domChangesUnread(1);
         return false;
     }
