@@ -9125,3 +9125,38 @@ test "a fuzz round that once differed (version 52): a box 5e-324 px high was at 
     var made: usize = 0;
     try fuzzRoundWith(0xadbbdbe6e8c4a82c, 52, .{ .extremes = &made, .paints = true });
 }
+
+test "where the line of an item with a ratio is, whose lines cross those of its grid, is asked for the same width each time, a width of 0 among them (GitHub #2703)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var grid = test_tree.block();
+    grid.display.inner = .grid;
+    var style = itemStyle();
+    style.writing_mode = .sideways_rl;
+    style.aspect_ratio = 2;
+    const item = try f.tree.element(try f.tree.element(body, "div", grid), "div", style);
+    _ = try f.tree.text(item, "XX");
+    try f.start();
+    _ = try f.rect(item);
+    const doc = f.doc();
+    var ctx: @import("block.zig").Context = .{ .tree = &doc.tree, .reader = .{ .source = &f.layout.source.?, .scratch = doc.scratch.allocator() }, .allocator = testing.allocator, .scratch = &doc.contexts, .viewport = doc.frame.viewport, .quirks = doc.frame.quirks };
+    const turned = @import("turned.zig");
+    const index = doc.tree.of(.{ .id = item }).?;
+    for ([_]f64{ 0, 30 }) |width| {
+        errdefer std.debug.print("{d} px wide\n", .{width});
+        _ = try turned.widths(&ctx, index, null);
+        var answers: [3]f64 = undefined;
+        for (&answers) |*answer| {
+            _ = try turned.widths(&ctx, index, .{ .baseline = .last, .width = width });
+            const across = doc.tree.itemOf(doc.tree.turnedIn(index)).?.across;
+            try testing.expectEqual(width, across.available_width);
+            answer.* = across.baseline;
+        }
+        try testing.expectEqual([3]f64{ answers[0], answers[0], answers[0] }, answers);
+    }
+}
+
+test "a fuzz round that once differed (version 44): an item whose lines cross those of its grid, with a ratio, said where its line is for another width than was asked (GitHub #2703)" {
+    try fuzzRoundWith(0x715804aabde925bf, 44, .{ .marks = true, .changes = 40 });
+}
