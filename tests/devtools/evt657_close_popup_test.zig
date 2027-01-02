@@ -94,6 +94,8 @@ test "a script of a tab that starts after the abort was asked for, as the tab cl
     const allocator = gpa.allocator();
     var fx = try Fixture.open(allocator, .{});
     defer fx.close();
+    // (What a page has for its end: its handler comes to its loop in it.)
+    (try fx.browserHost()).config.close_wait_ms = 200;
 
     // The second time a handler of the page that opened the tab comes first,
     // and takes the interrupt: its script, of another tab, runs on, and the

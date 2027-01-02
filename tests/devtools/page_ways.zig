@@ -121,6 +121,22 @@ pub fn nothingStopsIt(server: *devtools.Server) void {
     if (server.postTask(Task, .{ .is_over = &is_over })) is_over.waitUncancelable(std.testing.io);
 }
 
+/// The processes of `server`'s pages have no longer than a tenth of a second for their own end when the server asks for it: for a page that has none.
+pub fn leaveSoon(server: *devtools.Server) void {
+    const Task = struct {
+        is_over: *std.Io.Event,
+
+        pub fn run(self: *const @This(), its: *devtools.Server) void {
+            for (its.renderers.items) |remote| if (@hasField(@TypeOf(remote.*), "leave_ms")) {
+                @field(remote, "leave_ms") = 100;
+            };
+            self.is_over.set(std.testing.io);
+        }
+    };
+    var is_over: std.Io.Event = .unset;
+    if (server.postTask(Task, .{ .is_over = &is_over })) is_over.waitUncancelable(std.testing.io);
+}
+
 /// As `timeIsOver`, where a listener of the page comes behind the script that never ends, and is to come to its own end: each has a tenth of a second.
 pub fn hasLittleTime(server: *devtools.Server) void {
     give(server, .short, 100);

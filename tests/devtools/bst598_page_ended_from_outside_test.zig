@@ -242,6 +242,7 @@ test "the browser ends beside a page that does not answer, and leaves no process
         }
     }
     const other = try two.processOf(two.other.target);
+    page_ways.leaveSoon(two.server);
     two.stop();
     for (processes) |process| try testing.expect(!ends.Two.lives(process));
     try testing.expect(!ends.Two.lives(other));
