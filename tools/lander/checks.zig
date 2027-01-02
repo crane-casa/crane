@@ -24,6 +24,8 @@ pub const Check = struct {
     apart: bool = false,
     /// Once a day, on the commit that a nightly would be made from; nothing waits for it.
     daily: bool = false,
+    /// The hour, Eastern Time, before which a daily one does not begin.
+    from: u8 = 0,
     /// Twice a day: on main's newest commit at noon, and on the night's. A nightly waits for it as for the others.
     twice: bool = false,
     /// Once a day, on the night's commit, and a nightly waits for it. What it finds is told and not taken out: the integrator says whether the night goes without a nightly.
@@ -159,6 +161,8 @@ test "the table: every check has a name of its own, a command or a program, and 
         try testing.expect(c.minutes > 0 and c.minutes <= 720);
         try testing.expectEqual(c.stands == .behind, c.within > 0);
         for (table[0..i]) |other| try testing.expect(!std.mem.eql(u8, other.name, c.name));
+        // An hour is for what begins once a day.
+        if (c.from != 0) try testing.expect(c.daily and c.from < 24);
     }
 }
 
@@ -312,6 +316,19 @@ test "a check is asked where it has something to do" {
     const web: Check = .{ .name = "w", .program = "web", .minutes = 1 };
     try testing.expectEqualStrings("run 1 against 0", (try commandOf(arena, &web, &.{.{ .name = "web", .command = "run {commit} against {base}" }}, none)).?);
     try testing.expectError(error.NoSuchProgram, commandOf(arena, &web, &.{}, none));
+}
+
+test "a counted profile is made in the afternoon, for the nightly's commit of eight o'clock, and its cycles are read in the morning" {
+    var hours: [2]?u8 = .{ null, null };
+    for (table) |c| {
+        for ([_][]const u8{ "profile", "profile-after" }, &hours) |name, *hour| if (std.mem.eql(u8, c.name, name)) {
+            try testing.expect(c.stands == .behind and c.daily and c.when == .always and std.mem.eql(u8, c.program.?, name));
+            hour.* = c.from;
+        };
+    }
+    try testing.expectEqual(17, hours[0].?);
+    // The day's round of the performance suite begins at four, and is over by then.
+    try testing.expectEqual(7, hours[1].?);
 }
 
 test "once a day the second run of the DevTools' tests leaves nobody out" {

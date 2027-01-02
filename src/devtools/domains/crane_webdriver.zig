@@ -13,6 +13,9 @@
 //! from this command on, as after a navigation and Switch To Window; `strict`: the session has "strict file interactability". Result: what WebDriver answers, `{"value": <data>}`, or
 //! `{"error": <code>, "message": <text>}`.
 //!
+//! `Crane.bidiCommand` is the same for a command of WebDriver BiDi, `method` with its `params`, and the client hears the events that it subscribed to
+//! as `Crane.bidiEvent` while the domain is enabled (GitHub #2040). BiDi's own way to a browser, a WebSocket, is #297.
+//!
 //! One remote end for each session on a page, from its first command to the session's end.
 
 const std = @import("std");
@@ -25,6 +28,7 @@ const json_rpc = @import("../json_rpc.zig");
 const dispatch_mod = @import("../dispatch.zig");
 
 pub const method = wire.method;
+pub const bidi_method = wire.bidi_method;
 pub const enable = wire.enable;
 pub const disable = wire.disable;
 
@@ -96,8 +100,9 @@ pub fn dispatch(session: *PageSession, said: *const json_rpc.Command) bool {
         session.link.send(json_rpc.encodeRawResult(session.link.allocator, said.id, "{}", session.link.sessionId()) catch return true);
         return true;
     }
-    if (!std.mem.eql(u8, said.method, method)) return false;
-    command(session, said.id, said.params) catch |err| {
+    const is_bidi = std.mem.eql(u8, said.method, bidi_method);
+    if (!is_bidi and !std.mem.eql(u8, said.method, method)) return false;
+    (if (is_bidi) bidiCommand(session, said.id, said.params) else command(session, said.id, said.params)) catch |err| {
         const text = if (err == error.Protocol and session.failure.len != 0) session.failure.message() else @errorName(err);
         dispatch_mod.sendError(session.link, said.id, if (err == error.Protocol) session.failure.code else @backingInt(json_rpc.Code.server_error), text, null);
         session.failure.len = 0;
@@ -108,17 +113,9 @@ pub fn dispatch(session: *PageSession, said: *const json_rpc.Command) bool {
 /// Run the command `id` with `params`: it is answered here or later, once.
 fn command(session: *PageSession, id: i64, said: json.Value) !void {
     const its = Params.read(said) orelse return session.fail("Invalid parameters");
-    const browser = session.browser orelse return session.fail("Not attached to an active page");
-    const state = &session.states.Crane.webdriver;
-    const remote = state.remote orelse made: {
-        const made: *remote_end.RemoteEnd = try .create(session.allocator, browser);
-        made.setCurrentTopLevel(session.tab);
-        state.remote = made;
-        break :made made;
-    };
+    const remote = try remoteOf(session);
     if (its.top) remote.setCurrentTopLevel(session.tab);
-    const answer = try session.allocator.create(Answer);
-    answer.* = .{ .allocator = session.allocator, .link = session.link.retain(), .id = id };
+    const answer = try Answer.create(session, id);
     remote.run(.{
         .command = its.command,
         .id = its.id,
@@ -127,6 +124,36 @@ fn command(session: *PageSession, id: i64, said: json.Value) !void {
         .timeouts = .{ .script = its.script, .implicit = its.implicit },
         .strict_file_interactability = its.strict,
     }, .{ .context = answer, .done = Answer.done });
+}
+
+/// Run the BiDi command `id` with `params`: it is answered here or later, once.
+fn bidiCommand(session: *PageSession, id: i64, said: json.Value) !void {
+    const its = if (said == .object) said.object else return session.fail("Invalid parameters");
+    const name = its.get("method") orelse return session.fail("Invalid parameters");
+    if (name != .string) return session.fail("Invalid parameters");
+    const remote = try remoteOf(session);
+    const answer = try Answer.create(session, id);
+    remote.runBidi(name.string, its.get("params") orelse .null, .{ .context = answer, .done = Answer.done });
+}
+
+/// The session's remote end on its page, from its first command on.
+fn remoteOf(session: *PageSession) !*remote_end.RemoteEnd {
+    const state = &session.states.Crane.webdriver;
+    if (state.remote) |remote| return remote;
+    const remote: *remote_end.RemoteEnd = try .create(session.allocator, session.browser orelse return session.fail("Not attached to an active page"));
+    remote.setCurrentTopLevel(session.tab);
+    remote.setEventSink(.{ .context = session, .emit = tellBidi });
+    state.remote = remote;
+    return remote;
+}
+
+/// An event of BiDi's for the client, on the page's thread.
+fn tellBidi(context: *anyopaque, name: []const u8, params: []const u8) void {
+    const session: *PageSession = @ptrCast(@alignCast(context));
+    if (!session.states.Crane.webdriver.is_enabled) return;
+    const text = std.fmt.allocPrint(session.allocator, "{{\"method\":{f},\"params\":{s}}}", .{ json.fmt(name, .{}), params }) catch return;
+    defer session.allocator.free(text);
+    session.link.send(json_rpc.encodeRawEvent(session.link.allocator, wire.Event.bidi, text, session.link.sessionId()) catch return);
 }
 
 /// The session ends: what waits is answered, and hears nothing more.
@@ -142,6 +169,12 @@ const Answer = struct {
     allocator: std.mem.Allocator,
     link: *SessionLink,
     id: i64,
+
+    fn create(session: *PageSession, id: i64) std.mem.Allocator.Error!*Answer {
+        const self = try session.allocator.create(Answer);
+        self.* = .{ .allocator = session.allocator, .link = session.link.retain(), .id = id };
+        return self;
+    }
 
     fn done(context: *anyopaque, result: remote_end.Answer) void {
         const self: *Answer = @ptrCast(@alignCast(context));

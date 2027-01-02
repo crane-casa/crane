@@ -229,7 +229,7 @@ test "the program that is optimized with its own profile has all of it, and an e
     const after = try read(arena, edited_report);
     const percent = try std.fmt.parseFloat(f64, after[0..std.mem.indexOfScalar(u8, after, ' ').?]);
     // And says so by the bar that the build gives the tool (tools/counted_bar.zig; GitHub #1703).
-    testing.expect(std.mem.indexOf(u8, after, "\nTOO OLD: less than 90 percent.") != null) catch |err| {
+    testing.expect(std.mem.indexOf(u8, after, "\nTOO OLD: less than 97 percent.") != null) catch |err| {
         std.debug.print("{s}", .{after});
         return err;
     };
