@@ -992,11 +992,16 @@ pub const StyleEngine = struct {
         /// (`TreeStyleReader.beginWalk`) and the proofs walks made
         /// (`endWalk`). A test reads them.
         proven_walks: usize = 0,
+        /// See `walksGenerate`.
+        walks_generate: bool = false,
         proofs_made: usize = 0,
         /// Debug builds (GitHub #598): the walks answered before anything
         /// was prepared (`provenWalk`) - void in every other build. A test
         /// reads it (tests/html/bst598_unprepared_walk_test.zig).
         unprepared_walks: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds: how often what rendered text asks of a style was made from that (`WalkedStyles.make`, `readTextFacts`), and not
+        /// read where it is kept beside it. A test reads it (tests/html/sites2_kept_text_facts_test.zig).
+        text_facts_made: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #1123): the trees whose sheets were made
         /// (`buildTree`), each time they were. A test reads it
         /// (tests/html/bst598_component_sheets_test.zig).
@@ -3310,7 +3315,7 @@ pub const StyleEngine = struct {
 
     /// Order the layers of one tree's sheets, then make each sheet's map.
     fn finishSheets(self: *StyleEngine, layers: *LayerTree, pending: *std.ArrayList(Pending), out: *std.ArrayList(ActiveSheet)) Error!void {
-        try layers.order();
+        layers.order();
         for (pending.items, 0..) |p, index| {
             const map = try self.allocator.alloc(u16, p.contents.layers.items.len);
             errdefer self.allocator.free(map);
@@ -3349,38 +3354,33 @@ pub const StyleEngine = struct {
         record: *SheetRecord,
         contents: *Contents,
         /// Null for one that is named only where a condition does not hold: no rule in it applies.
-        layer_nodes: []?usize,
-        import_layer_node: ?usize,
+        layer_nodes: []?u32,
+        import_layer_node: ?u32,
     };
 
     /// `record` and, before its own rules, its imports (Cascade 5 6.1:
     /// "as if their style sheets were substituted in place of the @import
     /// rule").
-    fn addSheet(self: *StyleEngine, document: *runtime.Instance, record: *SheetRecord, parent_layer: ?usize, media: *const MediaValues, layers: *LayerTree, pending: *std.ArrayList(Pending), depth: usize) Error!void {
+    fn addSheet(self: *StyleEngine, document: *runtime.Instance, record: *SheetRecord, parent_layer: ?u32, media: *const MediaValues, layers: *LayerTree, pending: *std.ArrayList(Pending), depth: usize) Error!void {
         if (depth > 16) return;
         var url_context = record.urlContext(document);
         const contents = try record.contentsOf(record.parseOptions(&url_context));
         try contents.fileFor(media, isQuirks(document));
         // The sheet's layer declarations, in order, under `parent_layer`, the ones of an @import where that stands. "Layers that are defined inside of a conditional group rule do not contribute to the
         // layer order unless the condition is true", and that of an @import counts "even if the import fails to load, but is subject to any import conditions" (Cascade 5 6.4.3 and 2).
-        const layer_nodes = try self.allocator.alloc(?usize, contents.layers.items.len);
+        const layer_nodes = try self.allocator.alloc(?u32, contents.layers.items.len);
         @memset(layer_nodes, null);
         var layer_nodes_owned = true;
         defer if (layer_nodes_owned) self.allocator.free(layer_nodes);
-        layers.sheets += 1;
-        const sheet = layers.sheets;
         for (contents.layer_uses.items) |use| switch (use) {
             .layer => |layer| if (layer_nodes[layer.index] == null and contents.conditionHolds(layer.condition, media)) {
-                layer_nodes[layer.index] = try layers.declare(parent_layer, contents.layers.items[layer.index], sheet);
+                _ = try layers.declareIn(parent_layer, contents.layers.items, layer_nodes, layer.index);
             },
             .import => |index| {
                 const import_rule = &contents.imports.items[index];
                 if (!import_rule.media.matches(media)) continue;
-                if (import_rule.layer) |l| if (layer_nodes[l] == null) {
-                    layer_nodes[l] = try layers.declare(parent_layer, contents.layers.items[l], sheet);
-                };
                 const child = import_rule.child orelse continue;
-                const child_layer: ?usize = if (import_rule.layer) |l| layer_nodes[l] else parent_layer;
+                const child_layer: ?u32 = if (import_rule.layer) |l| try layers.declareIn(parent_layer, contents.layers.items, layer_nodes, l) else parent_layer;
                 try self.addSheet(document, child, child_layer, media, layers, pending, depth + 1);
             },
         };
@@ -3411,16 +3411,16 @@ fn rulesByLayer(allocator: Allocator, sheets: []const ActiveSheet, comptime kind
 const LayerTree = struct {
     allocator: Allocator,
     nodes: std.ArrayList(Node) = .empty,
-    /// How many sheets declared theirs, one that the tree has twice twice.
-    sheets: u32 = 0,
+    /// Those that have a name, by that and what they stand in.
+    named: sheet_mod.Layer.Map(u32) = .empty,
 
     const Node = struct {
-        /// The full dotted name.
+        /// OWNED. Empty for a layer without a name: each is another one (Cascade 5 6.4.2.1).
         name: []const u8,
-        parent: ?usize,
-        /// Of a layer without a name, which a sheet numbers among its own (sheet.zig `declareLayer`): the sheet; 0 for a name.
-        sheet: u32 = 0,
-        children: std.ArrayList(usize) = .empty,
+        parent: ?u32,
+        children: std.ArrayList(u32) = .empty,
+        /// How many of them have their rank (`order`).
+        ranked: u32 = 0,
         rank: u16 = 0,
     };
 
@@ -3434,48 +3434,65 @@ const LayerTree = struct {
             self.allocator.free(n.name);
         }
         self.nodes.deinit(self.allocator);
+        self.named.deinit(self.allocator);
     }
 
-    /// The node for layer `name` (dotted) under `parent`, declared now if
-    /// new; each dotted prefix is declared too. A segment of a layer without a
-    /// name is unique (Cascade 5 6.4.2.1): `sheet`'s, whatever another has.
-    fn declare(self: *LayerTree, parent: ?usize, name: []const u8, sheet: u32) Error!usize {
-        var current = parent;
-        var it = std.mem.splitScalar(u8, name, '.');
-        while (it.next()) |segment| {
-            const prefix = if (current) |c| self.nodes.items[c].name else "";
-            const full = if (prefix.len == 0) try self.allocator.dupe(u8, segment) else try std.fmt.allocPrint(self.allocator, "{s}.{s}", .{ prefix, segment });
-            const of: u32 = if (segment.len != 0 and segment[0] == 0) sheet else 0;
-            var found: ?usize = null;
-            for (self.nodes.items, 0..) |n, i| if (n.parent == current and n.sheet == of and std.mem.eql(u8, n.name, full)) {
-                found = i;
-            };
-            if (found) |f| {
-                self.allocator.free(full);
-                current = f;
-                continue;
-            }
-            self.nodes.append(self.allocator, .{ .name = full, .parent = current, .sheet = of }) catch |err| {
-                self.allocator.free(full);
-                return err;
-            };
-            const index = self.nodes.items.len - 1;
-            if (current) |c| try self.nodes.items[c].children.append(self.allocator, index);
-            current = index;
+    /// The node for the layer `name` in `parent`, declared now if it is new, as one without a name always is.
+    fn declare(self: *LayerTree, parent: ?u32, name: []const u8) Error!u32 {
+        if (name.len == 0) return self.add(parent, name);
+        const known = try self.named.getOrPut(self.allocator, .{ .parent = .of(parent), .name = name });
+        if (!known.found_existing) {
+            errdefer _ = self.named.remove(known.key_ptr.*);
+            known.value_ptr.* = try self.add(parent, name);
+            known.key_ptr.name = self.nodes.items[known.value_ptr.*].name;
         }
-        return current.?;
+        return known.value_ptr.*;
     }
 
-    /// Rank every layer: post-order, children before their parent.
-    fn order(self: *LayerTree) Error!void {
+    fn add(self: *LayerTree, parent: ?u32, name: []const u8) Error!u32 {
+        if (parent) |p| try self.nodes.items[p].children.ensureUnusedCapacity(self.allocator, 1);
+        const own = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(own);
+        const index: u32 = @intCast(self.nodes.items.len);
+        try self.nodes.append(self.allocator, .{ .name = own, .parent = parent });
+        if (parent) |p| self.nodes.items[p].children.appendAssumeCapacity(index);
+        return index;
+    }
+
+    /// The node of the layer `at` of a sheet whose own layers stand in `parent`, and those of the layers that it stands in: `found` has the ones of that sheet.
+    fn declareIn(self: *LayerTree, parent: ?u32, layers: []const sheet_mod.Layer, found: []?u32, at: u32) Error!u32 {
+        var first = at;
+        var path: std.ArrayList(u32) = .empty;
+        defer path.deinit(self.allocator);
+        while (found[first] == null) {
+            try path.append(self.allocator, first);
+            first = layers[first].parent.index() orelse break;
+        }
+        while (path.pop()) |index| {
+            const layer = &layers[index];
+            found[index] = try self.declare(if (layer.parent.index()) |p| found[p].? else parent, layer.name);
+        }
+        return found[at].?;
+    }
+
+    /// Rank every layer: post-order, children before their parent. (A page says how deep they are.)
+    fn order(self: *LayerTree) void {
         var rank: u16 = 0;
-        for (self.nodes.items, 0..) |n, i| if (n.parent == null) self.visit(i, &rank);
-    }
-
-    fn visit(self: *LayerTree, index: usize, rank: *u16) void {
-        for (self.nodes.items[index].children.items) |child| self.visit(child, rank);
-        self.nodes.items[index].rank = rank.*;
-        rank.* +|= 1;
+        for (self.nodes.items, 0..) |*root, i| if (root.parent == null) {
+            var at: u32 = @intCast(i);
+            while (true) {
+                const node = &self.nodes.items[at];
+                if (node.ranked < node.children.items.len) {
+                    at = node.children.items[node.ranked];
+                    node.ranked += 1;
+                    continue;
+                }
+                node.ranked = 0;
+                node.rank = rank;
+                rank +|= 1;
+                at = node.parent orelse break;
+            }
+        };
     }
 };
 
@@ -4913,6 +4930,12 @@ pub fn provenWalk(root: *runtime.Instance) Error!bool {
     return true;
 }
 
+/// Whether a walk that prepared nothing met an element in the document of `root` that rules make a ::before or an ::after for, which the next
+/// one begins with (html.inner_text). Only for a root that `provenWalk` answered for.
+pub fn walksGenerate(root: *runtime.Instance) *bool {
+    return &hooks.engineOf(instance_bridge.getNodeBase(root).?.documentInstance().?).?.rare.?.walks_generate;
+}
+
 /// The epoch of the read proof of `element`'s document while that proves the
 /// style of `element` (`provenRead`); null else. Each input of any style of the
 /// document, its tree and its attributes among them, is then where it was when
@@ -4967,12 +4990,13 @@ pub const WalkedStyles = struct {
         const cached = if (state.cached) |*c| c else return null;
         if (cached.invalidated or cached.@"volatile") return null;
         const facts = cached.text.facts();
-        if (!facts.known) return make(cached);
+        if (!facts.known) return make(node, cached);
         if (builtin.mode == .debug) invariant.assert(facts == TextFacts.of(cached.style), @src());
         return facts;
     }
 
-    noinline fn make(cached: *element_style.Cached) TextFacts {
+    noinline fn make(node: *const NodeBase, cached: *element_style.Cached) TextFacts {
+        countTextFacts(node);
         const facts = TextFacts.of(cached.style).generating(cached.generated.before, cached.generated.after);
         if (cached.text == text_facts.Code.unknown) cached.text = .of(facts);
         return facts;
@@ -4990,6 +5014,32 @@ pub const WalkedStyles = struct {
         return cached.style;
     }
 };
+
+/// `WalkedStyles.textFacts` of the element `node`, for which a read of its walk has just answered `style`: kept beside that as well, volatile or not.
+pub fn readTextFacts(node: *const NodeBase, style: *const ComputedStyle) callconv(hot) TextFacts {
+    if (element_style.existingOfNode(node)) |state| if (state.cached) |*cached| if (cached.style == style) {
+        const facts = cached.text.facts();
+        if (!facts.known) return WalkedStyles.make(node, cached);
+        if (builtin.mode == .debug) invariant.assert(facts == TextFacts.of(style), @src());
+        return facts;
+    };
+    return otherTextFacts(node, style);
+}
+
+/// `readTextFacts` of a style that its element does not keep.
+noinline fn otherTextFacts(node: *const NodeBase, style: *const ComputedStyle) TextFacts {
+    countTextFacts(node);
+    const facts: TextFacts = .of(style);
+    const state = element_style.existingOfNode(node) orelse return facts;
+    const cached = if (state.cached) |*c| c else return facts;
+    return facts.generating(cached.generated.before, cached.generated.after);
+}
+
+fn countTextFacts(node: *const NodeBase) void {
+    if (builtin.mode != .debug) return;
+    const engine = hooks.engineOf(node.documentInstance() orelse return) orelse return;
+    if (engine.rare) |rare| rare.text_facts_made += 1;
+}
 
 /// Whether the frame showing `window` still has a container that is being
 /// rendered (`hasComputedStyle`), and the viewport and the color scheme `active` - its document's
@@ -5437,16 +5487,21 @@ pub const TreeStyleReader = struct {
     /// pointer. Debug builds validate it in full and fail naming the check
     /// its cache fails, then take the full read and check the two agree.
     pub inline fn provenStyle(self: *TreeStyleReader, element: *runtime.Instance, node: *NodeBase) Error!?*const ComputedStyle {
-        const state = element_style.existingOf(element) orelse return self.walkStyle(element);
-        const cached = state.cached orelse return self.walkStyle(element);
+        const state = element_style.existingOfNode(node) orelse return self.walkStyle(element);
+        const style = if (state.cached) |*c| c.style else return self.walkStyle(element);
         if (builtin.mode == .debug) {
             if (explainInvalid(&self.prepared.?, element, node)) |check| switch (check) {
                 inline else => |c| invariant.fail(@src(), "a proven read's cache fails its check " ++ @tagName(c) ++ ": the walk proof misses an input (engine.coveredBy)"),
             };
             const full = (try self.walkStyle(element)) orelse invariant.fail(@src(), "a proven read has a style the full read does not");
-            if (full != cached.style) invariant.fail(@src(), "a proven read answered another style than the full read");
+            if (full != style) invariant.fail(@src(), "a proven read answered another style than the full read");
         }
-        return cached.style;
+        return style;
+    }
+
+    /// What rendered text asks of `provenStyle`, whose record is at hand (`readTextFacts`).
+    pub fn provenTextFacts(self: *TreeStyleReader, element: *runtime.Instance, node: *NodeBase) callconv(hot) Error!?TextFacts {
+        return readTextFacts(node, (try self.provenStyle(element, node)) orelse return null);
     }
 
     /// The inputs' stamp now, when the reader is prepared and its prepared
@@ -11656,7 +11711,7 @@ fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, ho
         source.order = base.order + rule.position;
         source.specificity = rule.specificity;
         source.scope_proximity = proximity;
-        if (rule.layer) |l| source.layer = active_sheet.layer_order[l] else if (active_sheet.import_layer) |l| source.layer = l;
+        if (rule.layer.index()) |l| source.layer = active_sheet.layer_order[l] else if (active_sheet.import_layer) |l| source.layer = l;
         if (rule.starting) res.starting_matched = true;
         try res.matched.append(res.allocator, .{ .block = try rule.declarations(contents), .source = source });
         if (res.inspect_collector) |ic| try ic.recordRule(contents, rule, source, active_sheet.record);
@@ -11726,7 +11781,7 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
         source.order = base.order + rule.position;
         source.specificity = rule.specificity;
         source.scope_proximity = proximity;
-        if (rule.layer) |l| source.layer = active_sheet.layer_order[l] else if (active_sheet.import_layer) |l| source.layer = l;
+        if (rule.layer.index()) |l| source.layer = active_sheet.layer_order[l] else if (active_sheet.import_layer) |l| source.layer = l;
         if (rule.starting) res.starting_matched = true;
         try res.matched.append(res.allocator, .{ .block = try rule.declarations(contents), .source = source });
         if (res.inspect_collector) |ic| try ic.recordRule(contents, rule, source, active_sheet.record);
@@ -11912,7 +11967,7 @@ inline fn ruleSource(rule: *const RuleData, base: css.cascade.Source, active_she
     source.specificity = if (specificity != null) .{} else rule.specificity;
     source.scope_proximity = proximity;
     if (active_sheet) |s| {
-        if (rule.layer) |l| source.layer = s.layer_order[l] else if (s.import_layer) |l| source.layer = l;
+        if (rule.layer.index()) |l| source.layer = s.layer_order[l] else if (s.import_layer) |l| source.layer = l;
     }
     return source;
 }
@@ -14466,11 +14521,15 @@ pub fn reportMediaQueryChanges(document: *runtime.Instance) void {
 test "layer order: first declaration, nested within the parent, children before the parent's own" {
     var tree = LayerTree.init(std.testing.allocator);
     defer tree.deinit();
-    const type_layer = try tree.declare(null, "reset.type", 1);
-    const reset = try tree.declare(null, "reset", 1);
-    const framework = try tree.declare(null, "framework", 1);
-    const theme = try tree.declare(framework, "theme", 1);
-    try tree.order();
+    // (`reset.type`, `reset`, and then `framework.theme`, whose own name comes first.)
+    const layers = [_]sheet_mod.Layer{ .{ .parent = .none, .name = "reset" }, .{ .parent = .of(0), .name = "type" }, .{ .parent = .none, .name = "framework" }, .{ .parent = .of(2), .name = "theme" } };
+    var found: [layers.len]?u32 = @splat(null);
+    const type_layer = try tree.declareIn(null, &layers, &found, 1);
+    const reset = try tree.declareIn(null, &layers, &found, 0);
+    const theme = try tree.declareIn(null, &layers, &found, 3);
+    const framework = found[2].?;
+    try std.testing.expectEqual(reset, try tree.declare(null, "reset"));
+    tree.order();
     try std.testing.expectEqual(@as(u16, 0), tree.nodes.items[type_layer].rank);
     try std.testing.expectEqual(@as(u16, 1), tree.nodes.items[reset].rank);
     try std.testing.expectEqual(@as(u16, 2), tree.nodes.items[theme].rank);
@@ -14480,14 +14539,14 @@ test "layer order: first declaration, nested within the parent, children before 
 test "layer order: a name is one layer in every sheet, and a layer without one is its sheet's" {
     var tree = LayerTree.init(std.testing.allocator);
     defer tree.deinit();
-    const first = try tree.declare(null, "\x00anonymous1", 1);
-    const inside = try tree.declare(null, "\x00anonymous1.theme", 1);
-    const named = try tree.declare(null, "x", 2);
-    const second = try tree.declare(null, "\x00anonymous1", 3);
-    try std.testing.expectEqual(first, try tree.declare(null, "\x00anonymous1", 1));
-    try std.testing.expectEqual(named, try tree.declare(null, "x", 3));
-    try std.testing.expect(second != first and inside != try tree.declare(null, "\x00anonymous1.theme", 3));
-    try tree.order();
+    const first = try tree.declare(null, "");
+    const inside = try tree.declare(first, "theme");
+    const named = try tree.declare(null, "x");
+    const second = try tree.declare(null, "");
+    try std.testing.expectEqual(named, try tree.declare(null, "x"));
+    try std.testing.expectEqual(inside, try tree.declare(first, "theme"));
+    try std.testing.expect(second != first and inside != try tree.declare(second, "theme"));
+    tree.order();
     const rank = tree.nodes.items;
     try std.testing.expect(rank[inside].rank < rank[first].rank and rank[first].rank < rank[named].rank and rank[named].rank < rank[second].rank);
 }

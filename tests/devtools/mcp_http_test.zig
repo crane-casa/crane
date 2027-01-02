@@ -44,7 +44,7 @@ const Fixture = struct {
     fn start(allocator: std.mem.Allocator, options: http_mcp.Options) !Fixture {
         const host = try browser_mod.BrowserHost.start(allocator, .{});
         errdefer host.stop();
-        const dt = try devtools.Server.start(allocator, .{ .default_host = host });
+        const dt = try devtools.Server.start(allocator, .{ .default_host = host, .stop_wait_ms = 1 });
         errdefer dt.stop();
         const srv = try http_mcp.HttpServer.start(allocator, dt, options);
         return .{ .allocator = allocator, .host = host, .devtools_server = dt, .mcp_http = srv };

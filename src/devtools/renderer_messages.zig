@@ -112,6 +112,7 @@ pub const Settings = struct {
     enable_test_utils: bool = false,
     enable_automation: bool = false,
     third_party_storage_partitioning: bool = true,
+    jobs_wait_ms: u32,
 
     /// BORROWS from `given`.
     pub fn of(given: *const browser.BrowserConfig) Settings {
@@ -130,6 +131,7 @@ pub const Settings = struct {
             .enable_test_utils = given.enable_test_utils,
             .enable_automation = given.enable_automation,
             .third_party_storage_partitioning = given.third_party_storage_partitioning,
+            .jobs_wait_ms = given.jobs_wait_ms,
         };
     }
 
@@ -157,6 +159,7 @@ pub const Settings = struct {
             .enable_test_utils = self.enable_test_utils,
             .enable_automation = self.enable_automation,
             .third_party_storage_partitioning = self.third_party_storage_partitioning,
+            .jobs_wait_ms = self.jobs_wait_ms,
         };
     }
 };

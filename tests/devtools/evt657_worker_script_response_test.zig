@@ -280,7 +280,7 @@ test "a page that goes on computing once it made a worker: its session has heard
     defer fx.close();
     try fx.ok("Network.enable", "{}", fx.page_session);
 
-    const computing = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"window.w = new Worker('/dw.js'); for (;;) {}\"}", fx.page_session);
+    const computing = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"window.w = new Worker('/dw.js'); for (;;) (() => 0)();\"}", fx.page_session);
     const worker = try attach(&fx, fx.page_session, "worker");
     try release(&fx, &worker);
     const ended = try fx.awaitEvent("Network.loadingFinished", worker.session(), null);

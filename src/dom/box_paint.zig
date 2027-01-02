@@ -946,7 +946,7 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
         } });
     };
     if (!is_image and data.name.is(.html, "canvas")) if (try asked.picturing.waitForCanvas(asked.node)) return;
-    const usability: image_sources.Usability = if (is_image) image_sources.imageUsability(asked.node, .srgb, .now) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
+    const usability: image_sources.Usability = if (is_image) image_sources.shownImage(asked.node) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
     if (usability != .good) return if (is_image) missing(asked, style, image_sources.imageInstead(asked.node));
     const image = try asked.picturing.image(asked.node, &usability.good, asked.to) orelse return;
     const natural: box_picture.Natural = if (is_image) natural: {

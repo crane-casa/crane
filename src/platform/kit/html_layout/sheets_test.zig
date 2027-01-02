@@ -40,6 +40,8 @@ const Printed = struct {
     /// The borders of tables that collapse are written in the place of boxes, each as one of the box whose it is.
     asks_edges: bool = false,
     begun: usize = 0,
+    /// Where the box of each name begins on paper, for a link that leads there.
+    begins: [8]platform.Rect = @splat(.{}),
     /// The gaps between columns are written in the place of boxes, of a named container.
     asks_gaps: bool = false,
 
@@ -73,7 +75,12 @@ const Printed = struct {
         }
         // (Of a link its boxes are written in the same way, where a test asks for them, and nothing else is.)
         if (if (self.asks_edges) what.part != .edge else if (self.asks_links) what.part != .link else what.part != .box and what.part != .contents) return 0;
-        if (self.asks_links and what.begins) self.begun += 1;
+        if (self.asks_links and what.begins) {
+            self.begun += 1;
+            for (self.page.names.items, 0..) |*one, n| if (one.node == node.id) {
+                self.begins[n] = what.whole;
+            };
+        }
         for (self.page.names.items, 0..) |*one, n| if (one.node == node.id) {
             to.add(.fill_rect, .{
                 .rect = .of(@floatCast(what.box.x), @floatCast(what.box.y), @floatCast(what.box.width), @floatCast(what.box.height)),
@@ -215,6 +222,10 @@ fn expect(html: []const u8, wanted: []const u8) !void {
 fn expectOn(on: platform.PrintSheet, html: []const u8, wanted: []const u8) !void {
     var printed: Printed = try .init(html, "");
     defer printed.deinit();
+    return expectOf(&printed, on, html, wanted);
+}
+
+fn expectOf(printed: *Printed, on: platform.PrintSheet, html: []const u8, wanted: []const u8) !void {
     var buffer: [4096]u8 = undefined;
     var out: std.Io.Writer = .fixed(&buffer);
     try printed.say(&out, on);
@@ -397,6 +408,37 @@ test "a margin of less than nothing behind a break that is asked for is kept: wh
     try expect("<div style=\"height:50px\"></div><div style=\"columns:2;column-gap:0;column-fill:auto;height:40px\"><div t=a style=\"height:20px\"></div><div t=b style=\"break-before:column;margin-top:-30px;height:10px\"></div></div>", "a=0:0,50,100,20 b=0:100,20,100,10 1");
 }
 
+/// A page on which box `d` is moved by `own` besides, and all that is printed of it.
+fn expectMoved(own: [6]f64, html: []const u8, wanted: []const u8) !void {
+    var printed: Printed = try .init(html, "");
+    defer printed.deinit();
+    const moved = printed.page.tree.at(printed.page.node("d"));
+    moved.style.transformed = true;
+    moved.moves.own[0], moved.moves.own[1], moved.moves.own[4], moved.moves.own[5], moved.moves.own[12], moved.moves.own[13] = own;
+    return expectOf(&printed, sheet, html, wanted);
+}
+
+test "what is moved over an end of its sheet is on the sheets that it comes to, and there are as many as that takes (as in Chrome 160, Firefox 162 and Safari 27.3; GitHub #2658)" {
+    const long = "<div t=e style=\"height:250px\"></div>";
+    // By `position: relative`: to the second sheet, over the end of the first one, past the last one, and up.
+    try expect("<div t=a style=\"position:relative;top:120px;height:20px\"><div t=b style=\"width:10px;height:10px\"></div></div>" ++ long, "e=0:0,20,200,80 e=1:0,0,200,100 e=2:0,0,200,70 a=1:0,20,200,20 b=1:0,20,10,10 3");
+    try expect("<div t=a style=\"position:relative;top:90px;height:20px\"></div>" ++ long, "e=0:0,20,200,80 e=1:0,0,200,100 e=2:0,0,200,70 a=0:0,90,200,10 a=1:0,0,200,10 3");
+    try expect("<div t=a style=\"position:relative;top:210px;height:20px\"></div>", "a=2:0,10,200,20 3");
+    try expect(long ++ "<div t=a style=\"position:relative;top:-200px;height:20px\"></div>", "e=0:0,0,200,100 e=1:0,0,200,100 e=2:0,0,200,50 a=0:0,50,200,20 3");
+    // One that goes over several sheets itself, with all that is in it: what each of them has no room for is on the next one.
+    try expect("<div t=a style=\"position:relative;top:10px\"><div t=b style=\"height:95px\"></div><div t=c style=\"height:95px\"></div></div>", "a=0:0,10,200,90 a=1:0,0,200,10 a=1:0,10,200,90 b=0:0,10,200,90 b=1:0,0,200,5 c=1:0,5,200,5 c=1:0,10,200,90 2");
+    // A table with a header on each sheet: the row that it has no room for is above the next sheet's header.
+    const row = "<tr style=\"break-inside:avoid\"><td t=r style=\"padding:0;height:30px\"></td></tr>";
+    try expect("<table style=\"position:relative;top:20px;border-spacing:0;width:100px\"><thead style=\"break-inside:avoid\"><tr><td t=h style=\"padding:0;height:10px\"></td></tr></thead><tbody>" ++ row ++ row ++ row ++ row ++ "</tbody></table>", "h=0:0,20,100,10 h=1:0,20,100,10 r=0:0,30,100,30 r=0:0,60,100,30 r=0:0,90,100,10 r=1:0,0,100,20 r=1:0,30,100,30 2");
+    // What clips it has it there, and a box that is moved with what it is in goes by that.
+    try expect("<div t=c style=\"overflow:hidden;height:30px\"><div t=a style=\"position:relative;top:120px;height:20px\"></div></div>" ++ long, "c=0:0,0,200,30 e=0:0,30,200,70 e=1:0,0,200,100 e=2:0,0,200,80 3");
+    try expect("<div t=a style=\"position:relative;top:120px;height:20px\"><div t=b style=\"position:relative;top:100px;height:10px\"></div></div>", "a=1:0,20,200,20 b=2:0,20,200,10 3");
+    // By a transform, and turned: a quarter to the right, about its corner. (What is turned is written as it was before, and so once: 200 px of it go down, over two sheets.)
+    const plain = "<div t=d style=\"height:20px\"><div t=b style=\"width:10px;height:10px\"></div></div>";
+    try expectMoved(.{ 1, 0, 0, 1, 0, 120 }, plain ++ long, "d=1:0,20,200,20 b=1:0,20,10,10 e=0:0,20,200,80 e=1:0,0,200,100 e=2:0,0,200,70 3");
+    try expectMoved(.{ 0, 1, -1, 0, 50, 0 }, plain, "d=0:50,0,200,20 b=0:50,0,10,10 2");
+}
+
 test "the header of a table is on each sheet that the table goes on on" {
     const style = "style=\"padding:0;height:30px\"";
     const table = "<table t=t style=\"border-spacing:0;width:100px\"><thead t=h><tr><td style=\"padding:0;height:20px\"></td></tr></thead><tbody>" ++
@@ -462,6 +504,17 @@ test "a link is all of its boxes, with what stands on its lines, and its place i
     try testing.expectEqualStrings("c=0:0,32,200,68 c=1:0,0,200,32 a=0:0,22,20,10 a=0:0,22,10,10 b=0:10,0,10,30 a=0:10,0,10,30 2", out.buffered());
     // (The three, and the page's own three around them.)
     try testing.expectEqual(6, printed.begun);
+    // One that a transform has on another sheet is there, and what is in it.
+    var other: Printed = try .init("<div t=d style=\"height:20px\"><div style=\"height:5px\"></div><div t=b style=\"height:10px\"></div></div><div style=\"height:150px\"></div>", "");
+    defer other.deinit();
+    const moved = other.page.tree.at(other.page.node("d"));
+    moved.style.transformed = true;
+    moved.moves.own[13] = 120;
+    other.asks_links = true;
+    out = .fixed(&buffer);
+    try other.say(&out, sheet);
+    try testing.expectEqual(platform.Rect{ .x = 0, .y = 140, .width = 200, .height = 20 }, other.begins[0]);
+    try testing.expectEqual(platform.Rect{ .x = 0, .y = 145, .width = 200, .height = 10 }, other.begins[1]);
 }
 
 test "a fixed box that goes over the end of a sheet is cut off there, and is on the next one from its own beginning alone" {

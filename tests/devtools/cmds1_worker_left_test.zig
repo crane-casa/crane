@@ -84,7 +84,7 @@ test "a command whose script a worker's end cuts off has no answer: its client h
     try expectValue(&fx, session, "name_", "outer");
     // And one that waits for its turn behind a task that does not end.
     fx.allocator.free(try fx.evaluate("window.in_it = new Promise((done) => { w.onmessage = done; }); 0"));
-    const loops = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"postMessage('in'); for (;;);\"}", session);
+    const loops = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"postMessage('in'); for (;;) (() => 0)();\"}", session);
     fx.allocator.free(try fx.evaluate("in_it.then(() => 1)"));
     const on_its_way = try fx.sendOnly("Runtime.callFunctionOn", waits, session);
     (try fx.call("Browser.getVersion", "{}", "")).deinit();
@@ -140,7 +140,7 @@ test "a client's session on a worker has ended when the next page has loaded, ho
     try fx.ok("Page.enable", "{}", fx.page_session);
     // (Its page is one that the cache does not keep.) What it does has no place where the engine looks whether it is to end.
     fx.allocator.free(try fx.evaluate(
-        \\window.w = new Worker(URL.createObjectURL(new Blob(["const text = '[' + '1,'.repeat(2e7) + '1]'; postMessage('in'); for (;;) JSON.parse(text)"])));
+        \\window.w = new Worker(URL.createObjectURL(new Blob(["const text = '[' + '1,'.repeat(3e6) + '1]'; postMessage('in'); for (;;) JSON.parse(text)"])));
         \\new Promise((done) => { w.onmessage = done; }).then(() => 1)
     ));
     var buffer: [64]u8 = undefined;

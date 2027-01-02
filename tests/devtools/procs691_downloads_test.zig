@@ -178,7 +178,7 @@ test "a download goes on when the process of its page has gone, and nobody misse
             .left => {
                 _ = try tab.ok("Runtime.enable", .{});
                 const from = run.fx.rec.log.items.len;
-                _ = try tab.tell("Runtime.evaluate", .{ .expression = "console.log('begins'); for (;;) {}" });
+                _ = try tab.tell("Runtime.evaluate", .{ .expression = "console.log('begins'); for (;;) (() => 0)();" });
                 _ = try tab.hears("Runtime.consoleAPICalled", from, &.{});
                 page_ways.setLimits(run.fx.server, .short);
                 try tab.goOn("/page");

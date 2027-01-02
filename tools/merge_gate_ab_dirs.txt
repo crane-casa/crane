@@ -34,6 +34,8 @@ tests/wpt_runner/reference_list.zig	none	wpt_reference_guard, which writes the l
 tests/wpt_reference_guard.txt	none	the reference tests that pass: a check of their own draws them
 tests/wpt_reference_gone.txt	none	the reference tests that left that list, and why
 tests/wpt_runner/**	*	the runner itself
+tools/crane.zig	-	the program that the production runner drives (GitHub #2040)
+tools/browser_cli.zig	-	its command line, which the runner speaks
 tests/wpt_0_1_worklist.txt	*	the list
 tests/wpt_0_1_crashtests.txt	*	the list's crashtest index
 tools/crash_handler.zig	*	linked into the runner
@@ -559,7 +561,7 @@ src/urlpattern/**	urlpattern	URLPattern
 src/xml/**	domparsing,dom/nodes,html/the-xhtml-syntax,xhr,domxpath,html/browsers,editing,svg	XML documents
 src/fs/**	fs,file-system-access,entries-api,FileAPI,storage	the file system
 src/storage/files/**	fs,file-system-access,FileAPI,storage,clear-site-data	the file system's files
-src/devtools/**	-	DevTools: no worklist directory
+src/devtools/**	-	DevTools, by which the production runner drives crane (GitHub #2040): no directory of its own
 src/comprehensive_test.zig	none	a test
 #
 # ---- src/html: the script side, the parser, navigation, the window and workers are WIDE ----

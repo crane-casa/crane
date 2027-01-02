@@ -285,6 +285,10 @@ pub const BrowserScope = struct {
     /// when the scope's end takes the supplement list, so `existing` reads
     /// one with no lock and finds what a search of the list would.
     slots: [slot_count]std.atomic.Value(?*anyopaque) = @splat(.init(null)),
+    /// The supplements made so far, a bit for each (`bitOf`; two may share one): a clear bit says that nobody made that one, and `existing`
+    /// takes no lock and searches nothing. Most of what is asked for was never made: the end of a document asks feature after feature for
+    /// what it keeps of it, and a rendering opportunity who waits for it. Written and cleared as `slots` is.
+    made: [4]std.atomic.Value(u64) = @splat(.init(0)),
     /// How each made table ends, and the order they were made in.
     table_ends: [table_count]?*const fn (ptr: *anyopaque, allocator: Allocator) void = @splat(null),
     /// The allocator each table was made with (`general` or `allocator`,
@@ -594,6 +598,7 @@ pub const BrowserScope = struct {
         self.supplements = .empty;
         // With the list: from here no supplement is found, slotted or not.
         for (&self.slots) |*slot| slot.store(null, .release);
+        for (&self.made) |*word| word.store(0, .release);
         std.Io.Threaded.mutexUnlock(&self.mutex);
         var i = supplements.items.len;
         while (i > 0) {
@@ -935,7 +940,15 @@ pub const BrowserScope = struct {
         // acquire), and the scope's end, which clears the slot under this
         // lock, ends it with the list.
         if (slot) |tag| self.slots[@backingInt(tag)].store(made, .release);
+        const bit = comptime bitOf(T);
+        _ = self.made[bit / 64].fetchOr(@as(u64, 1) << (bit % 64), .release);
         return made;
+    }
+
+    /// The bit of `T` in `made`.
+    fn bitOf(comptime T: type) u8 {
+        @setEvalBranchQuota(10_000);
+        return @truncate(std.hash.Fnv1a_32.hash(@typeName(T)) *% 0x9E3779B9 >> 24);
     }
 
     /// This scope's `T` if one was made; never makes one. Its Profile's,
@@ -949,6 +962,8 @@ pub const BrowserScope = struct {
             const ptr = self.slots[@backingInt(tag)].load(.acquire) orelse return null;
             return @ptrCast(@alignCast(ptr));
         }
+        const bit = comptime bitOf(T);
+        if (self.made[bit / 64].load(.acquire) & @as(u64, 1) << (bit % 64) == 0) return null;
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         self.locked_lookups += 1;

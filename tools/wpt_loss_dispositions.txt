@@ -3298,3 +3298,33 @@ kind = user-ruling
 why = 3 -> 2 in generation 316 (main e2a292d91), as in generation 313: "LoAF script: StreamPromise.resolve resolve-promise," lost in none of three re-runs. The test passes only when a fetched body comes early enough; its own race, reported as web-platform-tests/wpt#67143 (GitHub #1255).
 date = 2027-01-02
 decision = as for generation 273, main's ruling train-227 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[cookies/partitioned-cookies/partitioned-cookies-samesite-attribute.https.html]
+generation = 319
+kind = test-bug
+why = The harness completes when the page's own two tests are done, and hears of the third, a cross-site frame's, only once the frame has loaded: 3 -> 2, by which ends first. Since #2040 is on main (70936174f, January 2, 2027) the production run drives the crane that ships, which answers testdriver in a millisecond where the runner before gave each answer after a turn of up to 50 ms: among 14 busy runners 0 of 10 runs report the third test and 7 of 10 did before; alone 10 of 10 on both sides (GitHub #2040, [ruling driver-4]). Firefox's history on wpt.fyi flips in the same way. The control runs the same frame with explicit_done: a test that is really lost fails there too.
+upstream = https://github.com/web-platform-tests/wpt/issues/66636
+issue = #471
+control = crane/ck464-cross-site-document-cookie-set.https.html
+subtest.1 = In embedded cross-site contexts, partitioned cookies can only be set with explicit SameSite=None
+
+[resource-timing/iframe-sequence-of-events.html]
+generation = 320
+kind = user-ruling
+why = 19 -> 18 in generation 320 (main 95c93e1df), as in generation 315: "A iframe should report its RT entry when the response is done and before it is completely loaded", lost in none of three re-runs: the test asks for a number greater than its own time and got the same one, the fault of the test that is reported as web-platform-tests/wpt#67213 (GitHub #2187).
+date = 2027-01-02
+decision = as for generation 284, main's ruling train-244 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[fetch/api/abort/general.any.js]
+generation = 314
+kind = user-ruling
+why = 244 -> 242 in generation 314 (main 2aceb90a5): "Underlying connection is closed when aborting after receiving response - no-cors" in its worker and shared worker pages, lost in none of three re-runs. Both read "closed" where the test expects "open", as the window and the shared worker page did in generation 309: the body is refused, the connection closes, and the server knew it before the test looked (web-platform-tests/wpt#66863, GitHub #376; the file's other race is #738).
+date = 2027-01-02
+decision = main's ruling landing-3 (tmp/plans/held-files.md): the reason of generation 309, as in its ruling train-248, under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[fetch/api/abort/general.any.js]
+generation = 321
+kind = user-ruling
+why = 244 -> 242 in generation 321 (main 70936174f): "Underlying connection is closed when aborting after receiving response - no-cors" in its window and shared worker pages, lost in none of three re-runs. Each reads "closed" where the test expects "open": the body is refused, the connection closes, and the server knew it before the test looked (web-platform-tests/wpt#66863, GitHub #376). Written by the landing program.
+date = 2027-01-02
+decision = main's ruling landing-4 (tmp/plans/held-files.md): the reason of generation 314, under the user's standing 2026-12-02 instruction to go with main's recommendation

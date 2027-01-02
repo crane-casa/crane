@@ -9184,3 +9184,31 @@ test "fuzz rounds that once differed (version 8): a box had the style of another
 test "a fuzz round that once differed (version 52): what was before a combined space went, and the line of that space stayed (GitHub #2721)" {
     try fuzzRoundWith(0x100c9abfa83da289, 52, .{ .marks = true, .changes = 40 });
 }
+
+test "how large a picture is, and what is around it (GitHub #2726)" {
+    for ([_]bool{ false, true }) |is_quirky| for ([_]f64{ 0, 50, 100 }) |percent| for ([_]LayoutStyle.WritingMode{ .vertical_rl, .sideways_lr }) |lines| {
+        errdefer std.debug.print("quirks {}, {d}, {t}\n", .{ is_quirky, percent, lines });
+        var f = try Fixture.init();
+        defer f.deinit();
+        if (is_quirky) f.tree.quirks = .quirks;
+        _, const body = try test_tree.page(&f.tree);
+        var around = test_tree.block();
+        around.float = .left;
+        const outer = try f.tree.element(body, "div", around);
+        var style = test_tree.inlineBlock();
+        style.writing_mode = lines;
+        style.height = .{ .kind = .fit_content, .says_room = true, .has_percent = true, .percent = percent };
+        const image = try f.tree.element(outer, "img", style);
+        f.tree.setNatural(image, .{ .has_width = true, .has_height = true, .width = 40, .height = 30, .ratio = 40.0 / 30.0 });
+        try f.start();
+        try testing.expectEqual([2]f64{ 40, 30 }, [2]f64{ (try f.rect(image)).width, (try f.rect(image)).height });
+        f.tree.setNatural(image, .{ .has_width = true, .has_height = true, .width = 80, .height = 60, .ratio = 40.0 / 30.0 });
+        f.mutated(image, .attribute);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 80), (try f.rect(outer)).width);
+    };
+}
+
+test "a fuzz round (version 56, GitHub #2726)" {
+    try fuzzRoundWith(0x7fd12a9421e979d5, 56, .{ .marks = true, .changes = 40 });
+}

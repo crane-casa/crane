@@ -80,7 +80,7 @@ fn renderedText(buffers: *Buffers, element: *runtime.Instance, stats: ?*Stats) !
     // GitHub #598: a walk whose every style, and everything a style read
     // reads, is where the last one left it: nothing is prepared and no
     // reader opened. Debug builds walk again prepared, and compare.
-    if (try dom.style.engine.provenWalk(element)) if (try unpreparedText(buffers, element, node, stats)) |text| {
+    if (try dom.style.engine.provenWalk(element)) if (try unpreparedTextOf(buffers, element, node, stats)) |text| {
         errdefer element.ctx.allocator.free(text);
         if (builtin.mode == .debug) try checkUnprepared(element, node, text);
         return .initOwned(text);
@@ -95,12 +95,23 @@ fn renderedText(buffers: *Buffers, element: *runtime.Instance, stats: ?*Stats) !
     });
 }
 
+/// `unpreparedText` by the walk that the page needs: the one for pseudo-elements only where one was met in its document.
+fn unpreparedTextOf(buffers: *Buffers, element: *runtime.Instance, node: *NodeBase, stats: ?*Stats) !?[]u8 {
+    const generates = dom.style.engine.walksGenerate(element);
+    if (!generates.*) if (unpreparedText(buffers, element, node, stats, .unprepared)) |text| return text else |err| if (err != error.Generates) return err;
+    generates.* = true;
+    return unpreparedText(buffers, element, node, stats, .generating);
+}
+
 /// The collection from `node`, a walk `provenWalk` answered for: steps 1-2
 /// passed when the walk that made the proof took them, and every input they
 /// read - the root's and its ancestors' styles and attributes - is in the
 /// proof. OWNED. Null: a style of the walk does not stand after all; the
-/// walk begins again, prepared.
-fn unpreparedText(buffers: *Buffers, element: *runtime.Instance, node: *NodeBase, stats: ?*Stats) !?[]u8 {
+/// walk begins again, prepared. A function for each of its two walks: with the
+/// way of the pseudo-elements in it, the loop of every other walk kept a value
+/// more on the stack for each element, 4 % of an `innerText`.
+noinline fn unpreparedText(buffers: *Buffers, element: *runtime.Instance, node: *NodeBase, stats: ?*Stats, comptime reads: Reads) !?[]u8 {
+    if (comptime !reads.isUnprepared()) @compileError("a walk that prepares nothing has no reader");
     const allocator = element.ctx.allocator;
     var result: TextResult = .initBuffer(allocator, &buffers.bytes);
     defer result.deinit();
@@ -113,7 +124,7 @@ fn unpreparedText(buffers: *Buffers, element: *runtime.Instance, node: *NodeBase
         .elements = elementsOf(element),
     };
     defer collector.deinit();
-    collector.collect(node, .unprepared) catch |err| switch (err) {
+    collector.collect(node, reads) catch |err| switch (err) {
         error.NotProven => return null,
         else => return err,
     };
@@ -654,7 +665,7 @@ const Style = struct {
     fn read(element: *runtime.Instance, comptime bounded: bool) !?Style {
         const style_hold = (try dom.style.computedStyle(element, null)) orelse return null;
         defer style_hold.release();
-        return of(element, style_hold.style, bounded);
+        return of(element, dom.instance_bridge.getNodeBase(element) orelse return null, style_hold.style, bounded);
     }
 
     /// `read` through the walk's reader (GitHub #655: its pointer read with
@@ -663,14 +674,15 @@ const Style = struct {
     fn readWith(reader: ?*dom.style.engine.TreeStyleReader, element: *runtime.Instance, comptime bounded: bool) !?Style {
         const r = reader orelse return read(element, bounded);
         const style = (try r.walkStyle(element)) orelse return null;
-        return of(element, style, bounded);
+        return of(element, dom.instance_bridge.getNodeBase(element) orelse return null, style, bounded);
     }
 
     /// `readWith` in a walk the document proved (GitHub #669 B1): the
     /// cached style, by pointer (TreeStyleReader.provenStyle).
     inline fn readProven(reader: *dom.style.engine.TreeStyleReader, element: *runtime.Instance, node: *NodeBase, comptime bounded: bool) !?Style {
+        if (!bounded) return ofFacts(element, (try reader.provenTextFacts(element, node)) orelse return null);
         const style = (try reader.provenStyle(element, node)) orelse return null;
-        return of(element, style, bounded);
+        return of(element, node, style, bounded);
     }
 
     /// `readWith` for a child of frame `parent`'s element (GitHub #669): the
@@ -683,11 +695,11 @@ const Style = struct {
             r.walkChild(element, node, parent.node, parent.entry)
         else
             r.walkStyle(element)) orelse return null;
-        return of(element, style, bounded);
+        return of(element, node, style, bounded);
     }
 
-    fn of(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
-        var read_: Style = ofFacts(element, factsOf(element, style));
+    fn of(element: *runtime.Instance, node: *const NodeBase, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
+        var read_: Style = ofFacts(element, dom.style.engine.readTextFacts(node, style));
         if (bounded) {
             read_.selectable = !dom.style.engine.isInertByStyle(element, style) and !@import("focus.zig").isHostInert(element);
             read_.user_select = switch (style.keywordAt(.user_select)) {
@@ -699,14 +711,6 @@ const Style = struct {
             };
         }
         return read_;
-    }
-
-    /// The facts of `style`, which is `element`'s, and which of its pseudo-elements in the line with its text rules make.
-    fn factsOf(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle) callconv(hot) TextFacts {
-        const facts: TextFacts = .of(style);
-        const state = dom.style.element_style.existingOf(element) orelse return facts;
-        const cached = if (state.cached) |*c| c else return facts;
-        return facts.generating(cached.generated.before, cached.generated.after);
     }
 
     /// The style of `element`, of innerText's walk, whose facts are `facts`.
@@ -894,12 +898,20 @@ fn decide(kind: Kind, style: Style, parent: ?*const Frame, has_parent: bool, use
 const Reads = enum {
     /// innerText's with nothing prepared, from its elements' caches
     /// (GitHub #598, dom.style.engine.provenWalk).
+    /// An element that rules make a ::before or an ::after for ends it
+    /// (`error.Generates`).
     unprepared,
+    /// The same, in a document where such an element was met.
+    generating,
     /// innerText's through its reader.
     reader,
     /// Selection's, between two boundaries (`Collector.range`), through its
     /// reader.
     bounded,
+
+    fn isUnprepared(self: Reads) bool {
+        return self == .unprepared or self == .generating;
+    }
 };
 
 const Collector = struct {
@@ -1152,7 +1164,7 @@ const Collector = struct {
                 var assigned_user_select: ?UserSelect = null;
                 if (top.node.is_shadow_host) {
                     // The slot's rendering is asked, not its style alone.
-                    if (reads == .unprepared) return error.NotProven;
+                    if (comptime reads.isUnprepared()) return error.NotProven;
                     self.asked_slots = true;
                     const slottable = dom.slot_helpers.slottable(child) orelse continue;
                     const slot = slottable.state.assignedSlot() orelse continue;
@@ -1173,7 +1185,7 @@ const Collector = struct {
                     if (!top.flags.text_allowed or top.flags.selection != .none) continue;
                     // From its node: it is in the tree the walk goes down.
                     const data = dom.character_data.Data.ofLeaf(child).getData();
-                    const text_style = if (reads == .unprepared) top.style else assigned_text_style orelse top.style;
+                    const text_style = if (comptime reads.isUnprepared()) top.style else assigned_text_style orelse top.style;
                     const facts = text_style.facts;
                     // CSS Tables suppresses whitespace-only anonymous table
                     // children, including when white-space is preserved.
@@ -1201,7 +1213,7 @@ const Collector = struct {
                 }
             } else {
                 if (bounded or top.flags.closes()) {
-                    if (top.flags.generates_after) {
+                    if (reads != .unprepared and top.flags.generates_after) {
                         if (bounded) self.current_span = self.range.?.boundarySpan(top.node, true);
                         try self.generated(top.node, "after", reads);
                     }
@@ -1244,7 +1256,7 @@ const Collector = struct {
         const style: Style = switch (reads) {
             // GitHub #598: from its node, its instance not asked.
             // (Whether what is in it is skipped is `enterChain`'s to ask: one that may skip it is not ordinary.)
-            .unprepared => .{ .facts = self.styles.?.textFacts(node) orelse return error.NotProven },
+            .unprepared, .generating => .{ .facts = self.styles.?.textFacts(node) orelse return error.NotProven },
             .bounded, .reader => style: {
                 const element = instanceOf(node) orelse return;
                 break :style (try if (self.proven)
@@ -1293,7 +1305,7 @@ const Collector = struct {
         // Its children's reads start at its entry (a proven walk reads no
         // lineage).
         frame.entry = no_entry;
-        if (reads != .unprepared and !self.proven) if (self.reader) |r| if (r.lastEntry()) |k| {
+        if (comptime !reads.isUnprepared()) if (!self.proven) if (self.reader) |r| if (r.lastEntry()) |k| {
             frame.entry = @intCast(k);
         };
         // GitHub #669: the ordinary element - no table box, no select,
@@ -1334,7 +1346,7 @@ const Collector = struct {
             }
             return;
         }
-        if (facts.generates_before or facts.generates_after) return self.enterGenerating(node, style, data, kind, parent_index, own_index, reads);
+        if (facts.generates_before or facts.generates_after) return if (reads == .unprepared) error.Generates else self.enterGenerating(node, style, data, kind, parent_index, own_index, reads);
         return self.enterChain(node, style, data, kind, parent_index, own_index, bounded);
     }
 
@@ -1352,7 +1364,7 @@ const Collector = struct {
 
     /// The box of the pseudo-element `name` of `node` is next in the line, if it is in one: a text that is not collected, or an atomic inline.
     noinline fn generated(self: *Collector, node: *NodeBase, comptime name: []const u8, comptime reads: Reads) !void {
-        if (reads == .unprepared) return self.generatedOf(self.styles.?.pseudo(node, name) orelse return error.NotProven, false);
+        if (comptime reads.isUnprepared()) return self.generatedOf(self.styles.?.pseudo(node, name) orelse return error.NotProven, false);
         const held = (try dom.style.computedStyle(instanceOf(node) orelse return, name)) orelse return;
         defer held.release();
         return self.generatedOf(held.style, reads == .bounded);

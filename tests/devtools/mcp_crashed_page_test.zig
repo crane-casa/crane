@@ -17,7 +17,7 @@ const crashed = "Error: The page crashed: its script ran out of memory. Reload i
 
 /// The tabs' memory limit. A page here keeps 64 KB more at each step, so the limit is less than 800 steps away on any machine; a page that
 /// kept small things took 175 seconds to get there on a busy one (GitHub #967).
-const memory_limit = 48 * 1024 * 1024;
+const memory_limit = 24 * 1024 * 1024;
 
 /// A tool's `timeout`, in milliseconds: under the launcher's own for a test.
 const limit = "\"timeout\":120000";

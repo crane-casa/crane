@@ -320,18 +320,19 @@ test "a release build is told the full commit, which CDP's Browser.getVersion re
 
 test "what is kept free for a build is a twentieth more than the most that the processes of one of its kind have held together" {
     // All processes of each build together, in MB, from nothing with `-j2`, with
-    // the counted profile and names for its symbols, on 2026-12-28: the most of
-    // two or three builds of the tree with GitHub #2038 and #2039, whose
-    // releases for Linux are made by a process for each of LLVM's steps. The
-    // arm64 one was made on an x86-64 host, as a nightly's is. The same build
-    // holds a little more on one day than on the other, so a figure that only
-    // just covers the last one would warn at the next.
+    // the counted profile and names for its symbols, in the nightly of
+    // 2027-01-02: the first whose programs LLVM got in parts (GitHub #2670), so
+    // the most of earlier nights says nothing of them. The arm64 one for Linux
+    // was made on an x86-64 host, as each nightly's is. The same build holds a
+    // little more on one day than on the other, so a figure that only just
+    // covers the last one would warn at the next. The libraries: of that day too,
+    // the first that LLVM got in parts (GitHub #2671).
     const Held = struct { target: []const u8, program_mb: u64, library_mb: u64 };
     for ([_]Held{
-        .{ .target = "linux-x86_64", .program_mb = 15_135, .library_mb = 20_634 },
-        .{ .target = "linux-arm64", .program_mb = 15_901, .library_mb = 32_654 },
-        .{ .target = "macos-arm64", .program_mb = 27_019, .library_mb = 22_058 },
-        .{ .target = "macos-x86_64", .program_mb = 15_833, .library_mb = 13_605 },
+        .{ .target = "linux-x86_64", .program_mb = 7_391, .library_mb = 6_876 },
+        .{ .target = "linux-arm64", .program_mb = 7_454, .library_mb = 6_475 },
+        .{ .target = "macos-arm64", .program_mb = 6_005, .library_mb = 4_292 },
+        .{ .target = "macos-x86_64", .program_mb = 5_932, .library_mb = 4_349 },
     }) |held| {
         const t = targets.byName(held.target).?;
         errdefer std.debug.print("{s}: {d} GB for its program, {d} GB for its library\n", .{ t.name, t.program_memory_gb, t.library_memory_gb });

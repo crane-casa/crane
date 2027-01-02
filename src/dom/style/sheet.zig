@@ -864,6 +864,42 @@ pub const RulesOf = union(enum) {
     rule: *Rule,
 };
 
+/// A layer that a sheet declares. It has its own name alone, and not those of what it stands in, which would be as much as the square of the sheet.
+pub const Layer = struct {
+    parent: LayerOf,
+    /// Empty for one without a name, which is none but itself. OWNED by its `Contents`.
+    name: []const u8,
+
+    /// What a layer is found by.
+    pub const Key = struct { parent: LayerOf, name: []const u8 };
+
+    pub fn Map(comptime Value: type) type {
+        return std.HashMapUnmanaged(Key, Value, struct {
+            pub fn hash(_: @This(), key: Key) u64 {
+                return std.hash.Wyhash.hash(@backingInt(key.parent), key.name);
+            }
+
+            pub fn eql(_: @This(), a: Key, b: Key) bool {
+                return a.parent == b.parent and std.mem.eql(u8, a.name, b.name);
+            }
+        }, std.hash_map.default_max_load_percentage);
+    }
+};
+
+/// A layer of a sheet, an index into `Contents.layers`, or none, in no more room than the number: a sheet may have a hundred thousand rules.
+pub const LayerOf = enum(u32) {
+    none = std.math.maxInt(u32),
+    _,
+
+    pub fn of(at: ?u32) LayerOf {
+        return @fromBackingInt(at orelse return .none);
+    }
+
+    pub fn index(self: LayerOf) callconv(hot) ?u32 {
+        return if (self == .none) null else @backingInt(self);
+    }
+};
+
 /// One complex selector of a style rule: what the cascade matches.
 pub const RuleData = struct {
     complex: *const selector.ComplexSelector,
@@ -872,8 +908,8 @@ pub const RuleData = struct {
     block: *const DeclarationBlock,
     /// The rule's position among the sheet's rules (order of appearance): it is `Contents.style_rules`' at that place.
     position: u32,
-    /// The rule's layer, an index into `Contents.layers`; null unlayered.
-    layer: ?u16,
+    /// The rule's layer.
+    layer: LayerOf,
     /// The innermost @media condition around the rule, an index into
     /// `Contents.conditions`; null for none.
     condition: ?u32,
@@ -1038,14 +1074,14 @@ pub const ContainerQueries = struct {
 pub const FontRuleData = struct {
     rule: *Rule,
     condition: ?u32,
-    layer: ?u16,
+    layer: ?u32,
 };
 
-pub const PageRuleData = struct { rule: *Rule, condition: ?u32, layer: ?u16 };
+pub const PageRuleData = struct { rule: *Rule, condition: ?u32, layer: ?u32 };
 
 /// A valid @property and its enclosing media conditions. The rule tree owns
 /// the record; this ordered index borrows it until recompilation.
-pub const PropertyRuleData = struct { rule: *Rule, condition: ?u32, layer: ?u16 };
+pub const PropertyRuleData = struct { rule: *Rule, condition: ?u32, layer: ?u32 };
 
 /// A @keyframes rule (CSS Animations 1 section 3) with its @media condition
 /// and its layer, an index into `Contents.layers` (null unlayered): the
@@ -1053,7 +1089,7 @@ pub const PropertyRuleData = struct { rule: *Rule, condition: ?u32, layer: ?u16 
 /// then order of appearance (Cascade 5 6.4: at-rules "use the layer order
 /// when resolving collisions"). The rule tree owns the rule; this ordered
 /// index borrows it until recompilation.
-pub const KeyframesRuleData = struct { rule: *Rule, condition: ?u32, layer: ?u16 };
+pub const KeyframesRuleData = struct { rule: *Rule, condition: ?u32, layer: ?u32 };
 
 /// An @function rule (CSS Mixins 1 §2.1) with its @media condition and its
 /// layer (an index into `Contents.layers`, null unlayered): the style
@@ -1062,7 +1098,7 @@ pub const KeyframesRuleData = struct { rule: *Rule, condition: ?u32, layer: ?u16
 /// wins, and rules defined later win within the same layer"). Its body's
 /// declaration runs are `Contents.function_bodies[body_start..body_end]`.
 /// The rule tree owns the rule; this index borrows it until recompilation.
-pub const FunctionRuleData = struct { rule: *Rule, condition: ?u32, layer: ?u16, body_start: u32, body_end: u32 };
+pub const FunctionRuleData = struct { rule: *Rule, condition: ?u32, layer: ?u32, body_start: u32, body_end: u32 };
 
 /// One CSSFunctionDeclarations run of an @function body, in order, with the
 /// conditional rules around it inside the body (an index into
@@ -1077,7 +1113,7 @@ pub const FunctionBodyEntry = struct { block: *const DeclarationBlock, condition
 pub const ImportRule = struct {
     media: *const MediaQueryList,
     /// The rule's layer (`layer` / `layer(name)`), an index into `layers`.
-    layer: ?u16,
+    layer: ?u32,
     /// The sheet the loader fetched for it.
     child: ?*SheetRecord,
 };
@@ -1085,7 +1121,7 @@ pub const ImportRule = struct {
 /// What gives the layers of a tree their order, as it comes in the sheet: a layer where it is named, an index into `Contents.layers`, with its conditions; and an @import, an index into `imports`, whose
 /// own layers stand there.
 pub const LayerUse = union(enum) {
-    layer: struct { index: u16, condition: ?u32 },
+    layer: struct { index: u32, condition: ?u32 },
     import: u32,
 };
 
@@ -1126,9 +1162,8 @@ pub const Contents = struct {
     /// agent's.
     gathered: u32 = 0,
     conditions: std.ArrayList(Condition) = .empty,
-    /// The sheet's layer names, as dotted paths (anonymous layers get a
-    /// name no author can write), in order of first declaration.
-    layers: std.ArrayList([]u8) = .empty,
+    /// The sheet's layers, in order of first declaration: each behind the one that it stands in.
+    layers: std.ArrayList(Layer) = .empty,
     imports: std.ArrayList(ImportRule) = .empty,
     /// The @scope rules, in order (RuleData.scope indexes this).
     scopes: std.ArrayList(ScopeData) = .empty,
@@ -1363,6 +1398,7 @@ pub const Contents = struct {
         try self.rules.ensureTotalCapacityPrecise(allocator, room.selectors);
         try self.conditions.ensureTotalCapacityPrecise(allocator, room.conditions);
         var compiler: Compiler = .{ .contents = self };
+        defer compiler.named_layers.deinit(self.allocator);
         try compiler.ruleList(items, null, null);
         return self;
     }
@@ -1467,7 +1503,7 @@ pub const Contents = struct {
             }
         }
         self.conditions.deinit(a);
-        for (self.layers.items) |name| a.free(name);
+        for (self.layers.items) |layer| a.free(layer.name);
         self.layers.deinit(a);
         self.layer_uses.deinit(a);
         self.imports.deinit(a);
@@ -2042,7 +2078,8 @@ pub const ElementKeys = struct {
 const Compiler = struct {
     contents: *Contents,
     position: u32 = 0,
-    anonymous_layers: u32 = 0,
+    /// The layers that have a name, by that and what they stand in.
+    named_layers: Layer.Map(u32) = .empty,
     /// Inside an @starting-style rule.
     starting: bool = false,
     /// The innermost @scope rule being indexed (`Contents.scopes`).
@@ -2072,7 +2109,7 @@ const Compiler = struct {
     /// Index a list of rules of the tree (CSS's ordering constraints were
     /// applied when the tree was built: an @import or @namespace here
     /// stands where one may).
-    fn ruleList(self: *Compiler, items: []const *Rule, condition: ?u32, layer: ?u16) Allocator.Error!void {
+    fn ruleList(self: *Compiler, items: []const *Rule, condition: ?u32, layer: ?u32) Allocator.Error!void {
         for (items) |rule| switch (rule.data) {
             .style => |*style| {
                 try self.styleRule(rule, condition, layer);
@@ -2118,14 +2155,15 @@ const Compiler = struct {
             .import => |*import| {
                 // Cascade 5 2: `layer` puts the imported sheet in a new
                 // anonymous layer, `layer(name)` in that layer.
-                const import_layer: ?u16 = if (import.layer) |name| try self.declareLayer(null, name) else null;
+                const import_layer: ?u32 = if (import.layer) |name| try self.declareLayer(null, name) else null;
                 try self.contents.layer_uses.append(self.contents.allocator, .{ .import = @intCast(self.contents.imports.items.len) });
                 try self.contents.imports.append(self.contents.allocator, .{ .media = &import.media, .layer = import_layer, .child = import.child });
             },
             .namespace => {}, // URI constraints are already in each parsed selector.
             // A statement declares its layers' order.
             .layer_statement => |l| for (l.names) |name| {
-                try self.useLayer(try self.declareLayer(layer, name), condition);
+                const known = self.contents.layers.items.len;
+                try self.useLayer(try self.declareLayer(layer, name), condition, known);
             },
             .media => |*m| {
                 const index: u32 = @intCast(self.contents.conditions.items.len);
@@ -2137,8 +2175,9 @@ const Compiler = struct {
             // CSS Conditional 3 6.1: decided once, when parsed.
             .supports => |*s| if (s.holds) try self.ruleList(s.children.items, condition, layer),
             .layer_block => |*l| {
+                const known = self.contents.layers.items.len;
                 const sub = try self.declareLayer(layer, l.name orelse "");
-                try self.useLayer(sub, condition);
+                try self.useLayer(sub, condition, known);
                 try self.ruleList(l.children.items, condition, sub);
             },
             // CSS Transitions 2 3.3: its style rules cascade "as any other
@@ -2242,51 +2281,42 @@ const Compiler = struct {
         };
     }
 
-    /// The layer `index` is named where `condition` holds, which may give it its place (`Contents.layer_uses`).
-    fn useLayer(self: *Compiler, index: ?u16, condition: ?u32) Allocator.Error!void {
+    /// The layer `index` is named where `condition` holds, which may give it its place (`Contents.layer_uses`). `known`: how many layers there were before it was; each that came after them
+    /// is named for the first time.
+    fn useLayer(self: *Compiler, index: ?u32, condition: ?u32, known: usize) Allocator.Error!void {
         const layer = index orelse return;
-        for (self.contents.layer_uses.items) |use| if (use == .layer and use.layer.index == layer and (use.layer.condition == null or use.layer.condition == condition)) return;
+        if (layer < known) for (self.contents.layer_uses.items) |use| if (use == .layer and use.layer.index == layer and (use.layer.condition == null or use.layer.condition == condition)) return;
         try self.contents.layer_uses.append(self.contents.allocator, .{ .layer = .{ .index = layer, .condition = condition } });
     }
 
     /// Cascade 5 6.4.2: a layer named `name` inside `parent` - its index,
     /// declared now if it is new. An empty name is a new anonymous layer.
-    fn declareLayer(self: *Compiler, parent: ?u16, name: []const u8) Allocator.Error!?u16 {
-        const a = self.contents.allocator;
-        var full: std.ArrayList(u8) = .empty;
-        defer full.deinit(a);
-        if (parent) |p| {
-            try full.appendSlice(a, self.contents.layers.items[p]);
-            try full.append(a, '.');
-        }
-        if (name.len == 0) {
-            self.anonymous_layers += 1;
-            try full.print(a, "\x00anonymous{d}", .{self.anonymous_layers});
-        } else {
-            for (name) |c| if (c == ' ' or c == '\t' or c == '\n') return parent;
-            try full.appendSlice(a, name);
-        }
+    fn declareLayer(self: *Compiler, parent: ?u32, name: []const u8) Allocator.Error!?u32 {
+        if (name.len == 0) return try self.addLayer(parent, "");
+        for (name) |c| if (c == ' ' or c == '\t' or c == '\n') return parent;
         // Declaring "a.b" also declares "a".
-        var start: usize = 0;
-        var result: ?u16 = parent;
-        while (true) {
-            const dot = std.mem.indexOfScalarPos(u8, full.items, start, '.');
-            const prefix = if (dot) |d| full.items[0..d] else full.items;
-            result = try self.layerIndex(prefix);
-            start = (dot orelse break) + 1;
+        var within = parent;
+        var segments = std.mem.splitScalar(u8, name, '.');
+        while (segments.next()) |segment| {
+            const known = try self.named_layers.getOrPut(self.contents.allocator, .{ .parent = .of(within), .name = segment });
+            if (!known.found_existing) {
+                errdefer _ = self.named_layers.remove(known.key_ptr.*);
+                known.value_ptr.* = try self.addLayer(within, segment);
+                known.key_ptr.name = self.contents.layers.items[known.value_ptr.*].name;
+            }
+            within = known.value_ptr.*;
         }
-        return result;
+        return within;
     }
 
-    fn layerIndex(self: *Compiler, path: []const u8) Allocator.Error!u16 {
-        for (self.contents.layers.items, 0..) |existing, i| if (std.mem.eql(u8, existing, path)) return @intCast(i);
-        const copy = try self.contents.allocator.dupe(u8, path);
+    fn addLayer(self: *Compiler, parent: ?u32, name: []const u8) Allocator.Error!u32 {
+        const copy = try self.contents.allocator.dupe(u8, name);
         errdefer self.contents.allocator.free(copy);
-        try self.contents.layers.append(self.contents.allocator, copy);
+        try self.contents.layers.append(self.contents.allocator, .{ .parent = .of(parent), .name = copy });
         return @intCast(self.contents.layers.items.len - 1);
     }
 
-    fn styleRule(self: *Compiler, rule: *Rule, condition: ?u32, layer: ?u16) Allocator.Error!void {
+    fn styleRule(self: *Compiler, rule: *Rule, condition: ?u32, layer: ?u32) Allocator.Error!void {
         const a = self.contents.allocator;
         const selectors = rule.matchingSelectors().?;
         const block = rule.blockPlace().?;
@@ -2309,7 +2339,7 @@ const Compiler = struct {
                 .specificity = .{ .a = spec.id, .b = spec.class, .c = spec.element },
                 .block = block,
                 .position = position,
-                .layer = layer,
+                .layer = .of(layer),
                 .condition = condition,
                 .pseudo = styledPseudoElementOf(&complex.compound),
                 .starting = self.starting,
@@ -3215,7 +3245,7 @@ test "@starting-style: its style rules are indexed in order, marked; its name-de
         // One order of appearance for both: no new ordering.
         try testing.expectEqual(@as(u32, @intCast(i)), rule.position);
     }
-    try testing.expectEqualStrings("inner", contents.layers.items[0]);
+    try testing.expectEqualStrings("inner", contents.layers.items[0].name);
     try testing.expectEqual(@as(usize, 1), contents.keyframes_rules.items.len);
     const plain = try Contents.parse(testing.allocator, "a { color: red }", .{});
     defer plain.destroy();
@@ -3260,13 +3290,45 @@ test "layers: names declared in order, nested names dotted, statements first" {
         \\d { color: red }
     , .{});
     defer contents.destroy();
-    try testing.expectEqualStrings("reset", contents.layers.items[0]);
-    try testing.expectEqualStrings("base", contents.layers.items[1]);
-    try testing.expectEqualStrings("reset.type", contents.layers.items[2]);
-    try testing.expectEqual(@as(?u16, 1), contents.rules.items[0].layer);
-    try testing.expectEqual(@as(?u16, 2), contents.rules.items[1].layer);
-    try testing.expect(contents.rules.items[2].layer != null);
-    try testing.expectEqual(@as(?u16, null), contents.rules.items[3].layer);
+    for ([_][]const u8{ "reset", "base", "type", "" }, [_]?u32{ null, null, 0, null }, contents.layers.items) |name, parent, layer| {
+        try testing.expectEqualStrings(name, layer.name);
+        try testing.expectEqual(parent, layer.parent.index());
+    }
+    try testing.expectEqual(@as(?u32, 1), contents.rules.items[0].layer.index());
+    try testing.expectEqual(@as(?u32, 2), contents.rules.items[1].layer.index());
+    try testing.expect(contents.rules.items[2].layer.index() != null);
+    try testing.expectEqual(@as(?u32, null), contents.rules.items[3].layer.index());
+}
+
+test "a long sheet is indexed to its end" {
+    const before = 65_540;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    for (0..before) |_| try text.appendSlice(testing.allocator, "@layer{}");
+    try text.appendSlice(testing.allocator, "@layer z { a { top: 0 } @layer { b { top: 0 } } @layer y.x { b { top: 0 } } }");
+    const contents = try Contents.parse(testing.allocator, text.items, .{});
+    defer contents.destroy();
+    try testing.expectEqual(@as(usize, before + 4), contents.layers.items.len);
+    for (contents.rules.items[0..3], [_]u32{ 0, 1, 3 }) |*rule, after| try testing.expect(rule.layer.index().? == before + after);
+    for ([_][]const u8{ "z", "", "y", "x" }, [_]?u32{ null, 0, 0, 2 }, contents.layers.items[before..]) |name, parent, layer| {
+        try testing.expectEqualStrings(name, layer.name);
+        try testing.expectEqual(if (parent) |after| before + after else null, layer.parent.index());
+    }
+}
+
+test "the index of a sheet has no more room than a few times its text" {
+    var counting: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    try text.appendSlice(testing.allocator, "@layer a");
+    for (0..4_000) |_| try text.appendSlice(testing.allocator, ".a");
+    try text.appendSlice(testing.allocator, " { b { top: 0 } } @layer a.a.a { b { top: 0 } }");
+    const contents = try Contents.parse(counting.allocator(), text.items, .{});
+    defer contents.destroy();
+    try testing.expectEqual(@as(usize, 4_001), contents.layers.items.len);
+    try testing.expectEqual(@as(?u32, 4_000), contents.rules.items[0].layer.index());
+    try testing.expectEqual(@as(?u32, 2), contents.rules.items[1].layer.index());
+    try testing.expect(counting.allocated_bytes < 200 * text.items.len);
 }
 
 test "an @import whose URL holds a parenthesis keeps its media" {
