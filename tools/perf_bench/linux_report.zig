@@ -2749,6 +2749,151 @@ test "Crane day by day: the last twelve days at most, a day's last round, a blan
     try testing.expect(!has(moved, "round 15L"));
 }
 
+/// A test on a day of the history: what one repeat of it takes that day's Crane and, beside it, the Crane of the round
+/// before; how many calls it makes, and which page it is on.
+const OfDay = struct {
+    name: []const u8,
+    ms: f64,
+    /// What the Crane of the round before took on this day's page.
+    before_ms: f64,
+    ops: u64 = 1000,
+    page: []const u8 = "1111111111111111",
+    /// Millions of instructions a repeat, of both; null for the ms.
+    instr: ?f64 = null,
+    before_instr: ?f64 = null,
+    mb: u64 = 30,
+    before_mb: u64 = 30,
+};
+
+/// A digest made of one digit: a build of a day.
+fn buildSha(comptime digit: u8) []const u8 {
+    return &@as([64]u8, @splat(digit));
+}
+
+/// A round of the history: today's Crane, the one of the round before beside it, Chrome at twice and Firefox at three
+/// times what Crane takes.
+fn addDay(a: Allocator, out: *std.ArrayList(journal.Record), round: u32, time: []const u8, now: []const u8, before: []const u8, tests: []const OfDay) !void {
+    for (tests) |t| {
+        const page = try std.fmt.allocPrint(a, "workloads/{s}.html", .{t.name});
+        const inputs = try a.dupe(journal.Input, &.{.{ .file = page, .sha = t.page }});
+        const sides = [_]struct { EngineName, []const u8, f64, f64, u64 }{
+            .{ .crane, now, t.ms, t.instr orelse t.ms, t.mb },
+            .{ .crane_control, before, t.before_ms, t.before_instr orelse t.before_ms, t.before_mb },
+            .{ .chrome, sha_b, 2 * t.ms, 2 * t.ms, 2 * t.mb },
+            .{ .firefox, sha_b, 3 * t.ms, 3 * t.ms, 3 * t.mb },
+        };
+        for (sides) |s| {
+            const count: u64 = @intFromFloat(@round(s[3] * 2e6));
+            try out.append(a, try rec(a, .{ .round = round, .time = time, .name = s[0], .version = s[1][0..11], .sha = s[1], .workload = t.name, .page = page, .inputs = inputs, .settings = "timed iterations=10 code=1", .ops = t.ops, .ms = s[2], .instr = count, .cycles = count / 2, .steady = s[4] * 1_000_000, .peak = s[4] * 1_000_000 }));
+        }
+    }
+}
+
+test "the days of the history are the same work: a test whose page asks for more of the same calls counts with the latest's in each of them, and one whose page does something else is in none (GitHub #2711)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs: std.ArrayList(journal.Record) = .empty;
+    try addDay(a, &recs, 33, "2026-12-31T01:00:00Z", buildSha('3'), buildSha('2'), &.{
+        .{ .name = "dom.a", .ms = 1000, .before_ms = 1000 },
+        .{ .name = "dom.b", .ms = 500, .before_ms = 500 },
+        .{ .name = "dom.c", .ms = 200, .before_ms = 200 },
+        .{ .name = "dom.d", .ms = 400, .before_ms = 400 },
+    });
+    // dom.b's page makes three times the calls; dom.c's makes as many, and each does twice the work; dom.d's has
+    // another test on it now, and what it does itself is what it did.
+    const later = [_]OfDay{
+        .{ .name = "dom.a", .ms = 1000, .before_ms = 1000 },
+        .{ .name = "dom.b", .ms = 1500, .before_ms = 1500, .ops = 3000, .page = "2222222222222222" },
+        .{ .name = "dom.c", .ms = 400, .before_ms = 400, .page = "2222222222222222", .before_mb = 60, .mb = 60 },
+        .{ .name = "dom.d", .ms = 100, .before_ms = 400, .page = "2222222222222222" },
+    };
+    try addDay(a, &recs, 34, "2027-01-01T09:30:00Z", buildSha('4'), buildSha('3'), &later);
+    const m = try report.build(a, recs.items);
+    const progress = try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "progress");
+    const time = try textOf(a, try panelOf(progress, "t"));
+    // December 30: 1,000 and three times 500 and 400; January 1: 1,000, 1,500 and the 100 that Crane made of it.
+    try expectSays(time, "Seconds to run the 3 tests that every round has had. One more is left out: what its page does was changed between two rounds.");
+    try expectSays(time, "2.90 2.60 30 31 1");
+    // The levels are of the same tests.
+    try expectSays(time, "Chrome 5.20 Firefox 7.80");
+    try expectSays(try textOf(a, try panelOf(progress, "i")), "Billions of instructions for the 3 tests that every round has had. One more is left out:");
+    try expectSays(try textOf(a, try panelOf(progress, "c")), "Billions of CPU cycles for the 3 tests that every round has had. One more is left out:");
+    // Memory is the page's, and no number of calls makes one of it: what the same Crane holds at the end says whether it is the same page.
+    try expectSays(try textOf(a, try panelOf(progress, "m")), "Megabytes of a typical page, over the 3 pages that every round has had. One more is left out:");
+    // Which they are is behind the rounds.
+    try expectSays(try textOf(a, progress), "34L 2027-01-01 2.60 30.0");
+    try expectSays(try textOf(a, progress), "33L 2026-12-30 2.90 30.0");
+    try expectSays(try textOf(a, progress), "Left out, because the same build of Crane does more or less work on the page of today than on the one before: dom.c .");
+    try expectSays(try textOf(a, progress), "Counted in every round with as many calls as the page makes today: dom.b .");
+
+    // A round whose older build is not the one of the round before says nothing of the page: what changed is left out.
+    var unknown: std.ArrayList(journal.Record) = .empty;
+    for (recs.items) |r| {
+        var x = r;
+        if (r.round == 34 and r.engine.name == .crane_control) x.engine.binary_sha256 = buildSha('9');
+        try unknown.append(a, x);
+    }
+    const n = try report.build(a, unknown.items);
+    try expectSays(try textOf(a, try panelOf(try sectionOf((try render(a, .{ .linux = &n }, .{})).index_html, "progress"), "t")), "Seconds to run the one test that every round has had. 3 more are left out: what their pages do was changed between two rounds.");
+}
+
+test "a day whose line moves by more than three in a hundred: the three tests that did most of it, and what the build of the day before took again on that day (GitHub #2711)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs: std.ArrayList(journal.Record) = .empty;
+    try addDay(a, &recs, 33, "2026-12-31T01:00:00Z", buildSha('3'), buildSha('2'), &.{
+        .{ .name = "dom.a", .ms = 1000, .before_ms = 1000 },
+        .{ .name = "dom.b", .ms = 500, .before_ms = 500 },
+        .{ .name = "dom.c", .ms = 400, .before_ms = 400 },
+        .{ .name = "dom.d", .ms = 100, .before_ms = 100 },
+        .{ .name = "dom.e", .ms = 50, .before_ms = 50 },
+    });
+    // January 1: 2,050 to 2,100 ms, less than three in a hundred.
+    try addDay(a, &recs, 34, "2027-01-01T09:30:00Z", buildSha('4'), buildSha('3'), &.{
+        .{ .name = "dom.a", .ms = 1050, .before_ms = 1000 },
+        .{ .name = "dom.b", .ms = 500, .before_ms = 500 },
+        .{ .name = "dom.c", .ms = 400, .before_ms = 400 },
+        .{ .name = "dom.d", .ms = 100, .before_ms = 100 },
+        .{ .name = "dom.e", .ms = 50, .before_ms = 50 },
+    });
+    // January 2: 2,100 to 2,700 ms. The build of January 1 takes 200 of them as well.
+    try addDay(a, &recs, 35, "2027-01-02T09:30:00Z", buildSha('5'), buildSha('4'), &.{
+        .{ .name = "dom.a", .ms = 1000, .before_ms = 1050, .instr = 1050, .before_instr = 1050 },
+        .{ .name = "dom.b", .ms = 900, .before_ms = 700, .instr = 500, .before_instr = 500 },
+        .{ .name = "dom.c", .ms = 420, .before_ms = 400, .instr = 400, .before_instr = 400 },
+        .{ .name = "dom.d", .ms = 200, .before_ms = 100, .instr = 100, .before_instr = 100 },
+        .{ .name = "dom.e", .ms = 180, .before_ms = 50, .instr = 50, .before_instr = 50 },
+    });
+    const m = try report.build(a, recs.items);
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    const progress = try sectionOf(page, "progress");
+    const time = try textOf(a, try panelOf(progress, "t"));
+    try expectSays(time, "January 2: from 2.10 s to 2.70 s. Most of it: dom.b (500 to 900 ms), dom.e (50 to 180 ms) and dom.d (100 to 200 ms). The build of January 1, run again on January 2, took 0.20 s more than on its own day: that much is not Crane’s.");
+    // The day that moved less is not explained, and neither is a measure that stood still.
+    try testing.expect(!has(time, "January 1: from"));
+    try testing.expect(!has(try textOf(a, try panelOf(progress, "i")), ": from"));
+    try testing.expect(!has(try textOf(a, try panelOf(progress, "m")), ": from"));
+
+    // A build that took the same again: all of it is Crane's.
+    for (recs.items) |*r| if (r.round == 35 and r.engine.name == .crane_control and std.mem.eql(u8, r.workload, "dom.b")) {
+        r.wall_ms = &.{ 500, 500 };
+    };
+    const same = try report.build(a, recs.items);
+    const own = try textOf(a, try panelOf(try sectionOf((try render(a, .{ .linux = &same }, .{})).index_html, "progress"), "t"));
+    try expectSays(own, "The build of January 1, run again on January 2, took what it took on its own day: the step is Crane’s.");
+
+    // Without that build beside it nobody knows.
+    for (recs.items) |*r| if (r.round == 35 and r.engine.name == .crane_control) {
+        r.engine.binary_sha256 = buildSha('9');
+    };
+    const unknown = try report.build(a, recs.items);
+    const open = try textOf(a, try panelOf(try sectionOf((try render(a, .{ .linux = &unknown }, .{})).index_html, "progress"), "t"));
+    try expectSays(open, "and dom.d (100 to 200 ms).");
+    try testing.expect(!has(open, "run again on"));
+}
+
 test "a round that timed only Crane: each browser's figures stand from the last round that timed it, and the page says when that was" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
