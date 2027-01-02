@@ -646,6 +646,27 @@ pub fn effectsOf(element: *runtime.Instance, pseudo: ?[]const u8) ?[]const Link 
     return index.effectsOf(keyIn(element, pseudo));
 }
 
+/// `effects` without those that go by how far the page is scrolled: on paper it is not, and their timeline is inactive ("if there is no such ancestor, e.g. in print media", Scroll-driven Animations 1
+/// 3.3.2; w3c/csswg-drafts issue 8226: of one that goes by the page alone, and not of a frame's, which is a box that scrolls there too). So what comes into view by scrolling is printed, as in Firefox 162; Chrome 160 and Safari 27.3 print what the window shows
+/// of it. An animation that a script has paused stays where it is. `effects` itself, or OWNED where one of them is left out.
+pub fn onPaper(allocator: Allocator, effects: []const Link) Allocator.Error![]const Link {
+    for (effects) |link| {
+        if (goesByPage(link)) break;
+    } else return effects;
+    var out: std.ArrayList(Link) = .empty;
+    errdefer out.deinit(allocator);
+    for (effects) |link| if (!goesByPage(link)) try out.append(allocator, link);
+    return out.toOwnedSlice(allocator);
+}
+
+fn goesByPage(link: Link) bool {
+    const effect = liveEffect(link) orelse return false;
+    const animation = effect.animationModel().?;
+    const progress = (animation.timelineModel() orelse return false).progress orelse return false;
+    const scroller = progress.scroller orelse return false;
+    return scroller.axis.is_page and animation.playState() != .paused;
+}
+
 /// A serial for a style the engine just resolved in a document of `realm`
 /// (element_style.Cached.serial): its children compare it with the one they
 /// were resolved under, so an animated parent resolved alone makes them

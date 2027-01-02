@@ -2445,7 +2445,10 @@ fn rememberedSize(id: LayoutNode, resolved: Resolved, values: *const ComputedSty
         // (All of a picture is seen, and of what is printed: content_visibility.isIrrelevant.)
         .relevance = is_auto and style_engine.paperOf(document) == null,
     })) orelse return;
-    if (its.relevance.isSkipped()) {
+    // (What is skipped on the screen is so still when the page was printed, and as large there as it was.)
+    const is_seen_whole = style_engine.isSeenWhole(document);
+    if (is_seen_whole) its.records = false;
+    if (its.relevance.isSkipped() and !is_seen_whole) {
         // (A count may have been made before this was read, and had what is in it.)
         if (!was_skipped) generated_text.treeMoved(document, base);
         out.content_visibility_hidden = true;

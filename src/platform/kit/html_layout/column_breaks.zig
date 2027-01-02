@@ -1370,7 +1370,7 @@ const Walk = struct {
         // "Fragmentation does not occur" in what a box clips below its end: what is there is seen nowhere. (So in Chrome 160, Firefox 162 and Safari 27.3.)
         if (unit.how == .inside) {
             var around_it = unit.parent;
-            while (around_it != no_unit) : (around_it = self.units[around_it].parent) if (fragments.clipsAt(runner.list.tree, self.units[around_it].box)[1]) {
+            while (around_it != no_unit) : (around_it = self.units[around_it].parent) if (fragments.endsContents(runner.list.tree, self.units[around_it].box)) {
                 runner.endless = @min(runner.endless, runner.lastOf(here, self.units[self.units[around_it].link].top - unit.top));
             };
         }

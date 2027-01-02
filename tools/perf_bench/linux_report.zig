@@ -121,7 +121,7 @@ const measures = std.enums.values(Measure);
 /// pairs read. Null where the test has no such figure - a page left alone has
 /// no time - or it is nothing at all.
 fn figure(c: *const Cell, m: Measure) ?f64 {
-    if (c.ok == 0) return null;
+    if (c.ok == 0 or startMadeLonger(c)) return null;
     const v: f64 = switch (m) {
         .time => c.time_ms orelse return null,
         .memory => @floatFromInt(c.footprint orelse return null),
@@ -129,6 +129,20 @@ fn figure(c: *const Cell, m: Measure) ?f64 {
         .cycles => c.cycles_per_sample orelse return null,
     };
     return if (v > 0) v else null;
+}
+
+/// The rounds of the Linux series whose runner held the rows of all rounds
+/// before while it started the browsers (GitHub #2711). A start is a fork of the
+/// runner, which copies the page tables of what it holds: each start of each
+/// browser was 20 ms longer in round 28L, 40 in 35L, and nothing says how much of
+/// one. Round 33L timed every browser on every page, for which it read no rows.
+/// From 36L on the runner gives them back first (runner.zig `Before`).
+const rounds_of_longer_starts = [_]u32{ 28, 29, 30, 31, 32, 34, 35 };
+
+fn startMadeLonger(c: *const Cell) bool {
+    // The weeks on a Mac have rounds of their own.
+    if (c.kind != .startup or std.mem.startsWith(u8, c.host.os, "macOS")) return false;
+    return std.mem.indexOfScalar(u32, &rounds_of_longer_starts, c.round) != null;
 }
 
 /// How many calls one repeat of the test makes: `figure` over it is one
@@ -237,6 +251,14 @@ const Rows = struct {
         return rows.get(workload);
     }
 
+    /// The Crane of round `a` as it ran once more beside that of `b`; null
+    /// where another build ran there, or none.
+    fn again(r: *const Rows, a: u32, b: u32, workload: []const u8) ?*const Cell {
+        const then = r.get(a, .crane, workload) orelse return null;
+        const c = r.get(b, .crane_control, workload) orelse return null;
+        return if (std.mem.eql(u8, c.engine_info.binary_sha256, then.engine_info.binary_sha256)) c else null;
+    }
+
     /// The rows of `engine` that stand in `round`: Crane's are the round's
     /// own; a browser's, for each test of the round, its newest one up to it.
     /// Not one of another version than the browser's newest, of another
@@ -278,8 +300,53 @@ fn comparable(theirs: *const Cell, ours: *const Cell) bool {
     const then = theirs.inputs orelse return true;
     const now = ours.inputs orelse return true;
     if (!std.mem.eql(u8, theirs.page, ours.page) or !std.mem.eql(u8, theirs.settings orelse "", ours.settings orelse "")) return false;
-    for (then) |a| for (now) |b| if (std.mem.eql(u8, a.file, b.file) and !std.mem.eql(u8, a.sha, b.sha)) return false;
+    return sameFiles(then, now);
+}
+
+/// Whether each file that both pages were served is the same one.
+fn sameFiles(a: []const journal.Input, b: []const journal.Input) bool {
+    for (a) |x| for (b) |y| if (std.mem.eql(u8, x.file, y.file) and !std.mem.eql(u8, x.sha, y.sha)) return false;
     return true;
+}
+
+/// Whether a test's page or what it was asked to do is another in `now` than
+/// in `then`, two rounds of Crane. Rows from before they said what they rest
+/// on show it by their calls alone. How the runner reads its figures is no
+/// part of it (`code=`, runner.zig `settingsOf`): that changes no page.
+fn pageMoved(then: *const Cell, now: *const Cell) bool {
+    if (then.ops != now.ops) return true;
+    const a = then.inputs orelse return false;
+    const b = now.inputs orelse return false;
+    return !std.mem.eql(u8, then.page, now.page) or !std.mem.eql(u8, askedOf(then), askedOf(now)) or !sameFiles(a, b);
+}
+
+fn askedOf(c: *const Cell) []const u8 {
+    const settings = c.settings orelse return "";
+    return settings[0 .. std.mem.indexOf(u8, settings, " code=") orelse settings.len];
+}
+
+/// How far a build's figure on a changed page may be from its own on the page
+/// before for the two to be the same work: in instructions a call, of which
+/// the tests beside a changed one read 0.996 to 1.003 and the changed ones 0.81,
+/// 1.09 and 4.05 (rounds 14L to 35L); in memory, where the same page reads 0.95
+/// to 1.05 in nine rounds of ten.
+const alike_instructions = 0.03;
+const alike_memory = 0.10;
+
+/// Whether a test does the same with each of its calls in round `b` as in `a`,
+/// the round before it (GitHub #2711). Where its page changed, one program was
+/// run on both pages: the Crane of `a`, which runs again beside that of `b`.
+/// What it takes for a call says whether the calls are alike. Without it
+/// nobody knows, and the two are not.
+fn alike(rows: *const Rows, a: u32, b: u32, m: Measure, t: []const u8) bool {
+    const then = rows.get(a, .crane, t) orelse return false;
+    const now = rows.get(b, .crane, t) orelse return false;
+    if (!pageMoved(then, now)) return true;
+    const again = rows.again(a, b, t) orelse return false;
+    const by: Measure = if (m == .memory) .memory else .instructions;
+    const was = oneCall(then, by) orelse return false;
+    const is = oneCall(again, by) orelse return false;
+    return @abs(is - was) <= was * @as(f64, if (m == .memory) alike_memory else alike_instructions);
 }
 
 /// The US Eastern day of a journal's UTC time ("2026-12-23T23:42:06Z"), as
@@ -468,6 +535,14 @@ const Page = struct {
         const values = try p.arena.alloc(f64, set.len);
         for (set, values) |t, *v| v.* = p.value(m, engine, t) orelse 0;
         return whole(p.arena, m, values);
+    }
+
+    /// Whether `round` has a start of Crane that its runner made longer.
+    fn startsLonger(p: *const Page, round: u32) bool {
+        const rows = p.rows.of.getPtr(.{ .round = round, .engine = .crane }) orelse return false;
+        var it = rows.valueIterator();
+        while (it.next()) |c| if (startMadeLonger(c.*)) return true;
+        return false;
     }
 
     fn shows(p: *const Page, engine: EngineName) bool {
@@ -1044,12 +1119,18 @@ fn writeKinds(w: W, p: *const Page, m: Measure) anyerror!void {
 pub const days_shown = 12;
 
 /// Crane day by day: the rounds of the series over the tests every one of
-/// them has had.
+/// them has had, each of them with the same work in every round (GitHub #2711).
 const Series = struct {
     /// In order.
     rounds: []const Round,
-    /// How many tests each measure's figures are over.
-    tests: std.EnumArray(Measure, usize),
+    /// The tests that each measure's figures are over.
+    tests: std.EnumArray(Measure, []const []const u8),
+    /// Those that every round has had as well, and that did something else in
+    /// one of them: in no figure.
+    left: std.EnumArray(Measure, []const []const u8),
+    /// Those of `tests` whose page makes more or fewer calls than in an earlier
+    /// round: each round's figure is brought to the latest's (`at`).
+    brought: []const []const u8 = &.{},
     /// `majors`' latest values over the same tests; null for a browser that is not on the page.
     levels: std.EnumArray(Measure, [majors.len]?f64),
 
@@ -1067,25 +1148,58 @@ const Series = struct {
             } else continue;
             try rounds.append(p.arena, .{ .round = r, .day = roundDay(p.rows.m, r, .crane), .host = &ran.host, .crane = .initFill(0) });
         }
-        var s: Series = .{ .rounds = rounds.items, .tests = .initFill(0), .levels = .initFill(@splat(null)) };
+        var s: Series = .{ .rounds = rounds.items, .tests = .initFill(&.{}), .left = .initFill(&.{}), .levels = .initFill(@splat(null)) };
         if (rounds.items.len == 0) return s;
         for (measures) |m| {
             var set: std.ArrayList([]const u8) = .empty;
-            for (p.tests) |t| if (inEveryRound(p, rounds.items, m, t)) try set.append(p.arena, t);
-            s.tests.set(m, set.items.len);
+            var left: std.ArrayList([]const u8) = .empty;
+            for (p.tests) |t| if (inEveryRound(p, rounds.items, m, t)) {
+                try (if (sameWork(p, rounds.items, m, t)) &set else &left).append(p.arena, t);
+            };
+            s.tests.set(m, set.items);
+            s.left.set(m, left.items);
             if (set.items.len == 0) continue;
             const values = try p.arena.alloc(f64, set.items.len);
             for (rounds.items) |*r| {
-                for (set.items, values) |t, *v| v.* = figure(p.rows.get(r.round, .crane, t).?, m).?;
+                for (set.items, values) |t, *v| v.* = s.at(p, m, t, p.rows.get(r.round, .crane, t).?).?;
                 r.crane.set(m, try whole(p.arena, m, values));
             }
-            var at: [majors.len]?f64 = @splat(null);
-            for (majors, &at) |e, *v| if (p.shows(e)) {
+            var levels: [majors.len]?f64 = @splat(null);
+            for (majors, &levels) |e, *v| if (p.shows(e)) {
                 v.* = try p.total(m, e, set.items);
             };
-            s.levels.set(m, at);
+            s.levels.set(m, levels);
         }
+        var brought: std.ArrayList([]const u8) = .empty;
+        for (s.tests.get(.instructions)) |t| for (rounds.items) |r| {
+            if (p.rows.get(r.round, .crane, t).?.ops == p.rows.get(s.latest(), .crane, t).?.ops) continue;
+            try brought.append(p.arena, t);
+            break;
+        };
+        s.brought = brought.items;
         return s;
+    }
+
+    fn latest(s: *const Series) u32 {
+        return s.rounds[s.rounds.len - 1].round;
+    }
+
+    /// What `cell`, a row of the test `t`, takes for as many calls as the
+    /// latest round's Crane made.
+    fn at(s: *const Series, p: *const Page, m: Measure, t: []const u8, cell: *const Cell) ?f64 {
+        const now = p.rows.get(s.latest(), .crane, t) orelse return null;
+        const v = figure(cell, m) orelse return null;
+        // Not by way of one call, where there is nothing to bring: the sum has the figure's own last digits.
+        return if (calls(cell, m) == calls(now, m)) v else v / calls(cell, m) * calls(now, m);
+    }
+
+    /// Whether the test did the same in each round as in the one before, and a
+    /// level's row makes the calls of the latest.
+    fn sameWork(p: *const Page, rounds: []const Round, m: Measure, t: []const u8) bool {
+        for (rounds[0 .. rounds.len - 1], rounds[1..]) |a, b| if (!alike(&p.rows, a.round, b.round, m, t)) return false;
+        const now = p.rows.get(rounds[rounds.len - 1].round, .crane, t).?;
+        for (majors) |e| if (p.shows(e)) if (calls(p.cell(e, t).?, m) != calls(now, m)) return false;
+        return true;
     }
 
     /// Whether every round has the test's figure: Crane's in each of them, and
@@ -1138,7 +1252,7 @@ const label_height = 0.08;
 
 /// 2b. Crane day by day.
 fn writeDays(w: W, p: *const Page, s: *const Series, m: Measure) !void {
-    const n = s.tests.get(m);
+    const n = s.tests.get(m).len;
     if (n == 0) return w.writeAll(no_figures);
     const slots = try s.slots(p.arena);
     const at = s.levels.get(m);
@@ -1159,6 +1273,15 @@ fn writeDays(w: W, p: *const Page, s: *const Series, m: Measure) !void {
         .instructions => try w.print("Billions of instructions for the {s} that every round has had.", .{tests}),
         .cycles => try w.print("Billions of CPU cycles for the {s} that every round has had.", .{tests}),
     }
+    switch (s.left.get(m).len) {
+        0 => {},
+        1 => try w.writeAll(" One more is left out: what its page does was changed between two rounds."),
+        else => |left| try w.print(" {d} more are left out: what their pages do was changed between two rounds.", .{left}),
+    }
+    if (m == .time) for (s.rounds) |r| if (p.startsLonger(r.round)) {
+        try w.writeAll(" The start of the browser is not in it: on some days the measuring program added up to 40 ms to it.");
+        break;
+    };
     // Where the series began, while a bar for it would reach over the chart.
     if (first.day < slots[0].?.day and first.crane.get(m) > top) {
         try w.print(" On {s} it was ", .{try dayText(p.arena, first.day, Civil.of(first.day).y != Civil.of(latest.day).y)});
@@ -1208,6 +1331,113 @@ fn writeDays(w: W, p: *const Page, s: *const Series, m: Measure) !void {
         try w.print("<li{s}>{d}</li>", .{ class, Civil.of(start + @as(i64, @intCast(i))).d });
     }
     try w.print("</ol><p class=\"month\">{s}</p></div>\n", .{try monthsText(p.arena, start, start + @as(i64, @intCast(slots.len)) - 1)});
+    // The latest day's step is for everybody, those before it for who asks.
+    var earlier: Io.Writer.Allocating = .init(p.arena);
+    var then = slots[0].?;
+    for (slots[1..]) |slot| if (slot) |r| {
+        try writeStep(if (r.round == latest.round) w else &earlier.writer, p, s, m, then, r);
+        then = r;
+    };
+    if (earlier.written().len > 0) try w.print("<details class=\"more\"><summary>What made the steps before</summary>\n{s}</details>\n", .{earlier.written()});
+}
+
+/// A day is explained when its figure is this much of the day's before away from it.
+const step_told = 0.03;
+/// So many of the tests that made the step are named.
+const step_tests = 3;
+
+/// What made a day's step from `a`, the day before on the chart, to `b`
+/// (GitHub #2711): the tests that did most of it, and how much of it the older
+/// build shows as well, which was not changed. Nothing where the step is small.
+fn writeStep(w: W, p: *const Page, s: *const Series, m: Measure, a: *const Series.Round, b: *const Series.Round) !void {
+    const was = a.crane.get(m);
+    const is = b.crane.get(m);
+    const step = is - was;
+    if (@abs(step) <= was * step_told) return;
+    const Part = struct {
+        workload: []const u8,
+        was: f64,
+        is: f64,
+
+        fn more(_: void, x: @This(), y: @This()) bool {
+            return @abs(x.is - x.was) > @abs(y.is - y.was);
+        }
+    };
+    var parts: std.ArrayList(Part) = .empty;
+    for (s.tests.get(m)) |t| {
+        const part: Part = .{ .workload = t, .was = s.at(p, m, t, p.rows.get(a.round, .crane, t).?).?, .is = s.at(p, m, t, p.rows.get(b.round, .crane, t).?).? };
+        if ((part.is - part.was) * step > 0) try parts.append(p.arena, part);
+    }
+    std.mem.sort(Part, parts.items, {}, Part.more);
+    const day = try dayText(p.arena, b.day, false);
+    const unit = dayUnit(m)[1];
+    try w.print("<p class=\"cap step\"><b>{s}:</b> from ", .{day});
+    try dayNum(w, m, was);
+    try w.print(" {s} to ", .{unit});
+    try dayNum(w, m, is);
+    try w.print(" {s}. {s}: ", .{ unit, if (m == .memory) "The pages that moved most" else "Most of it" });
+    const named = parts.items[0..@min(step_tests, parts.items.len)];
+    for (named, 0..) |part, i| {
+        try w.writeAll(if (i == 0) "" else if (i + 1 == named.len) " and " else ", ");
+        if (try words.of(p.arena, part.workload)) |plain| {
+            try w.writeAll("<span data-tip=\"");
+            try html.text(w, plain);
+            try w.writeAll("\"><code>");
+            try html.text(w, part.workload);
+            try w.writeAll("</code></span>");
+        } else {
+            try w.writeAll("<code>");
+            try html.text(w, part.workload);
+            try w.writeAll("</code>");
+        }
+        const u: Unit = .of(m, @min(part.was, part.is), @max(part.was, part.is));
+        try w.writeAll(" (");
+        try u.write(w, part.was);
+        try w.writeAll(" to ");
+        try u.write(w, part.is);
+        try w.print("{s}{s})", .{ if (u.name.len > 0) " " else "", u.name });
+    }
+    try w.writeByte('.');
+    if (try withoutCrane(p, s, m, a, b)) |own| {
+        var said: Io.Writer.Allocating = .init(p.arena);
+        try dayNum(&said.writer, m, @abs(own.step));
+        // A figure above zero never reads as none (`num`): a step under the day's last digit is none here.
+        const none = @abs(own.step) / dayUnit(m)[0] < @as(f64, if (m == .time) 0.005 else 0.05);
+        const verb = if (m == .memory) "held" else "took";
+        if (own.rounds == 1) try w.print(" The build of {s}, run again on {s}, {s} ", .{ try dayText(p.arena, a.day, false), day, verb }) else try w.print(" The builds since {s}, each run again beside the next, {s} ", .{ try dayText(p.arena, a.day, false), verb });
+        const its = if (own.rounds == 1) "its" else "their";
+        if (none) {
+            try w.print("what {s} {s} on {s} own day: the step is Crane&rsquo;s.", .{ if (own.rounds == 1) "it" else "they", verb, its });
+        } else {
+            try w.print("{s} {s} {s} than on {s} own day: that much is not Crane&rsquo;s.", .{ said.written(), unit, if (own.step > 0) "more" else "less", its });
+        }
+    }
+    try w.writeAll("</p>\n");
+}
+
+/// What the step between two days is without any change of Crane: each round's
+/// build as it ran again beside the next round's, against its own day, over the
+/// rounds from `a` to `b`. Null where one of them did not run again. A test
+/// that the older build did not finish there counts as unmoved.
+fn withoutCrane(p: *const Page, s: *const Series, m: Measure, a: *const Series.Round, b: *const Series.Round) !?struct { step: f64, rounds: usize } {
+    var step: f64 = 0;
+    var n: usize = 0;
+    const set = s.tests.get(m);
+    for (s.rounds[0 .. s.rounds.len - 1], s.rounds[1..]) |*then, *now| {
+        if (then.round < a.round or now.round > b.round) continue;
+        const values = try p.arena.alloc(f64, set.len);
+        var ran = false;
+        for (set, values) |t, *v| {
+            const own = p.rows.get(then.round, .crane, t).?;
+            const again = if (p.rows.again(then.round, now.round, t)) |c| s.at(p, m, t, c) else null;
+            if (again != null) ran = true;
+            v.* = again orelse s.at(p, m, t, own).?;
+        }
+        if (!ran) return null;
+        step += try whole(p.arena, m, values) - then.crane.get(m);
+        n += 1;
+    }
+    return .{ .step = step, .rounds = n };
 }
 
 /// The months the days are of: "December 2026", "November to December 2026",
@@ -1289,12 +1519,24 @@ fn writeRounds(w: W, p: *const Page, s: *const Series, remarks: []const Remark, 
         try w.print("<tr><th scope=\"row\">{d}L</th><td>{s}</td>", .{ r.round, try isoText(p.arena, r.day) });
         for (measures) |m| {
             try w.writeAll("<td class=\"n\">");
-            if (s.tests.get(m) > 0) try dayNum(w, m, r.crane.get(m)) else try w.writeAll("&ndash;");
+            if (s.tests.get(m).len > 0) try dayNum(w, m, r.crane.get(m)) else try w.writeAll("&ndash;");
             try w.writeAll("</td>");
         }
         try w.writeAll("</tr>\n");
     }
     try w.print("</tbody></table></div>\n<p class=\"cap\">Crane alone, on the same tests in each round. Rounds 0 to 14 ran on a Mac and are <a href=\"{s}\">archived</a>.</p>", .{archive_href});
+    for ([_]struct { []const u8, []const []const u8 }{
+        .{ "Left out, because the same build of Crane does more or less work on the page of today than on the one before: ", s.left.get(.instructions) },
+        .{ "Counted in every round with as many calls as the page makes today: ", s.brought },
+    }) |line| if (line[1].len > 0) {
+        try w.print("\n<p class=\"cap\">{s}", .{line[0]});
+        for (line[1], 0..) |t, j| {
+            try w.writeAll(if (j == 0) "<code>" else ", <code>");
+            try html.text(w, t);
+            try w.writeAll("</code>");
+        }
+        try w.writeAll(".</p>");
+    };
     i = 1;
     while (i < s.rounds.len) : (i += 1) {
         const then = s.rounds[i - 1].host;
@@ -1408,6 +1650,7 @@ fn writeBehind(w: W, p: *const Page, m: Measure) anyerror!void {
 /// page reads did not move during a repeat (Crane's moves in steps of 125 us).
 fn why(cell: ?*const Cell, m: Measure) []const u8 {
     const c = cell orelse return "not run";
+    if (startMadeLonger(c)) return "not comparable";
     if (c.ok > 0) return if (m == .time and c.time_ms != null) "too short" else "no result";
     return switch (c.failure orelse return "no result") {
         .ok => "no result",
@@ -1944,6 +2187,7 @@ fn writeMethod(w: W, p: *const Page) !void {
     const all = if (p.engines.len > 2) try std.fmt.allocPrint(arena, "all {s} browsers", .{try countWord(arena, p.engines.len)}) else "both browsers";
     try w.print("<li><strong>Wall time</strong>, <strong>instructions</strong> and <strong>CPU cycles</strong> add up the tests that {s} finished. Every process of a browser counts.</li>\n<li><strong>Memory</strong> is what all processes of the browser hold when the test ends, shared program files left out.</li>\n", .{all});
     try writeFrom(w, p);
+    if (p.startsLonger(p.round)) try w.writeAll("<li>The start of a browser is in no sum of this round: the measuring program made it up to 40 ms longer.</li>\n");
     if (countedOf(p, p.round)) |share| try w.print("<li>Crane is built with a count of how often each part of its code runs: {d} of each 100 counts fitted this round&rsquo;s.</li>\n", .{whole100(share)});
     if (p.shows(.lightpanda)) try w.writeAll("<li>Lightpanda decodes no images and lays nothing out. Its short bars there are work that it leaves out.</li>\n");
     if (p.anyCell(.chrome)) |c| if (hasFlag(c, "--no-sandbox")) try w.writeAll("<li>Chrome runs with <code>--no-sandbox</code>, because the machine lets no other program make the namespaces that its sandbox needs. Firefox needs no such flag.</li>\n");
@@ -2749,6 +2993,182 @@ test "Crane day by day: the last twelve days at most, a day's last round, a blan
     try testing.expect(!has(moved, "round 15L"));
 }
 
+/// A test on a day of the history: what one repeat of it takes that day's Crane and, beside it, the Crane of the round
+/// before; how many calls it makes, and which page it is on.
+const OfDay = struct {
+    name: []const u8,
+    ms: f64,
+    /// What the Crane of the round before took on this day's page.
+    before_ms: f64,
+    ops: u64 = 1000,
+    page: []const u8 = "1111111111111111",
+    /// Millions of instructions a repeat, of both; null for the ms.
+    instr: ?f64 = null,
+    before_instr: ?f64 = null,
+    mb: u64 = 30,
+    before_mb: u64 = 30,
+};
+
+/// A digest made of one digit: a build of a day.
+fn buildSha(comptime digit: u8) []const u8 {
+    return &@as([64]u8, @splat(digit));
+}
+
+/// A round of the history: today's Crane, the one of the round before beside it, Chrome at twice and Firefox at three
+/// times what Crane takes.
+fn addDay(a: Allocator, out: *std.ArrayList(journal.Record), round: u32, time: []const u8, now: []const u8, before: []const u8, tests: []const OfDay) !void {
+    for (tests) |t| {
+        const page = try std.fmt.allocPrint(a, "workloads/{s}.html", .{t.name});
+        const inputs = try a.dupe(journal.Input, &.{.{ .file = page, .sha = t.page }});
+        const sides = [_]struct { EngineName, []const u8, f64, f64, u64 }{
+            .{ .crane, now, t.ms, t.instr orelse t.ms, t.mb },
+            .{ .crane_control, before, t.before_ms, t.before_instr orelse t.before_ms, t.before_mb },
+            .{ .chrome, sha_b, 2 * t.ms, 2 * t.ms, 2 * t.mb },
+            .{ .firefox, sha_b, 3 * t.ms, 3 * t.ms, 3 * t.mb },
+        };
+        for (sides) |s| {
+            const count: u64 = @intFromFloat(@round(s[3] * 2e6));
+            try out.append(a, try rec(a, .{ .round = round, .time = time, .name = s[0], .version = s[1][0..11], .sha = s[1], .workload = t.name, .page = page, .inputs = inputs, .settings = "timed iterations=10 code=1", .ops = t.ops, .ms = s[2], .instr = count, .cycles = count / 2, .steady = s[4] * 1_000_000, .peak = s[4] * 1_000_000 }));
+        }
+    }
+}
+
+test "the days of the history are the same work: a test whose page asks for more of the same calls counts with the latest's in each of them, and one whose page does something else is in none (GitHub #2711)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs: std.ArrayList(journal.Record) = .empty;
+    try addDay(a, &recs, 33, "2026-12-31T01:00:00Z", buildSha('3'), buildSha('2'), &.{
+        .{ .name = "dom.a", .ms = 1000, .before_ms = 1000 },
+        .{ .name = "dom.b", .ms = 500, .before_ms = 500 },
+        .{ .name = "dom.c", .ms = 200, .before_ms = 200 },
+        .{ .name = "dom.d", .ms = 400, .before_ms = 400 },
+    });
+    // dom.b's page makes three times the calls; dom.c's makes as many, and each does twice the work; dom.d's has
+    // another test on it now, and what it does itself is what it did.
+    const later = [_]OfDay{
+        .{ .name = "dom.a", .ms = 1000, .before_ms = 1000 },
+        .{ .name = "dom.b", .ms = 1500, .before_ms = 1500, .ops = 3000, .page = "2222222222222222" },
+        .{ .name = "dom.c", .ms = 400, .before_ms = 400, .page = "2222222222222222", .before_mb = 60, .mb = 60 },
+        .{ .name = "dom.d", .ms = 100, .before_ms = 400, .page = "2222222222222222" },
+    };
+    try addDay(a, &recs, 34, "2027-01-01T09:30:00Z", buildSha('4'), buildSha('3'), &later);
+    const m = try report.build(a, recs.items);
+    const progress = try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "progress");
+    const time = try textOf(a, try panelOf(progress, "t"));
+    // December 30: 1,000 and three times 500 and 400; January 1: 1,000, 1,500 and the 100 that Crane made of it.
+    try expectSays(time, "Seconds to run the 3 tests that every round has had. One more is left out: what its page does was changed between two rounds.");
+    try expectSays(time, "2.90 2.60 30 31 1");
+    // The levels are of the same tests.
+    try expectSays(time, "Chrome 5.20 Firefox 7.80");
+    try expectSays(try textOf(a, try panelOf(progress, "i")), "Billions of instructions for the 3 tests that every round has had. One more is left out:");
+    try expectSays(try textOf(a, try panelOf(progress, "c")), "Billions of CPU cycles for the 3 tests that every round has had. One more is left out:");
+    // Memory is the page's, and no number of calls makes one of it: what the same Crane holds at the end says whether it is the same page.
+    try expectSays(try textOf(a, try panelOf(progress, "m")), "Megabytes of a typical page, over the 3 pages that every round has had. One more is left out:");
+    // Which they are is behind the rounds.
+    try expectSays(try textOf(a, progress), "34L 2027-01-01 2.60 30.0");
+    try expectSays(try textOf(a, progress), "33L 2026-12-30 2.90 30.0");
+    try expectSays(try textOf(a, progress), "Left out, because the same build of Crane does more or less work on the page of today than on the one before: dom.c .");
+    try expectSays(try textOf(a, progress), "Counted in every round with as many calls as the page makes today: dom.b .");
+
+    // A round whose older build is not the one of the round before says nothing of the page: what changed is left out.
+    var unknown: std.ArrayList(journal.Record) = .empty;
+    for (recs.items) |r| {
+        var x = r;
+        if (r.round == 34 and r.engine.name == .crane_control) x.engine.binary_sha256 = buildSha('9');
+        try unknown.append(a, x);
+    }
+    const n = try report.build(a, unknown.items);
+    try expectSays(try textOf(a, try panelOf(try sectionOf((try render(a, .{ .linux = &n }, .{})).index_html, "progress"), "t")), "Seconds to run the one test that every round has had. 3 more are left out: what their pages do was changed between two rounds.");
+}
+
+test "the start of a browser is in no figure of a round whose runner made it longer, and the page says so (GitHub #2711)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const starts = struct {
+        fn round(to: Allocator, n: u32, time: []const u8) !std.ArrayList(journal.Record) {
+            var recs = try fiveBrowsers(to, n, time);
+            for (five, 1..) |b, times| try recs.append(to, try rec(to, .{ .round = n, .time = time, .name = b[0], .version = b[1], .workload = "startup.idle-page", .kind = .startup, .samples = try to.dupe(f64, &.{50.0 * @as(f64, @floatFromInt(times))}), .instr = null, .ops = 0 }));
+            return recs;
+        }
+    };
+    var recs = try starts.round(a, 35, "2027-01-02T09:30:00Z");
+    const m = try report.build(a, recs.items);
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    try expectSays(try textOf(a, try sectionOf(page, "headline")), "Wall time to run 2 tests once Crane 5.00 s Chrome 10.00 s");
+    const said = "The start of the browser is not in it: on some days the measuring program added up to 40 ms to it.";
+    try expectSays(try textOf(a, try panelOf(try sectionOf(page, "progress"), "t")), "Seconds to run the 3 tests that every round has had. " ++ said);
+    // A start has a time and nothing else.
+    try testing.expect(!has(try textOf(a, try panelOf(try sectionOf(page, "progress"), "i")), "start of the browser"));
+    try expectSays(try textOf(a, try sectionOf(page, "method")), "The start of a browser is in no sum of this round: the measuring program made it up to 40 ms longer.");
+
+    // The next round's is as long as the browser makes it: it counts in that round's sums, and in the days' not as long as
+    // one of them has none.
+    try recs.appendSlice(a, (try starts.round(a, 36, "2027-01-03T09:30:00Z")).items);
+    const n = try report.build(a, recs.items);
+    const next = (try render(a, .{ .linux = &n }, .{})).index_html;
+    try expectSays(try textOf(a, try sectionOf(next, "headline")), "Wall time to run 3 tests once Crane 5.05 s Chrome 10.10 s");
+    try expectSays(try textOf(a, try panelOf(try sectionOf(next, "progress"), "t")), "Seconds to run the 3 tests that every round has had. " ++ said);
+    try testing.expect(!has(try textOf(a, try sectionOf(next, "method")), "The start of a browser"));
+}
+
+test "a day whose line moves by more than three in a hundred: the three tests that did most of it, and what the build of the day before took again on that day (GitHub #2711)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs: std.ArrayList(journal.Record) = .empty;
+    try addDay(a, &recs, 33, "2026-12-31T01:00:00Z", buildSha('3'), buildSha('2'), &.{
+        .{ .name = "dom.a", .ms = 1000, .before_ms = 1000 },
+        .{ .name = "dom.b", .ms = 500, .before_ms = 500 },
+        .{ .name = "dom.c", .ms = 400, .before_ms = 400 },
+        .{ .name = "dom.d", .ms = 100, .before_ms = 100 },
+        .{ .name = "dom.e", .ms = 50, .before_ms = 50 },
+    });
+    // January 1: 2,050 to 2,100 ms, less than three in a hundred.
+    try addDay(a, &recs, 34, "2027-01-01T09:30:00Z", buildSha('4'), buildSha('3'), &.{
+        .{ .name = "dom.a", .ms = 1050, .before_ms = 1000 },
+        .{ .name = "dom.b", .ms = 500, .before_ms = 500 },
+        .{ .name = "dom.c", .ms = 400, .before_ms = 400 },
+        .{ .name = "dom.d", .ms = 100, .before_ms = 100 },
+        .{ .name = "dom.e", .ms = 50, .before_ms = 50 },
+    });
+    // January 2: 2,100 to 2,700 ms. The build of January 1 takes 200 of them as well.
+    try addDay(a, &recs, 35, "2027-01-02T09:30:00Z", buildSha('5'), buildSha('4'), &.{
+        .{ .name = "dom.a", .ms = 1000, .before_ms = 1050, .instr = 1050, .before_instr = 1050 },
+        .{ .name = "dom.b", .ms = 900, .before_ms = 700, .instr = 500, .before_instr = 500 },
+        .{ .name = "dom.c", .ms = 420, .before_ms = 400, .instr = 400, .before_instr = 400 },
+        .{ .name = "dom.d", .ms = 200, .before_ms = 100, .instr = 100, .before_instr = 100 },
+        .{ .name = "dom.e", .ms = 180, .before_ms = 50, .instr = 50, .before_instr = 50 },
+    });
+    const m = try report.build(a, recs.items);
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    const progress = try sectionOf(page, "progress");
+    const time = try textOf(a, try panelOf(progress, "t"));
+    try expectSays(time, "January 2: from 2.10 s to 2.70 s. Most of it: dom.b (500 to 900 ms), dom.e (50 to 180 ms) and dom.d (100 to 200 ms). The build of January 1, run again on January 2, took 0.20 s more than on its own day: that much is not Crane’s.");
+    // The day that moved less is not explained, and neither is a measure that stood still.
+    try testing.expect(!has(time, "January 1: from"));
+    try testing.expect(!has(try textOf(a, try panelOf(progress, "i")), ": from"));
+    try testing.expect(!has(try textOf(a, try panelOf(progress, "m")), ": from"));
+
+    // A build that took the same again: all of it is Crane's.
+    for (recs.items) |*r| if (r.round == 35 and r.engine.name == .crane_control and std.mem.eql(u8, r.workload, "dom.b")) {
+        r.wall_ms = &.{ 500, 500 };
+    };
+    const same = try report.build(a, recs.items);
+    const own = try textOf(a, try panelOf(try sectionOf((try render(a, .{ .linux = &same }, .{})).index_html, "progress"), "t"));
+    try expectSays(own, "The build of January 1, run again on January 2, took what it took on its own day: the step is Crane’s.");
+
+    // Without that build beside it nobody knows.
+    for (recs.items) |*r| if (r.round == 35 and r.engine.name == .crane_control) {
+        r.engine.binary_sha256 = buildSha('9');
+    };
+    const unknown = try report.build(a, recs.items);
+    const open = try textOf(a, try panelOf(try sectionOf((try render(a, .{ .linux = &unknown }, .{})).index_html, "progress"), "t"));
+    try expectSays(open, "and dom.d (100 to 200 ms).");
+    try testing.expect(!has(open, "run again on"));
+}
+
 test "a round that timed only Crane: each browser's figures stand from the last round that timed it, and the page says when that was" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -2810,7 +3230,10 @@ test "a browser's figures stand test by test: one that ran a changed page alone 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const m = try report.build(a, (try threeRounds(a)).items);
+    var recs = try threeRounds(a);
+    // The Crane of round 27L on the changed page of dom.b: its calls are what they were (GitHub #2711).
+    try recs.append(a, try rec(a, .{ .round = 28, .time = "2026-12-25T10:00:00Z", .name = .crane_control, .version = "d7333c983ce", .workload = "dom.b", .page = "workloads/b.html", .ms = three[1][1], .instr = 2 * three[1][2], .cycles = 2 * three[1][3], .steady = three[1][4], .peak = three[1][4], .inputs = &from_28, .settings = "s" }));
+    const m = try report.build(a, recs.items);
     const page = (try render(a, .{ .linux = &m }, .{})).index_html;
     try testing.expect(has(page, "<title>Crane performance: round 28L</title>"));
     // dom.a and query.c of round 26L, dom.b of round 28L.

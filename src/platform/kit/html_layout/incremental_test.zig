@@ -9036,3 +9036,120 @@ test "how large a picture is, and what is around it (GitHub #2726)" {
 test "a fuzz round (version 56, GitHub #2726)" {
     try fuzzRoundWith(0x7fd12a9421e979d5, 56, .{ .marks = true, .changes = 40 });
 }
+
+test "a space that is combined across its line is a letter behind something on the line and none where the line begins, also when that comes, goes or leaves the flow (GitHub #2693)" {
+    for ([_]bool{ false, true }) |is_in_contents| for ([_]enum { box, words, contents }{ .box, .words, .contents }) |kind| {
+        errdefer std.debug.print("in a box that is none: {}, behind {t}\n", .{ is_in_contents, kind });
+        var f = try Fixture.init();
+        defer f.deinit();
+        // (The lines of the whole page go down, so that what is in the block is in no turned box.)
+        _, const body = try test_tree.page(&f.tree);
+        f.tree.at(body).style.writing_mode = .vertical_lr;
+        var down = test_tree.block();
+        down.writing_mode = .vertical_lr;
+        down.combines = !is_in_contents;
+        const block = try f.tree.element(body, "div", down);
+        const around = if (is_in_contents) around: {
+            var none = test_tree.contents();
+            none.writing_mode = .vertical_lr;
+            none.combines = true;
+            break :around try f.tree.element(block, "span", none);
+        } else block;
+        const space = try f.tree.text(around, " ");
+        try f.start();
+        try testing.expectError(error.NoBox, f.rect(space));
+        var style = switch (kind) {
+            .box => sized(test_tree.inlineBlock(), 10, 10),
+            .words => test_tree.inlineBox(),
+            .contents => test_tree.contents(),
+        };
+        style.writing_mode = .vertical_lr;
+        const before = try f.tree.create(.{ .kind = .element, .name = "b", .style = style });
+        if (kind != .box) _ = try f.tree.text(before, "X");
+        try f.tree.insertBefore(block, before, f.tree.at(block).children.items[0]);
+        f.inserted(block, before);
+        try f.expectWhole();
+        if (kind == .box) {
+            f.tree.at(before).style.position = .absolute;
+            f.restyled(before);
+            try f.expectWhole();
+            f.tree.at(before).style.position = .static;
+            f.restyled(before);
+            try f.expectWhole();
+        }
+        f.tree.remove(before);
+        f.removed(block, before);
+        try f.expectWhole();
+        try testing.expectError(error.NoBox, f.rect(space));
+    };
+}
+
+test "a block that is to `stretch` stands beside a float wherever there is room for its frame, whatever its contents need and however it is aligned, on a page made anew and after a change (GitHub #2692)" {
+    for ([_]enum { start, aligned, across, by_ratio }{ .start, .aligned, .across, .by_ratio }) |kind| {
+        errdefer std.debug.print("{t}\n", .{kind});
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var floated = sized(test_tree.block(), 100, 30);
+        floated.float = .right;
+        _ = try f.tree.element(body, "b", floated);
+        var style = test_tree.block();
+        style.width = .{ .kind = .stretch };
+        style.overflow_x = .hidden;
+        style.overflow_y = .hidden;
+        switch (kind) {
+            .start => {},
+            .aligned => style.justify_self = .{ .position = .center },
+            .across => style.writing_mode = .vertical_rl,
+            .by_ratio => {
+                style.aspect_ratio = 10;
+                style.height = LayoutLength.fixed(75);
+            },
+        }
+        const block = try f.tree.element(body, "div", style);
+        const inner = try f.tree.element(block, "i", sized(test_tree.block(), 750, 10));
+        try f.start();
+        // (The window is 800 px wide. So in Chrome 159; Safari 27.3 has the aligned one 50 px further right, over the float, and the one whose lines go down below it; Firefox 162 does not know `stretch`.)
+        for ([_]f64{ 10, 760, 20 }) |width| {
+            const at = try f.rect(block);
+            try testing.expectEqual([3]f64{ 0, 0, 700 }, [3]f64{ at.x, at.y, at.width });
+            f.tree.at(inner).style.width = LayoutLength.fixed(width);
+            f.restyled(inner);
+            try f.expectWhole();
+        }
+    }
+}
+
+test "a fuzz round that once differed (version 52): a box came before a combined space that had none at the beginning of the line (GitHub #2693)" {
+    var asked: usize = 0;
+    try fuzzRoundWith(0x43d5c45ad0282c8a, 52, .{ .marks = true, .changes = 40, .anchors = &asked });
+}
+
+test "a fuzz round that once differed (version 47): a block that is to `stretch` was put below a float for what was in it, and stayed there when that was smaller (GitHub #2692)" {
+    var asked: usize = 0;
+    try fuzzRoundWith(0x8b74798ace2786b6, 47, .{ .marks = false, .changes = 1, .anchors = &asked });
+}
+
+test "nobody is at a point in a box whose height, or whose width, is too little to add to its place, and that the map of the boxes has nowhere (GitHub #2431)" {
+    for ([_]struct { f64, bool }{ .{ std.math.floatTrueMin(f64), false }, .{ 1e-20, false }, .{ 1.0 / 1024.0, true }, .{ 1, true } }) |case| for ([_]bool{ false, true }) |is_wide| {
+        const size, const is_there = case;
+        errdefer std.debug.print("{d} px, of its {s}\n", .{ size, if (is_wide) "width" else "height" });
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var style = sized(test_tree.block(), if (is_wide) size else 50, if (is_wide) 50 else size);
+        style.margin = @splat(LayoutLength.fixed(10.5));
+        const box = try f.tree.element(body, "div", style);
+        try f.start();
+        const hits = try f.layout.hitTest(TestTree.document, .{ .x = if (is_wide) 10 else 30, .y = if (is_wide) 30 else 10 }, .all, testing.allocator);
+        defer testing.allocator.free(hits);
+        var found = false;
+        for (hits) |node| found = found or node.id == box;
+        try testing.expectEqual(is_there, found);
+    };
+}
+
+test "a fuzz round that once differed (version 52): a box 5e-324 px high was at a point where the map of the boxes had none (GitHub #2431)" {
+    var made: usize = 0;
+    try fuzzRoundWith(0xadbbdbe6e8c4a82c, 52, .{ .extremes = &made, .paints = true });
+}

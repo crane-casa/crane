@@ -1541,6 +1541,11 @@ pub inline fn letsAllOut(style: *const platform.LayoutStyle) bool {
     return style.allZero(&.{ "overflow_x", "overflow_y", "paint_containment", "layout_containment" });
 }
 
+/// Whether nothing is seen of what is in box `index` below its end: it clips that, or is a scroll container, which is in several pieces on paper alone, where nobody scrolls.
+pub fn endsContents(tree: *const Tree, index: Index) bool {
+    return clipsAt(tree, index)[1] or isScrollContainer(tree, index);
+}
+
 /// The axes on which `index`'s box clips what is in it at its overflow clip
 /// edge (`clipEdge`), across and down: `overflow: clip`, where the viewport
 /// has not taken it, and paint containment, which clips on both (CSS Contain

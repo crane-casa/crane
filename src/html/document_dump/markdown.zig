@@ -1098,7 +1098,7 @@ const Walker = struct {
                     // HTML 4.4.8: an li's value attribute is its ordinal
                     // value, and the following items count on from it.
                     if (std.fmt.parseInt(i64, std.mem.trim(u8, attribute(element, "value"), " \t\n\r\x0c"), 10)) |v| number = v else |_| {}
-                    list.next = number + list.step;
+                    list.next = number +| list.step;
                     // CommonMark 5.2: an ordered list marker is 0-9 digits.
                     marker = try std.fmt.bufPrint(&marker_buffer, "{d}. ", .{std.math.clamp(number, 0, 999_999_999)});
                 }

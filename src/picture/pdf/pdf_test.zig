@@ -816,6 +816,33 @@ test "a turned clip and a turned box that go over far more than the sheet go no 
     try testing.expectApproxEqAbs(0, upper[1], 0.01);
 }
 
+test "what is in a group that nobody sees is not in the file: no text that a search would find, and no link (GitHub #2698)" {
+    const allocator = testing.allocator;
+    for ([_]f32{ 0, 0.5 }) |opacity| {
+        var b: dl.Builder = .init(allocator);
+        defer b.deinit();
+        const font = try b.font(.{ .data = glyphs.sample }, &.{});
+        try run(&b, font, "seen", 10, 20, &.{ 0, 1, 2, 3 });
+        try b.add(.layer, .{ .bounds = .of(0, 0, 100, 100), .opacity = opacity });
+        try b.add(.clip_rect, .{ .shape = .{ .rect = .of(0, 0, 100, 100) } });
+        try run(&b, font, "not", 10, 50, &.{ 0, 1, 2 });
+        try b.add(.link, .{ .rect = .of(10, 40, 30, 10), .target = try b.textOf("https://example.com/") });
+        for (0..2) |_| try b.pop();
+        try run(&b, font, "on", 10, 80, &.{ 0, 1 });
+        const file = try onePage(&b, 100, 100);
+        defer allocator.free(file);
+        var read: Read = try .of(allocator, file);
+        defer read.deinit();
+        var texts: usize = 0;
+        for (read.objects) |*object| if (object.stream) |stream| {
+            texts += std.mem.count(u8, stream, "]TJ");
+        };
+        errdefer std.debug.print("opacity {d}\n", .{opacity});
+        try testing.expectEqual(@as(usize, if (opacity == 0) 2 else 3), texts);
+        try testing.expectEqual(opacity != 0, read.countOf("/URI(https://example.com/)") != 0);
+    }
+}
+
 test "a filter of colours alone, and the shadow of one, leave what they are of as it is, in other colours" {
     const allocator = testing.allocator;
     var b: dl.Builder = .init(allocator);
