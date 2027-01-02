@@ -21,7 +21,7 @@ const runaway_page = "data:text/html,<script>function step() { const next = Prom
 
 /// A Browser whose page ran out of its heap: it crashed and ended.
 fn crashedHost(allocator: std.mem.Allocator) !*BrowserHost {
-    const host = try BrowserHost.start(allocator, .{ .js_memory_limit = 48 * mb });
+    const host = try BrowserHost.start(allocator, .{ .js_memory_limit = 24 * mb });
     errdefer host.stop();
     const tabs = try host.listTabs(allocator);
     defer Browser.freeTabs(allocator, tabs);
@@ -62,7 +62,7 @@ test "Browser.getWindowForTarget on a crashed tab is answered once, never twice"
     const allocator = gpa.allocator();
     const profile = try browser_mod.Profile.create(allocator, .{});
     defer profile.release();
-    const config: browser_mod.BrowserConfig = .{ .profile = profile, .js_memory_limit = 48 * mb };
+    const config: browser_mod.BrowserConfig = .{ .profile = profile, .js_memory_limit = 24 * mb };
     const host = try BrowserHost.start(allocator, config);
     defer host.stop();
     const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host, .default_profile = profile, .renderer_limit = 1, .context_config = config });

@@ -56,6 +56,20 @@ test "bst598: a slotted supplement is found with no lock and no search of the su
     try testing.expectEqual(before + 1, scope.locked_lookups);
 }
 
+test "a supplement that nobody made is not searched for, and is found from when it is made" {
+    ended_count = 0;
+    var scope = BrowserScope.init(testing.allocator);
+    defer scope.deinit();
+    _ = try scope.of(Slotted);
+    // Most of what a document's end and a rendering opportunity ask for was never made.
+    const before = scope.locked_lookups;
+    for (0..1000) |_| try testing.expectEqual(null, scope.existing(Plain));
+    try testing.expectEqual(before, scope.locked_lookups);
+    const made = try scope.of(Plain);
+    try testing.expectEqual(made, scope.existing(Plain).?);
+    try testing.expectEqual(null, scope.existing(Later));
+}
+
 test "bst598: a slotted supplement is null before it is made, made once, and ends in the order it was made" {
     ended_count = 0;
     var scope = BrowserScope.init(testing.allocator);

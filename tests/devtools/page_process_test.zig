@@ -2037,7 +2037,7 @@ test "V8's optimizing compiler makes code for a page's hot functions in the thir
             const compiling: give_up.Deadline = .default();
             while (try compiledCode(client, tab) < before + 2 * functions) {
                 try compiling.check("the code of the page's hot functions");
-                try tab.expect(client, "for (const f of hot) for (let k = 0; k < 2000; k++) f(1000); 'ran'", "ran");
+                try tab.expect(client, "for (const f of hot) for (let k = 0; k < 200; k++) f(1000); 'ran'", "ran");
             }
         }
     }
