@@ -53,6 +53,8 @@ pub const Fixture = struct {
         give_up: ?BrowserHost.TestGiveUp = null,
         /// The memory that each agent's script may have (BrowserConfig.js_memory_limit). Null: the engine's own limit.
         js_memory_limit: ?usize = null,
+        /// How long promise jobs that do not end have (BrowserConfig.jobs_wait_ms), for a test that waits for their end.
+        jobs_wait_ms: u32 = (browser_mod.BrowserConfig{}).jobs_wait_ms,
     };
 
     /// A tab on the site's page; a server on the host's Browser (a context
@@ -62,14 +64,14 @@ pub const Fixture = struct {
         if (page_ways.ofFixtures() == .processes) return openInProcesses(allocator, options);
         const site = try site_mod.Site.start(allocator);
         errdefer site.stop();
-        const host = try BrowserHost.start(allocator, .{ .platform = .{ .virtual_clock = options.virtual_clock }, .js_memory_limit = options.js_memory_limit });
+        const host = try BrowserHost.start(allocator, .{ .platform = .{ .virtual_clock = options.virtual_clock }, .js_memory_limit = options.js_memory_limit, .jobs_wait_ms = options.jobs_wait_ms });
         errdefer host.stop();
         host.test_give_up = options.give_up;
         const tab = try host.createTab(.{});
         var url_buffer: [96]u8 = undefined;
         const loaded = try host.navigate(allocator, tab, try site.url(&url_buffer, "/page.html"), .{ .wait = .complete, .timeout_ms = give_up.hostCall(give_up.default_ms) });
         allocator.free(loaded);
-        const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host });
+        const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host, .stop_wait_ms = 1 });
         errdefer server.stop();
         return withClient(.{ .allocator = allocator, .site = site, .own_host = host, .tab = tab, .server = server, .client = null, .page_session = &.{} }, options);
     }
@@ -83,7 +85,7 @@ pub const Fixture = struct {
         const profile = try browser_mod.Profile.create(allocator, .{ .watches_memory = false });
         errdefer profile.release();
         var url_buffer: [96]u8 = undefined;
-        const server = try devtools.Server.start(allocator, page_ways.patient(.{ .port = 0, .page_processes = page_ways.program(true, .{}), .default_profile = profile, .first_window = .{ .url = try site.url(&url_buffer, "/page.html") }, .context_config = .{ .js_memory_limit = options.js_memory_limit } }));
+        const server = try devtools.Server.start(allocator, page_ways.patient(.{ .port = 0, .page_processes = page_ways.program(true, .{}), .default_profile = profile, .first_window = .{ .url = try site.url(&url_buffer, "/page.html") }, .context_config = .{ .js_memory_limit = options.js_memory_limit, .jobs_wait_ms = options.jobs_wait_ms } }));
         errdefer server.stop();
         return withClient(.{ .allocator = allocator, .site = site, .own_host = null, .tab = 0, .profile = profile, .server = server, .client = null, .page_session = &.{} }, options);
     }

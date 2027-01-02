@@ -98,29 +98,38 @@ const Fixture = struct {
         defer version.deinit();
         try testing.expectEqualStrings(product, cdp.stringAt(version.value, "result.product").?);
     }
+};
 
-    /// Keep the Browser's thread busy for `ms` in the first tab, so that a
-    /// tab Target.createTarget reserves now is not made yet: its target is
-    /// pending, and Target.closeTarget removes it at once, inside the
-    /// command (Server.cancelPendingTab). The busy evaluate's answer comes
-    /// later; the client keeps it queued.
-    fn holdBrowserThread(self: *Fixture, ms: u32) !void {
-        const list = try self.browser.call("Target.getTargets", "{}", "");
-        defer list.deinit();
-        const infos = cdp.at(list.value, "result.targetInfos").?.array.items;
-        const first = for (infos) |info| {
-            if (std.mem.eql(u8, cdp.stringAt(info, "type").?, "page")) break cdp.stringAt(info, "targetId").?;
-        } else return error.NoFirstTab;
-        var params_buffer: [128]u8 = undefined;
-        const params = try std.fmt.bufPrint(&params_buffer, "{{\"targetId\":\"{s}\",\"flatten\":true}}", .{first});
-        const attached = try self.browser.call("Target.attachToTarget", params, "");
-        defer attached.deinit();
-        const session = cdp.stringAt(attached.value, "result.sessionId").?;
-        var message_buffer: [256]u8 = undefined;
-        const message = try std.fmt.bufPrint(&message_buffer, "{{\"id\":7000,\"method\":\"Runtime.evaluate\",\"params\":{{\"expression\":\"const t = Date.now(); while (Date.now() - t < {d}) {{}}\"}},\"sessionId\":\"{s}\"}}", .{ ms, session });
-        try self.browser.sendText(message);
-        // The evaluate reaches the Browser's thread before the tab's making.
-        platform.sleepThread(100 * std.time.ns_per_ms);
+/// The Browser's thread in a task of the test's until `letGo`, so that a
+/// tab Target.createTarget reserves meanwhile is not made yet: its target is
+/// pending, and Target.closeTarget removes it at once, inside the
+/// command (Server.cancelPendingTab).
+const Held = struct {
+    host: *BrowserHost,
+    thread: std.Thread = undefined,
+    began: std.Io.Event = .unset,
+    over: std.Io.Event = .unset,
+
+    fn hold(self: *Held) !void {
+        self.thread = try std.Thread.spawn(.{}, ask, .{self});
+        self.began.waitUncancelable(testing.io);
+    }
+
+    fn ask(self: *Held) void {
+        self.host.call(self, stand) catch self.began.set(testing.io);
+    }
+
+    fn stand(context: ?*anyopaque, _: *browser_mod.Browser) void {
+        const self: *Held = @ptrCast(@alignCast(context.?));
+        self.began.set(testing.io);
+        self.over.waitUncancelable(testing.io);
+    }
+
+    /// As often as one likes.
+    fn letGo(self: *Held) void {
+        if (self.over.isSet()) return;
+        self.over.set(testing.io);
+        self.thread.join();
     }
 };
 
@@ -239,7 +248,9 @@ test "Target.closeTarget sent on the page socket itself, its tab not made yet: a
 
     // The tab is not made yet when the close comes: the command removes
     // its own target, and with it the session it runs on.
-    try fx.holdBrowserThread(1500);
+    var held: Held = .{ .host = fx.host };
+    try held.hold();
+    defer held.letGo();
     var id_buffer: [32]u8 = undefined;
     const id = try fx.createTarget(&id_buffer);
     const page = try fx.openPage(allocator, id);
@@ -253,6 +264,8 @@ test "Target.closeTarget sent on the page socket itself, its tab not made yet: a
     try testing.expect(cdp.at(closed.value, "result.success").?.bool);
     try expectDetachedThenEnd(page, allocator, &tab_closed);
     try fx.expectAlive();
+    held.letGo();
+    try fx.expectAlive();
 }
 
 test "a flat session's own Target.closeTarget and Target.detachFromTarget end it after their answers" {
@@ -265,7 +278,9 @@ test "a flat session's own Target.closeTarget and Target.detachFromTarget end it
     // closeTarget of its own tab, not made yet: the command frees the
     // session it runs on (Server.cancelPendingTab -> removeTarget ->
     // detach), and is answered.
-    try fx.holdBrowserThread(1500);
+    var held: Held = .{ .host = fx.host };
+    try held.hold();
+    defer held.letGo();
     var id_buffer: [32]u8 = undefined;
     const id = try fx.createTarget(&id_buffer);
     var params_buffer: [128]u8 = undefined;
@@ -284,6 +299,7 @@ test "a flat session's own Target.closeTarget and Target.detachFromTarget end it
     defer detached.deinit();
     try testing.expectEqualStrings(session, cdp.stringAt(detached.value, "params.sessionId").?);
     try fx.expectAlive();
+    held.letGo();
 
     // detachFromTarget of itself, its tab made.
     const other = try fx.createTarget(&id_buffer);

@@ -153,7 +153,7 @@ test "a client that asks at once for the window of a tab that it has made is tol
         const own = cdp.at(try page.ok("Browser.getWindowForTarget", .{}), "windowId").?.integer;
         const from = fx.rec.log.items.len;
         _ = try page.ok("Runtime.enable", .{});
-        try page.run("setTimeout(() => { console.log('in it'); for (;;) {} })");
+        try page.run("setTimeout(() => { console.log('in it'); for (;;) (() => 0)(); })");
         _ = try page.hears("Runtime.consoleAPICalled", from, &.{});
         // The thread that makes the tab is at work.
         const made_tab = cdp.stringAt(try browser.ok("Target.createTarget", .{ .url = "about:blank" }), "targetId").?;

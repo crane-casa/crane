@@ -53,7 +53,7 @@ const Run = struct {
         switch (self.case.end) {
             .killed => if (comptime platform.capabilities.page_processes != .unsupported) {
                 testing.allocator.free(try self.fx.site.takeAsked(testing.allocator));
-                _ = try tab.tell("Runtime.evaluate", .{ .expression = try tab.format("{s}; {{ const ask = new XMLHttpRequest(); ask.open('GET', '/written', false); ask.send(); for (;;) {{}} }}", .{script}) });
+                _ = try tab.tell("Runtime.evaluate", .{ .expression = try tab.format("{s}; {{ const ask = new XMLHttpRequest(); ask.open('GET', '/written', false); ask.send(); for (;;) (() => 0)(); }}", .{script}) });
                 if (!self.fx.site.awaitAsked("/written")) return error.NeverWritten;
                 platform.killPageProcess(try self.fx.processOf(tab.target));
             },

@@ -59,9 +59,9 @@ fn threadReadable() bool {
 
 test "the progress wait goes on while the Browser's thread works, though the page counts nothing for many quiet limits (GH #631)" {
     if (!threadReadable()) return error.SkipZigTest;
-    // Twenty rounds of a hundred million iterations: seconds of work, the
-    // count still until the last.
-    try waitOn(roundsPage(20), 1, give_up.host_call_limit_ms);
+    // Ten rounds of a hundred million iterations: a multiple of the quiet
+    // limit, the count still until the last.
+    try waitOn(roundsPage(10), 1, give_up.host_call_limit_ms);
 }
 
 test "the progress wait on a page that counts nothing and whose Browser's thread waits gives up after the quiet limit: error.PageStoppedWorking (GH #631)" {
@@ -71,7 +71,7 @@ test "the progress wait on a page that counts nothing and whose Browser's thread
 
 test "the progress wait on a page that works and never counts gives up at the whole limit: error.PageTooSlow (GH #631)" {
     if (!threadReadable()) return error.SkipZigTest;
-    try testing.expectError(error.PageTooSlow, waitOn(roundsPage(0), 1, 3_000));
+    try testing.expectError(error.PageTooSlow, waitOn(roundsPage(0), 1, 6 * quiet_ms));
 }
 
 test "the busy-page tests' own progress wait on an idle page gives up as stopped after its 30 s quiet limit, not at its whole limit: an idle Browser's thread reads quiet (GH #631)" {
