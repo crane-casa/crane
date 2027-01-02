@@ -695,7 +695,7 @@ const Since = union(enum) {
 pub fn noteAbove(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, is_event: bool) void {
     const registry = registry_mod.of(element.ctx) orelse return;
     const part = partOf(pseudo);
-    const now = registry.next_listed *% 0x9e3779b97f4a7c15 +% registry.animations.items.len;
+    const now = (registry.next_listed *% 0x9e3779b97f4a7c15 +% registry.animations.items.len) *% 0x9e3779b97f4a7c15 +% registry.changes;
     if (setOf(element)) |set| {
         for (set.above_at.items, 0..) |one, i| if (one.part == part) {
             if (!is_event and one.animations == now) return;

@@ -576,7 +576,7 @@ pub const Animation = struct {
         self.pending_playback_rate = null;
         // Whether its effect is yet to come goes by which way it plays (`Effect.isCurrent`), and that may be all that is another: no step of the pending tasks tells of it
         // (GitHub #2650).
-        if ((was > 0) != (pending > 0) or (was < 0) != (pending < 0)) if (self.effectModel()) |effect| registry.effectMoved(effect);
+        if ((was > 0) != (pending > 0) or (was < 0) != (pending < 0)) if (self.effectModel()) |effect| registry.effectTurned(effect);
     }
 
     /// 4.6.7 relevant: its effect current or in effect, and not removed.
