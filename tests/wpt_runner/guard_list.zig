@@ -119,7 +119,7 @@ fn saidOf(arena: Allocator, answers: []const ?Answer) !Said {
     if (is_empty) return .{ .not = "nothing passes" };
     if (asked < answers.len) return .{ .not = try std.fmt.allocPrint(arena, "asked for in {d} of {d} runs", .{ asked, answers.len }) };
     if (whole == asked) return .{ .passes = null };
-    if (is_steady and false) return .{ .passes = first.?.passed };
+    if (is_steady) return .{ .passes = first.?.passed };
     return .{ .not = try std.fmt.allocPrint(arena, "not the same in each run: {s}", .{try numbersOf(arena, answers)}) };
 }
 

@@ -138,7 +138,7 @@ fn linesOf(arena: Allocator, text: []const u8) !std.StringHashMapUnmanaged(void)
 /// What names an entry; null for a line that is none.
 fn keyOf(kind: Kind, line: []const u8) ?[]const u8 {
     switch (kind) {
-        .paths => return if (line.len == 0 or line[0] == '#') null else line,
+        .paths => return if (line.len == 0 or line[0] == '#') null else line[0 .. std.mem.findScalar(u8, line, '\t') orelse line.len],
         .departures => return if (std.mem.startsWith(u8, line, "| ") and !std.mem.startsWith(u8, line, "| Area | ")) line else null,
         .lessons => {
             if (!std.mem.startsWith(u8, line, "- [")) return null;
