@@ -3775,15 +3775,6 @@ pub const StyleMatcher = struct {
         proximity: u16,
     };
 
-    /// Debug builds: this matcher, for the check of an answer that another way gave. It reports nothing that it reads, so it keeps nothing for those who have to
-    /// know that: its answer of a :has() would be another match's (`HasCache`; GitHub #2688).
-    pub fn aside(self: *const StyleMatcher) StyleMatcher {
-        var check = self.*;
-        check.matcher.state_reads = null;
-        check.matcher.has_cache = null;
-        return check;
-    }
-
     /// What `enterScope` replaced.
     pub const SavedScope = struct { scope: *NodeBase, scoped: bool };
 
@@ -5163,6 +5154,7 @@ const Matcher = struct {
                     if (self.has_cache) |cache| {
                         const shadow = self.treeShadow() orelse break :blk false;
                         if (shadow.host != subject.node) break :blk false;
+                        if (self.isCheck()) break :blk self.matchesHostHas(subject, list);
                         break :blk if (self.state_reads == null) self.matchesHasQueried(cache, subject.node, shadow.root, list) else self.matchesHasCached(cache, subject.node, shadow.root, list);
                     }
                     break :blk self.matchesHostHas(subject, list);
@@ -5467,7 +5459,7 @@ const Matcher = struct {
             // alone costs one test here and is the code it was before #622
             // (GitHub #636: 7 instructions a call and about one an element
             // walked on a subject-only query).
-            .Has => |list| if (self.has_cache) |cache|
+            .Has => |list| if (self.isCheck()) self.matchesHas(node, list) else if (self.has_cache) |cache|
                 (if (self.state_reads == null) self.matchesHasQueried(cache, node, null, list) else self.matchesHasCached(cache, node, null, list))
             else
                 self.matchesHas(node, list),
@@ -5564,6 +5556,12 @@ const Matcher = struct {
     /// as an ordinary element.
     fn hostMatches(self: *const Matcher, host: *NodeBase, list: *const SelectorList) bool {
         return self.matchesListNonSubject(.{ .node = host }, list);
+    }
+
+    /// Debug builds: a check of an answer that a style match has by another way. It reports nothing that it reads, so what it finds of a :has() is not kept beside
+    /// the answers of those who do: whoever had it from there would not know what it hangs on (GitHub #2688). In any other build there is none.
+    inline fn isCheck(self: *const Matcher) bool {
+        return debug_checks and self.state_reads == null and !self.class_ids;
     }
 
     /// Selectors 4 4.5 :has(): one of the relative selectors matches an
