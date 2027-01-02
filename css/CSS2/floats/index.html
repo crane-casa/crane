@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/CSS2/"><code>CSS2/</code></a></li><li aria-current="page"><code>floats/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>CSS2/<wbr>floats/</code></h1>
 <div class="figures" role="group" aria-label="css/CSS2/floats/">
-<p class="figures-main"><span class="fg-pass">108</span><span class="fg-of"> / 118</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>10</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>39</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">112</span><span class="fg-of"> / 118</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>6</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>39</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>1</b> / 1 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">38 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/CSS2/floats/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">39 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="37 clean, 2 with failures, 0 blocking, 0 with no subtests, 0 not run, of 39 files"><span class="m-clean" style="width:94.872%"></span><span class="m-partial" style="width:5.128%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>37</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>2</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="38 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, of 39 files"><span class="m-clean" style="width:97.436%"></span><span class="m-partial" style="width:2.564%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>38</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -69,21 +69,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="float-in-block-in-inline-position-001.html" data-gate="partial" data-pass="2" data-of="6" data-failed="4"><summary><span class="tf-name"><code>float-<wbr>in-<wbr>block-<wbr>in-<wbr>inline-<wbr>position-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>2</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="float-in-block-in-inline-position-001.html" data-gate="clean" data-pass="6" data-of="6" data-failed="0"><summary><span class="tf-name"><code>float-<wbr>in-<wbr>block-<wbr>in-<wbr>inline-<wbr>position-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>6</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/CSS2/floats/float-in-block-in-inline-position-001.html"><code>css/<wbr>CSS2/<wbr>floats/<wbr>float-<wbr>in-<wbr>block-<wbr>in-<wbr>inline-<wbr>position-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-bb740335ba1e"><details><summary><span class="mark">FAIL</span><span class="sub-name">A line after a self collapsing block containing a float avoids it at the block&#39;s position (nested)</span></summary><pre class="msg">assert_equals: the line&#39;s block-axis position expected 100 but got 98.92578125</pre></details><a class="self" href="#s-bb740335ba1e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-70fe39f95949"><details><summary><span class="mark">FAIL</span><span class="sub-name">A line after a bordered block containing a float avoids it at the block&#39;s position (nested)</span></summary><pre class="msg">assert_equals: the line&#39;s block-axis position expected 108 but got 106.92578125</pre></details><a class="self" href="#s-70fe39f95949" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5f17b3477a4e"><details><summary><span class="mark">FAIL</span><span class="sub-name">A line after a self collapsing block containing a float avoids it at the block&#39;s position (sibling)</span></summary><pre class="msg">assert_equals: the line&#39;s block-axis position expected 100 but got 98.92578125</pre></details><a class="self" href="#s-5f17b3477a4e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-383799482b0d"><details><summary><span class="mark">FAIL</span><span class="sub-name">A line after a bordered block containing a float avoids it at the block&#39;s position (sibling)</span></summary><pre class="msg">assert_equals: the line&#39;s block-axis position expected 108 but got 106.92578125</pre></details><a class="self" href="#s-383799482b0d" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>The float lands in the same place whether the self collapsing block is nested in an inline box or a sibling of inline content</li><li>The float lands in the same place whether the bordered block is nested in an inline box or a sibling of inline content</li></ol></details>
+<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>A line after a self collapsing block containing a float avoids it at the block&#39;s position (nested)</li><li>A line after a bordered block containing a float avoids it at the block&#39;s position (nested)</li><li>A line after a self collapsing block containing a float avoids it at the block&#39;s position (sibling)</li><li>A line after a bordered block containing a float avoids it at the block&#39;s position (sibling)</li><li>The float lands in the same place whether the self collapsing block is nested in an inline box or a sibling of inline content</li><li>The float lands in the same place whether the bordered block is nested in an inline box or a sibling of inline content</li></ol></details>
 </div>
 </div>
 </details>
