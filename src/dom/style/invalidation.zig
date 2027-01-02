@@ -919,6 +919,9 @@ pub const Features = struct {
     /// How the `:host` relates to the rule's subject whose argument is being read;
     /// null outside of one.
     host: ?Outer = null,
+    /// The lists that `&` stands for which were read for the rule that is read now, each with how it was come to: read so again it says nothing new. Of those
+    /// alone that a rule may name in more places than can be gone through (`selector.SelectorList.isDeep`).
+    parents_read: std.ArrayList(ParentRead) = .empty,
     /// `names` by their numbers, made at the first change that asks
     /// (`numbersIn`).
     numbers: ?Numbers = null,
@@ -1124,6 +1127,7 @@ pub const Features = struct {
         }
         self.descendant_sets.deinit(self.allocator);
         self.fresh.deinit(self.allocator);
+        self.parents_read.deinit(self.allocator);
         self.rule_subjects.keys.deinit(self.allocator);
         self.rule_roots.keys.deinit(self.allocator);
         self.positional_subjects.keys.deinit(self.allocator);
@@ -1171,8 +1175,10 @@ pub const Features = struct {
 
     /// `all`: also those under an @media that does not match, for a document that it matches for.
     fn addRules(self: *Features, contents: *const sheet_mod.Contents, comptime which: enum { that_may_apply, all }) Allocator.Error!void {
+        defer self.parents_read.clearAndFree(self.allocator);
         for (contents.rules.items) |*rule| {
             if (which == .that_may_apply and !contents.mayApply(rule)) continue;
+            self.parents_read.clearRetainingCapacity();
             // A part is in the shadow tree of the element that its rule's subject compound names: that one stands to it as an ancestor does
             // (`x-card.big::part(title)`), and what the rule is for are elements with the attribute.
             const of_part = hasPseudoElement(&rule.complex.compound, "part");
@@ -1185,6 +1191,7 @@ pub const Features = struct {
         }
         self.subject = .whole;
         self.rule = null;
+        self.parents_read.clearRetainingCapacity();
         for (contents.conditions.items) |condition| if (condition.container) |container| {
             if (container.style_queries.len != 0) self.asks_styles = true;
         };
@@ -1222,12 +1229,23 @@ pub const Features = struct {
 
     /// Whether `complex` has neither an unresolved `&` nor a ::part().
     fn saysWhatItIsFor(complex: *const selector.ComplexSelector) bool {
-        if (!compoundSaysIt(&complex.compound)) return false;
-        for (complex.combinators) |*pair| if (!compoundSaysIt(&pair.compound)) return false;
+        var last: selector.nesting.Last(bool) = .{};
+        return complexSaysIt(complex, &last);
+    }
+
+    fn complexSaysIt(complex: *const selector.ComplexSelector, last: *selector.nesting.Last(bool)) bool {
+        if (!compoundSaysIt(&complex.compound, last)) return false;
+        for (complex.combinators) |*pair| if (!compoundSaysIt(&pair.compound, last)) return false;
         return true;
     }
 
-    fn compoundSaysIt(compound: *const selector.CompoundSelector) bool {
+    fn listSaysIt(list: *const selector.SelectorList, last: *selector.nesting.Last(bool)) bool {
+        if (last.of(list)) |known| return known;
+        for (list.selectors) |*complex| if (!complexSaysIt(complex, last)) return last.keep(list, false);
+        return last.keep(list, true);
+    }
+
+    fn compoundSaysIt(compound: *const selector.CompoundSelector, last: *selector.nesting.Last(bool)) bool {
         for (compound.simple_selectors) |*simple| {
             const inside: ?*const selector.SelectorList = switch (simple.*) {
                 .Nesting => return false,
@@ -1243,7 +1261,7 @@ pub const Features = struct {
                 },
                 else => null,
             };
-            if (inside) |list| for (list.selectors) |*complex| if (!saysWhatItIsFor(complex)) return false;
+            if (inside) |list| if (!listSaysIt(list, last)) return false;
         }
         return true;
     }
@@ -1296,7 +1314,35 @@ pub const Features = struct {
     const Context = enum { plain, has, scope };
 
     fn addList(self: *Features, list: *const selector.SelectorList, outer: Outer, ctx: Context) Allocator.Error!void {
+        if (list.isDeep() and try self.wasRead(list, outer, ctx)) return;
         for (list.selectors) |*complex| try self.addComplex(complex, outer, ctx);
+    }
+
+    /// A list that `&` stands for, and all that what it says of the rule depends on beside the rule itself.
+    const ParentRead = struct {
+        list: *const selector.SelectorList,
+        outer: Outer,
+        ctx: Context,
+        host: ?Outer,
+        argument: Arguments,
+        around: @FieldType(Features, "around"),
+
+        fn same(a: *const ParentRead, b: *const ParentRead) bool {
+            if (a.list != b.list or a.outer != b.outer or a.ctx != b.ctx or a.host != b.host or a.argument != b.argument) return false;
+            if (std.meta.activeTag(a.around) != std.meta.activeTag(b.around)) return false;
+            if (a.around != .keys) return true;
+            if (a.around.keys.len != b.around.keys.len) return false;
+            for (a.around.keys.items[0..a.around.keys.len], b.around.keys.items[0..b.around.keys.len]) |one, other| if (one.ptr != other.ptr) return false;
+            return true;
+        }
+    };
+
+    /// Whether `list` was read before for the rule that is read now, and as it is come to now; it has been from here on.
+    fn wasRead(self: *Features, list: *const selector.SelectorList, outer: Outer, ctx: Context) Allocator.Error!bool {
+        const now: ParentRead = .{ .list = list, .outer = outer, .ctx = ctx, .host = self.host, .argument = self.argument, .around = self.around };
+        for (self.parents_read.items) |*read| if (read.same(&now)) return true;
+        try self.parents_read.append(self.allocator, now);
+        return false;
     }
 
     /// The relation of a compound to the subject of the whole selector it is
@@ -1561,7 +1607,10 @@ pub const Features = struct {
     }
 
     fn addCompound(self: *Features, compound: *const selector.CompoundSelector, relation: Outer, ctx: Context) Allocator.Error!void {
-        if (ctx == .has and !carriesValue(compound)) self.argument_universal |= self.argument;
+        if (ctx == .has) {
+            var last: selector.nesting.Last(bool) = .{};
+            if (!carriesValue(compound, &last)) self.argument_universal |= self.argument;
+        }
         for (compound.simple_selectors) |*simple| switch (simple.*) {
             .Class => |class| try self.note(.class, class.class_name, relation, ctx),
             .Id => |id| try self.note(.id, id.id, relation, ctx),
@@ -1704,20 +1753,24 @@ pub const Features = struct {
     /// AddValueOfSimpleSelectorInHasArgument returning true). One that does
     /// not (`*`, a pseudo-class alone, :not()) matches elements no name
     /// tells apart: `argument_universal`.
-    fn carriesValue(compound: *const selector.CompoundSelector) bool {
+    fn carriesValue(compound: *const selector.CompoundSelector, last: *selector.nesting.Last(bool)) bool {
         for (compound.simple_selectors) |*simple| switch (simple.*) {
             .Class, .Id, .Attribute, .NamespacedAttribute, .Type => return true,
             .PseudoClass => |pseudo| switch (pseudo.kind) {
-                .Is, .Where => |list| {
-                    for (list.selectors) |*complex| {
-                        if (complex.combinators.len != 0 or !carriesValue(&complex.compound)) break;
-                    } else return true;
-                },
+                .Is, .Where => |list| if (eachCarriesValue(list, last)) return true,
                 else => {},
             },
             else => {},
         };
         return false;
+    }
+
+    fn eachCarriesValue(list: *const selector.SelectorList, last: *selector.nesting.Last(bool)) bool {
+        if (last.of(list)) |known| return known;
+        for (list.selectors) |*complex| {
+            if (complex.combinators.len != 0 or !carriesValue(&complex.compound, last)) return last.keep(list, false);
+        }
+        return last.keep(list, true);
     }
 
     /// Whether `list` holds a complex selector (one with a combinator).
@@ -1825,13 +1878,37 @@ pub const Features = struct {
     /// `whole` when it names none (`*`, a pseudo-class alone).
     fn subjectOf(self: *Features, compound: *const selector.CompoundSelector) Allocator.Error!Subject {
         var keys: SubjectKeys = .{};
-        if (!try self.addSubjectKeys(compound, &keys, 0)) return .whole;
+        if (!try self.addSubjectKeys(compound, &keys, 0, null)) return .whole;
         return .{ .keys = keys };
+    }
+
+    /// The keys of the last deep list that `&` stands for, in a walk that is in one; null where one of its selectors names none, or they are more than are held.
+    const LastSubject = selector.nesting.Last(?SubjectKeys);
+
+    /// The keys of each of `list`'s subject compounds into `keys`; false when one names none, or they are more than are held.
+    fn addKeysOfEach(self: *Features, list: *const selector.SelectorList, keys: *SubjectKeys, depth: u8, last: ?*LastSubject) Allocator.Error!bool {
+        if (list.selectors.len == 0) return false;
+        for (list.selectors) |*complex| if (!try self.addSubjectKeys(&complex.compound, keys, depth, last)) return false;
+        return true;
+    }
+
+    /// The same of a deep list: of each `&` of the rule's own compound they are looked for again, and once for all that are in it.
+    noinline fn addKeysOfDeep(self: *Features, list: *const selector.SelectorList, keys: *SubjectKeys, depth: u8, last: ?*LastSubject) Allocator.Error!bool {
+        var first: LastSubject = .{};
+        const known = last orelse &first;
+        if (known.list != list) {
+            var its: SubjectKeys = .{};
+            const each = try self.addKeysOfEach(list, &its, depth, known);
+            known.* = .{ .list = list, .found = if (each) its else null };
+        }
+        const its = if (known.found) |*its| its else return false;
+        for (its.items[0..its.len]) |key| if (!keys.add(key)) return false;
+        return true;
     }
 
     /// The keys of `compound` (`Subject`) into `keys`; false when it names
     /// none, or more than `keys` holds.
-    fn addSubjectKeys(self: *Features, compound: *const selector.CompoundSelector, keys: *SubjectKeys, depth: u8) Allocator.Error!bool {
+    fn addSubjectKeys(self: *Features, compound: *const selector.CompoundSelector, keys: *SubjectKeys, depth: u8, last: ?*LastSubject) Allocator.Error!bool {
         var best: ?struct { kind: Kind, name: []const u8 } = null;
         for (compound.simple_selectors) |*simple| switch (simple.*) {
             .Id => |id| best = .{ .kind = .id, .name = id.id },
@@ -1860,14 +1937,7 @@ pub const Features = struct {
             .PseudoClass => |pseudo| switch (pseudo.kind) {
                 .Is, .Where => |list| {
                     const mark = keys.len;
-                    var all = list.selectors.len != 0;
-                    for (list.selectors) |*complex| {
-                        if (!try self.addSubjectKeys(&complex.compound, keys, depth + 1)) {
-                            all = false;
-                            break;
-                        }
-                    }
-                    if (all) return true;
+                    if (if (list.isDeep()) try self.addKeysOfDeep(list, keys, depth + 1, last) else try self.addKeysOfEach(list, keys, depth + 1, last)) return true;
                     keys.len = mark;
                 },
                 // A hyperlink is an a or an area (element_data.isHyperlink). The browser's

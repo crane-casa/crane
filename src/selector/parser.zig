@@ -46,6 +46,12 @@ pub const SelectorList = struct {
     /// to their sole shared owner; the view is never separately destroyed.
     shared_owner: ?*@import("nesting.zig").SharedList = null,
 
+    /// Whether so much is in this list, which `&` stands for, and in those that it names itself that a walk goes into it once (`nesting.Last`).
+    pub inline fn isDeep(self: *const SelectorList) bool {
+        const owner = self.shared_owner orelse return false;
+        return owner.isDeep();
+    }
+
     /// Whether a :has() in this list is evaluated on another element than
     /// the one the list is matched against (ComplexSelector.has_outside_subject), with
     /// `subject` false when the list itself is matched against other
@@ -66,6 +72,13 @@ pub const SelectorList = struct {
             if (complex.has_outside_subject) return true;
         }
         return false;
+    }
+
+    /// The specificity of the most specific of them.
+    pub fn maxSpecificity(self: *const SelectorList) Specificity {
+        var most = Specificity{};
+        for (self.selectors) |*selector| most = most.max(selector.calculateSpecificity());
+        return most;
     }
 
     pub fn compoundHasOutsideSubject(compound: *const CompoundSelector, subject: bool) bool {
@@ -142,12 +155,13 @@ pub const Specificity = struct {
         return std.math.order(self.element, other.element);
     }
 
-    /// Add two specificities together
+    /// Add two specificities together. (Of a rule that is in 75 others, each of which names its parent twice, there is no number: the most that there is
+    /// stands for it.)
     pub fn add(self: Specificity, other: Specificity) Specificity {
         return Specificity{
-            .id = self.id + other.id,
-            .class = self.class + other.class,
-            .element = self.element + other.element,
+            .id = self.id +| other.id,
+            .class = self.class +| other.class,
+            .element = self.element +| other.element,
         };
     }
 
@@ -255,7 +269,6 @@ pub const ComplexSelector = struct {
         allocator.free(self.combinators);
     }
 
-    /// Calculate specificity of this complex selector
     /// SelectorList.hasOutsideSubject for this one selector.
     pub fn hasOutsideSubject(self: *const ComplexSelector, subject: bool) bool {
         if (SelectorList.compoundHasOutsideSubject(&self.compound, subject)) return true;
@@ -265,6 +278,7 @@ pub const ComplexSelector = struct {
         return false;
     }
 
+    /// Calculate specificity of this complex selector
     pub fn calculateSpecificity(self: *const ComplexSelector) Specificity {
         var spec = self.compound.calculateSpecificity();
 
@@ -655,9 +669,8 @@ pub const PseudoClassSelector = struct {
     }
 
     fn maxSpecificity(list: *const SelectorList) Specificity {
-        var max_spec = Specificity{};
-        for (list.selectors) |*selector| max_spec = max_spec.max(selector.calculateSpecificity());
-        return max_spec;
+        // (What `&` stands for has its own: each rule in its rule names it, and would go through all that are around it.)
+        return if (list.shared_owner) |owner| owner.specificityOf(list) else list.maxSpecificity();
     }
 };
 
