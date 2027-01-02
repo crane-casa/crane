@@ -689,6 +689,10 @@ pub const Style = struct {
             // (One that moves nothing: what is positioned in the box is held by it.)
             if (!eql(u8, value, "translate(0,0)")) return error.UnknownValue;
             out.holds = .transformable;
+        } else if (eql(u8, name, "clip-path")) {
+            // (What it cuts off, the test's source says.)
+            out.clip_path = !eql(u8, value, "none");
+            out.stacks = out.clip_path;
         } else if (eql(u8, name, "contain-intrinsic-width")) out.contain_intrinsic_width = try pixels(value) else if (eql(u8, name, "contain-intrinsic-height")) out.contain_intrinsic_height = try pixels(value) else if (eql(u8, name, "aspect-ratio")) {
             out.aspect_ratio_auto = std.mem.startsWith(u8, value, "auto ");
             var numbers = std.mem.splitScalar(u8, if (out.aspect_ratio_auto) value["auto ".len..] else value, '/');
