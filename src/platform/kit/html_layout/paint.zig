@@ -1738,10 +1738,8 @@ pub const Painter = struct {
             if (tree.any_moved and !is_piece and outer != self.alone and self.matrices().around(outer, .own) != null) {
                 try out.appendSlice(allocator, loose.items);
                 loose.clearRetainingCapacity();
-                // (The matrix of one in the space of the box around it has that one's in it. Between the two there may be the group of that box, which is seen through nothing.)
-                var before = out.items.len;
-                while (before != 0 and out.items[before - 1].kind == .group) before -= 1;
-                if (before != 0 and out.items[before - 1].kind == .transform and self.sharesSpace(outer, out.items[before - 1].box)) _ = out.orderedRemove(before - 1);
+                // (The matrix of one in the space of the box around it has that one's in it.)
+                if (self.spaceAmong(out.items, outer)) |place| _ = out.orderedRemove(place);
                 try out.append(allocator, .{ .kind = .transform, .box = outer });
             }
             if ((tree.isLayered(outer) or box.out_of_flow.isPositioned()) and box.node.id != 0) {
@@ -1751,13 +1749,26 @@ pub const Painter = struct {
                 }
                 try out.append(allocator, .{ .kind = .group, .box = outer });
             }
-            if (has_isolated and tree.get(outer).parent != box_tree.none and self.isolated.contains(outer)) try out.append(allocator, .{ .kind = .isolation, .box = outer });
+            if (has_isolated and tree.get(outer).parent != box_tree.none and self.isolated.contains(outer)) {
+                // (One that has a space is around the matrices of that, for each box in it has its own: so all of them are in one.)
+                const place = if (self.matrices().joins(outer)) self.spaceAmong(out.items, outer) else null;
+                try out.insert(allocator, place orelse out.items.len, .{ .kind = .isolation, .box = outer });
+            }
             if (outer == index) continue;
             if (std.mem.indexOfScalar(Index, clips.items, outer) != null) try loose.append(allocator, .{ .kind = .clip, .box = outer });
         }
         try out.appendSlice(allocator, loose.items);
         if (self.again) |*own| if (self.isAround(own.around, out.items)) try out.insert(allocator, own.around.len, .{ .kind = .again, .box = own.box });
         return out.items;
+    }
+
+    /// Where the matrix is among the last of `held` that is that of box `index` or of the box whose space it is in. Behind it there may be the group of that box, which is seen through nothing, and that by
+    /// which it is isolated.
+    fn spaceAmong(self: *const Painter, held: []const Held, index: Index) ?usize {
+        var at = held.len;
+        while (at != 0 and (held[at - 1].kind == .group or held[at - 1].kind == .isolation)) at -= 1;
+        if (at == 0 or held[at - 1].kind != .transform) return null;
+        return if (held[at - 1].box == index or self.sharesSpace(index, held[at - 1].box)) at - 1 else null;
     }
 
     /// Whether box `index` is in the 3D space of `outer`, the transformed box next around it (CSS Transforms 2 4).
