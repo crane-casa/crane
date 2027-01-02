@@ -3218,6 +3218,19 @@ test "layers: names declared in order, nested names dotted, statements first" {
     try testing.expectEqual(@as(?u16, null), contents.rules.items[3].layer);
 }
 
+test "a long sheet is indexed to its end" {
+    const before = 65_540;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    for (0..before) |_| try text.appendSlice(testing.allocator, "@layer{}");
+    try text.appendSlice(testing.allocator, "@layer z { a { top: 0 } @layer { b { top: 0 } } @layer y.x { b { top: 0 } } }");
+    const contents = try Contents.parse(testing.allocator, text.items, .{});
+    defer contents.destroy();
+    try testing.expectEqual(@as(usize, before + 4), contents.layers.items.len);
+    for (contents.rules.items[0..3], [_]u32{ 0, 1, 3 }) |*rule, after| try testing.expect(rule.layer.? == before + after);
+    for ([_][]const u8{ "z", "z.y", "z.y.x" }, [_]u32{ 0, 2, 3 }) |name, after| try testing.expectEqualStrings(name, contents.layers.items[before + after]);
+}
+
 test "an @import whose URL holds a parenthesis keeps its media" {
     const contents = try Contents.parse(testing.allocator, "@import url('a.css?pipe=trickle(d1)'); @import url(b.css) print; p { color: red }", .{});
     defer contents.destroy();
