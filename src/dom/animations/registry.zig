@@ -1211,6 +1211,7 @@ fn sendEvents(document: *runtime.Instance) void {
         next += 1;
         letGo(queued);
     }
+    if (next == events.items.len) return;
     // 6. A stable sort: scheduled event time (unresolved first), then
     // composite order.
     onePositionEach(registry.allocator, events.items);

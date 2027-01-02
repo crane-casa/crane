@@ -774,10 +774,11 @@ pub const Animation = struct {
     // 4.5.8 Playing
     // ------------------------------------------------------------------
 
-    /// What the constructor (6.4) and `play` leave of an unseen animation with `new_timeline`, a document's, and `new_effect`, whose end is behind its
-    /// beginning: it waits for the next frame at its start. Each step of those tells everybody of it, which nobody has heard of (GitHub #1543).
+    /// What the constructor (6.4) and `play` leave of an unseen animation with `new_timeline`, a document's, and `new_effect`: it waits for the next frame at its start. Each
+    /// step of those tells everybody of it, which nobody has heard of (GitHub #1543). Where its end is there too (`endTime` 0, GitHub #2639), it is finished from here on, as
+    /// one that has run: that frame has its events and takes it from the running ones.
     pub fn beginUnseen(self: *Animation, new_timeline: *runtime.Instance, new_effect: *Effect) void {
-        invariant.assert(self.is_unseen and new_effect.animation == null and new_effect.timing.endTime() > 0, @src());
+        invariant.assert(self.is_unseen and new_effect.animation == null, @src());
         self.timeline = Link.to(new_timeline);
         self.effect = Link.to(new_effect.instance);
         new_effect.animation = Link.to(self.instance);
@@ -785,7 +786,24 @@ pub const Animation = struct {
         self.previous_current_time = 0;
         self.ready.status = .pending;
         self.pending_play = true;
+        if (comptime builtin.mode == .debug) self.assertPlayed();
         self.settle();
+    }
+
+    /// `beginUnseen` leaves what the steps themselves leave, whatever the times of the effect are, whose end may be where it begins (GitHub #2639): they are done beside it, on a copy
+    /// of which nobody hears, for each transition of a Debug build.
+    fn assertPlayed(self: *const Animation) void {
+        var played = self.*;
+        played.hold_time = null;
+        played.previous_current_time = null;
+        played.pending_play = false;
+        _ = played.stateAtItsEnd(false);
+        invariant.assert(played.playTimes(true) catch false, @src());
+        played.pending_play = true;
+        const state = played.stateAtItsEnd(false);
+        invariant.assert(state == self.playState(), @src());
+        inline for (.{ "hold_time", "start_time", "previous_current_time", "pending_play", "pending_pause", "pending_playback_rate", "auto_align", "holds_sought", "attached" }) |name|
+            invariant.assert(std.meta.eql(@field(played, name), @field(self, name)), @src());
     }
 
     pub fn play(self: *Animation, auto_rewind: bool) error{InvalidStateError}!void {
@@ -794,9 +812,22 @@ pub const Animation = struct {
     }
 
     fn playSteps(self: *Animation, auto_rewind: bool) error{InvalidStateError}!void {
+        const has_pending_ready_promise = self.hasPendingTask();
+        // 1-10.
+        if (!try self.playTimes(auto_rewind)) return;
+        // 11.
+        if (!has_pending_ready_promise) self.ready.replace(self.instance, .pending);
+        // 12. The pending play task runs when the animation is ready: at its
+        // document for timing's next "update animations and send events".
+        self.pending_play = true;
+        // 13.
+        self.updateFinishedState(false, false);
+    }
+
+    /// Steps 1 to 10 of `play`, which move its times and tell nobody. Whether the others follow.
+    fn playTimes(self: *Animation, auto_rewind: bool) error{InvalidStateError}!bool {
         // 1-3.
         const aborted_pause = self.pending_pause;
-        var has_pending_ready_promise = false;
         var seek_time: ?f64 = null;
         const current = self.currentTime();
         const rate = self.effectivePlaybackRate();
@@ -828,17 +859,9 @@ pub const Animation = struct {
         if (self.hasPendingTask()) {
             self.pending_play = false;
             self.pending_pause = false;
-            has_pending_ready_promise = true;
         }
         // 10.
-        if (self.hold_time == null and seek_time == null and !aborted_pause and self.pending_playback_rate == null and !(on_progress and self.start_time == null)) return;
-        // 11.
-        if (!has_pending_ready_promise) self.ready.replace(self.instance, .pending);
-        // 12. The pending play task runs when the animation is ready: at its
-        // document for timing's next "update animations and send events".
-        self.pending_play = true;
-        // 13.
-        self.updateFinishedState(false, false);
+        return !(self.hold_time == null and seek_time == null and !aborted_pause and self.pending_playback_rate == null and !(on_progress and self.start_time == null));
     }
 
     // ------------------------------------------------------------------

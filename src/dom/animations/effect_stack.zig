@@ -378,7 +378,7 @@ fn stackMoves(registry: *const registry_mod.Registry, key: TargetIndex.Key, stac
     stack.since = registry.values_revision;
     // (Nor where those that came, went or were given something are on a color alone: GitHub #1543. Of an element: what is in a pseudo-element of a view transition, and takes a value from it,
     // the style of the element does not say.)
-    const makes_nothing = key.pseudo == 0 and makesNothing(stack.effects.items);
+    const makes_nothing = key.pseudo == 0 and makesNothing(stack.effects.items) and !holdsSize(key);
     layoutHears(key, stack.effects.items, if (has_moved_alone or makes_nothing and stack.made_nothing) movedBy(key, stack.effects.items) else .boxes);
     stack.made_nothing = makes_nothing;
 }
@@ -387,6 +387,15 @@ fn stackMoves(registry: *const registry_mod.Registry, key: TargetIndex.Key, stac
 fn stackGoes(key: TargetIndex.Key, stack: *TargetIndex.Stack) void {
     layoutHears(key, &.{}, if (stack.made_nothing) madeElsewhere(key, .nothing, false) else .boxes);
     stack.made_nothing = true;
+}
+
+/// Whether `key`'s element is a size container, or may be one. The style of its `::before` and its `::after` is made with its own, and waits for its size: a layout that had no word of it
+/// would meet them too late (GitHub #2639).
+fn holdsSize(key: TargetIndex.Key) bool {
+    const link: Link = .{ .instance = @ptrFromInt(key.address), .generation = key.generation };
+    const state = element_style.existingOf(link.get() orelse return true) orelse return true;
+    const cached = if (state.cached) |*its| its else return true;
+    return css.container_values.sizeType(cached.style.get(.container_type)) != null;
 }
 
 /// Whether `effects` are on properties alone that make nothing of a box, neither by their values nor because an effect is on them (`Effect.Layer`).
@@ -1185,6 +1194,7 @@ fn madeOf(allocator: Allocator, stack: *const TargetIndex.Stack, base: *const Co
             const place: Place = .{ .effect = effect, .timing = timing, .commit = null };
             const value = try place.valueOf(allocator, longhand, &keyframes, base.get(longhand)) orelse continue;
             try style.set(longhand, try interpolation.clampFinal(allocator, longhand, value));
+            css.cascade.noteEffectOn(style, longhand);
         }
         work_counts.add(.styles_moved);
         return style;

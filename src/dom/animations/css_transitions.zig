@@ -39,7 +39,6 @@
 //! Spec: https://drafts.csswg.org/css-transitions-2/#transition-composite-order
 const std = @import("std");
 const builtin = @import("builtin");
-const invariant = @import("invariant");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -1368,10 +1367,10 @@ fn writeKeyframes(effect: *model.Effect, property: PropertyRef, from: Transition
 
 /// A script is about to be handed `animation`, or an event that has it. One that nobody has seen gets what a platform object has: a wrapper, whose it is from
 /// here on with its effect, the edges to that and to its timeline, the keep of one that has work still, and the keyframes that a script can read.
-/// `animation` has work, as every one that is relevant or has an event to send, so the wrapper stays when this returns.
+/// `animation` has work, as every one that is relevant or has an event to send, so the wrapper stays when this returns; of one that has none it is the caller's who holds it.
 pub fn show(animation: *model.Animation) engine.Error!void {
     if (!animation.is_unseen) return;
-    invariant.assert(animation.kept, @src());
+    const has_work = animation.kept;
     @import("../work_counts.zig").add(.transitions_shown);
     const instance = animation.instance;
     const transition = transitionOf(animation).?;
@@ -1384,8 +1383,10 @@ pub fn show(animation: *model.Animation) engine.Error!void {
     defer owned.release();
     animation.is_unseen = false;
     animation.kept = false;
-    try engine.keepPlatformObjectAliveChecked(instance);
-    animation.kept = true;
+    if (has_work) {
+        try engine.keepPlatformObjectAliveChecked(instance);
+        animation.kept = true;
+    }
     try engine.traceChildChecked(instance, animation.timeline.?.instance, model.Animation.timeline_slot);
     try engine.traceChildChecked(instance, effect.instance, model.Animation.effect_slot);
 }
