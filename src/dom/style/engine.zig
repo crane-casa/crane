@@ -8903,7 +8903,9 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     if (effects and base.custom_reads != .all and !animations.effect_stack.readNothing(element, pseudo)) (try ComputedStyle.writable(&base)).custom_reads = .all;
     // H-R3-ENGINE-RESOLVE.
     if (effects) {
-        const stack = animations.effect_stack.effectsOf(element, pseudo) orelse &.{};
+        const all = animations.effect_stack.effectsOf(element, pseudo) orelse &.{};
+        const stack = if (isOnPaper(res) and isOnSheets(res.document)) try animations.effect_stack.onPaper(res.allocator, all) else all;
+        defer if (stack.ptr != all.ptr) res.allocator.free(stack);
         const animated = animations.effect_stack.animated(stack, pseudo);
         if (try resolveAnimated(res, element, stack, pseudo, ctx, base)) |style| {
             // A keyframe's length: the effects stand as they are.
@@ -14481,9 +14483,17 @@ pub fn isPrinted(document: *runtime.Instance) bool {
 /// Whether all of `document` is to be seen that it shows, wherever that is: it is printed now (html.page_print), or for paper or a picture that no window shows (`paperOf`).
 pub fn isSeenWhole(document: *runtime.Instance) bool {
     if (paperOf(document) != null) return true;
-    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
-    const context = @import("../browser_state.zig").browsingContextOf(window) orelse return false;
-    return context.getTop().printing != null;
+    return (navigableOf(document) orelse return false).getTop().printing != null;
+}
+
+/// Whether `document` is the page itself that is printed now, and not in a frame of it, which is as far scrolled on paper as on the screen.
+fn isOnSheets(document: *runtime.Instance) bool {
+    return (navigableOf(document) orelse return false).printing != null;
+}
+
+fn navigableOf(document: *runtime.Instance) ?*@import("../browser_state.zig").BrowsingContext {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return null;
+    return @import("../browser_state.zig").browsingContextOf(window);
 }
 
 /// How large the page is that `document` is laid out as, which no window shows; null for any other.
