@@ -202,10 +202,11 @@ pub const Painter = struct {
     /// (A matrix may take a piece to another sheet than its own, and a header may go on over several.)
     fn copiesOnSheets(self: *Painter, sheets: *const sheets_mod.Sheets, order: []const Index, ends: []const TableEnd, gap: f64) Error!CopiesOnSheets {
         var out: CopiesOnSheets = .empty;
-        if (!self.tree.any_moved and sheets.headers.count() == 0) return out;
+        if (!self.tree.any_moved and !self.tree.has_clip_paths and sheets.headers.count() == 0) return out;
         const copies: sheets_mod.Copies = .{ .tree = self.tree, .sheets = sheets };
-        // What is in each of them, before it is moved. Null: something in it is moved too, and may be anywhere.
-        var all: std.AutoArrayHashMapUnmanaged(Index, ?Rect) = .empty;
+        // What is in each of them, before it is moved. Null: something in it is moved too, and may be anywhere. (The box itself may be in another one still, which does not hold all that is in it.)
+        const Whole = struct { many: sheets_mod.Copies.Many, rect: ?Rect };
+        var all: std.AutoArrayHashMapUnmanaged(Index, Whole) = .empty;
         for (order) |index| {
             const many = copies.of(index) orelse continue;
             if (many.isOfSheets()) continue;
@@ -213,19 +214,19 @@ pub const Painter = struct {
             const pieces = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
             const own = if (pieces.len == 0) try self.placeOf(index) else unionOf(pieces);
             const its = try all.getOrPut(self.kept, many.box);
-            if (!its.found_existing) its.value_ptr.* = own;
-            if (its.value_ptr.*) |before| its.value_ptr.* = if (index != many.box and self.isMovedIn(index, many.box, .without)) null else unionOf(&.{ before, own });
+            if (!its.found_existing) its.value_ptr.* = .{ .many = many, .rect = own };
+            if (its.value_ptr.rect) |before| its.value_ptr.rect = if (index != many.box and self.isMovedIn(index, many.box, .without)) null else unionOf(&.{ before, own });
         }
         // (Half of a border that is two boxes' stands out of both: of the last row on a sheet it may be on the next one.)
-        for (ends) |*end| if (copies.of(order[end.place])) |many| if (!many.isOfSheets() and isIn(self.tree, end.part orelse end.table, many.box)) try self.addEdges(all.getPtr(many.box).?, end.table, end.table);
-        for (all.keys(), all.values()) |index, *whole| if (copies.of(index).?.down != null) if (self.tree.tableOf(index)) |table| if (self.tree.collapsing.contains(table)) try self.addEdges(whole, table, index);
-        for (all.keys(), all.values()) |index, whole| {
-            const many = copies.of(index).?;
+        for (ends) |*end| if (copies.of(order[end.place])) |many| if (!many.isOfSheets() and isIn(self.tree, end.part orelse end.table, many.box)) try self.addEdges(&all.getPtr(many.box).?.rect, end.table, end.table);
+        for (all.keys(), all.values()) |index, *whole| if (whole.many.down != null) if (self.tree.tableOf(index)) |table| if (self.tree.collapsing.contains(table)) try self.addEdges(&whole.rect, table, index);
+        for (all.keys(), all.values()) |index, *whole| {
+            const many = &whole.many;
             const spans = try self.kept.alloc([2]u32, many.count);
             for (spans, 0..) |*span, n| {
                 defer self.forget();
                 span.* = .{ 0, sheets.count };
-                const inner = if (self.isMovedAround(index)) continue else whole orelse continue;
+                const inner = if (self.isMovedAround(index)) continue else whole.rect orelse continue;
                 if (many.down) |down| {
                     // (A header that is moved itself is moved wherever it is said again.)
                     const place = sheets.offPaper(self.tree, self.matrices().seen(index, inner));
@@ -234,10 +235,15 @@ pub const Painter = struct {
                     span.* = sheets.sheetsOf(place.y + so_far, place.y + so_far + place.height, gap);
                     continue;
                 }
+                // (One that no matrix moves is on the sheet that the layout has it on, with what stands out of it.)
+                const matrix = self.matrices().ofPiece(index, n) orelse {
+                    span.* = sheetsAt(sheets, self.tree, (try fragments.placesOf(self.tree, self.frame, index, self.scratch()))[n], gap);
+                    continue;
+                };
                 const area = try self.areaOfPiece(index, n);
                 const from: platform.Point = .{ .x = @max(area.x, inner.x - reach), .y = @max(area.y, inner.y - reach) };
                 const seen: Rect = .{ .x = from.x, .y = from.y, .width = @max(0, @min(area.x + area.width, inner.x + inner.width + reach) - from.x), .height = @max(0, @min(area.y + area.height, inner.y + inner.height + reach) - from.y) };
-                span.* = sheetsAt(sheets, self.tree, if (self.matrices().ofPiece(index, n)) |matrix| moved.boundsOf(&matrix, seen) else seen, gap);
+                span.* = sheetsAt(sheets, self.tree, moved.boundsOf(&matrix, seen), gap);
             }
             try out.put(self.kept, index, spans);
         }
@@ -337,7 +343,7 @@ pub const Painter = struct {
         try self.lastWithin(order);
         const repeats = try self.repeatEnds(order);
         const copies: sheets_mod.Copies = .{ .tree = self.tree, .sheets = null };
-        const has_copies = self.tree.any_moved and self.tree.pieces.count() != 0;
+        const has_copies = (self.tree.any_moved or self.tree.has_clip_paths) and self.tree.pieces.count() != 0;
         var at: usize = 0;
         while (at < order.len) {
             const many = if (has_copies) copies.of(order[at]) else null;
@@ -1777,7 +1783,7 @@ pub const Painter = struct {
             switch (held.kind) {
                 .transform => try self.addMatrix(&(self.matrices().upTo(index, .flat).?)),
                 .group => {
-                    const place = try self.placeOf(index);
+                    const place = try self.placeInGroup(index);
                     held.opened = try self.ask(index, .group, place, .{ .whole = try self.firstOf(index, place) });
                 },
                 .isolation => try self.to.add(.layer, .{ .bounds = .of(-1e6, -1e6, 2e6, 2e6) }),
@@ -1794,7 +1800,7 @@ pub const Painter = struct {
             const held = self.held.pop().?;
             if (held.opened == 0) continue;
             if (held.kind == .group) {
-                const place = try self.placeOf(held.box);
+                const place = try self.placeInGroup(held.box);
                 const in_pieces = self.tree.get(held.box).kind == .inline_box or self.tree.piecesOf(held.box) != null;
                 const sheets = try self.ask(held.box, .group_end, place, .{ .whole = place, .in_pieces = in_pieces });
                 if (sheets != 0) try self.decorate(held.box, .mask);
@@ -2347,6 +2353,37 @@ pub const Painter = struct {
         try self.text.writeParts(share, hanging, text, placed, font, style, look);
         try self.alongPage(space);
         if (narrow != null) try self.to.pop();
+    }
+
+    /// Where box `index` is for what its group is seen through. Of one with a clip path that goes on in the next column, or on the next sheet, that is where the whole of it would be, as the piece has it
+    /// that is painted now: "the effect is as though the element were rendered with no breaks present, and then sliced by the breaks afterward" (CSS Fragmentation 3 5.4). So Safari 27.3; Chrome 160
+    /// has the shape about each piece, and Firefox 162 a basic shape about the first one alone.
+    fn placeInGroup(self: *Painter, index: Index) Error!Rect {
+        const place = try self.placeOf(index);
+        const box = self.tree.get(index);
+        if (!box.style.clip_path or box.kind == .inline_box) return place;
+        const pieces = self.tree.piecesOf(index) orelse return place;
+        if (pieces.len < 2) return place;
+        const places = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
+        // APPROXIMATION: one that is painted as one (`Copies.of`) is as high as its columns are far apart: none of it is missing, and its shape is not right.
+        const copy = if (self.copy) |*own| (if (own.in_pieces) own else return unionOf(places)) else return unionOf(places);
+        var n: usize = copy.n;
+        if (copy.box != index) n = for (places, 0..) |one_, k| {
+            const area = &self.copy_area;
+            const x, const y = .{ one_.x + one_.width / 2, one_.y + one_.height / 2 };
+            if (x >= area.x and x < area.x + area.width and y >= area.y and y < area.y + area.height) break k;
+        } else return place;
+        // ("box-decoration-break: clone".)
+        if (box.style.frames_each_piece) return places[n];
+        const space = self.tree.spaceOf(index);
+        var out = seenFrom(space, places[n]);
+        out.height = 0;
+        for (places, 0..) |one_, k| {
+            const height = seenFrom(space, one_).height;
+            if (k < n) out.y -= height;
+            out.height += height;
+        }
+        return space.rect(out);
     }
 
     /// Of an inline box on several lines, which is at `place` with all of them, its part on the first one: a clip path is about that (Chrome 160 and Firefox 162: WPT css/css-masking/clip-path/

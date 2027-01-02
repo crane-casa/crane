@@ -179,6 +179,7 @@ pub const Matrices = struct {
     /// What piece `n` of box `index` is seen through, which is in several columns: a matrix about that piece, as large as that is (`reachOfPieces`), with the perspective of the box around
     /// it. (What is in one space with those around it is so in one piece alone.)
     pub fn ofPiece(self: Matrices, index: Index, n: usize) ?Matrix {
+        if (!self.tree.get(index).isTransformed()) return null;
         const pieces = self.tree.piecesOf(index) orelse return null;
         const piece = pieces[n];
         const size: platform.Size = .{ .width = piece.width, .height = piece.height };

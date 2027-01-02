@@ -87,3 +87,27 @@ test "the source has the boxes of the element that a path may be about, and is a
     try expectAt(&f, 50, 130, &.{ around + 3, body, html });
     try testing.expectEqual(@as(u64, 1), f.tree.clips_asked);
 }
+
+test "a path is about the whole of a box in several columns, and the point is as far down it as its column says (GitHub #2701)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    var columns = sized(200, 60);
+    columns.column_count = 2;
+    columns.column_gap = LayoutLength.fixed(20);
+    columns.column_fill_auto = true;
+    const around = try f.tree.element(body, "div", columns);
+    var clips = test_tree.block();
+    clips.height = LayoutLength.fixed(100);
+    clips.clip_path = true;
+    clips.stacks = true;
+    const box = try f.tree.element(around, "div", clips);
+    // 50 px at the end of the first column, and 20 px at the top of the second one.
+    f.tree.at(box).clip = .{ .x = 0, .y = 10, .width = 90, .height = 70 };
+    try f.start();
+    try expectAt(&f, 50, 5, &.{ around, body, html });
+    try expectAt(&f, 50, 55, &.{ box, around, body, html });
+    try expectAt(&f, 160, 5, &.{ box, around, body, html });
+    try expectAt(&f, 160, 15, &.{ box, around, body, html });
+    try expectAt(&f, 160, 25, &.{ around, body, html });
+}

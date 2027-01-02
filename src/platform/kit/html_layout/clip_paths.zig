@@ -47,6 +47,24 @@ pub const ClipPaths = struct {
         return answer;
     }
 
+    /// Of a box in several columns: where the whole of it would be, as the piece has it that the point is in (paint.zig `placeInGroup`).
+    fn sliced(self: *const ClipPaths, index: Index, from_x: f64, from_y: f64) ?Rect {
+        const box = self.tree.get(index);
+        const pieces = self.tree.piecesOf(index) orelse return null;
+        const x = from_x - box.x;
+        const y = from_y - box.y;
+        var before: f64 = 0;
+        var out: ?Rect = null;
+        for (pieces) |*piece| {
+            // (In none of them it is as far from the first one as it is.)
+            const is_here = x >= piece.x and x < piece.x + piece.width and y >= piece.y and y < piece.y + piece.height;
+            if (is_here or out == null) out = .{ .x = box.x + piece.x, .y = box.y + piece.y - before, .width = piece.width, .height = 0 };
+            before += piece.height;
+        }
+        if (out) |*own| own.height = before;
+        return out;
+    }
+
     fn ask(self: *ClipPaths, index: Index, from_x: f64, from_y: f64) bool {
         const box = self.tree.get(index);
         const moves = self.tree.moves orelse return false;
@@ -56,7 +74,7 @@ pub const ClipPaths = struct {
         const piece: Rect = if (box.kind == .inline_box) first: {
             const pieces = self.tree.fragmentsOf(box);
             break :first if (pieces.len == 0) return false else pieces[0];
-        } else .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height };
+        } else self.sliced(index, from_x, from_y) orelse .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height };
         const x = from_x - piece.x;
         const y = from_y - piece.y;
         const whole: Rect = .{ .width = piece.width, .height = piece.height };
