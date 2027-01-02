@@ -42,10 +42,12 @@ pub const script =
     \\  const say = ({ box, e }) => {
     \\    const out = [];
     \\    for (const [x, p] of [[e], [e, '::before'], ...(e.firstElementChild ? [[e.firstElementChild]] : [])]) { const c = getComputedStyle(x, p); out.push(x.localName + (p ?? '') + ' ' + names.map((name) => c.getPropertyValue(name)).join('|')); }
-    \\    const a = box.getBoundingClientRect(), b = e.getBoundingClientRect(); return [...out, `box ${[b.x - a.x, b.y - a.y, b.width, b.height, a.height].map((n) => Math.round(n * 1000) / 1000 + 0).join()}`].join('\n');
+    \\    const a = box.getBoundingClientRect(), b = e.getBoundingClientRect(); return [...out, `box ${[b.x - a.x, b.y - a.y, b.width, b.height, a.height].join(' ')}`].join('\n');
     \\  };
     \\  const told = (a) => { const at = a.effect?.getComputedTiming(); return [a.transitionProperty ?? a.constructor.name, a.effect?.pseudoElement, a.playState, a.pending, a.currentTime, a.startTime === null, a.playbackRate, a.replaceState, at?.progress, at?.duration, at?.delay, at?.easing, JSON.stringify(a.effect?.getKeyframes())].join(); };
-    \\  const same = (what, three) => { const other = three[0] !== three[1] ? 1 : 2; if (other >= asks || three[0] === three[other]) return; const a = three[0].split('\n'), b = three[other].split('\n'), k = a.findIndex((line, i) => line !== b[i]); if (faults.length < 4) faults.push(`seed ${seed}, frame ${frame}, ${what}: ${a[k]}\n  and ${ways[other]}: ${b[k]}`); };
+    \\  // (The three are at other places of the page, so a box may differ by a last digit.)
+    \\  const alike = (a, b) => a === b || a?.startsWith('box ') && b?.startsWith('box ') && a.split(' ').every((n, i) => i === 0 || Math.abs(n - b.split(' ')[i]) < 0.01);
+    \\  const same = (what, three) => { for (let other = 1; other < asks; other++) { const a = three[0].split('\n'), b = three[other].split('\n'), k = a.findIndex((line, i) => !alike(line, b[i])); if (k < 0 && a.length === b.length) continue; if (faults.length < 4) faults.push(`seed ${seed}, frame ${frame}, ${what}: ${a[k]}\n  and ${ways[other]}: ${b[k]}`); return; } };
     \\  let frame = 0;
     \\  // (What a script reads makes the styles that getAnimations() makes: of what no box shows too.)
     \\  const show = () => { for (const { three } of rows) { three.map(say); three[2].box.getAnimations({ subtree: true }); } };
