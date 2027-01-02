@@ -4,6 +4,7 @@ const std = @import("std");
 const change_times = @import("change_times");
 const cost_rows = @import("ab_dirs").cost_rows;
 const jobs = @import("jobs.zig");
+const release_targets = @import("release_targets");
 const settings = @import("settings.zig");
 const Allocator = std.mem.Allocator;
 
@@ -209,6 +210,37 @@ test "the list of the web tests is held against the fork's commit where a change
     try testing.expectEqual(null, try commandOf(arena, c, &programs, .{ .paths = &.{ "src/dom/node.zig", "tests/wpt_runner/main.zig" }, .tests = &.{}, .commit = "1234", .base = "0" }));
 }
 
+test "a check that makes the release crane makes the one that ships: for its C library or its oldest macOS, and for its processor" {
+    // With a processor and no target the program is for the C library, or the macOS, of the machine that makes it. Until January 2, 2027 three
+    // checks made that one.
+    var checked: usize = 0;
+    for (table) |c| {
+        const ships = release_targets.byName(switch (c.system) {
+            .linux => "linux-x86_64",
+            .linuxarm => "linux-arm64",
+            .macos => "macos-arm64",
+        }).?;
+        var buffer: [128]u8 = undefined;
+        const words = try std.fmt.bufPrint(&buffer, " -Dtarget={s} -Dcpu={s} ", .{ ships.zig_target, ships.cpu });
+        for ([_][]const u8{ c.command, c.retry orelse "" }) |command| {
+            if (std.mem.find(u8, command, "zig build crane-release ") == null) continue;
+            errdefer std.debug.print("{s}: {s}\n", .{ c.name, command });
+            checked += 1;
+            try testing.expect(std.mem.find(u8, command, words) != null);
+            try testing.expectEqual(std.mem.count(u8, command, words), std.mem.count(u8, command, " -Dcpu="));
+        }
+    }
+    try testing.expect(checked > 0);
+}
+
+test "a crane that is to be made from nothing finds nothing, also where an earlier run was ended before it cleared up" {
+    const c = for (table) |*c| {
+        if (std.mem.eql(u8, c.name, "kept-mac")) break c;
+    } else return error.NoCheck;
+    const into = std.mem.find(u8, c.command, "ZIG_LOCAL_CACHE_DIR=$PWD/tmp/from-nothing ").?;
+    try testing.expect((std.mem.find(u8, c.command, "rm -rf tmp/from-nothing") orelse c.command.len) < into);
+}
+
 test "what somebody types who builds Crane from source on a Mac is compiled there, and LLVM makes nothing of it" {
     // The release is built in parts, and a build in one piece meets the types in another order (GitHub #2185). That is
     // the compiler's own work: LLVM's on the same program was nine tenths of the check.
@@ -297,7 +329,7 @@ test "the browser is given extreme numbers once a day" {
     } else return error.NoCheck;
     try testing.expect(c.stands == .behind and c.daily);
     // The program that ships has its checks: that is what a number ends.
-    for ([_][]const u8{ "zig build crane-release number-hunt -Dcpu=baseline ", "number_hunt --crane=zig-out/bin/crane ", "client,mcp" }) |part| try testing.expect(std.mem.find(u8, c.command, part) != null);
+    for ([_][]const u8{ "zig build crane-release number-hunt ", "number_hunt --crane=zig-out/bin/crane ", "client,mcp" }) |part| try testing.expect(std.mem.find(u8, c.command, part) != null);
     try testing.expect(try commandOf(arena, c, &.{}, .{ .paths = &.{"src/dom/node.zig"}, .tests = &.{}, .commit = "a", .base = "b" }) != null);
     try testing.expectEqual(null, try commandOf(arena, c, &.{}, .{ .paths = &.{"tools/lander/land.zig"}, .tests = &.{}, .commit = "a", .base = "b" }));
 }

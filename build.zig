@@ -4211,6 +4211,11 @@ fn releaseSteps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     return b.createModule(.{ .root_source_file = b.path("tools/release/steps.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "docs_paths", .module = docs_paths }} });
 }
 
+/// tools/release/targets.zig: what a release is built for, for a program of the integrator's.
+fn releaseTargetsModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path("tools/release/targets.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = craneChannelModule(b, target, optimize) }} });
+}
+
 /// tools/merge_gate.zig, which runs on the host, as codegen does: for its tests on this one, and for the program on any of
 /// the same system, since it is copied from the machine that built it (one built for an M4 traps on an M1).
 fn mergeGateModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
@@ -4218,7 +4223,7 @@ fn mergeGateModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
         .root_source_file = b.path("tools/merge_gate.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "release_targets", .module = b.createModule(.{ .root_source_file = b.path("tools/release/targets.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = craneChannelModule(b, target, optimize) }} }) }},
+        .imports = &.{.{ .name = "release_targets", .module = releaseTargetsModule(b, target, optimize) }},
     });
 }
 
@@ -4231,6 +4236,7 @@ fn landerModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
         .{ "lists", "tools/lint_lists.zig" },
         .{ "written", "tools/test_launcher/written.zig" },
     }) |import| module.addImport(import[0], b.createModule(.{ .root_source_file = b.path(import[1]), .target = target, .optimize = optimize }));
+    module.addImport("release_targets", releaseTargetsModule(b, target, optimize));
     return module;
 }
 
