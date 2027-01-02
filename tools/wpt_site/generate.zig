@@ -17,6 +17,7 @@ const pages_mod = @import("pages.zig");
 const card = @import("card.zig");
 const png = @import("png.zig");
 const reference = @import("reference.zig");
+const drawn_tests = @import("drawn.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Dir = std.Io.Dir;
@@ -29,6 +30,7 @@ test {
     _ = pages_mod;
     _ = card;
     _ = reference;
+    _ = drawn_tests;
 }
 
 pub const Revision = pages_mod.Revision;
@@ -1036,6 +1038,7 @@ pub fn generate(gpa: Allocator, io: Io, in: Inputs, out: Dir) !Summary {
         .exemptions = exemptions,
         .hosts_listed = hosts.len > 0,
         .reference = ref_ptr,
+        .drawn = if (in.drawn_text) |t| try drawn_tests.parse(arena, t, in.drawn_guard_text) else null,
         .both_crane = cmp.crane,
         .both_ref = cmp.ref,
         .both = cmp.both,
@@ -1411,6 +1414,12 @@ pub fn main(init: std.process.Init) !void {
         } else std.debug.print("wpt-site: no reference run under {s}/{s}/; no comparison\n", .{ results_path, reference.dir_name });
     }
 
+    // The check behind a landing leaves its last whole run of the reference tests here (drawn.zig).
+    const drawn_text: ?[]const u8 = results.readFileAlloc(io, drawn_tests.file_name, arena, .limited(1 << 26)) catch |e| switch (e) {
+        error.FileNotFound => null,
+        else => |err| return err,
+    };
+
     var mcp_json: ?[]const u8 = null;
     if (use_mcp) {
         if (mcp_path) |mp| {
@@ -1430,6 +1439,8 @@ pub fn main(init: std.process.Init) !void {
         .hosts_diag = &hdiag,
         .reference_json = reference_json,
         .reference_diag = &rdiag,
+        .drawn_text = drawn_text,
+        .drawn_guard_text = if (drawn_text != null) try cwd.readFileAlloc(io, "tests/wpt_reference_guard.txt", arena, .limited(1 << 26)) else "",
         .mcp_json = mcp_json,
         .exemptions_text = exemptions,
         .exemption_diag = &diag,

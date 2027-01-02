@@ -66,7 +66,9 @@ of today; else it is a loss like a script test's.
 - `--suite=<file>`, every reference test of the suite, takes out what an update of the suite has no more.
 - A pass says that both pages are drawn alike, not that they are right: two empty pages pass too. A change that draws one of
   them for the first time can lose such a test. That is a reason for `--gone`, with what the other browsers show.
-- The published results have them as a number of their own, never added to the script tests'.
+- The published results have them as a number of their own, never added to the script tests' (tools/wpt_site/drawn.zig). Each whole
+  run of the check leaves `wpt-results/reference-tests/newest.tsv`, whose first line says the commit, the suite's revision and the
+  day; `zig build wpt-site` counts it, without the pairs that the list marks as empty.
 
 ## Before the window (no host is touched)
 
