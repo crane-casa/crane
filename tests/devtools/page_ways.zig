@@ -94,12 +94,12 @@ pub fn setLimits(server: *devtools.Server, limits: Limits) void {
 /// Who waits for a page that never comes back says so once it has heard that its script has begun: half a second of a loop is five billion instructions, and on a
 /// machine that gives the page no time it may be over before the loop has begun. `hasTime` ends it.
 pub fn timeIsOver(server: *devtools.Server) void {
-    give(server, .short, 1);
+    give(server, .short, 1, true);
 }
 
 /// What a page does for its end, and a script in a navigation's way, have as long as a test waits itself, from here on.
 pub fn hasTime(server: *devtools.Server) void {
-    give(server, .{}, @import("give_up").floor_ms);
+    give(server, .{}, @import("give_up").floor_ms, false);
 }
 
 /// As `timeIsOver`, for a page that does not stop when it is asked to, and so is ended by the system: it is asked once more, and not for as long as an abort may
@@ -112,13 +112,12 @@ pub fn nothingStopsIt(server: *devtools.Server, target: []const u8) void {
         is_over: *std.Io.Event,
 
         pub fn run(self: *const @This(), its: *devtools.Server) void {
-            const now = platform.monotonicMillis();
             for (its.page_watches.items) |*watch| {
                 if (!(isOf(its, watch, self.target) orelse true)) {
-                    watch.deadline_ms = now + patience_ms;
+                    watch.deadline_ms = in_no_test;
                     continue;
                 }
-                watch.deadline_ms = @min(watch.deadline_ms, now);
+                watch.deadline_ms = is_past;
                 watch.left = @min(watch.left, 1);
             }
             self.is_over.set(std.testing.io);
@@ -151,12 +150,11 @@ fn wasAsked(server: *devtools.Server, target: []const u8) bool {
         is_over: *std.Io.Event,
 
         pub fn run(self: *const @This(), its: *devtools.Server) void {
-            const now = platform.monotonicMillis();
             for (its.page_watches.items) |*watch| {
                 if ((isOf(its, watch, self.target) orelse false) and !watch.asked) {
-                    watch.deadline_ms = @min(watch.deadline_ms, now);
+                    watch.deadline_ms = is_past;
                     self.was_asked.* = false;
-                } else watch.deadline_ms = now + patience_ms;
+                } else watch.deadline_ms = in_no_test;
             }
             self.is_over.set(std.testing.io);
         }
@@ -167,7 +165,9 @@ fn wasAsked(server: *devtools.Server, target: []const u8) bool {
     return was_asked;
 }
 
-const patience_ms: i64 = @import("give_up").default_ms;
+/// Moments of the server's clock, which counts from the start of the system: one that is over, and one that comes after more than thirty years.
+const is_past: i64 = 0;
+const in_no_test: i64 = 1 << 40;
 
 /// Whether `watch` is of `target`'s page. Null: its tab has closed.
 fn isOf(server: *devtools.Server, watch: anytype, target: []const u8) ?bool {
@@ -191,28 +191,46 @@ pub fn leaveSoon(server: *devtools.Server) void {
     if (server.postTask(Task, .{ .is_over = &is_over })) is_over.waitUncancelable(std.testing.io);
 }
 
-/// As `timeIsOver`, where a listener of the page comes behind the script that never ends, and is to come to its own end: each has a tenth of a second.
-pub fn hasLittleTime(server: *devtools.Server) void {
-    give(server, .short, 100);
+/// What keeps the page of `target` from being closed now has had its time: the listener that is asked whether the page may go, or a script in its way. The word
+/// that the server says then, said once (`Server.abortEnd`). What comes behind it has as long as a test waits, whatever the machine does meanwhile.
+pub fn thatIsOver(server: *devtools.Server, target: []const u8) void {
+    const Task = struct {
+        target: []const u8,
+        is_over: *std.Io.Event,
+
+        pub fn run(self: *const @This(), its: *devtools.Server) void {
+            for (its.page_watches.items) |*watch| if (watch.kind != .navigation and (isOf(its, watch, self.target) orelse false)) {
+                const side = watch.context.side;
+                if (side.remote) |remote| {
+                    remote.tell(.{ .abort_end = .{ .tab = watch.tab, .page_has_ms = 0, .since_ns = watch.since_ns } }) catch {};
+                } else devtools.host_bridge.abortTabEnd(side.host, watch.tab, 0, watch.since_ns);
+            };
+            self.is_over.set(std.testing.io);
+        }
+    };
+    var is_over: std.Io.Event = .unset;
+    if (server.postTask(Task, .{ .target = target, .is_over = &is_over })) is_over.waitUncancelable(std.testing.io);
 }
 
-fn give(server: *devtools.Server, limits: Limits, close_wait_ms: i64) void {
+fn give(server: *devtools.Server, limits: Limits, close_wait_ms: i64, is_over_now: bool) void {
     const Task = struct {
         limits: Limits,
         close_wait_ms: i64,
+        is_over_now: bool,
         is_over: *std.Io.Event,
 
         pub fn run(self: *const @This(), its: *devtools.Server) void {
             self.limits.put(&its.options);
             its.options.close_wait_ms = self.close_wait_ms;
-            // Who waits for a page already waits no longer than that from now on.
-            const until = platform.monotonicMillis() + self.close_wait_ms;
-            for (its.page_watches.items) |*watch| watch.deadline_ms = @min(watch.deadline_ms, until);
+            // And who waits for a page already waits no longer.
+            if (self.is_over_now) for (its.page_watches.items) |*watch| {
+                watch.deadline_ms = is_past;
+            };
             self.is_over.set(std.testing.io);
         }
     };
     var is_over: std.Io.Event = .unset;
-    if (server.postTask(Task, .{ .limits = limits, .close_wait_ms = close_wait_ms, .is_over = &is_over })) is_over.waitUncancelable(std.testing.io);
+    if (server.postTask(Task, .{ .limits = limits, .close_wait_ms = close_wait_ms, .is_over_now = is_over_now, .is_over = &is_over })) is_over.waitUncancelable(std.testing.io);
 }
 
 pub const ways: []const Way = if (platform.capabilities.page_processes == .unsupported) &.{.threads} else &.{ .threads, .processes };

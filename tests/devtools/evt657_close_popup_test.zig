@@ -94,8 +94,6 @@ test "a script of a tab that starts after the abort was asked for, as the tab cl
     const allocator = gpa.allocator();
     var fx = try Fixture.open(allocator, .{});
     defer fx.close();
-    // (The handler is stopped when its page has had its time, which the DevTools server counts.)
-    @import("page_ways.zig").hasLittleTime(fx.server.?);
 
     // The second time a handler of the page that opened the tab comes first,
     // and takes the interrupt: its script, of another tab, runs on, and the
@@ -106,7 +104,7 @@ test "a script of a tab that starts after the abort was asked for, as the tab cl
         allocator.free(try fx.evaluate(try std.fmt.bufPrint(&source_buffer,
             \\new Promise((r) => {{ window.mine = window.began = null; window.w = open('/other/page.html'); w.onload = () => {{
             \\  {s}
-            \\  w.eval("addEventListener('pagehide', () => {{ opener.began = true; for (;;) (() => 0)(); }})");
+            \\  w.eval("addEventListener('pagehide', () => {{ opener.began = true; for (;;); }})");
             \\  r(0);
             \\}}; }})
         , .{first})));

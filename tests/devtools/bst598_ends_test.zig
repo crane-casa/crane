@@ -131,7 +131,7 @@ test "a page whose question has taken its time has its end, and one that stays h
         _ = try page.hears("Page.javascriptDialogOpening", from, &.{.{ .path = "params.type", .equals = "beforeunload" }});
         _ = try page.ok("Page.handleJavaScriptDialog", .{ .accept = false });
         _ = try hearsLog(page, from, "begins");
-        page_ways.hasLittleTime(fx.server);
+        page_ways.thatIsOver(fx.server, page.target);
         try page.run("location.hash = 'stays'");
         _ = try hearsLog(page, from, "goes on");
         // Its user lets it go now.
@@ -139,6 +139,8 @@ test "a page whose question has taken its time has its end, and one that stays h
         _ = try page.ok("Page.close", .{});
         _ = try page.hears("Page.javascriptDialogOpening", from, &.{.{ .path = "params.type", .equals = "beforeunload" }});
         _ = try page.ok("Page.handleJavaScriptDialog", .{ .accept = true });
+        _ = try hearsLog(page, from, "begins");
+        page_ways.thatIsOver(fx.server, page.target);
         _ = try hearsLog(page, from, "ends");
         _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
     }
@@ -199,8 +201,8 @@ fn hearsLate(pages_in: @import("page_ways.zig").Way) !void {
     _ = try page.ok("Runtime.enable", .{});
     _ = try page.tell("Runtime.evaluate", .{ .expression = loop });
     _ = try hearsLog(page, from, "begins");
-    page_ways.hasLittleTime(fx.server);
     _ = try page.ok("Page.close", .{});
+    page_ways.thatIsOver(fx.server, page.target);
     _ = try page.hears("Page.javascriptDialogOpening", from, &.{.{ .path = "params.type", .equals = "beforeunload" }});
     _ = try page.ok("Page.handleJavaScriptDialog", .{ .accept = true });
     _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});

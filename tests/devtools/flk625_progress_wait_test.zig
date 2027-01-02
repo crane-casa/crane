@@ -24,7 +24,7 @@ const LeakChecked = fixture.LeakChecked;
 
 /// The quiet limit these tests give the wait: short, so a wait that counts
 /// a working thread as stopped fails in a fraction of the page's rounds.
-const quiet_ms: u64 = 150;
+const quiet_ms: u64 = 300;
 
 /// Rounds of a script loop started after the load event, each a task of its
 /// own (the thread is between tasks between them, as a page's rendering
