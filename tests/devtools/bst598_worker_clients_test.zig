@@ -96,5 +96,5 @@ test "bst598 worker clients: a command that waits behind the one that runs as it
 }
 
 test "bst598 worker clients: so it is where the worker ends at its memory limit" {
-    try endsWhileAsked(.{ .page_auto_attach = false, .js_memory_limit = 48 * 1024 * 1024 }, "{\"expression\":\"const keep = []; for (;;) keep.push(new Array(8192).fill(0));\"}", null);
+    try endsWhileAsked(.{ .page_auto_attach = false, .js_memory_limit = 24 * 1024 * 1024 }, "{\"expression\":\"const keep = []; for (;;) keep.push(new Array(8192).fill(0));\"}", null);
 }

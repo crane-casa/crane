@@ -30,6 +30,8 @@ const Way = struct {
 
 /// A loop that hears of no end.
 const small_arrays = "const keep = []; for (;;) keep.push(new Array(100).fill(0))";
+/// The same, which keeps nothing until V8 has optimized it.
+const small_arrays_later = "const keep = []; for (let i = 0; ; i++) { if (i < 3e5) keep.length = 0; keep.push(new Array(100).fill(0)); }";
 
 fn endsAlone(way: Way) !void {
     if (!ends.supported) return error.SkipZigTest;
@@ -183,6 +185,6 @@ test "a page whose worker does not hear that it is over, ends alone" {
     // A worker whose heap is full is ended by itself. One that goes on has the room for one more piece, 1 GB, and no more. (V8
     // takes the check out of the loop as it optimizes that, which a busy machine may do too late: the worker hears of its end then
     // and goes alone, its lock is free, and the page makes another.)
-    try endsAlone(.{ .how = .{ .script = "(function again() { " ++ comptime workerThat("navigator.locks.request('its own', () => { postMessage('has it'); " ++ small_arrays ++ " })") ++
+    try endsAlone(.{ .how = .{ .script = "(function again() { " ++ comptime workerThat("navigator.locks.request('its own', () => { postMessage('has it'); " ++ small_arrays_later ++ " })") ++
         "; w.onmessage = () => navigator.locks.request('its own', again) })()" } });
 }

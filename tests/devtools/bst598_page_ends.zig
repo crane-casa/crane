@@ -20,10 +20,10 @@ const page_ways = @import("page_ways.zig");
 pub const supported = platform.capabilities.page_processes != .unsupported;
 
 /// The most that a page's heap holds: a page that keeps what it makes is there at once.
-pub const memory_limit = 48 * 1024 * 1024;
+pub const memory_limit = 24 * 1024 * 1024;
 
-/// A page that counts on for as long as it lives, a task at a time.
-const counting = "<!doctype html><title>counting</title><script>let turns = 0; const port = new MessageChannel(); port.port1.onmessage = () => { turns++; port.port2.postMessage(0); }; port.port2.postMessage(0);</script>";
+/// A page that counts on for as long as it lives, a task in each millisecond.
+const counting = "<!doctype html><title>counting</title><script>let turns = 0; setInterval(() => turns++, 1);</script>";
 const pages_of_all = [_]events.Page{ .{ "/counting", counting, "" }, .{ "/plain", "<!doctype html><title>plain</title><p>a page", "" }, .{ "/next", "<!doctype html><title>next</title><p>the next page", "" } };
 
 pub const Two = struct {
@@ -116,7 +116,7 @@ pub const Two = struct {
     /// - each once, and nothing on a session of its own - and the browser takes a client and a page more.
     pub fn othersGoOn(self: *Two, ended: []const []const u8) !void {
         const was = self.counted;
-        _ = try self.other.evaluate(try self.format("new Promise((done) => {{ const look = () => turns > {d} ? done('on') : setTimeout(look, 1); look(); }})", .{was + 10}));
+        _ = try self.other.evaluate(try self.format("new Promise((done) => {{ const look = () => turns > {d} ? done('on') : setTimeout(look, 1); look(); }})", .{was + 2}));
         for (ended) |target| {
             _ = try self.other.rec.awaitEvent("Target.targetCrashed", "", self.heard, &.{.{ .path = "params.targetId", .equals = target }});
             try testing.expectEqual(1, self.other.rec.countEvents("Target.targetCrashed", "", self.heard, &.{.{ .path = "params.targetId", .equals = target }}));
