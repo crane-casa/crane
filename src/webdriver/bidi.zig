@@ -38,6 +38,12 @@ pub fn run(remote: *RemoteEnd, method: []const u8, params: std.json.Value, compl
     remote_end.failWith(completion, .{ .code = .unknown_command, .message = "the remote end has no such BiDi command" });
 }
 
+/// The origin's serialization: scheme://host[:port], whatever path or query `text` carries.
+pub fn originOf(text: []const u8) []const u8 {
+    const scheme_end = std.mem.indexOf(u8, text, "://") orelse return text;
+    return text[0 .. std.mem.indexOfAnyPos(u8, text, scheme_end + 3, "/?#") orelse text.len];
+}
+
 /// permissions.setPermission: params {descriptor, state, origin}. The
 /// permission is set for `origin` - a URL whose origin's serialization
 /// keys the Browser's store, as a top-level origin does (the store's key for
@@ -56,14 +62,7 @@ fn setPermission(remote: *RemoteEnd, params: std.json.Value, completion: Complet
         .string => |s| s,
         else => return remote_end.failWith(completion, invalid("origin is not a string")),
     };
-    // The origin's serialization: scheme://host[:port], whatever path or
-    // query the string carried.
-    const key = blk: {
-        if (std.mem.indexOf(u8, origin, "://")) |scheme_end| {
-            if (std.mem.indexOfAnyPos(u8, origin, scheme_end + 3, "/?#")) |path_start| break :blk origin[0..path_start];
-        }
-        break :blk origin;
-    };
+    const key = originOf(origin);
     if (key.len == 0) return remote_end.failWith(completion, invalid("origin is empty"));
     state_commands.setPermissionOf(remote, key, descriptor, state, completion);
 }

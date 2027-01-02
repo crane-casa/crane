@@ -18,6 +18,7 @@ pub const Failure = wire.Failure;
 pub const Read = wire.Read;
 pub const Event = wire.Event;
 pub const method = wire.method;
+pub const bidi_method = wire.bidi_method;
 pub const enable = wire.enable;
 pub const disable = wire.disable;
 /// The cookies' and the permissions' commands, by what they are about.

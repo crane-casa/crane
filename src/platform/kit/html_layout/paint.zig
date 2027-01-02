@@ -256,7 +256,12 @@ pub const Painter = struct {
         const copies: sheets_mod.Copies = .{ .tree = self.tree, .sheets = sheets };
         if (copies.of(index)) |many| {
             if (self.isMovedAround(many.box)) return .{ 0, sheets.count };
-            if (many.slices != null or many.tall != null) return .{ many.sheetOf(0), many.sheetOf(many.count - 1) + 1 };
+            if (many.slices) |slices| {
+                var out: [2]u32 = .{ sheets.count, 0 };
+                for (slices) |*slice| out = .{ @min(out[0], slice.sheet), @max(out[1], slice.sheet + 1) };
+                return out;
+            }
+            if (many.tall != null) return .{ many.sheetOf(0), many.sheetOf(many.count - 1) + 1 };
             if (many.isOfSheets()) return .{ 0, sheets.count };
             var out: [2]u32 = .{ sheets.count, 0 };
             for (of_copies.get(many.box).?) |*span| out = .{ @min(out[0], span[0]), @max(out[1], span[1]) };
@@ -1129,13 +1134,23 @@ pub const Painter = struct {
             if (isFar(own, near)) continue;
             // (The line of a block in an inline box is less than nothing high where its margins are.)
             const piece: Rect = .{ .x = own.x, .y = own.y, .width = own.width, .height = @max(0, own.height) };
-            _ = try self.askOf(tree.get(index).node, .{ .part = .link, .box = piece, .whole = piece, .viewport = self.window(index), .begins = is_first and i == 0 });
+            _ = try self.askOf(tree.get(index).node, .{ .part = .link, .box = piece, .whole = if (is_first and i == 0) self.seenOnPaper(index, piece) else piece, .viewport = self.window(index), .begins = is_first and i == 0 });
             if (tree.get(index).kind == .inline_box) continue;
             var at = tree.get(index).parent;
             while (at != box_tree.none and tree.get(at).kind == .inline_box) : (at = tree.get(at).parent) {
                 if (tree.get(at).node_kind == .element) _ = try self.askOf(tree.get(at).node, .{ .part = .link, .box = piece, .whole = piece, .viewport = self.window(at), .begins = false });
             }
         }
+    }
+
+    /// Where piece `own` of box `index` is on paper, by what is painted now: around it, where it is turned.
+    fn seenOnPaper(self: *const Painter, index: Index, own: Rect) Rect {
+        if (self.copy) |*copy| if (copy.in_pieces) {
+            return if (self.matrices().ofPiece(copy.box, copy.n)) |matrix| moved.boundsOf(&matrix, own) else own;
+        };
+        const seen = self.matrices().seen(index, own);
+        const by = if (self.copy) |*copy| copy.by else platform.Point{};
+        return .{ .x = seen.x + by.x, .y = seen.y + by.y, .width = seen.width, .height = seen.height };
     }
 
     /// The ::backdrop of box `index` in the top layer, which has no boxes in it as others have (`img[popover]`, a video in fullscreen, `content-visibility: hidden`).

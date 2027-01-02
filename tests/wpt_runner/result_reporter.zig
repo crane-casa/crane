@@ -408,12 +408,17 @@ pub const RunInfo = struct {
     /// `<wpt_root>/.crane-upstream-revision`. Without that file (or with one
     /// that is not 40 hex digits) revision is "" and `revision_known` is false.
     /// Free with `deinit`.
-    pub fn detect(allocator: std.mem.Allocator, wpt_root: []const u8, crane_version: []const u8, revision_known: *bool) !RunInfo {
+    ///
+    /// `program`: the `crane` that the runner drives, whose own version and commit these are then, wherever the runner runs; error.NoBrowser if that says none.
+    pub fn detect(allocator: std.mem.Allocator, wpt_root: []const u8, crane_version: []const u8, program: ?[]const u8, revision_known: *bool) !RunInfo {
         var info = getDefault();
 
-        const short = capture(allocator, &.{ "git", "rev-parse", "--short", "HEAD" });
+        const short = capture(allocator, if (program) |path| &.{ path, "--version" } else &.{ "git", "rev-parse", "--short", "HEAD" });
         defer if (short) |s| allocator.free(s);
-        info.browser_version = try wpt_test_ids.browserVersion(allocator, crane_version, short orelse "");
+        const said = if (program != null) wpt_test_ids.versionOf(short orelse "") orelse return error.NoBrowser else null;
+        const beside = if (said != null and said.?.commit.len == 0) commitBeside(allocator, program.?) else null;
+        defer if (beside) |commit| allocator.free(commit);
+        info.browser_version = if (said) |its| try wpt_test_ids.browserVersion(allocator, its.version, beside orelse its.commit) else try wpt_test_ids.browserVersion(allocator, crane_version, short orelse "");
         errdefer allocator.free(info.browser_version);
 
         info.os_version = try osVersion(allocator);
@@ -429,6 +434,22 @@ pub const RunInfo = struct {
         info.revision = revision;
         info.owned = true;
         return info;
+    }
+
+    /// The commit that BUILD_INFO says of `program`, which lies beside it or has it where a frozen tree begins, two folders up (zig-out/bin). OWNED. A build
+    /// on a machine without the history does not know its own.
+    fn commitBeside(allocator: std.mem.Allocator, program: []const u8) ?[]u8 {
+        const folder = std.fs.path.dirname(program) orelse return null;
+        for ([_][]const u8{ "BUILD_INFO", "../../BUILD_INFO" }) |name| {
+            const path = std.fs.path.join(allocator, &.{ folder, name }) catch return null;
+            defer allocator.free(path);
+            var buffer: [1024]u8 = undefined;
+            const file = host.cwd().openFile(host.io(), path, .{}) catch continue;
+            defer file.close(host.io());
+            const read = file.readPositionalAll(host.io(), &buffer, 0) catch continue;
+            if (wpt_test_ids.commitIn(buffer[0..read])) |commit| return allocator.dupe(u8, commit) catch null;
+        }
+        return null;
     }
 
     fn readUpstreamRevision(allocator: std.mem.Allocator, wpt_root: []const u8) ?[]u8 {
@@ -1105,7 +1126,7 @@ test "the result stream keeps Crane's own tests; the report for upload leaves th
 test "RunInfo.detect: no .crane-upstream-revision means revision is empty" {
     const allocator = std.testing.allocator;
     var known = true;
-    var info = try RunInfo.detect(allocator, "/nonexistent-wpt-root", "9.8.7", &known);
+    var info = try RunInfo.detect(allocator, "/nonexistent-wpt-root", "9.8.7", null, &known);
     defer info.deinit(allocator);
     try std.testing.expect(!known);
     try std.testing.expectEqualStrings("", info.revision);
