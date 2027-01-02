@@ -455,6 +455,7 @@ pub const Instead = enum {
 pub const Implementation = struct {
     /// HTMLImageElement: its usability as an image source.
     image_usability: ?*const fn (image: *runtime.Instance, canvas_colors.Space, When) Usability = null,
+    shown_image: ?*const fn (image: *runtime.Instance) Usability = null,
     /// HTMLImageElement: the natural size of its image, where there is one to show.
     image_file: ?*const fn (*runtime.Instance) ?File = null,
     image_size: ?*const fn (image: *runtime.Instance) ?Picture = null,
@@ -560,6 +561,7 @@ pub fn installOffscreenContextSteps(steps: canvas_2d.OffscreenSteps) void {
 
 pub fn installImageElement(
     usability: *const fn (*runtime.Instance, canvas_colors.Space, When) Usability,
+    shown: *const fn (*runtime.Instance) Usability,
     size: *const fn (*runtime.Instance) ?Picture,
     instead: *const fn (*runtime.Instance) Instead,
     update_image_data: *const fn (*runtime.Instance) void,
@@ -567,6 +569,7 @@ pub fn installImageElement(
     file: *const fn (*runtime.Instance) ?File,
 ) void {
     implementation.installField("image_usability", usability);
+    implementation.installField("shown_image", shown);
     implementation.installField("image_size", size);
     implementation.installField("image_instead", instead);
     implementation.installField("update_image_data", update_image_data);
@@ -822,6 +825,13 @@ pub fn imageInstead(image: *runtime.Instance) Instead {
 pub fn imageUsability(image: *runtime.Instance, space: canvas_colors.Space, when: When) Usability {
     const steps = implementation.read().image_usability orelse return .bad;
     return steps(image, space, when);
+}
+
+/// The image that an img element shows, with its pixels in sRGB; `bad` where it shows none. It is the one that it had until the one that its source names now is there (HTML 4.8.4.3.5), which a canvas draws
+/// nothing of (`imageUsability`).
+pub fn shownImage(image: *runtime.Instance) Usability {
+    const step = implementation.read().shown_image orelse return .bad;
+    return step(image);
 }
 
 /// A canvas element's usability; `bad` when no owner installed one.
