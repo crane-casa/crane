@@ -932,6 +932,8 @@ pub const StyleEngine = struct {
         /// own styles do, so from then on a custom property's new value resolves
         /// what is below it (`carryCustoms`).
         highlights_read: bool = false,
+        /// The highlights that are known to be as they were, with all above them.
+        known_highlights: ?*KnownHighlights = null,
         /// GitHub #667 ([rulings sel667-9, -10] R3-7; bst598's (D)): the
         /// stamp of the inputs the last lone read saw (`ReadProof`), and the
         /// elements, and the roots of whole walks (GitHub #669 B1), whose
@@ -1139,6 +1141,7 @@ pub const StyleEngine = struct {
             self.has_cache.deinit();
             if (self.read_filter) |*kept| kept.walk.deinit();
             if (self.read_proof) |proof| allocator.destroy(proof);
+            if (self.known_highlights) |known| allocator.destroy(known);
             if (self.lone_run) |run| {
                 run.reader.deinit();
                 allocator.destroy(run);
@@ -3888,6 +3891,8 @@ const Resolution = struct {
     alone_at: ?u64 = null,
     /// The document's tree version, whoever reads.
     dom_version: u64 = 0,
+    /// A read of a pseudo-element: what it began with.
+    prepared: ?*const Prepared = null,
     /// How many candidates with ancestor hashes such a read matched before it
     /// asked for that filter (`Above.least`).
     unfiltered: u8 = 0,
@@ -5310,7 +5315,10 @@ pub const TreeStyleReader = struct {
         const state = element_style.existingOf(element) orelse return null;
         if (top.parent_state != state) return null;
         const own = if (state.cached) |*cached| cached else return null;
-        const cached = &(state.pseudoCached(name) orelse return null).cached;
+        const kept = state.pseudoCached(name) orelse return null;
+        // (Nobody asks for one here. It is right only where those above it are: `staleHighlights`.)
+        if (kept.above != 0) return null;
+        const cached = &kept.cached;
         if (own.style != top.style or cached.parent_serial != own.serial) return null;
         if (cached.@"volatile" or own.@"volatile" or !cached.validFor(p.key, false)) return null;
         const effects = if (element.ctx == p.document.ctx) animations.effect_stack.readerOn(p.registry) else animations.effect_stack.reader(element);
@@ -6189,6 +6197,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
         .in_layout = if (reader) |r| r.recalculation != null else false,
         .counts = if (reader) |r| (if (r.recalculation != null) r.counts else null) else null,
         .in_walk = if (reader) |r| r.at == node else false,
+        .prepared = if (pseudo != null) prepared else null,
     };
     if (pseudo != null and res.in_walk) res.pseudo_path = reader.?.of_pseudos.path;
     // The flat-tree lineage, the element first - with a reader, up to the
@@ -7968,31 +7977,115 @@ fn pseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, st
         return resolvePseudoStyle(res, element, node, state, p, &around, null, animation_reader, generation);
     }
     const own: Around = .of(&state.cached.?);
-    if (currentPseudoStyle(res, element, state, p, &own, animation_reader)) |cached| return cached;
-    if (!isHighlightPseudo(p)) return resolvePseudoStyle(res, element, node, state, p, &own, null, animation_reader, generation);
-    (try res.engine.ensureRare()).highlights_read = true;
-    // CSS Pseudo 4 §3.5: a highlight pseudo-element inherits from the same
-    // highlight of its originating element's parent element: resolved first,
-    // from the root down, each cached as this one is. One loop up to the
-    // nearest ancestor whose highlight is current, and one down from it, with
-    // no frame a level (GitHub #796).
-    var stale: std.ArrayListUnmanaged(Originating) = .empty;
-    defer stale.deinit(res.allocator);
-    try stale.append(res.allocator, .{ .element = element, .node = node, .state = state });
-    var inherited: ?*const ComputedStyle = null;
-    while (highlightParent(stale.items[stale.items.len - 1].node)) |parent| {
-        if (currentPseudoStyle(res, parent.element, parent.state, p, &.of(&parent.state.cached.?), animation_reader)) |cached| {
-            inherited = cached.style;
-            break;
-        }
-        try stale.append(res.allocator, parent);
+    const kept = currentPseudo(res, element, state, p, &own, animation_reader);
+    if (kept) |it| if (it.above == 0) return &it.cached;
+    if (kept == null and !isHighlightPseudo(p)) return resolvePseudoStyle(res, element, node, state, p, &own, null, animation_reader, generation);
+    return highlightStyle(res, .{ .element = element, .node = node, .state = state }, kept, p, animation_reader, generation);
+}
+
+/// `pseudoStyle` of the highlight pseudo-element `p` of `of`. `kept`: the one that is there, where `of` itself has nothing against it.
+///
+/// CSS Pseudo 4 §3.5: a highlight pseudo-element inherits from the same highlight of its originating element's parent element. So one is as it was where each
+/// of those above it is, which each says of the next (`PseudoCached.above`). The elements' own styles do not tell: they stay the same where a rule for the
+/// highlight alone comes or goes (GitHub #2629). One loop up to the root, for the outermost one that is another now, and one down from there, with no frame a
+/// level (GitHub #796). The way up ends at one that a read before this found right, if nothing has changed since: a picture asks for that of each text.
+noinline fn highlightStyle(res: *Resolution, of: Originating, kept: ?*const element_style.PseudoCached, p: []const u8, animation_reader: *animations.effect_stack.Reader, generation: *?u64) ResolveError!*const element_style.Cached {
+    const rare = try res.engine.ensureRare();
+    rare.highlights_read = true;
+    const stale = staleHighlights(&res.key, of, kept, p, animation_reader, if (res.prepared) |prepared| knownHighlights(prepared, rare) else null);
+    if (stale == 0) return &kept.?.cached;
+    var there: std.ArrayListUnmanaged(Originating) = .empty;
+    defer there.deinit(res.allocator);
+    try there.ensureTotalCapacity(res.allocator, stale);
+    var at = of;
+    there.appendAssumeCapacity(at);
+    while (there.items.len < stale) {
+        at = highlightParent(at.node).?;
+        there.appendAssumeCapacity(at);
     }
+    var inherited: ?*const element_style.Cached = if (highlightParent(at.node)) |up| &up.state.pseudoCached(p).?.cached else null;
     while (true) {
-        const at = stale.pop().?;
-        const cached = try resolvePseudoStyle(res, at.element, at.node, at.state, p, &.of(&at.state.cached.?), inherited, animation_reader, generation);
-        if (stale.items.len == 0) return cached;
-        inherited = cached.style;
+        const one = there.pop().?;
+        const serial = if (inherited) |above| above.serial else element_style.PseudoCached.nobody;
+        const cached = try resolvePseudoStyle(res, one.element, one.node, one.state, p, &.of(&one.state.cached.?), if (inherited) |above| above.style else null, animation_reader, generation);
+        one.state.pseudoCached(p).?.above = serial;
+        if (there.items.len == 0) return cached;
+        inherited = cached;
     }
+}
+
+/// How many of the highlights `p`, from `of`'s on up, are to be resolved: up to the outermost one that is another now. None, where `kept`, `of`'s own as `of` has
+/// it, is as it was with all above it. The styles of the elements are current.
+fn staleHighlights(key: *const Key, of: Originating, kept: ?*const element_style.PseudoCached, p: []const u8, animation_reader: *const animations.effect_stack.Reader, known: ?*KnownHighlights) usize {
+    if (kept) |it| if (known) |there| if (there.has(it)) {
+        if (builtin.mode != .debug) return 0;
+    };
+    var stale: usize = 0;
+    var passed: [KnownHighlights.most]*const element_style.PseudoCached = undefined;
+    var at = of;
+    var its = kept;
+    var count: usize = 1;
+    while (true) : (count += 1) {
+        const parent = highlightParent(at.node);
+        const above = if (parent) |up| keptHighlight(key, up, p, animation_reader) else null;
+        const serial = if (parent == null) element_style.PseudoCached.nobody else if (above) |one| one.cached.serial else 0;
+        if (its == null or its.?.above != serial) {
+            stale = count;
+            if (builtin.mode == .debug) if (its) |it| if (known) |there| if (there.has(it)) invariant.fail(@src(), "a highlight that was known to be right is another one");
+        } else if (count <= passed.len) passed[count - 1] = its.?;
+        at = parent orelse break;
+        if (above) |one| if (known) |there| if (there.has(one)) {
+            if (builtin.mode != .debug) break;
+        };
+        its = above;
+    }
+    if (stale == 0) if (known) |there| for (passed[0..@min(count, passed.len)]) |one| there.note(one);
+    return stale;
+}
+
+/// The highlights that reads have found right, with all above them, since the styles of the document were last others: some of them, by where each is kept.
+/// A style that is made moves the serial of the stamp, and what is kept moves only then.
+const KnownHighlights = struct {
+    stamp: ProofStamp,
+    found: [most]?*const element_style.PseudoCached = @splat(null),
+
+    const most = 64;
+
+    fn slotOf(one: *const element_style.PseudoCached) callconv(hot) usize {
+        return (@intFromPtr(one) >> 4) *% 0x9e3779b97f4a7c15 >> 58;
+    }
+
+    fn has(self: *const KnownHighlights, one: *const element_style.PseudoCached) bool {
+        return self.found[slotOf(one)] == one;
+    }
+
+    fn note(self: *KnownHighlights, one: *const element_style.PseudoCached) void {
+        self.found[slotOf(one)] = one;
+    }
+};
+
+/// What is known for the document as it is now. Null: nothing can be, as with no memory for it, or where nobody counts the styles that are made.
+fn knownHighlights(prepared: *const Prepared, rare: *StyleEngine.Rare) ?*KnownHighlights {
+    const now = readStampOf(prepared) orelse return null;
+    if (rare.known_highlights) |known| {
+        if (!known.stamp.eql(now)) known.* = .{ .stamp = now };
+        return known;
+    }
+    const known = prepared.engine.allocator.create(KnownHighlights) catch return null;
+    known.* = .{ .stamp = now };
+    rare.known_highlights = known;
+    return known;
+}
+
+/// What `of` keeps of the highlight `p`, when it is current as far as `of` says. (`currentPseudo` for each element above one whose highlight is read.)
+fn keptHighlight(key: *const Key, of: Originating, p: []const u8, animation_reader: *const animations.effect_stack.Reader) ?*const element_style.PseudoCached {
+    const own = &of.state.cached.?;
+    const kept = for (of.state.pseudo.items) |*one| {
+        if (one.above != 0 and std.mem.eql(u8, one.name, p)) break one;
+    } else return null;
+    const cached = &kept.cached;
+    if (cached.parent_serial != own.serial or cached.@"volatile" or own.@"volatile" or !cached.validFor(key.*, false)) return null;
+    return if (cached.animations == animation_reader.component(of.element, p)) kept else null;
 }
 
 /// An element whose pseudo-element's style is asked for.
@@ -8012,11 +8105,17 @@ const Around = struct {
     }
 };
 
-/// The cached style of `element`'s pseudo-element `p`, when it is current.
+/// The cached style of `element`'s pseudo-element `p`, no highlight, when it is current.
 fn currentPseudoStyle(res: *Resolution, element: *runtime.Instance, state: *ElementStyle, p: []const u8, own: *const Around, animation_reader: *animations.effect_stack.Reader) ?*const element_style.Cached {
-    const cached = &(state.pseudoCached(p) orelse return null).cached;
+    return if (currentPseudo(res, element, state, p, own, animation_reader)) |kept| &kept.cached else null;
+}
+
+/// What `element` keeps of its pseudo-element `p`, when it is current as far as `own` says. (A highlight's is of those above it as well: `highlightStyle`.)
+fn currentPseudo(res: *Resolution, element: *runtime.Instance, state: *ElementStyle, p: []const u8, own: *const Around, animation_reader: *animations.effect_stack.Reader) ?*const element_style.PseudoCached {
+    const kept = state.pseudoCached(p) orelse return null;
+    const cached = &kept.cached;
     if (cached.@"volatile" or own.@"volatile" or !cached.validFor(res.key, false)) return null;
-    return if (cached.animations == animation_reader.component(element, p) and cached.parent_serial == own.serial) cached else null;
+    return if (cached.animations == animation_reader.component(element, p) and cached.parent_serial == own.serial) kept else null;
 }
 
 /// `pseudoStyle`, resolved again. `own`: what it inherits from, but for a highlight. `highlight_parent`: what a highlight
@@ -8281,10 +8380,9 @@ fn highlightParent(node: *NodeBase) ?Originating {
         .element => |parent| parent,
         else => return null,
     };
-    const parent = instanceOf(parent_node) orelse return null;
-    const parent_state = element_style.existingOf(parent) orelse return null;
+    const parent_state = element_style.existingOfNode(parent_node) orelse return null;
     if (parent_state.cached == null) return null;
-    return .{ .element = parent, .node = parent_node, .state = parent_state };
+    return .{ .element = instanceOf(parent_node) orelse return null, .node = parent_node, .state = parent_state };
 }
 
 fn hasPseudoElement(element: *runtime.Instance, name: []const u8) bool {

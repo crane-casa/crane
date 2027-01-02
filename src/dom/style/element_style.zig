@@ -271,7 +271,13 @@ pub const PseudoCached = struct {
     name: []u8,
     /// `Part.of(name)`: an update looks for these at each element, by a number.
     part: ?Part,
+    /// Of a highlight, which takes its values from the same one of the element above (CSS Pseudo 4 3.5): the serial of that one when this was resolved, or
+    /// `nobody`. Of any other pseudo-element 0, which is no serial. (In what the record has for its alignment.)
+    above: u32 = 0,
     cached: Cached,
+
+    /// `above` of the root's highlight.
+    pub const nobody = std.math.maxInt(u32);
 };
 
 /// Values 5 §10 cache: scalar identities only, with no node or realm hold.
