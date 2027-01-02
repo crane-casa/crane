@@ -250,6 +250,8 @@ test "the release that has every page in its one process is made once a day on e
     for (table) |c| if (std.mem.startsWith(u8, c.name, "one-process-starts")) {
         try testing.expect(std.mem.startsWith(u8, c.command, "zig build crane-release crane-smoke ") and std.mem.find(u8, c.command, " -Dplatform-without=page_processes ") != null);
         try testing.expect(c.stands == .behind and c.daily and c.when == .always and c.system != .linux);
+        // Not beside the nightly, which builds from two on.
+        try testing.expectEqual(4, c.from);
         on[@intFromBool(c.system == .macos)] += 1;
     };
     try testing.expectEqual([2]usize{ 1, 1 }, on);
