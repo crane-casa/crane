@@ -95,5 +95,10 @@ test "anim1b4: offset-rotate, ray() and offset positions combine by computed val
 }
 
 test "anim1b4: combining motion path values under every allocation failure" {
-    try testing.checkAllAllocationFailures(testing.allocator, allCases, .{});
+    // (A sweep for each. One of them all goes through the first ones again for each allocation of the later ones, and asks no more.)
+    inline for (cases) |c| try testing.checkAllAllocationFailures(testing.allocator, struct {
+        fn one(allocator: Allocator) !void {
+            try combined(allocator, c[0], c[1], c[2], c[3], c[4], c[5]);
+        }
+    }.one, .{});
 }
