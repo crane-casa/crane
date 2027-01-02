@@ -48,6 +48,7 @@ const model = @import("model.zig");
 const html = @import("html.zig");
 const chart = @import("chart.zig");
 const reference_mod = @import("reference.zig");
+const drawn_tests = @import("drawn.zig");
 const Io = std.Io;
 const W = *Io.Writer;
 const Error = Io.Writer.Error;
@@ -190,6 +191,8 @@ pub const Site = struct {
     /// Another engine's run on the same worklist (reference.zig), shown beside
     /// Crane's and never counted as Crane's; null: no comparison.
     reference: ?*const reference_mod.Reference = null,
+    /// The reference tests' last whole run (drawn.zig); null: no line of them.
+    drawn: ?drawn_tests.Drawn = null,
     /// Both engines' totals over the files both have a result for, and how many.
     both_crane: model.Totals = .{},
     both_ref: model.Totals = .{},
@@ -869,6 +872,7 @@ pub fn writeIndex(w: W, site: *const Site) Error!void {
     try w.writeAll("<div class=\"frame\">\n<main class=\"doc\" id=\"main\">\n<header class=\"head\">\n<h1>Crane <span class=\"h1-rest\">Web Platform Tests Results</span></h1>\n");
     try writeHeadline(w, f);
     try writeCraneLine(w, site);
+    try writeDrawnLine(w, site);
     try w.writeAll("<p class=\"subtitle\">Crane&rsquo;s conformance record, regenerated with every run; last updated ");
     try html.longDate(w, g.at);
     try w.writeAll("</p>\n<dl class=\"head-meta\">\n<div><dt>This version</dt><dd>");
@@ -956,6 +960,26 @@ fn writeCraneLine(w: W, site: *const Site) Error!void {
     try w.writeAll(" / ");
     try html.num(w, c.subReported());
     try w.writeAll(" cases passing. They count in the 0.1 gate, never in the WPT numbers.</p>\n");
+}
+
+/// The reference tests beneath it (drawn.zig): one answer for a page, so a count of their own.
+fn writeDrawnLine(w: W, site: *const Site) Error!void {
+    const d = site.drawn orelse return;
+    try w.writeAll("<p class=\"crane-line\" id=\"reference-tests\">Reference tests, two pages drawn and their pictures compared: ");
+    try html.num(w, d.passed);
+    try w.writeAll(" / ");
+    try html.num(w, d.tests);
+    try w.writeAll(" passing, drawn on ");
+    try html.longDate(w, d.date);
+    try w.writeAll(" by Crane ");
+    try commitLink(w, d.commit);
+    try w.writeAll(". They are in none of the other numbers.");
+    if (d.alike > 0) {
+        try w.writeAll(" ");
+        try html.plural(w, d.alike, "pair whose pages both look empty is", "pairs whose pages both look empty are");
+        try w.writeAll(" not counted.");
+    }
+    try w.writeAll("</p>\n");
 }
 
 fn writeSocial(w: W, site: *const Site, f: Figures) Error!void {
@@ -1086,7 +1110,11 @@ fn writeStatus(w: W, site: *const Site, tot: model.Totals) Error!void {
         try html.plural(w, c.files, "of them one of Crane&rsquo;s own tests", "of them Crane&rsquo;s own tests");
         try w.writeAll(" (<code>crane/</code>), which the 0.1 gate counts and the WPT numbers never do");
     }
-    try w.writeAll(". Reftests and tests that need rendering or layout (<code>html/rendering/</code>, <code>canvas</code>, scrolling, focus traversal) are out of scope by design, and every total describes this scope and nothing wider.</p>\n<p><strong>About the totals.</strong> Crane passes ");
+    try w.writeAll(if (site.drawn != null)
+        ". Reference tests have a count of their own, <a href=\"#reference-tests\">at the head of this page</a>. Tests of rendering, of <code>canvas</code>, of scrolling and of focus traversal are not on this worklist"
+    else
+        ". Reftests and tests that need rendering or layout (<code>html/rendering/</code>, <code>canvas</code>, scrolling, focus traversal) are out of scope by design");
+    try w.writeAll(", and every total describes this scope and nothing wider.</p>\n<p><strong>About the totals.</strong> Crane passes ");
     try html.num(w, wpt.sub_pass);
     try w.writeAll(" of the ");
     try html.num(w, wpt.subReported());
