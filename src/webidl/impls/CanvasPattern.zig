@@ -32,6 +32,11 @@ pub const InternalState = struct {
     allocator: std.mem.Allocator,
     /// The pattern's reference to its image is this one's.
     pattern: dom.canvas_2d.Pattern,
+
+    /// Its picture counts with it alone: what a canvas has drawn with it shares that.
+    pub fn outsideBytes(self: *const InternalState) usize {
+        return if (self.pattern.image) |image| image.pixels.len else 0;
+    }
 };
 
 /// CanvasPattern's own construction steps: `args.pattern` is taken, with

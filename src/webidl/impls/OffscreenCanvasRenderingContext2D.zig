@@ -59,8 +59,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     const internal = try allocator.create(InternalState);
     errdefer allocator.destroy(internal);
     internal.* = .{ .allocator = allocator, .context = dom.canvas_2d.Context2D.init(allocator) };
-    // The context object keeps its styles' gradients and patterns.
-    internal.context.owner = .of(instance);
+    internal.context.ownedBy(instance);
     errdefer internal.context.deinit();
     // The canvas settings output bitmap initialization algorithm, given
     // the settings getContext converted (before the bitmap is made: one

@@ -167,8 +167,10 @@ pub const OutputBitmap = struct {
     origin_clean: bool = true,
     /// Of an OffscreenCanvas's that a canvas element shows (dom.canvas_frames).
     shown_by: ?Watcher = null,
+    /// The context whose it is, which has the engine count it again where there are more pixels here, or fewer (`tell`). Null for one of no object.
+    counted_by: ?Watcher = null,
 
-    /// Who hears that something else is on the bitmap.
+    /// Who hears that something else is on the bitmap, or that there is more of it.
     pub const Watcher = struct { context: *anyopaque, changed: *const fn (context: *anyopaque) void };
 
     pub fn init(allocator: std.mem.Allocator) OutputBitmap {
@@ -178,6 +180,8 @@ pub const OutputBitmap = struct {
     /// Resize to `width` x `height` of transparent black (the canvas's "set
     /// bitmap dimensions" step 2).
     pub fn resize(self: *OutputBitmap, width: u32, height: u32) void {
+        const held = self.outsideBytes();
+        defer self.tell(held);
         self.clear();
         if (width != self.width or height != self.height) self.freePixels();
         self.width = width;
@@ -205,6 +209,8 @@ pub const OutputBitmap = struct {
     pub fn painted(self: *OutputBitmap) error{OutOfMemory}![]u8 {
         const len = @as(usize, self.width) * self.height * 4;
         if (len == 0) return &.{};
+        const held = self.outsideBytes();
+        defer self.tell(held);
         if (self.pixels.len == 0) self.pixels = try platform.DecodedImage.allocPixels(self.allocator, len);
         if (self.is_precise and self.halves.len == 0) self.halves = try self.allocator.alloc([4]f16, len / 4);
         if (self.is_blank) {
@@ -391,6 +397,18 @@ pub const OutputBitmap = struct {
         self.drawing.deinit();
         self.freePixels();
         self.* = undefined;
+    }
+
+    /// Its pixels, which are as good as all that it has: what was drawn since is a list, and short.
+    pub fn outsideBytes(self: *const OutputBitmap) usize {
+        return self.pixels.len + std.mem.sliceAsBytes(self.halves).len;
+    }
+
+    /// It had `held` bytes of pixels: where that is not so any more, the engine counts its context again. Not in the context's own end, whose share the collector has
+    /// taken out already.
+    fn tell(self: *const OutputBitmap, held: usize) void {
+        if (self.outsideBytes() == held) return;
+        if (self.counted_by) |context| context.changed(context.context);
     }
 
     fn freePixels(self: *OutputBitmap) void {

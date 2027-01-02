@@ -33,27 +33,22 @@ pub const InternalState = struct {
     canvas: dom.ContextCanvas = .{},
 };
 
-const Registry = runtime.InstanceRegistry(.canvas_rendering_context_2d, InternalState);
-
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Registry.get(instance);
+    const state = instance.stateAs(State) orelse return null;
+    return state.own._internal;
 }
 
 fn getOrCreateInternal(instance: *runtime.Instance) !*InternalState {
-    if (Registry.get(instance)) |internal| {
-        return internal;
-    }
+    if (getInternal(instance)) |internal| return internal;
     // Create new internal state
     const allocator = instance.ctx.allocator;
     const internal = try allocator.create(InternalState);
-    errdefer allocator.destroy(internal);
     internal.* = .{
         .allocator = allocator,
         .context = dom.canvas_2d.Context2D.init(allocator),
     };
-    // The context object keeps its styles' gradients and patterns.
-    internal.context.owner = .of(instance);
-    try Registry.set(instance, internal);
+    internal.context.ownedBy(instance);
+    instance.getState(State).own._internal = internal;
     return internal;
 }
 
@@ -69,15 +64,13 @@ pub fn init(
 
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
-    // Clean up internal state if it exists
-    if (Registry.get(instance)) |internal| {
-        // The edge to the canvas goes with this context; the canvas itself
-        // is not touched (the collector may have freed it first).
-        internal.canvas.release(instance);
-        internal.context.deinit();
-        internal.allocator.destroy(internal);
-    }
-    Registry.remove(instance);
+    const internal = getInternal(instance) orelse return;
+    instance.getState(State).own._internal = null;
+    // The edge to the canvas goes with this context; the canvas itself
+    // is not touched (the collector may have freed it first).
+    internal.canvas.release(instance);
+    internal.context.deinit();
+    internal.allocator.destroy(internal);
 }
 
 /// The hooks this type owns: its state, which the mixins it includes reach

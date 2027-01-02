@@ -66,6 +66,11 @@ pub const Bitmap = struct {
         return copy;
     }
 
+    /// What `bitmap` holds, for the object that has it (engines/v8 interface_bindings.zig `outsideCounter`; GitHub #2732): on its way from one to another it is nobody's.
+    pub fn heldBytes(bitmap: ?*const Bitmap) usize {
+        return if (bitmap) |its| its.pixels.len else 0;
+    }
+
     pub fn destroy(self: *Bitmap) void {
         const allocator = self.allocator;
         allocator.free(self.pixels);
