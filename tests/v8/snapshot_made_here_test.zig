@@ -8,6 +8,15 @@
 //! two are the same bytes. They would not be with a callback in another's place, a
 //! template that the generator makes another way, or a stamp of other tables.
 //!
+//! Nor would they be, now and then, with worker threads (GitHub #2621): V8 gives
+//! them a part of each young collection, beside the thread that collects, and
+//! where the two overlapped some objects came into the snapshot elsewhere: once
+//! in some 400 runs on Linux, and in one of 16 first runs of a new program on a
+//! Mac. Nobody holds such an overlap by its order: a worker that did its part
+//! wholly before the other thread's, or wholly behind it, gave the usual file. So
+//! this counts what the worker threads are given while the snapshot is made, which
+//! was something every time, and has to be nothing.
+//!
 //! In every build of the tests, the thread-checked one too: a program that
 //! restored a snapshot of another table would call one callback for another.
 
@@ -27,6 +36,7 @@ test "the snapshot that the build made is the one that this program's templates 
     defer log.deinit();
     const here = try v8.snapshot_maker.make(allocator, &log);
     defer allocator.free(here);
+    try std.testing.expectEqual(0, v8.ffi.v8_test_Platform_GivenToWorkers());
 
     // The snapshot this build generated (build.zig passes its path).
     const file = try std.Io.Dir.cwd().openFile(io, @import("test_snapshot").path, .{});

@@ -2107,8 +2107,16 @@ fn makePart(c: *Context, w: *const TargetWork, part: phases.Part, pid: *std.atom
     // --libc-runtimes) is never used ("qemu-aarch64: Could not open
     // '/lib/ld-linux-aarch64.so.1'", linux-1 2026-11-27).
     if (w.t.run == .qemu) try env.append(a, try std.fmt.allocPrint(a, "QEMU_LD_PREFIX={s}", .{try w.t.qemuLdPrefix(a)}));
-    const build = try c.zigIn(w.repo, env.items, try std.mem.concat(a, []const u8, &.{ &.{ "build", step, "-j2", "--cache-dir", w.cache, "--prefix", w.zig_out }, w.args }));
+    // The program's build runs the generator of the engine's startup data once more, whatever its cache has: `finishTarget` compares.
+    try Io.Dir.cwd().createDirPath(c.io, w.zig_out);
+    const startup_again: []const []const u8 = if (part == .program) &.{ "snapshot-generator", "--", try startupAgainPath(a, w.zig_out) } else &.{};
+    const build = try c.zigIn(w.repo, env.items, try std.mem.concat(a, []const u8, &.{ &.{ "build", step, "-j2", "--cache-dir", w.cache, "--prefix", w.zig_out }, w.args, startup_again }));
     return c.make(build.cwd, build.argv, try std.fmt.allocPrint(a, "{s}/crane-{s}-{s}-{t}.build.log", .{ w.out, w.tag, w.t.name, part }), pid);
+}
+
+/// Where a target's build writes the engine's startup data a second time.
+fn startupAgainPath(a: std.mem.Allocator, zig_out: []const u8) ![]const u8 {
+    return std.fs.path.join(a, &.{ zig_out, "startup-data-again.bin" });
 }
 
 /// What is left of a target when its program and its library are made: the
@@ -2153,6 +2161,17 @@ fn finishTarget(c: *Context, w: *const TargetWork) !void {
         c.log.line("{s}: {s}", .{ t.name, problems_text.written() });
         return error.Linkage;
     }
+
+    // The engine's startup data that it starts from, and that the library's users start from, is what the generator writes again.
+    const startup_again = try startupAgainPath(a, zig_out);
+    const anew = try Io.Dir.cwd().readFileAlloc(io, startup_again, a, .limited(1 << 30));
+    const library = try std.fs.path.join(a, &.{ zig_out, "lib", "libcrane.a" });
+    for ([_][]const u8{ binary, library }, [_][]const u8{ bytes, try Io.Dir.cwd().readFileAlloc(io, library, a, .limited(4 << 30)) }) |path, held| {
+        const problem = release_checks.startupDataProblem(held, anew) orelse continue;
+        c.log.line("{s}: {s}: {s} (made again: {s})", .{ t.name, path, problem, startup_again });
+        return error.StartupData;
+    }
+    c.log.line("{s}: the program and the library hold the startup data that the generator writes again ({d} bytes)", .{ t.name, anew.len });
 
     // Run it, as the user would: here, under Rosetta, or under qemu-user.
     const log_path = try std.fmt.allocPrint(a, "{s}/crane-{s}-{s}.smoke.log", .{ out, tag, t.name });
