@@ -314,6 +314,14 @@ test "a check is asked where it has something to do" {
     try testing.expectError(error.NoSuchProgram, commandOf(arena, &web, &.{}, none));
 }
 
+test "once a day the second run of the DevTools' tests leaves nobody out" {
+    const c = for (table) |*c| {
+        if (std.mem.eql(u8, c.name, "devtools-all")) break c;
+    } else return error.NotInTheTable;
+    try testing.expect(c.stands == .behind and c.daily and c.system != .macos and c.when == .always);
+    for ([_][]const u8{ "-Dspec=devtools", "-Dpage-processes-all" }) |words| try testing.expect(std.mem.find(u8, c.command, words) != null);
+}
+
 test "what runs on hosts that stand idle follows each landing, and the standard's tests of the language alone run twice a day" {
     var n: usize = 0;
     for (table) |c| {
