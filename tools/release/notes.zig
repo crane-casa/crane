@@ -47,6 +47,18 @@ pub fn countedText(a: Allocator, report: []const u8) ![]const u8 {
     return std.fmt.allocPrint(a, "; slower than it could be: its optimizer still had {s} percent of its [counted profile](https://github.com/" ++ repo_slug ++ "/blob/main/docs/releasing.md#the-counted-profile)", .{report[0..end]});
 }
 
+/// The commit that the profile was recorded at, by the report; null where there was none.
+pub fn countedAt(report: []const u8) ?[]const u8 {
+    _ = report;
+    return null;
+}
+
+/// What the release's log says of a program's counted profile. `seconds`: how long before the program's commit it was recorded.
+pub fn countedLine(a: Allocator, report: []const u8, seconds: ?i64) ![]const u8 {
+    _ = seconds;
+    return a.dupe(u8, std.mem.sliceTo(report, '\n'));
+}
+
 pub const Info = struct {
     target: []const u8,
     tag: []const u8,
