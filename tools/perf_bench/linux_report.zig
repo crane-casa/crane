@@ -890,14 +890,14 @@ fn writeLeads(w: W, p: *const Page) !void {
 
 /// 1b. Speedometer 3.1 (GitHub #1173): the score that the benchmark works out,
 /// and the milliseconds behind it, the script's part and the part that ends
-/// once the page is drawn apart: Crane draws no page. On the Linux machine of
+/// once the page is drawn apart: nobody asks Crane for a picture there. On the Linux machine of
 /// the rounds, and on the Mac where Safari runs.
 fn writeSpeedometer(w: W, p: *const Page, in: *const Speedometer) !void {
     const arena = p.arena;
     const linux = try speedometer.Shown.of(arena, in.linux, &majors);
     const mac = try speedometer.Shown.of(arena, in.macos, &(majors ++ [_]EngineName{.safari}));
     if (linux == null and mac == null) return;
-    try w.writeAll("<section id=\"speedometer\"><h2>Speedometer 3.1</h2>\n<p class=\"cap\">The benchmark that the makers of Chrome, Firefox and Safari agree on. Crane lays a page out and does not paint it, so the script&rsquo;s part is the fair comparison.</p>\n");
+    try w.writeAll("<section id=\"speedometer\"><h2>Speedometer 3.1</h2>\n<p class=\"cap\">The benchmark that the makers of Chrome, Firefox and Safari agree on. Crane paints a page when somebody asks for its picture, and here nobody does; the others paint each frame. So the script&rsquo;s part is the fair comparison.</p>\n");
     if (linux) |*s| try writeSpeed(w, arena, s, false);
     if (mac) |*s| try writeSpeed(w, arena, s, true);
     try w.writeAll("</section>\n");
@@ -996,9 +996,18 @@ fn writeSuite(w: W, p: *const Page, comptime kind: suites.Suite, in: *const Suit
     const mac = try suites.Shown.of(arena, in.macos, &(majors ++ [_]EngineName{.safari}));
     if (linux == null and mac == null) return;
     try w.writeAll(switch (kind) {
-        .jetstream => "<section id=\"jetstream\"><h2>JetStream 3</h2>\n<p class=\"cap\">JavaScript and WebAssembly alone: 77 programs that compute and draw nothing. The benchmark is by the makers of Safari, Chrome and Firefox.</p>\n",
-        .motionmark => "<section id=\"motionmark\"><h2>MotionMark 1.3.2</h2>\n<p class=\"cap\">How much a page can draw on a canvas in time for each frame, test by test. Of its eight tests Crane has no figure where it does not draw yet what the test shows.</p>\n",
+        .jetstream => "<section id=\"jetstream\"><h2>JetStream 3</h2>\n<p class=\"cap\">JavaScript and WebAssembly alone: 77 programs that compute and draw nothing. The benchmark is by the makers of Safari, Chrome and Firefox. ",
+        .motionmark => "<section id=\"motionmark\"><h2>MotionMark 1.3.2</h2>\n<p class=\"cap\">How much a page can draw in time for each frame. Of its eight tests only Images is run, in every browser: it works on the pixels of a canvas. Crane paints anything else when somebody asks for the picture, and here nobody does, so its figure in the other seven would be of work left out. Crane draws with the processor.</p>\n",
     });
+    if (kind == .jetstream) {
+        try w.writeAll("Crane and Chrome run the same JavaScript engine, V8");
+        if ((if (linux) |s| s else mac.?).now.engine.v8) |v8| {
+            try w.writeAll(" (Crane&rsquo;s is ");
+            try html.text(w, std.mem.sliceTo(v8, ' '));
+            try w.writeAll(")");
+        }
+        try w.writeAll(", so between these two it shows how the engine is built and set up.</p>\n");
+    }
     if (linux) |*s| try writeSuiteOf(w, arena, kind, s, false);
     if (mac) |*s| try writeSuiteOf(w, arena, kind, s, true);
     try w.writeAll("</section>\n");
