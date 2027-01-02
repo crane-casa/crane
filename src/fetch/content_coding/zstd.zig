@@ -49,6 +49,8 @@ pub const Decoder = struct {
     allocator: Allocator,
     /// Input not handed to the decoder yet.
     pending: std.ArrayListUnmanaged(u8) = .empty,
+    /// The sink had enough: some of `pending` can be decoded.
+    is_held: bool = false,
     phase: union(enum) {
         /// A frame's magic is next (or the body's end).
         magic,
@@ -86,6 +88,7 @@ pub const Decoder = struct {
     }
 
     pub fn push(self: *Decoder, bytes: []const u8, sink: Sink) Error!void {
+        self.is_held = false;
         try self.pending.appendSlice(self.allocator, bytes);
         var used: usize = 0;
         defer {
@@ -110,6 +113,10 @@ pub const Decoder = struct {
                 .frame => |*frame| {
                     const n = try self.block(frame, available, sink) orelse return;
                     used += n;
+                    if (sink.hasEnough()) {
+                        self.is_held = true;
+                        return;
+                    }
                 },
             }
         }

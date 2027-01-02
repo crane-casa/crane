@@ -109,6 +109,8 @@ pub const Decoder = struct {
     /// Where in `pending` the next unread byte is (outside the inflater's
     /// calls, which move `input.seek`).
     start: usize = 0,
+    /// The sink had enough: there is more to decode, of what was read or of `pending`.
+    is_held: bool = false,
     input: std.Io.Reader,
     inflater: flate.Decompress,
     window: []u8,
@@ -185,6 +187,7 @@ pub const Decoder = struct {
         // After the stream's end everything is ignored (see the file's
         // comment).
         if (self.phase == .done) return;
+        self.is_held = false;
         try self.pending.appendSlice(self.allocator, bytes);
         work: while (true) switch (self.phase) {
             .header => if (!try self.header()) break :work,
@@ -321,7 +324,11 @@ pub const Decoder = struct {
                 try sink.write(sink.context, produced);
             }
             switch (progress.status) {
-                .need_output => continue,
+                .need_output => {
+                    if (!sink.hasEnough()) continue;
+                    self.is_held = true;
+                    return false;
+                },
                 .need_input => {
                     // Chromium stops sniffing once enough has come without
                     // a failure.
@@ -437,6 +444,10 @@ pub const Decoder = struct {
                 };
                 self.phase = .trailer;
                 return true;
+            }
+            if (produced.len > 0 and sink.hasEnough()) {
+                self.is_held = true;
+                return false;
             }
             // A call that read nothing and wrote nothing is out of input.
             if (produced.len == 0 and self.input.seek == seek and self.inflater.consumed_bits == checkpoint.consumed_bits) return false;

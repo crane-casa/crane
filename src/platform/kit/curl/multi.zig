@@ -62,6 +62,9 @@ extern fn curl_easy_getinfo(handle: ?*CURL, info: c_uint, ...) c_uint;
 
 const CURLM_OK: c_int = 0;
 
+/// What a write callback answers that takes nothing for now (CURL_WRITEFUNC_PAUSE): the transfer waits until `setReceiving`, and the same bytes come again, with what came behind them.
+pub const write_waits: usize = 0x10000001;
+
 /// CURLcode values a driver of transfers names: the clean end, the failure a
 /// transfer the multi handle refused ends with, and the end of one that its
 /// driver gives up (CURLE_ABORTED_BY_CALLBACK).
