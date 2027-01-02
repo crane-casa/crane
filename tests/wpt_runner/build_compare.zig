@@ -1315,6 +1315,37 @@ test "a difference the list names is known; one it does not is NEW; a listed one
     try testing.expectEqual(@as(usize, 1), v2.stale.len);
 }
 
+test "a listed difference whose file neither run had is no answer: not stale, not clean, and one line of the report (GitHub #2740)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var production: Run = .{};
+    var bug_finding: Run = .{};
+    for ([_]*Run{ &production, &bug_finding }) |run| for ([_][]const u8{ "dom/a.html", "url/b.any.js" }) |path| try run.files.put(a, path, .ok);
+    var diag: KnownDiagnostic = .{};
+    const not_run = "/html/c.html\tx\tPASS\tFAIL\t#1\te\n/url/c.any.worker.html\tx\tPASS\tFAIL\t#1\te\ndom/c.html\t*\tOK\tTIMEOUT\t#1\te\n/sw/c.html\tx\tPASS|FAIL\tPASS|FAIL\t#1\te\n";
+    const partial = try reportOf(a, &production, &bug_finding, try parseKnown(a, not_run, &diag), null, null, "");
+    try testing.expectEqual(@as(usize, 0), partial.verdict.stale.len);
+    // No report says of it that it was clean: `--history` counts that.
+    try testing.expectEqual(@as(usize, 0), partial.verdict.intermittent.len);
+    var written: std.Io.Writer.Allocating = .init(a);
+    try partial.write(&written.writer);
+    try testing.expect(std.mem.indexOf(u8, written.written(), "(0 known, 0 NEW, 0 STALE)") != null);
+    try testing.expect(std.mem.indexOf(u8, written.written(), "4 known difference(s) of files that were not run: nothing is said of them (first: /html/c.html)\n") != null);
+    // A file that was run answers, by its own name, by the address that the suite makes of it, and with a variant.
+    const ran = "/dom/a.html\tx\tPASS\tFAIL\t#1\te\n/url/b.any.worker.html?1-10\tx\tPASS\tFAIL\t#1\te\ndom/a.html\t*\tOK\tTIMEOUT\t#1\te\n";
+    const whole = try reportOf(a, &production, &bug_finding, try parseKnown(a, ran, &diag), null, null, "");
+    try testing.expectEqual(@as(usize, 3), whole.verdict.stale.len);
+    var said: std.Io.Writer.Allocating = .init(a);
+    try whole.write(&said.writer);
+    try testing.expect(std.mem.indexOf(u8, said.written(), "were not run") == null);
+    // One that a single run had is a difference as before, and its line stands for it.
+    try production.files.put(a, "dom/c.html", .ok);
+    const one = try reportOf(a, &production, &bug_finding, try parseKnown(a, "dom/c.html\t*\tOK\tMISSING\t#1\te\n", &diag), null, null, "");
+    try testing.expectEqual(@as(usize, 1), one.verdict.known);
+    try testing.expectEqual(@as(usize, 0), one.verdict.new.len + one.verdict.stale.len);
+}
+
 test "a timing-bound difference lists the statuses each run takes, and is neither new when seen nor stale when not" {
     // Firefox metadata's `expected: [PASS, FAIL]`: a subtest that hinges on a
     // sub-tick gap passes or fails in either build (tools/wpt_loss_dispositions.txt
