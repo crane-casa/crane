@@ -160,6 +160,12 @@ zig build wpt -- url/url-constructor.any.js
 zig build wpt -- streams/readable-streams/
 ```
 
+### What One File Leaves for the Next
+
+The runner drives the `crane` beside it, a browser for each of its processes, which has every file in one browser context, a window each: a font, a cached answer, a connection and what a page stored are there for the next file, as in the browsers' own runner. Before each file the windows, the cookies, the control of cookies and the permissions of the earlier ones go. A browser ends after a file that timed out, that erred, or that left a service worker registered.
+
+The clipboard is not emptied. No command of the DevTools protocol does that, and nothing hangs on it: the 457 files of `clipboard-apis`, `editing`, `selection` and `html/editing` and every other one that names the clipboard, paste or `execCommand` of copy and cut had the same 143,599 results beside a runner that empties it, one after the other, in the list's order and in two shuffled ones (January 2, 2027; GitHub #2040).
+
 ### With a Collection Wherever Memory Is Asked For
 
 V8 collects where something is allocated and no room is left: in the middle of any function of the V8 adapter, but once in millions of its calls. A function that has an object by a handle that keeps nothing, or by its address, and allocates before it reads it, works in every test and ends the browser on some page, some day (GitHub #1645). These two options build a runner that collects at one in so many of the places where the adapter allocates:

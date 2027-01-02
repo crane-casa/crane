@@ -345,6 +345,9 @@ pub const LibcurlBackend = struct {
         /// How many of them before the transfer was last added to the network thread's handle
         /// (`Transfer.requestIsOut`).
         sent_before: u32 = 0,
+        /// When curl began with the transfer, and when it was about to send the request last, by the platform's monotonic clock. 0: not yet.
+        began_ns: u64 = 0,
+        sending_ns: u64 = 0,
         /// `NetworkRequest.isSafe`, for `mayGoOutAgain`.
         safe: bool = false,
         /// `NetworkRequest.early`: no request goes out (`beforeEachRequest`).
@@ -610,6 +613,7 @@ pub const LibcurlBackend = struct {
         // backoff; libcurl itself resends a request once on a reused
         // connection that died before any response, as Chromium does, and
         // `requests_sent` counts it).
+        transfer.begins();
         const result = if (self.blocking) |blocking| self.performUntilOver(transfer, blocking) else curl.easy_perform(transfer.handle);
         self.requests_sent = transfer.requestsSent();
         defer self.framing = transfer.framingBytes();
@@ -963,6 +967,7 @@ const ConnectionMeasures = struct {
 
     fn of(transfer: *const Transfer) ConnectionMeasures {
         const handle = transfer.handle;
+        const ctx = &transfer.ctx;
         var namelookup_time: f64 = 0;
         _ = curl.easy_getinfo(handle, curl.CURLINFO_NAMELOOKUP_TIME, &namelookup_time);
         var connect_time: f64 = 0;
@@ -977,7 +982,10 @@ const ConnectionMeasures = struct {
             .dns_lookup_time_ms = namelookup_time * 1000,
             .connect_time_ms = connect_time * 1000,
             .app_connect_time_ms = appconnect_time * 1000,
-            .pretransfer_time_ms = pretransfer_time * 1000,
+            // Resource Timing's requestStart: the time right before the request is sent. curl notes its own only when it has sent it (lib/multi.c:
+            // multi_do, then before_perform), and all that the thread did or waited for in between would be in it (GitHub #2685). So it is what the
+            // clock said before (`beforeEachRequest`). curl's is a limit: it began after ours did, and of a request that is sent again it has the ways of both.
+            .pretransfer_time_ms = if (ctx.sending_ns == 0) pretransfer_time * 1000 else @min(pretransfer_time * 1000, @max(nsToMs(ctx.sending_ns -| ctx.began_ns), connect_time * 1000, appconnect_time * 1000)),
             .connection_reused = num_connects == 0,
         };
     }
@@ -1131,10 +1139,17 @@ pub const Transfer = struct {
         kit_curl.options.trackHandshakes(self.handle, &self.ctx.handshakes);
     }
 
+    /// curl gets it now.
+    fn begins(self: *Transfer) void {
+        self.ctx.began_ns = platform.monotonicNow().ns;
+        self.ctx.sending_ns = 0;
+    }
+
     /// Before the network thread adds it, for the first time or again: a TLS handshake that was
     /// under way as it was taken off (NetworkThread.joinSession, endThrottles) is over. Else its
     /// next connection would end at that one's cap.
     pub fn beginsAnew(self: *Transfer) void {
+        self.begins();
         self.ctx.sent_before = self.ctx.requests_sent;
         self.ctx.tls_seen = self.ctx.handshakes.begun;
         self.ctx.tls_started_ns = 0;
@@ -2029,6 +2044,7 @@ fn beforeEachRequest(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_i
     if (goes and !ctx.early) {
         ctx.requests_sent +|= 1;
         ctx.sent_on = kit_curl.multi.connectionId(ctx.easy.?);
+        defer ctx.sending_ns = platform.monotonicNow().ns;
         if (ctx.tells_details) {
             if (ctx.certificate) |*before| before.deinit(ctx.allocator);
             ctx.certificate = kit_curl.tls_session.peerOf(@ptrCast(ctx.easy.?), ctx.allocator) catch null;

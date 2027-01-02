@@ -435,7 +435,7 @@ pub const NetworkResponse = struct {
     connect_time_ms: f64 = 0,
     /// Time when TLS handshake completed (0 for non-HTTPS)
     app_connect_time_ms: f64 = 0,
-    /// Time when request was ready to transfer
+    /// Time when the request was about to be sent
     pretransfer_time_ms: f64 = 0,
     /// Time spent in redirects (when following redirects)
     redirect_time_ms: u64 = 0,

@@ -1458,6 +1458,16 @@ fn isFullSha(s: []const u8) bool {
     return true;
 }
 
+/// How long before the commit that is built `commit` was made, in seconds; null where nobody can say: the clone has its own commit alone, so that one is fetched.
+fn secondsBefore(c: *Context, commit: ?[]const u8) ?i64 {
+    const other = commit orelse return null;
+    c.exec(c.paths.repo, &.{ "git", "fetch", "--quiet", "--depth", "1", "origin", other }) catch return null;
+    var at: [2]i64 = undefined;
+    for (&at, [_][]const u8{ other, "HEAD" }) |*seconds, which|
+        seconds.* = std.fmt.parseInt(i64, c.capture(c.paths.repo, &.{ "git", "log", "-1", "--format=%ct", which }) catch return null, 10) catch return null;
+    return at[1] - at[0];
+}
+
 /// Whether `commit` is `head` or behind it, in the history at `dir`: a commit
 /// that this history does not have is not.
 fn hasCommit(c: *Context, dir: []const u8, commit: []const u8, head: []const u8) !bool {
@@ -2235,7 +2245,7 @@ fn finishTarget(c: *Context, w: *const TargetWork) !void {
     // What its optimizer had of the counted profile, by the build's report. An
     // old one stops nothing ([ruling rel805-18]): it is said here and in the notes.
     const counted = Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ zig_out, "bin", try std.fmt.allocPrint(a, "{s}.counted", .{channel.binaryName()}) }), a, .limited(1 << 16)) catch "no report of its counted profile\n";
-    c.log.line("{s}: {s}", .{ t.name, std.mem.sliceTo(counted, '\n') });
+    c.log.line("{s}: {s}", .{ t.name, try notes_text.countedLine(a, counted, secondsBefore(c, notes_text.countedAt(counted))) });
     const summary_line = try std.fmt.allocPrint(a, "{s}{s}{s}", .{
         try notes_text.summaryLine(a, cross, floor_text, ran),
         if (signed) "; signed (Developer ID) and notarized" else "",

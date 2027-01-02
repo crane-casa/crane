@@ -3088,7 +3088,10 @@ pub const HasCache = struct {
             /// match that leaves no mark (`StateReads.non_subject`, `checks`).
             non_subject: bool = false,
             checks: bool = false,
-            _: u4 = 0,
+            /// Of such a list too: by a match that says which values it read that are not the path's (`Matcher.mentions`), for the other elements of the path. Another one
+            /// does not say it, and of its answer nobody would know (GitHub #2688).
+            says_values: bool = false,
+            _: u3 = 0,
         };
     };
 
@@ -5151,6 +5154,7 @@ const Matcher = struct {
                     if (self.has_cache) |cache| {
                         const shadow = self.treeShadow() orelse break :blk false;
                         if (shadow.host != subject.node) break :blk false;
+                        if (self.isCheck()) break :blk self.matchesHostHas(subject, list);
                         break :blk if (self.state_reads == null) self.matchesHasQueried(cache, subject.node, shadow.root, list) else self.matchesHasCached(cache, subject.node, shadow.root, list);
                     }
                     break :blk self.matchesHostHas(subject, list);
@@ -5455,7 +5459,7 @@ const Matcher = struct {
             // alone costs one test here and is the code it was before #622
             // (GitHub #636: 7 instructions a call and about one an element
             // walked on a subject-only query).
-            .Has => |list| if (self.has_cache) |cache|
+            .Has => |list| if (self.isCheck()) self.matchesHas(node, list) else if (self.has_cache) |cache|
                 (if (self.state_reads == null) self.matchesHasQueried(cache, node, null, list) else self.matchesHasCached(cache, node, null, list))
             else
                 self.matchesHas(node, list),
@@ -5554,6 +5558,13 @@ const Matcher = struct {
         return self.matchesListNonSubject(.{ .node = host }, list);
     }
 
+    /// Debug builds: a check of an answer that a style match has by another way. It reports nothing that it reads, so what it finds of a :has() is not kept beside
+    /// the answers of those who do: whoever had it from there would not know what it hangs on (GitHub #2688). In any other build there is none.
+    // inline: in a build that ships its answer is known as the caller is compiled, and neither asks
+    inline fn isCheck(self: *const Matcher) bool {
+        return debug_checks and self.state_reads == null and !self.class_ids;
+    }
+
     /// Selectors 4 4.5 :has(): one of the relative selectors matches an
     /// element when anchored at `node`. The walk alone, for a :has()
     /// evaluated with no HasCache open: the code it was before #622 (GitHub
@@ -5565,15 +5576,6 @@ const Matcher = struct {
         return anchored.relativeMatches(node, list);
     }
 
-    /// `anchor`'s :has(`list`) - the featureless host's, whose shadow tree
-    /// `host_root` is, for `:host:has()` - while `cache` is open: a kept
-    /// result and the states its walk read, or a walk whose result and
-    /// reads are kept. The anchor's own flags were recorded before
-    /// (recordHas, recordHostHas), on a hit as on a walk, as all three
-    /// engines set theirs before the lookup; the flags a walk sets on the
-    /// elements it visits are never cleared
-    /// (element_style.ElementStyle.Structure), so a hit needs none of them
-    /// again.
     /// `matchesList` of a list that is deep: each of them is asked for an element once, and its answer kept with those of :has(). A rule names its
     /// parent's list in two places, or asks the elements above for it one after another, and so does its parent: each rule around it would be as much work
     /// again as all that are further out, 2 to the 75th for the most that a sheet may have in one another (GitHub #2665). So a match is at most each of those
@@ -5601,6 +5603,7 @@ const Matcher = struct {
                 .featureless = subject.featureless,
                 .non_subject = if (self.state_reads) |reads| reads.non_subject != 0 else false,
                 .checks = if (debug_checks) (if (self.state_reads) |reads| reads.checks else false) else false,
+                .says_values = self.mentions != null,
             },
         };
         if (cache.get(key)) |value| {
@@ -5627,6 +5630,15 @@ const Matcher = struct {
         return value.matched;
     }
 
+    /// `anchor`'s :has(`list`) - the featureless host's, whose shadow tree
+    /// `host_root` is, for `:host:has()` - while `cache` is open: a kept
+    /// result and the states its walk read, or a walk whose result and
+    /// reads are kept. The anchor's own flags were recorded before
+    /// (recordHas, recordHostHas), on a hit as on a walk, as all three
+    /// engines set theirs before the lookup; the flags a walk sets on the
+    /// elements it visits are never cleared
+    /// (element_style.ElementStyle.Structure), so a hit needs none of them
+    /// again.
     noinline fn matchesHasCached(self: *const Matcher, cache: *HasCache, anchor: *NodeBase, host_root: ?*NodeBase, list: *const SelectorList) bool {
         // Kept only when the :has() is evaluated on an element other than
         // the one being styled - left of a combinator, or in an argument
@@ -5677,6 +5689,8 @@ const Matcher = struct {
             break :blk &own;
         } else null;
         const matched = if (host_root) |root| self.walkHostHasWith(root, anchor, list, walk_reads) else self.walkHasWith(anchor, list, walk_reads);
+        // (Whatever its argument asks for: the :has() itself is read beyond the path, as `recordPseudoClassRead` and `matchesFeaturelessCompound` have noted.)
+        own.beyond_path = true;
         const value = HasCache.Value.of(matched, own);
         if (self.state_reads) |reads| value.giveTo(reads);
         cache.fillAfter(kept, free, key, value);
@@ -5724,6 +5738,7 @@ const Matcher = struct {
         } else null;
         const matched = if (host_root) |root| checker.walkHostHasWith(root, anchor, list, check_reads) else checker.walkHasWith(anchor, list, check_reads);
         if (matched != value.matched) invariant.fail(@src(), "a kept :has() result differs from a walk of its argument now");
+        scratch.beyond_path = true;
         if (self.state_reads != null and @as(u8, @bitCast(HasCache.Value.of(matched, scratch))) != @as(u8, @bitCast(value)))
             invariant.fail(@src(), "a kept :has() result reads other states than a walk of its argument now");
     }
