@@ -99,6 +99,11 @@ pub fn runnerRoot(exe: []const u8) ?[]const u8 {
     return std.fs.path.dirname(zig_out) orelse ".";
 }
 
+/// Whether a runner that says `capabilities` has the option `--first`.
+pub fn opensFirstPage(capabilities: []const u8) bool {
+    return std.mem.indexOf(u8, capabilities, "first-page") != null;
+}
+
 /// Where a repeat series keeps its files, under the `--output` directory.
 pub const Layout = struct {
     output_dir: []const u8,
@@ -604,6 +609,12 @@ const testing = std.testing;
 fn depthBelow(dir: []const u8, path: []const u8) usize {
     std.debug.assert(std.mem.startsWith(u8, path, dir));
     return std.mem.count(u8, std.mem.trimStart(u8, path[dir.len..], "/"), "/");
+}
+
+test "a runner opens a first page when its capabilities say so" {
+    try std.testing.expect(opensFirstPage("shared-queue server-places first-page\n"));
+    try std.testing.expect(!opensFirstPage("shared-queue stop-file resume\n"));
+    try std.testing.expect(!opensFirstPage(""));
 }
 
 test "a repetition's files live under <output>/repeat/<k>/, below where the progress report reads" {
