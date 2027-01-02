@@ -1687,6 +1687,11 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
     // of LLVM on the largest of four parts, and on that of 64. The build says so when a step took
     // more, and runs two beside each other only where the machine has the memory for both.
     const Memory = struct { analysis: u64, of_four: u64, of_many: u64 };
+    // The analyses without names were seen again on January 2, 2027, in some hundred runs on each of six machines
+    // (GitHub #2668): 5.1 GB for the engine's own tests and 5.6 for a program with every directory's, which
+    // have the whole adapter in them, and 3.6 at the most for each other one. That is how many stand side by side
+    // in a landing's run: fourteen of its fifteen programs are others.
+    const of_others = 4_400_000_000;
     const bare: Memory = .{ .analysis = 6_300_000_000, .of_four = 4_000_000_000, .of_many = 900_000_000 };
     const with_names: Memory = .{ .analysis = 8_000_000_000, .of_four = 6_100_000_000, .of_many = 1_800_000_000 };
     const thread_checked: Memory = .{ .analysis = 8_000_000_000, .of_four = 5_800_000_000, .of_many = 1_800_000_000 };
@@ -1700,7 +1705,10 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
         // One that stays marks functions that the thread checker then leaves out (stay.zig).
         made.stay = stay and !checked;
         const memory = if (checked) thread_checked else if (root.strip != true) with_names else bare;
-        made.analysis_memory = memory.analysis;
+        const engines = if (engine.facts.tests) |tests| test_suites.isSuiteOf(program.name, tests.dir) else false;
+        // (A compiler that stays holds what it knows for the next edit, and was not seen.)
+        const is_other = program.kind == .@"test" and !checked and root.strip == true and !stay and !engines and !std.mem.eql(u8, program.name, "tests");
+        made.analysis_memory = if (is_other) of_others else memory.analysis;
         // What a part holds goes with its size, down to one with some of the largest functions.
         made.llvm_memory = memory.of_many + (memory.of_four -| memory.of_many) * 4 / parts;
         _ = made.make(program);
