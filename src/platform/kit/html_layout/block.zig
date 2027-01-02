@@ -2030,10 +2030,13 @@ pub const Midway = struct {
         const most = by_ratio orelse if (largest < std.math.inf(f64)) largest else level.specified_height;
         const scratch = try ctx.scratch.enter();
         defer scratch.leave();
+        // (The columns of a fieldset that says 0 are as high as if it said nothing: they are in the box of its contents, and would be 1 px high, with what cannot be parted over that. Chrome 160, and Firefox 162 and Safari 27.3
+        // in most of it: columns_test.zig.)
+        const says_none = tree.get(index).html_role == .fieldset and level.specified_height == 0;
         const out = try columns.layOut(ctx, scratch.allocator(), index, .{
             .height = contents,
-            .limit = most,
-            .definite = level.specified_height != null or by_ratio != null,
+            .limit = if (says_none) null else most,
+            .definite = !says_none and (level.specified_height != null or by_ratio != null),
             .asked = level.child_available.baseline,
         });
         const box = tree.get(index);

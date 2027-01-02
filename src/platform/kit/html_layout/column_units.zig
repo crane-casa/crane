@@ -326,8 +326,55 @@ pub const List = struct {
         const first = self.flows.items[id].first;
         const units = self.units.items;
         if (units[first].kind != .begin) return;
-        const rest = &units[units[first].link - 1];
+        const rest = &units[self.restOf(first)];
         if (rest.kind == .rest) rest.margin += more;
+    }
+
+    /// What `wholeFrom` says; `least`: and how high the first of the lines is alone.
+    pub const Whole = struct {
+        height: f64 = 0,
+        least: f64 = 0,
+
+        fn both(height: f64) Whole {
+            return .{ .height = height, .least = height };
+        }
+    };
+
+    /// How high that is which begins with unit `from` and that no column parts unless it has to: a box that is whole or is not to be parted, and as many lines as are to be together. `to`: where the flow ends that it is in, which may have
+    /// nothing in it.
+    pub fn wholeFrom(self: *const List, from: u32, to: u32) Whole {
+        if (from >= to) return .{};
+        const units = self.units.items;
+        const begins = units[from].top;
+        var i = from;
+        while (i < to) : (i += 1) switch (units[i].kind) {
+            .begin => if (self.avoidsBreak(self.tree.get(units[i].box))) return .both(units[units[i].link].bottom - begins),
+            .solid, .frame => return .both(units[i].bottom - begins),
+            .line => {
+                const run = &self.runs.items[units[i].link];
+                const all = run.units.len;
+                const count = if (all < run.orphans + run.widows) all else run.orphans;
+                return .{ .height = units[if (count > 0 and run.from(i) == 0) run.units[count - 1] else i].bottom - begins, .least = units[i].bottom - begins };
+            },
+            .beside => {
+                var out: Whole = .{};
+                for (self.flows.items[units[i].link..][0..units[i].count]) |*flow| {
+                    const one = self.wholeFrom(flow.first, flow.last);
+                    const down = units[i].top - begins;
+                    out = .{ .height = @max(out.height, down + one.height), .least = @max(out.least, down + one.least) };
+                }
+                return out;
+            },
+            else => return .{},
+        };
+        return .{};
+    }
+
+    /// The unit before the bottom of the box that unit `begin` begins, where its `.rest` is if it has one: the padding of a fieldset is between the two.
+    pub fn restOf(self: *const List, begin: u32) u32 {
+        const before = self.units.items[begin].link - 1;
+        const unit = &self.units.items[before];
+        return if (unit.kind == .frame and unit.parent == begin and self.units.items[before - 1].kind == .rest) before - 1 else before;
     }
 
     /// The units of the flows from `from` on, and of those that are met in them.
@@ -570,7 +617,11 @@ pub const List = struct {
         if (rests) _ = try self.append(.{ .kind = .rest, .avoid = in_it, .box = index, .parent = begin, .link = beside, .top = if (is_grid) content_end else inner_top, .bottom = inner_bottom, .margin = least, .margin_above = margins, .fills = is_parted, .most = most, .is_below = is_grid });
         // "Between the block-end content edge ... and the block-end edge" there is no place for a
         // break (CSS Fragmentation 3 4.1), but behind a height that may be parted.
-        const end = try self.append(.{ .kind = .end, .fills = rests, .appeal = .last_resort, .avoid = in_it, .box = index, .parent = begin, .link = begin, .top = ends - below, .bottom = ends });
+        // (The padding of a fieldset is of the box that its contents are in, "the anonymous fieldset content box", and the border is its own: HTML 15.3.12. So a column may end between the two. Chrome 160, Firefox 162 and
+        // Safari 27.3.)
+        const in_contents = if (box.html_role == .fieldset and !is_high and !is_parted and most == null and !box.style.frames_each_piece and border[bottom] > 0) box.padding[bottom] else 0;
+        if (in_contents > 0) _ = try self.append(.{ .kind = .frame, .appeal = .last_resort, .avoid = in_it, .box = index, .parent = begin, .top = ends - below, .bottom = ends - border[bottom] });
+        const end = try self.append(.{ .kind = .end, .fills = rests, .appeal = .last_resort, .avoid = in_it, .box = index, .parent = begin, .link = begin, .top = ends - below + in_contents, .bottom = ends });
         self.units.items[begin].link = end;
         if (what == .table and !self.is_paper) try self.repeats_(begin);
         if (box.style.frames_each_piece and (above != 0 or below != 0)) self.has_frames = true;
