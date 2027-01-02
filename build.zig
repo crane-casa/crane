@@ -3724,19 +3724,25 @@ fn addPageProcessesRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.
     run.addArg(b.fmt("--batch={d}", .{launch.batch orelse config.batch}));
     if (config.jobs orelse launch.jobs) |jobs| run.addArg(b.fmt("--jobs={d}", .{jobs}));
     if (launch.chance_runs != 0) run.addArg(b.fmt("--chance-runs={d}", .{launch.chance_runs}));
-    run.addArg(b.fmt("--launch-seed={s}", .{launch.seed}));
+    isSecondRunOf(b, run, plain, launch.seed);
     run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
     addDeclaredTests(b, run, "", config);
     run.addArg(b.fmt("--out=tmp/test-launch/{s}.page-processes.jsonl", .{name}));
     run.addArg(b.fmt("--timings=tmp/test-launch/{s}.jsonl", .{name}));
     run.addArg("--child-env=CRANE_TEST_PAGE_PROCESSES=1");
-    run.addPrefixedFileArg("--asked-of=", plain.addPrefixedOutputFileArg("--asked-note=", "asked.txt"));
     if (launch.page_processes_all) run.addArg("--asked-all");
     addSuiteRuntimeInputs(b, run, launch, name, &.{});
     run.setCwd(b.path("."));
     if (std.mem.eql(u8, launch.seed, "random")) run.has_side_effects = true;
     launch.second_runs.append(b.allocator, run) catch @panic("OOM");
     return run;
+}
+
+/// `run` has the tests of `first` once more, with a setting that they ask the test runner for, and leaves out who did not: `first` leaves a note of that
+/// (tools/test_launcher/asked.zig). `seed`: -Dlaunch-seed, of both.
+fn isSecondRunOf(b: *std.Build, run: *std.Build.Step.Run, first: *std.Build.Step.Run, seed: []const u8) void {
+    run.addArg(b.fmt("--launch-seed={s}", .{seed}));
+    run.addPrefixedFileArg("--asked-of=", first.addPrefixedOutputFileArg("--asked-note=", "asked.txt"));
 }
 
 /// The crane CLI over the shared graph.
@@ -5105,24 +5111,29 @@ pub fn build(b: *std.Build) void {
             launcher_tests_step.dependOn(&run.step);
         }
         // The two runs of a suite, with a fixture in which eight tests ask, never ask, fail or are
-        // skipped: who passed in the first and never asked is left out of the second; behind the
-        // note of another seed nobody is; and with --asked-all one who never asked and does
-        // otherwise there fails it.
-        const first_run = b.addRunArtifact(launcher);
-        const note_of_who_asked = first_run.addPrefixedOutputFileArg("--asked-note=", "asked.txt");
+        // skipped: who passed in the first and never asked is left out of the second, also where each
+        // run draws its seed (-Dlaunch-seed=random, as in front of a landing); behind the note of
+        // another seed nobody is; and with --asked-all one who never asked and does otherwise there
+        // fails it.
         const in_processes = [_][]const u8{ "--child-env=CRANE_TEST_PAGE_PROCESSES=1", "--child-env=FIXTURE_IS_IN_PROCESSES=1" };
-        for ([_]struct { said: []const u8, run: *std.Build.Step.Run, args: []const []const u8 = &in_processes, seed: []const u8 = "7", says: []const []const u8 }{
-            .{ .said = "first run", .run = first_run, .args = &.{}, .says = &.{"PASS 6  SKIP 1  FAIL 1 "} },
-            .{ .said = "second run", .run = b.addRunArtifact(launcher), .says = &.{ "3 tests are left out, for they never asked; ", "PASS 3  SKIP 1  FAIL 1 " } },
-            .{ .said = "second run with another seed", .run = b.addRunArtifact(launcher), .seed = "8", .says = &.{ "nobody is left out, for the first run's note of who asked says nothing: it is of another program, another seed", "PASS 5  SKIP 1  FAIL 2 " } },
-            .{ .said = "second run with all tests", .run = b.addRunArtifact(launcher), .args = &(in_processes ++ .{"--asked-all"}), .says = &.{ "does otherwise in the second run, and never asks passed in the first run and never asked, and here it is FAIL", "PASS 5  SKIP 1  FAIL 2 " } },
+        for ([_]struct { said: []const u8, first_seed: []const u8 = "7", seed: []const u8 = "7", args: []const []const u8 = &in_processes, says: []const []const u8 }{
+            .{ .said = "second run", .says = &.{ "3 tests are left out, for they never asked; ", "PASS 3  SKIP 1  FAIL 1 " } },
+            .{ .said = "second run, with a seed that is drawn", .first_seed = "random", .seed = "random", .says = &.{ "3 tests are left out, for they never asked; ", "PASS 3  SKIP 1  FAIL 1 ", "its seed is the first run's" } },
+            .{ .said = "second run with another seed", .seed = "8", .says = &.{ "nobody is left out, for the first run's note of who asked says nothing: it is of another program, another seed", "PASS 5  SKIP 1  FAIL 2 " } },
+            .{ .said = "second run with all tests", .args = &(in_processes ++ .{"--asked-all"}), .says = &.{ "does otherwise in the second run, and never asks passed in the first run and never asked, and here it is FAIL", "PASS 5  SKIP 1  FAIL 2 " } },
         }) |case| {
-            const run = case.run;
+            const first = b.addRunArtifact(launcher);
+            first.setName(b.fmt("the launcher's fixture of who asks, the run before the {s}", .{case.said}));
+            first.addArtifactArg(asked_fixture);
+            first.addArgs(&.{ "--batch=1", b.fmt("--launch-seed={s}", .{case.first_seed}) });
+            first.expectStdOutMatch("PASS 6  SKIP 1  FAIL 1 ");
+            first.expectExitCode(1);
+            const run = b.addRunArtifact(launcher);
             run.setName(b.fmt("the launcher's fixture of who asks, {s}", .{case.said}));
             run.addArtifactArg(asked_fixture);
-            run.addArgs(&.{ "--batch=1", b.fmt("--launch-seed={s}", .{case.seed}) });
+            run.addArg("--batch=1");
+            isSecondRunOf(b, run, first, case.seed);
             run.addArgs(case.args);
-            if (run != first_run) run.addPrefixedFileArg("--asked-of=", note_of_who_asked);
             for (case.says) |words| run.expectStdOutMatch(words);
             run.expectExitCode(1);
             test_step.dependOn(&run.step);
