@@ -40,3 +40,28 @@ fn check() !void {
 test "after a layout each row that snaps looks at what is in it, and not at what is in all of them" {
     try helpers.onFreshThread(check);
 }
+
+/// Boxes that are placed by an anchor are laid out again when something is scrolled. To learn how far a container goes it was scrolled there and back.
+const anchored =
+    \\document.body.innerHTML = '<div id=beside style="height: 10px"></div><div style="anchor-name: --a; width: 10px; height: 10px"></div><div style="position: absolute; position-anchor: --a; top: anchor(bottom); width: 5px; height: 5px"></div>' + '<div class=row style="display: flex; overflow: auto; width: 300px; scroll-snap-type: x mandatory"><p style="flex: 0 0 200px; scroll-snap-align: start">part</p><p style="flex: 0 0 200px; scroll-snap-align: start">part</p></div>'.repeat(20);
+;
+
+fn placed() !void {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    var counts: [2]u64 = undefined;
+    for (&counts, [_][]const u8{ "0", "1" }) |*count, has| {
+        try page.run(script ++ "\n" ++ anchored);
+        // (The same page, with that box beside its anchor, and with it where it says itself.)
+        if (has[0] == '0') try page.run("document.body.children[2].style.cssText = 'position: absolute; top: 20px; width: 5px; height: 5px'");
+        try change(page);
+        count.* = try instruction_count.of(change, .{page});
+    }
+    errdefer std.debug.print("{d} instructions without the anchored box, {d} with it\n", .{ counts[0], counts[1] });
+    try testing.expect(counts[1] < 2 * counts[0]);
+}
+
+test "a container that snaps is not scrolled to learn how far it goes, so that what is placed by an anchor is not laid out for it" {
+    try helpers.onFreshThread(placed);
+}
