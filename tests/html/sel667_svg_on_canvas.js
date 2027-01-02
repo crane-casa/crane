@@ -37,6 +37,12 @@ const rows = {
   'a clip of the canvas': async (g) => { g.beginPath(); g.rect(0, 0, 36, 72); g.clip(); g.drawImage(await picture(square), 0, 0, 72, 72); return seen(g, [30, 36], [40, 36]); },
   // (Safari lets nobody read a canvas with such a pattern. Its picture shows the same.)
   'a pattern': async (g) => { g.fillStyle = g.createPattern(await picture(svg('<rect id="a" width="12" height="12" fill="red"/><use href="#a" x="12" y="12"/>')), 'repeat'); g.fillRect(0, 0, 72, 72); return seen(g, [6, 6], [18, 18], [18, 6], [30, 6]); },
+  // (By the alpha: the colours of one space are not all numbers of another.)
+  'in the colours of display-p3': async () => {
+    const g = canvas(72, { colorSpace: 'display-p3' });
+    g.drawImage(await picture(svg('<pattern id="p" width="8" height="8" patternUnits="userSpaceOnUse"><rect width="4" height="4" fill="red"/></pattern><rect width="24" height="24" fill="url(#p)"/>')), 0, 0, 72, 72);
+    return [[6, 6], [18, 6], [30, 30], [42, 42]].map(([x, y]) => g.getImageData(x, y, 1, 1).data[3]).join();
+  },
   'the same again': async (g) => { const own = await picture(square); for (const at of [0, 24, 48]) g.drawImage(own, at, 0); g.drawImage(own, 0, 24, 48, 48); return seen(g, [12, 12], [36, 12], [60, 12], [24, 48], [60, 48]); },
   'the pixels are the page\'s own': async (g) => { g.drawImage(await picture(square), 0, 0); try { return g.canvas.toDataURL().length > 100; } catch (e) { return e.name; } },
 };

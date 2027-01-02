@@ -44,7 +44,7 @@ pub const KeptDrawing = struct {
         const list = &self.list.list;
         var masks: glyphs.Masks = .init(self.allocator, most_of_masks);
         defer masks.deinit();
-        var player: raster.Player = try .init(self.allocator, list, canvas, &masks);
+        var player: raster.Player = try .init(list, canvas, &masks);
         defer player.deinit();
         try canvas.save();
         try canvas.clipRect(&.{ .rect = on.* }, .exact);

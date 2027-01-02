@@ -3610,7 +3610,8 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
         const given = if (isStretched(ctx.tree, index))
             definiteHeight(ctx, index)
         else if (further_up) |basis|
-            style_mod.clamp(style, style_mod.contentSize(style, style.height, basis, extra_v).?, style.min_height, style.max_height, basis, extra_v)
+            // (None where what has the percentage is no height by itself: what it is in its own layout, `level.specified_height`.)
+            if (style_mod.contentSize(style, style.height, basis, extra_v)) |height| style_mod.clamp(style, height, style.min_height, style.max_height, basis, extra_v) else null
         else
             null;
         out.* = .{
