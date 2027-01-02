@@ -1443,16 +1443,17 @@ test "the plan of the web tests stands at the start, and whoever ran fewer says 
         // Without a message nothing is handed in: the plan is said, and nobody is asked.
         _ = try lane.prove_(&fake, .{ .no_red = "x" });
         if (case.plan) |plan_| try lane.expectSaid(plan_) else try testing.expect(std.mem.find(u8, lane.text.written(), "web tests") == null);
+        const begun = fake.started.items.len;
+        // What a quick build said is no answer, whatever the change reaches.
+        for ([_][]const u8{ "the whole list: nothing lost, quick build against main", "A QUICK BUILD'S A/B: nothing lost", "-Dquick-release on both sides, nothing" }) |quick| for ([_]Options{ .{ .web = quick }, .{ .web_less = quick } }) |said| {
+            try testing.expectEqual(1, try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = said.web, .web_less = said.web_less }));
+            try testing.expectEqual(begun, fake.started.items.len);
+            try lane.expectSaid("a comparison that is handed in has the program that ships on both sides");
+        };
         for (case.says) |say| {
             errdefer std.debug.print("{s}, --web='{s}' --web-less='{s}':\n{s}\n", .{ case.path, say.web, say.less, lane.text.written() });
             const before = fake.started.items.len;
             const ended = try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = say.web, .web_less = say.less });
-            // What a quick build said is no answer to that.
-            for ([_][]const u8{ "the whole list: nothing lost, quick build against main", "A QUICK BUILD'S A/B: nothing lost", "-Dquick-release on both sides, nothing" }) |quick| for ([_]Options{ .{ .web = quick }, .{ .web_less = quick } }) |said| {
-                try testing.expectEqual(1, try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = said.web, .web_less = said.web_less }));
-                try testing.expectEqual(before, fake.started.items.len);
-                try lane.expectSaid("a comparison that is handed in has the program that ships on both sides");
-            };
             if (say.lacks) |lacks| {
                 try testing.expectEqual(1, ended);
                 try testing.expectEqual(before, fake.started.items.len);
