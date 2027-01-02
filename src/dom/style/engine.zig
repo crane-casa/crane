@@ -11639,7 +11639,7 @@ fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, ho
         source.order = base.order + rule.position;
         source.specificity = rule.specificity;
         source.scope_proximity = proximity;
-        if (rule.layer) |l| source.layer = active_sheet.layer_order[l] else if (active_sheet.import_layer) |l| source.layer = l;
+        if (rule.layer.index()) |l| source.layer = active_sheet.layer_order[l] else if (active_sheet.import_layer) |l| source.layer = l;
         if (rule.starting) res.starting_matched = true;
         try res.matched.append(res.allocator, .{ .block = try rule.declarations(contents), .source = source });
         if (res.inspect_collector) |ic| try ic.recordRule(contents, rule, source, active_sheet.record);
@@ -11709,7 +11709,7 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
         source.order = base.order + rule.position;
         source.specificity = rule.specificity;
         source.scope_proximity = proximity;
-        if (rule.layer) |l| source.layer = active_sheet.layer_order[l] else if (active_sheet.import_layer) |l| source.layer = l;
+        if (rule.layer.index()) |l| source.layer = active_sheet.layer_order[l] else if (active_sheet.import_layer) |l| source.layer = l;
         if (rule.starting) res.starting_matched = true;
         try res.matched.append(res.allocator, .{ .block = try rule.declarations(contents), .source = source });
         if (res.inspect_collector) |ic| try ic.recordRule(contents, rule, source, active_sheet.record);
@@ -11895,7 +11895,7 @@ inline fn ruleSource(rule: *const RuleData, base: css.cascade.Source, active_she
     source.specificity = if (specificity != null) .{} else rule.specificity;
     source.scope_proximity = proximity;
     if (active_sheet) |s| {
-        if (rule.layer) |l| source.layer = s.layer_order[l] else if (s.import_layer) |l| source.layer = l;
+        if (rule.layer.index()) |l| source.layer = s.layer_order[l] else if (s.import_layer) |l| source.layer = l;
     }
     return source;
 }
