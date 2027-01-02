@@ -37,7 +37,9 @@ pub const Player = struct {
 
     const Font = union(enum) { unread, bad, open: glyphs.Font };
 
-    pub fn init(allocator: Allocator, list: *const dl.List, canvas: *Canvas, masks: *glyphs.Masks) Allocator.Error!Player {
+    /// Its memory is the canvas's: what the canvas makes for a pattern (`Canvas.endSheet`) is given back here.
+    pub fn init(list: *const dl.List, canvas: *Canvas, masks: *glyphs.Masks) Allocator.Error!Player {
+        const allocator = canvas.allocator;
         const fonts = try allocator.alloc(Font, list.fonts.len);
         errdefer allocator.free(fonts);
         @memset(fonts, .unread);

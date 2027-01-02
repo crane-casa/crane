@@ -43,6 +43,7 @@ fn drawn() !void {
         \\a shadow: rb-
         \\a clip of the canvas: r-
         \\a pattern: rr-r
+        \\in the colours of display-p3: 255,0,255,0
         \\the same again: rrrr-
         \\the pixels are the page's own: true
     , answer);
