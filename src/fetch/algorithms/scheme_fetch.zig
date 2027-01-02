@@ -338,7 +338,8 @@ fn blobFetchRequest(allocator: Allocator, request: *const InternalRequest) error
         range_end = if (range.end) |end| (if (end >= full_length) full - 1 else @as(i64, @intCast(end))) else full - 1;
     } else {
         // 6. A suffix: the last rangeEnd bytes.
-        const suffix: i64 = @intCast(range.end.?);
+        // (More than any blob has: all of it, as step 8 clamps.)
+        const suffix = std.math.lossyCast(i64, range.end.?);
         range_start = full - suffix;
         range_end = range_start + suffix - 1;
     }
