@@ -1581,7 +1581,7 @@ fn giveFunctionsTheirSections(b: *std.Build) void {
 /// one. The programs' own steps stay what they are, for the checks that ask for them. `beside`: what
 /// such a program is linked with too. Called before `makeWithLlvm`, once every program exists.
 fn patchPrograms(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, launch: *const TestLaunch, startup: engine_build.Engine.StartupOfTests, startup_inputs: []const std.Build.LazyPath, beside: ?std.Build.LazyPath, tool: *std.Build.Step.Compile) void {
-    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = tool, .parts = 1, .analysis_memory = 8_000_000_000 };
+    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = tool, .parts = 1, .analysis_memory = 9_600_000_000 };
     var programs: std.ArrayList(*std.Build.Step.Compile) = .empty;
     programs.appendSlice(b.allocator, launch.test_exes.items) catch @panic("OOM");
     var makers = startupDataMakers(b, startup_inputs).keyIterator();
@@ -1675,18 +1675,18 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
         // that one of them needs.
         if (isDebugThroughLlvm(graph, engine, program) or (stay and (program.kind == .@"test" or makers.contains(step)) and isDebugOfLlvm(graph, program))) programs.append(b.allocator, program) catch @panic("OOM");
     }
-    // The most that was seen on any system in December 2026, and a fifth more: of the analysis,
+    // The most that was seen on any system until January 2, 2027, and a fifth more: of the analysis,
     // of LLVM on the largest of four parts, and on that of 64. The build says so when a step took
     // more, and runs two beside each other only where the machine has the memory for both.
     const Memory = struct { analysis: u64, of_four: u64, of_many: u64 };
-    // The analyses without names were seen again on January 2, 2027, in some hundred runs on each of six machines
-    // (GitHub #2668): 5.1 GB for the engine's own tests and 5.6 for a program with every directory's, which
-    // have the whole adapter in them, and 3.6 at the most for each other one. That is how many stand side by side
-    // in a landing's run: fourteen of its fifteen programs are others.
+    // The analyses were seen in some hundred runs on each of six machines (GitHub #2668, #2670). Without names:
+    // 5.1 GB for the engine's own tests and 5.6 for a program with every directory's, which have the whole
+    // adapter in them, and 3.6 at the most for each other one. That is how many stand side by side in a landing's
+    // run: fourteen of its fifteen programs are others. With names 8.0, and with the thread checker 6.0.
     const of_others = 4_400_000_000;
-    const bare: Memory = .{ .analysis = 6_300_000_000, .of_four = 4_000_000_000, .of_many = 900_000_000 };
-    const with_names: Memory = .{ .analysis = 8_000_000_000, .of_four = 6_100_000_000, .of_many = 1_800_000_000 };
-    const thread_checked: Memory = .{ .analysis = 8_000_000_000, .of_four = 5_800_000_000, .of_many = 1_800_000_000 };
+    const bare: Memory = .{ .analysis = 6_700_000_000, .of_four = 4_000_000_000, .of_many = 900_000_000 };
+    const with_names: Memory = .{ .analysis = 9_600_000_000, .of_four = 6_100_000_000, .of_many = 1_800_000_000 };
+    const thread_checked: Memory = .{ .analysis = 7_200_000_000, .of_four = 5_800_000_000, .of_many = 2_300_000_000 };
     var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = tool, .parts = parts, .kept = kept.kept, .kept_gb = kept.kept_gb };
     var waiting: std.ArrayList(u8) = .empty;
     for (programs.items) |program| {
@@ -1722,13 +1722,19 @@ fn compileReleasesApart(b: *std.Build, graph: *ModuleGraph, engine: *const engin
         if (program.generated_bin == .none or !engine.isLinkedInto(root)) continue;
         if (copied.contains(graph.moduleAt(root, "src/base/invariant.zig") orelse continue)) programs.append(b.allocator, program) catch @panic("OOM");
     }
-    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = releases.tool, .parts = 1, .analysis_memory = releases.analysis_memory, .llvm_memory = releases.llvm_memory, .kept = releases.kept, .kept_gb = releases.kept_gb };
+    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = releases.tool, .parts = 1, .analysis_memory = releases.analysis_memory, .kept = releases.kept, .kept_gb = releases.kept_gb };
     for (programs.items) |program| {
         // One with debug information - the library, which ships - is in one part, as an embedder's linker gets it.
         made.kept_parts = if (program.root_module.strip == true) releases.kept_parts else 1;
         // However small they are: what is in a part is what a change has made again.
         made.least = if (made.kept_parts > 1) 1 else null;
-        if (made.kept_parts > 1) made.llvm_memory = 1_700_000_000;
+        // LLVM has the whole of the library in one process, and makes its machine code there too, where a release that
+        // is linked so has parts. The most that the nightlies' libraries held until January 2, 2027, and a fifth more:
+        // 22.8 GB for arm64 and 13.8 for x86-64 where a program is ELF, and 15.7 and 9.2 where it is Mach-O
+        // (GitHub #2670).
+        const target = program.root_module.resolved_target.?.result;
+        const is_arm = target.cpu.arch == .aarch64;
+        made.llvm_memory = if (made.kept_parts > 1) 1_700_000_000 else if (target.ofmt == .elf) (if (is_arm) 27_400_000_000 else 16_600_000_000) else if (is_arm) 18_900_000_000 else 11_100_000_000;
         _ = made.make(program);
     }
 }
@@ -1784,7 +1790,7 @@ fn isReleaseBeforeItsLink(graph: *ModuleGraph, program: *std.Build.Step.Compile)
 /// (GitHub #1815). The build runs such steps beside each other only where the machine's
 /// memory, or that of `--maxrss`, holds both, and prints an error with both figures when
 /// one took more than it says. The figures are the most that was seen of each kind on
-/// any system in December 2026 and a fifth more. The steps of a program in parts and
+/// any system until January 2, 2027, and a fifth more. The steps of a program in parts and
 /// those of a release say theirs where they are made (`compileInParts`, `addProgram`).
 fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath) void {
     const makers = startupDataMakers(b, startup_inputs);
@@ -1808,12 +1814,12 @@ fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.E
         else if (root.sanitize_thread == true)
             35_000
         else if (program.generated_bin == .none)
-            3_500 // its analysis alone
+            2_700 // its analysis alone
         else if ((root.optimize orelse .debug) != .debug)
             if (!names)
                 13_000
             else if (program.kind != .lib)
-                24_000
+                26_700
                 // LLVM makes a release's library here, and not at a link.
             else if (target.ofmt == .elf and target.cpu.arch == .aarch64) 41_000 else 31_000
         else if (program_in_parts.byLlvm(program))
@@ -4779,9 +4785,9 @@ pub fn build(b: *std.Build) void {
     });
     const llvm_parts_exe = b.addExecutable(.{ .name = "llvm_parts", .root_module = llvm_parts_module });
     // Each is read where it is made. The memory: the most that was seen of a release on any
-    // system in December 2026, and a fifth more.
+    // system until January 2, 2027, and a fifth more.
     var release_graph: ModuleGraph = .{ .gpa = b.allocator };
-    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 4_600_000_000, .llvm_memory = 12_800_000_000, .llvm_memory_bare = 11_100_000_000, .machine_code_memory = 4_200_000_000 };
+    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 5_300_000_000, .llvm_memory = 12_800_000_000, .llvm_memory_bare = 11_100_000_000, .machine_code_memory = 4_200_000_000 };
     const release_counts, const why_uncounted = releaseCounts(b, target.result, production_build.modes, b.option(
         []const u8,
         "counted-profile",
@@ -4798,10 +4804,12 @@ pub fn build(b: *std.Build) void {
     };
     releases.linked = engine.facts.own_functions;
     if (releases.runs != null) {
-        // 6.0 GB with debug information and 4.8 without, and 1.5 for another part.
-        releases.llvm_memory = 6_800_000_000;
-        releases.llvm_memory_bare = 5_300_000_000;
+        // 7.1 GB with debug information and 4.8 without, 1.4 for another part, and 2.5 for the
+        // machine code of a part, which is 3.5 of a release that LLVM has in one.
+        releases.llvm_memory = 8_500_000_000;
+        releases.llvm_memory_bare = 5_800_000_000;
         releases.rest_memory = 1_700_000_000;
+        releases.machine_code_memory = 3_000_000_000;
     }
     // gc_bench keeps the runner rule it was built with: the bug-finding
     // root's mode, or the release build under -Dwpt-runner-release.
@@ -12222,11 +12230,11 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
         .beside = beside,
         .counts = counts,
         .least_counted_percent = counted_bar.least_percent,
-        // The most that was seen in December 2026, and a fifth more: 7.1 GB with debug information and 5.7 without
+        // The most that was seen until January 2, 2027, and a fifth more: 7.9 GB with debug information and 5.7 without
         // where only what runs is optimized here, else 10.7 and 9.3. The program that a profile is recorded in counts
         // what each block of it does, and is optimized whole.
         .memory = if (request.apart.runs != null and counts != .record)
-            if (program.strip == true) 6_900_000_000 else 8_600_000_000
+            if (program.strip == true) 6_900_000_000 else 9_500_000_000
         else if (program.strip == true) 11_100_000_000 else 13_700_000_000,
     }, .in_parts);
     linkArranged(exe, optimized);

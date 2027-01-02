@@ -53,12 +53,13 @@ pub const Target = struct {
     /// (GitHub #2038, #2039). A GB too many has a library wait for a program's
     /// end. What a build held is in the nightly's log ("its processes held"),
     /// which warns when it is more than this.
-    /// With `-j2`, as the release tool builds, in MB, on 2026-12-28:
-    /// linux-x86_64 15,135, linux-arm64 15,901, macos-arm64 27,019 and
-    /// macos-x86_64 15,833 (docs/building.md "A release in five steps").
+    /// With `-j2`, as the release tool builds, in MB, in the nightly of
+    /// 2027-01-02, the first whose programs LLVM got in parts (GitHub #2670):
+    /// linux-x86_64 7,391, linux-arm64 7,454, macos-arm64 6,005 and
+    /// macos-x86_64 5,932 (docs/building.md "A release in five steps").
     program_memory_gb: u64,
     /// The same for the library's build, whose machine code LLVM makes in the
-    /// process that optimizes it. In that order: 20,634, 32,654, 22,058 and 13,605.
+    /// process that optimizes the whole of it. In that order: 13,132, 21,756, 14,955 and 8,809.
     library_memory_gb: u64,
     /// Where qemu-user finds the target's C library: the directory holding
     /// `<arch>-linux-gnu/` (the build runner's --libc-runtimes; qemu-aarch64
@@ -83,10 +84,10 @@ pub const Target = struct {
 };
 
 pub const all = [_]Target{
-    .{ .name = "linux-x86_64", .builder = .linux, .zig_target = "x86_64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .native, .program_memory_gb = 16, .library_memory_gb = 22 },
-    .{ .name = "linux-arm64", .builder = .linux, .zig_target = "aarch64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .qemu, .program_memory_gb = 17, .library_memory_gb = 34, .libc_runtimes = "/usr" },
-    .{ .name = "macos-arm64", .builder = .macos, .zig_target = "aarch64-macos." ++ macos_floor, .cpu = "apple_m1", .run = .native, .program_memory_gb = 28, .library_memory_gb = 23 },
-    .{ .name = "macos-x86_64", .builder = .macos, .zig_target = "x86_64-macos." ++ macos_floor, .cpu = "baseline", .run = .rosetta, .program_memory_gb = 17, .library_memory_gb = 14 },
+    .{ .name = "linux-x86_64", .builder = .linux, .zig_target = "x86_64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .native, .program_memory_gb = 8, .library_memory_gb = 14 },
+    .{ .name = "linux-arm64", .builder = .linux, .zig_target = "aarch64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .qemu, .program_memory_gb = 8, .library_memory_gb = 23, .libc_runtimes = "/usr" },
+    .{ .name = "macos-arm64", .builder = .macos, .zig_target = "aarch64-macos." ++ macos_floor, .cpu = "apple_m1", .run = .native, .program_memory_gb = 7, .library_memory_gb = 16 },
+    .{ .name = "macos-x86_64", .builder = .macos, .zig_target = "x86_64-macos." ++ macos_floor, .cpu = "baseline", .run = .rosetta, .program_memory_gb = 7, .library_memory_gb = 10 },
 };
 
 /// The same for the package check: its two consumers' Debug compiles, 7,056

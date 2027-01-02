@@ -470,22 +470,22 @@ A run has nine builds: the package check, and the program and the library of eac
 - **A landing can look at a part of it before the night**: `zig build check-lib-archives -Dtarget=<target> -Dcpu=<cpu>`, with the words of `tools/release/targets.zig`, compiles the C libraries that the release library has in it for one target and joins them as the library's build does. That is a minute or two the first time and nothing while none of them is another. On December 28, 2026, the library of one target could not be joined for want of a single byte, and no check for this machine's own target had seen it.
 - **The log** says in each line which target it is about. What a build writes is in a file of its own while it runs, `crane-<tag>-<target>-<program|library>.build.log` among the run's assets (`~/crane-release-assets/builds/<tag>.staging/`, on the Mac `~/crane-release-assets/dist/`); a failed build's stands in the nightly's log whole and in one piece, whichever host it was on.
 
-The eight builds of 2026-12-28 (tree aad6ac54a), made with the nightly's own commands: the four for Linux at the same time on an x86_64 host with 98 GB free, the four for macOS on a 64 GB Mac with 42 GB free, two at a time:
+The eight builds of the nightly of 2027-01-02, the first whose programs LLVM got in parts ([#2670](https://github.com/crane-casa/crane/issues/2670)): the four for Linux at the same time, the four for macOS on a 64 GB Mac two at a time, because 28 GB were still kept free for a program:
 
 | Build | Minutes | All its processes together | Kept free |
 | :--- | ---: | ---: | ---: |
-| linux-arm64, program | 30 | 15,901 MB | 17 GB |
-| linux-arm64, library | 22 | 32,654 MB | 34 GB |
-| linux-x86_64, program | 29 | 15,135 MB | 16 GB |
-| linux-x86_64, library | 21 | 20,389 MB | 22 GB |
-| macos-arm64, program | 21 | 26,741 MB | 28 GB |
-| macos-arm64, library | 10 | 22,058 MB | 23 GB |
-| macos-x86_64, program | 19 | 15,833 MB | 17 GB |
-| macos-x86_64, library | 10 | 13,605 MB | 14 GB |
+| linux-arm64, program | 18 | 7,454 MB | 8 GB |
+| linux-arm64, library | 18 | 21,756 MB | 23 GB |
+| linux-x86_64, program | 19 | 7,391 MB | 8 GB |
+| linux-x86_64, library | 18 | 13,132 MB | 14 GB |
+| macos-arm64, program | 10 | 6,005 MB | 7 GB |
+| macos-arm64, library | 9 | 14,955 MB | 16 GB |
+| macos-x86_64, program | 10 | 5,932 MB | 7 GB |
+| macos-x86_64, library | 9 | 8,809 MB | 10 GB |
 
 13 GB are kept free for the package check, whose two compiles run together. A library is the largest of these builds now: LLVM optimizes it and makes its machine code in one process.
 
-What is kept free is at least a twentieth more than the most that a build of its kind has held in any run since the way it is made last changed (`tests/release/targets_test.zig` has the most of each). The same build holds more on one day than on another: macos-arm64's program 27,019 MB and 26,741 MB on one evening. Until 2026-12-28 one process optimized a program and made its machine code, and held 38,774 MB for x86_64 Linux and 53,115 MB for arm64 (GitHub #2039).
+What is kept free is at least a twentieth more than the most that a build of its kind has held in any run since the way it is made last changed (`tests/release/targets_test.zig` has the most of each). The same build holds more on one day than on another: macos-arm64's program 27,019 MB and 26,741 MB on one evening, when LLVM had it in one part. Until 2026-12-28 one process optimized a program and made its machine code too, and held 38,774 MB for x86_64 Linux and 53,115 MB for arm64 (GitHub #2039).
 
 The nightly of 2026-12-26 was published after 49 minutes, and held the Linux host for 41 of them and the Mac for 46. Beside the lanes' builds the same work took 93 minutes on 2026-12-25 (a dry run of dd86baa82). One build after another, as it was until that day, the nightly held the Linux host for 2 hours 16 minutes and the Mac for 79, and the night before the Linux host for 3 hours 34.
 
