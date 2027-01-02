@@ -196,6 +196,16 @@ pub const Two = struct {
         }
     }
 
+    /// As `untilGone`, of a process whose page does not stop when it is asked to: what the system ends. The time that the page has for it is over at once.
+    pub fn untilEndedBySystem(self: *Two, id: i64) !void {
+        const waiting: give_up.Deadline = .default();
+        while (lives(id)) {
+            try waiting.check("the page's process to be ended");
+            page_ways.nothingStopsIt(self.server);
+            std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+        }
+    }
+
     pub fn format(self: *Two, comptime text: []const u8, args: anytype) ![]const u8 {
         return std.fmt.allocPrint(self.arena_state.allocator(), text, args);
     }

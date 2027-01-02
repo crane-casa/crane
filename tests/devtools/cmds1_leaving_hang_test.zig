@@ -18,11 +18,11 @@ fn standing(comptime again: []const u8) []const u8 {
 }
 
 /// How long a script may take here that is in a navigation's way.
-const busy_ms = 1000;
+const busy_ms = 150;
 
-/// Work for longer than that, a second and a quarter: two seconds and more on the fastest of
+/// Work for longer than that and a look behind it (BrowserHost.follow_ms), four tenths of a second: two thirds of one on the fastest of
 /// the machines that run this, each round waiting for the sum of the one before.
-const works = "{ let sum = 0; for (let i = 0; i < 2e9; i++) sum += i; globalThis.sum = sum; }";
+const works = "{ let sum = 0; for (let i = 0; i < 6.5e8; i++) sum += i; globalThis.sum = sum; }";
 
 const pages = [_]events.Page{
     .{ "/once", standing("Timeout"), "" },

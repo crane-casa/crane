@@ -38,26 +38,52 @@ fn begins(page: Tab, script: []const u8) !void {
     _ = try page.hears("Runtime.consoleAPICalled", from, &.{});
 }
 
-/// What the browser has, and what the page has only to note.
+/// What the browser has, and what the page has only to note. One command by itself, which the page takes between two steps of its script, and behind it all the
+/// others at once: a script has fifty milliseconds before such a command, and each of them had waited for that.
 fn asksForAll(page: Tab, origin: []const u8) !void {
     _ = try page.ok("Network.setCookie", .{ .url = origin, .name = "a", .value = "1" });
-    _ = try page.ok("Network.deleteCookies", .{ .url = origin, .name = "b" });
-    try testing.expectEqual(1, cdp.at(try page.ok("Network.getCookies", .{}), "cookies").?.array.items.len);
-    _ = try page.ok("Emulation.setGeolocationOverride", .{ .latitude = 1, .longitude = 2, .accuracy = 3 });
-    _ = try page.ok("WebAuthn.enable", .{});
-    _ = try page.ok("WebAuthn.addVirtualAuthenticator", .{ .options = .{ .protocol = "ctap2", .transport = "usb" } });
+    var asked: Asked = .{ .page = page };
+    try asked.tell("Network.deleteCookies", .{ .url = origin, .name = "b" });
+    const cookies = try page.tell("Network.getCookies", .{});
+    try asked.tell("Emulation.setGeolocationOverride", .{ .latitude = 1, .longitude = 2, .accuracy = 3 });
+    try asked.tell("WebAuthn.enable", .{});
+    try asked.tell("WebAuthn.addVirtualAuthenticator", .{ .options = .{ .protocol = "ctap2", .transport = "usb" } });
     for ([_][]const u8{ "Browser.getWindowForTarget", "Emulation.clearDeviceMetricsOverride", "Emulation.clearGeolocationOverride", "Fetch.enable", "Inspector.enable", "Inspector.disable", "Network.canEmulateNetworkConditions", "Network.clearBrowserCache", "Network.getAllCookies", "Page.bringToFront", "Page.getNavigationHistory", "Page.resetNavigationHistory", "Page.stopScreencast", "Performance.getMetrics", "Security.enable", "Security.disable", "WebAuthn.disable" }) |method| {
-        errdefer std.debug.print("{s}\n", .{method});
-        _ = try page.ok(method, .{});
+        try asked.tell(method, .{});
     }
-    _ = try page.ok("Page.addScriptToEvaluateOnNewDocument", .{ .source = "0" });
-    _ = try page.ok("Input.setInterceptDrags", .{ .enabled = false });
-    _ = try page.ok("Security.setIgnoreCertificateErrors", .{ .ignore = false });
-    _ = try page.ok("Page.setDownloadBehavior", .{ .behavior = "deny" });
-    _ = try page.ok("Network.emulateNetworkConditionsByRule", .{ .offline = false, .emulateOfflineServiceWorker = false, .matchedNetworkConditions = &[_]bool{} });
-    for ([_]bool{ true, false }) |off| _ = try page.ok("Emulation.setScriptExecutionDisabled", .{ .value = off });
+    try asked.tell("Page.addScriptToEvaluateOnNewDocument", .{ .source = "0" });
+    try asked.tell("Input.setInterceptDrags", .{ .enabled = false });
+    try asked.tell("Security.setIgnoreCertificateErrors", .{ .ignore = false });
+    try asked.tell("Page.setDownloadBehavior", .{ .behavior = "deny" });
+    try asked.tell("Network.emulateNetworkConditionsByRule", .{ .offline = false, .emulateOfflineServiceWorker = false, .matchedNetworkConditions = &[_]bool{} });
+    for ([_]bool{ true, false }) |off| try asked.tell("Emulation.setScriptExecutionDisabled", .{ .value = off });
+    try asked.allDone();
+    try testing.expectEqual(1, cdp.at(page.fx.rec.at(try page.answerAt(cookies)), "result.cookies").?.array.items.len);
     for ([_][]const u8{ "Autofill.enable", "No.such" }) |method| try page.refused(method, .{}, -32601, try page.format("'{s}' wasn't found", .{method}));
 }
+
+/// Commands that were sent, each of which is to be done.
+const Asked = struct {
+    page: Tab,
+    sent: [32]struct { method: []const u8, id: i64 } = undefined,
+    len: usize = 0,
+
+    fn tell(self: *Asked, method: []const u8, params: anytype) !void {
+        self.sent[self.len] = .{ .method = method, .id = try self.page.tell(method, params) };
+        self.len += 1;
+    }
+
+    fn allDone(self: *const Asked) !void {
+        for (self.sent[0..self.len]) |one| {
+            errdefer std.debug.print("{s}\n", .{one.method});
+            const answer = self.page.fx.rec.at(try self.page.answerAt(one.id));
+            if (cdp.at(answer, "result") == null) {
+                std.debug.print("{f}\n", .{std.json.fmt(answer, .{})});
+                return error.CommandFailed;
+            }
+        }
+    }
+};
 
 /// `one` with the pages of the browser on threads of it, and in processes of their own.
 fn inEach(one: *const fn (fx: *events.Fixture) anyerror!void) !void {

@@ -88,4 +88,59 @@ pub fn setLimits(server: *devtools.Server, limits: Limits) void {
     if (server.postTask(Task, .{ .limits = limits, .is_over = &is_over })) is_over.waitUncancelable(std.testing.io);
 }
 
+/// The time is over that the pages of `server` have for what they do now: for their end (`Options.close_wait_ms`), or for the script that is in a navigation's way.
+/// Who waits for a page that never comes back says so once it has heard that its script has begun: half a second of a loop is five billion instructions, and on a
+/// machine that gives the page no time it may be over before the loop has begun. `hasTime` ends it.
+pub fn timeIsOver(server: *devtools.Server) void {
+    give(server, .short, 1);
+}
+
+/// What a page does for its end, and a script in a navigation's way, have as long as a test waits itself, from here on.
+pub fn hasTime(server: *devtools.Server) void {
+    give(server, .{}, @import("give_up").floor_ms);
+}
+
+/// As `timeIsOver`, for a page that does not stop when it is asked to, and so is ended by the system: it is asked once more, and not for as long as an abort may
+/// take (BrowserHost.abort_takes_ms). Who waits for its end says so again and again, for each step of that has a time of its own.
+pub fn nothingStopsIt(server: *devtools.Server) void {
+    const Task = struct {
+        is_over: *std.Io.Event,
+
+        pub fn run(self: *const @This(), its: *devtools.Server) void {
+            const now = platform.monotonicMillis();
+            for (its.page_watches.items) |*watch| {
+                watch.deadline_ms = @min(watch.deadline_ms, now);
+                watch.left = @min(watch.left, 1);
+            }
+            self.is_over.set(std.testing.io);
+        }
+    };
+    var is_over: std.Io.Event = .unset;
+    if (server.postTask(Task, .{ .is_over = &is_over })) is_over.waitUncancelable(std.testing.io);
+}
+
+/// As `timeIsOver`, where a listener of the page comes behind the script that never ends, and is to come to its own end: each has a tenth of a second.
+pub fn hasLittleTime(server: *devtools.Server) void {
+    give(server, .short, 100);
+}
+
+fn give(server: *devtools.Server, limits: Limits, close_wait_ms: i64) void {
+    const Task = struct {
+        limits: Limits,
+        close_wait_ms: i64,
+        is_over: *std.Io.Event,
+
+        pub fn run(self: *const @This(), its: *devtools.Server) void {
+            self.limits.put(&its.options);
+            its.options.close_wait_ms = self.close_wait_ms;
+            // Who waits for a page already waits no longer than that from now on.
+            const until = platform.monotonicMillis() + self.close_wait_ms;
+            for (its.page_watches.items) |*watch| watch.deadline_ms = @min(watch.deadline_ms, until);
+            self.is_over.set(std.testing.io);
+        }
+    };
+    var is_over: std.Io.Event = .unset;
+    if (server.postTask(Task, .{ .limits = limits, .close_wait_ms = close_wait_ms, .is_over = &is_over })) is_over.waitUncancelable(std.testing.io);
+}
+
 pub const ways: []const Way = if (platform.capabilities.page_processes == .unsupported) &.{.threads} else &.{ .threads, .processes };

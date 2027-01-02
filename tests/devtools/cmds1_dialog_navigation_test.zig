@@ -147,7 +147,7 @@ test "what a page asks while a client takes it elsewhere is answered no, and no 
 }
 
 test "a page whose script never ends, and one that asks without end, are taken elsewhere by a navigation, a reload and a history step" {
-    var fx: events.Fixture = .{ .limits = .{ .busy_ms = 1000 } };
+    var fx: events.Fixture = .{ .limits = .{ .busy_ms = 100 } };
     try fx.start(.{}, &pages);
     defer fx.stop();
     const page: Tab = .first(&fx);
