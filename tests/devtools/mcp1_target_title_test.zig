@@ -55,7 +55,8 @@ const Probe = struct {
     target_id: []const u8 = "",
     session: []const u8 = "",
     /// How long a step waits for late events: a second for Chrome, whose
-    /// events come from other processes; less for Crane's.
+    /// events come from other processes; no time for Crane's, which are sent
+    /// in their order, before the answer of what a step asks last.
     settle_ms: u32,
 
     fn attach(self: *Probe) !void {
@@ -106,7 +107,7 @@ const Probe = struct {
         return step;
     }
 
-    /// Navigate and wait for the load, then a second more.
+    /// Navigate and wait for the load, then `settle_ms` more.
     fn navigate(self: *Probe, name: []const u8, url: []const u8) !Step {
         const start = self.rec.log.items.len;
         const params = try std.fmt.allocPrint(self.arena, "{{\"url\":{f}}}", .{std.json.fmt(url, .{})});
@@ -116,7 +117,7 @@ const Probe = struct {
         return self.collect(name, start);
     }
 
-    /// Run `expression` in the page, then a second more.
+    /// Run `expression` in the page, then `settle_ms` more.
     fn run(self: *Probe, name: []const u8, expression: []const u8) !Step {
         const start = self.rec.log.items.len;
         const params = try std.fmt.allocPrint(self.arena, "{{\"expression\":{f}}}", .{std.json.fmt(expression, .{})});
@@ -199,5 +200,5 @@ test "a page target's title: the placeholder after a commit, a parsed or script-
     defer allocator.free(path);
     const client = try cdp.Client.openWebSocket(allocator, server.port, path, null);
     defer client.close();
-    try check(allocator, arena_state.allocator(), client, site, 300);
+    try check(allocator, arena_state.allocator(), client, site, 0);
 }

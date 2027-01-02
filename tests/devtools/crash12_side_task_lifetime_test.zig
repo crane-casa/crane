@@ -34,6 +34,8 @@ const devtools = @import("devtools");
 const platform = @import("platform");
 const give_up = @import("give_up");
 const cdp = @import("cdp_client.zig");
+const Gate = @import("browser_gate.zig").Gate;
+const waitFor = @import("browser_gate.zig").waitFor;
 const site_mod = @import("cdpt2_site.zig");
 
 const BrowserHost = browser_mod.BrowserHost;
@@ -48,15 +50,6 @@ fn sleepMs(ms: u64) void {
     platform.sleepThread(ms * std.time.ns_per_ms);
 }
 
-/// Wait until `flag` is set, until the give-up limit.
-fn waitFor(flag: *const std.atomic.Value(bool)) !void {
-    const deadline = give_up.Deadline.default();
-    while (!flag.load(.acquire)) {
-        if (deadline.expired()) return error.NeverSet;
-        sleepMs(1);
-    }
-}
-
 fn connectBrowser(allocator: std.mem.Allocator, server: *devtools.Server) !*cdp.Client {
     var path_buffer: [96]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buffer, "/devtools/browser/{s}", .{server.browser_id.slice()});
@@ -64,37 +57,6 @@ fn connectBrowser(allocator: std.mem.Allocator, server: *devtools.Server) !*cdp.
     if (client.upgrade_status != 101) return error.UpgradeRefused;
     return client;
 }
-
-/// A task that holds the Browser's thread until the test opens it (or 20 s
-/// pass: the test then fails instead of hanging).
-const Gate = struct {
-    entered: std.atomic.Value(bool) = .init(false),
-    open: std.atomic.Value(bool) = .init(false),
-    timed_out: std.atomic.Value(bool) = .init(false),
-
-    fn hold(self: *Gate, host: *BrowserHost) !void {
-        if (!host.post(self, run, drop)) return error.BrowserGone;
-        try waitFor(&self.entered);
-    }
-
-    fn run(context: ?*anyopaque, _: *Browser) void {
-        const self: *Gate = @ptrCast(@alignCast(context.?));
-        self.entered.store(true, .release);
-        const deadline = give_up.Deadline.default();
-        while (!self.open.load(.acquire)) {
-            if (deadline.expired()) {
-                self.timed_out.store(true, .release);
-                return;
-            }
-            sleepMs(1);
-        }
-    }
-
-    fn drop(context: ?*anyopaque) void {
-        const self: *Gate = @ptrCast(@alignCast(context.?));
-        self.entered.store(true, .release);
-    }
-};
 
 fn noop(_: ?*anyopaque, _: *Browser) void {}
 
