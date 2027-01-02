@@ -8976,3 +8976,35 @@ test "what is over a ruby and measures its items for its width is laid out behin
         try testing.expectEqual(@as(f64, 150), (try f.rect(item)).width);
     }
 }
+
+test "the root element begins its lines where the body says, also where the same change brings the first box whose lines run in another way (GitHub #2684)" {
+    // (Another way to the same: the level of the body is made again by the same change, for a child of the root element that comes.)
+    for (0..8) |case| {
+        const is_turned, const is_beside, const comes = .{ case & 1 != 0, case & 2 != 0, case & 4 != 0 };
+        errdefer std.debug.print("lines that go down before: {}, beside the body: {}, a child comes: {}\n", .{ is_turned, is_beside, comes });
+        var f = try Fixture.init();
+        defer f.deinit();
+        const html, const body = try test_tree.page(&f.tree);
+        f.tree.at(body).style.width = LayoutLength.fixed(300);
+        const inner = try f.tree.element(if (is_beside) html else body, "div", test_tree.block());
+        _ = try f.tree.text(inner, "X");
+        if (is_turned) f.tree.at(inner).style.writing_mode = .vertical_rl;
+        try f.start();
+        try testing.expectEqual(@as(f64, 0), (try f.rect(body)).x);
+        for ([_]LayoutStyle.Direction{ .rtl, .ltr }) |direction| {
+            f.tree.at(body).style.direction = direction;
+            f.restyled(body);
+            f.tree.at(inner).style.writing_mode = .vertical_rl;
+            f.restyled(inner);
+            if (comes) f.inserted(html, try f.tree.element(html, "div", test_tree.block()));
+            try f.expectWhole();
+            // (The window is 800 px wide.)
+            try testing.expectEqual(@as(f64, if (direction == .rtl) 500 else 0), (try f.rect(body)).x);
+        }
+        // The lines of the whole page go down, as those of the body do.
+        f.tree.at(body).style.writing_mode = .vertical_lr;
+        f.restyled(body);
+        if (comes) f.inserted(html, try f.tree.element(html, "div", test_tree.block()));
+        try f.expectWhole();
+    }
+}
