@@ -522,7 +522,9 @@ pub fn noEffectChanged(animation: *model.Animation) void {
     wake(animation);
     if (animation.css != null and @import("css_events.zig").isToTell(animation)) if (animation.documentForTiming()) |document| requestFrameFor(document);
     const realm = animation.instance.ctx;
-    if (of(realm)) |registry| registry.valuesMoved(realm);
+    const registry = of(realm) orelse return;
+    registry.changes +%= 1;
+    registry.valuesMoved(realm);
 }
 
 /// The target of `effect` has other values, or none any more: whoever waits for

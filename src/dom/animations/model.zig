@@ -664,7 +664,10 @@ pub const Animation = struct {
         // The old effect no longer has an associated animation.
         if (self.effectModel()) |effect| {
             // (The index has it, and is not told of it by what is given to the new one.)
-            if (registry.of(self.instance.ctx)) |own| own.targets.moved();
+            if (registry.of(self.instance.ctx)) |own| {
+                own.changes +%= 1;
+                own.targets.moved();
+            }
             registry.targetMoves(effect, .given);
             effect.animation = null;
         }
