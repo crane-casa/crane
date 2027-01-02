@@ -326,8 +326,15 @@ pub const List = struct {
         const first = self.flows.items[id].first;
         const units = self.units.items;
         if (units[first].kind != .begin) return;
-        const rest = &units[units[first].link - 1];
+        const rest = &units[self.restOf(first)];
         if (rest.kind == .rest) rest.margin += more;
+    }
+
+    /// The unit before the bottom of the box that unit `begin` begins, where its `.rest` is if it has one: the padding of a fieldset is between the two.
+    pub fn restOf(self: *const List, begin: u32) u32 {
+        const before = self.units.items[begin].link - 1;
+        const unit = &self.units.items[before];
+        return if (unit.kind == .frame and unit.parent == begin and self.units.items[before - 1].kind == .rest) before - 1 else before;
     }
 
     /// The units of the flows from `from` on, and of those that are met in them.
@@ -570,7 +577,11 @@ pub const List = struct {
         if (rests) _ = try self.append(.{ .kind = .rest, .avoid = in_it, .box = index, .parent = begin, .link = beside, .top = if (is_grid) content_end else inner_top, .bottom = inner_bottom, .margin = least, .margin_above = margins, .fills = is_parted, .most = most, .is_below = is_grid });
         // "Between the block-end content edge ... and the block-end edge" there is no place for a
         // break (CSS Fragmentation 3 4.1), but behind a height that may be parted.
-        const end = try self.append(.{ .kind = .end, .fills = rests, .appeal = .last_resort, .avoid = in_it, .box = index, .parent = begin, .link = begin, .top = ends - below, .bottom = ends });
+        // (The padding of a fieldset is of the box that its contents are in, "the anonymous fieldset content box", and the border is its own: HTML 15.3.12. So a column may end between the two. Chrome 160, Firefox 162 and
+        // Safari 27.3.)
+        const in_contents = if (box.html_role == .fieldset and !is_high and !is_parted and most == null and !box.style.frames_each_piece and border[bottom] > 0) box.padding[bottom] else 0;
+        if (in_contents > 0) _ = try self.append(.{ .kind = .frame, .appeal = .last_resort, .avoid = in_it, .box = index, .parent = begin, .top = ends - below, .bottom = ends - border[bottom] });
+        const end = try self.append(.{ .kind = .end, .fills = rests, .appeal = .last_resort, .avoid = in_it, .box = index, .parent = begin, .link = begin, .top = ends - below + in_contents, .bottom = ends });
         self.units.items[begin].link = end;
         if (what == .table and !self.is_paper) try self.repeats_(begin);
         if (box.style.frames_each_piece and (above != 0 or below != 0)) self.has_frames = true;

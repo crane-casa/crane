@@ -9934,3 +9934,136 @@ test "what sticks out of a heading across the columns of a container makes the c
         },
     });
 }
+
+test "a column ends between the padding of a fieldset and its border, which are two boxes' (HTML 15.3.12, CSS Fragmentation 3 4.1, GitHub #1603)" {
+    // Chrome 160, Firefox 162 and Safari 27.3 are alike wherever the padding has room in the column and nothing else could be parted. Of "two blocks" and "behind 5", where there is a better place before it, and of "a border of 5,
+    // no padding" these are Chrome's: Firefox puts the border alone into the next column there, and Safari parts the padding, as it does that of any box.
+    try test_page.expectPieces(&.{
+        .{
+            .what = "contents 5",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><fieldset t=f style="margin:0;border:5px solid;padding:10px;"><div t=i style="height:5px;"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,400,40 | f=0,0,100,35 | i=15,15,70,5",
+        },
+        .{
+            .what = "contents 10",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><fieldset t=f style="margin:0;border:5px solid;padding:10px;"><div t=i style="height:10px;"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,400,40 | f=0,0,100,40 | i=15,15,70,10",
+        },
+        .{
+            .what = "contents 15",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><fieldset t=f style="margin:0;border:5px solid;padding:10px;"><div t=i style="height:15px;"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,400,40 | f=0,0,100,40 + 100,0,100,5 | i=15,15,70,15",
+        },
+        .{
+            .what = "contents 30",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><fieldset t=f style="margin:0;border:5px solid;padding:10px;"><div t=i style="height:30px;"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,400,40 | f=0,0,100,40 + 100,0,100,20 | i=15,15,70,25 + 115,0,70,5",
+        },
+        .{
+            .what = "contents 15, text below",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><fieldset t=f style="margin:0;border:5px solid;padding:10px;"><div t=i style="height:15px;"></div></fieldset><div t=y style="height:10px"></div></div>
+            ,
+            .browser = "c=0,0,400,40 | f=0,0,100,40 + 100,0,100,5 | i=15,15,70,15 | y=100,5,100,10",
+        },
+        .{
+            .what = "a legend of 10",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><fieldset t=f style="margin:0;border:5px solid;padding:10px;"><legend t=l style="height:10px;padding:0">a</legend><div t=i style="height:10px;"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,400,40 | f=0,0,100,40 + 100,0,100,5 | l=15,0,10,10 | i=15,20,70,10",
+        },
+        .{
+            .what = "not to be parted",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><div t=y style="height:10px"></div><fieldset t=f style="margin:0;border:5px solid;padding:10px;break-inside:avoid"><div t=i style="height:5px;"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,400,40 | y=0,0,100,10 | f=100,0,100,35 | i=115,15,70,5",
+        },
+        .{
+            .what = "a margin at the end of the contents",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><fieldset t=f style="margin:0;border:5px solid;padding:10px;"><div t=i style="height:10px;margin-bottom:5px"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,400,40 | f=0,0,100,40 + 100,0,100,5 | i=15,15,70,10",
+        },
+        .{
+            .what = "a border of 5, no padding",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><fieldset t=f style="margin:0;border:5px solid;padding:10px;padding:0"><div t=i style="height:33px;"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,400,40 | f=0,0,100,38 + 100,0,100,5 | i=5,5,90,33",
+        },
+        .{
+            .what = "a div",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><div t=f style="margin:0;border:5px solid;padding:10px;"><div t=i style="height:15px;"></div></div></div>
+            ,
+            .browser = "c=0,0,400,40 | f=0,0,100,30 + 100,0,100,15 | i=15,15,70,15",
+        },
+        .{
+            .what = "two blocks",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><fieldset t=f style="margin:0;border:5px solid;padding:10px;"><div t=i style="height:7px"></div><div t=j style="height:8px"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,400,40 | f=0,0,100,40 + 100,0,100,23 | i=15,15,70,7 | j=115,0,70,8",
+        },
+        .{
+            .what = "not to be parted, too high",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><fieldset t=f style="margin:0;border:5px solid;padding:10px;break-inside:avoid"><div t=i style="height:15px;"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,400,40 | f=0,0,100,40 + 100,0,100,5 | i=15,15,70,15",
+        },
+        .{
+            .what = "behind 5",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><div t=y style="height:5px"></div><fieldset t=f style="margin:0;border:5px solid;padding:10px;"><div t=i style="height:10px;"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,400,40 | y=0,0,100,5 | f=100,0,100,40 | i=115,15,70,10",
+        },
+        .{
+            .what = "balanced, two blocks",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:400px"><fieldset t=f style="margin:0;border:5px solid;padding:10px;"><div t=i style="height:30px"></div><div t=j style="height:30px"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,400,45 | f=0,0,200,45 + 200,0,200,45 | i=15,15,170,30 | j=215,0,170,30",
+        },
+        .{
+            .what = "a fieldset in it",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><fieldset t=f style="margin:0;border:5px solid;padding:10px;"><fieldset t=g style="margin:0;border:2px solid;padding:3px"><div t=i style="height:5px"></div></fieldset></fieldset></div>
+            ,
+            .browser = "c=0,0,400,40 | f=0,0,100,40 + 100,0,100,5 | g=15,15,70,15 | i=20,20,60,5",
+        },
+        .{
+            .what = "a min-height",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><fieldset t=f style="margin:0;border:5px solid;padding:10px;min-height:45px;box-sizing:border-box"><div t=i style="height:5px;"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,400,40 | f=0,0,100,40 + 100,0,100,5 | i=15,15,70,5",
+        },
+        .{
+            .what = "a float in it",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><fieldset t=f style="margin:0;border:5px solid;padding:10px;display:flow-root"><div t=i style="float:left;width:10px;height:15px"></div></fieldset></div>
+            ,
+            .browser = "c=0,0,400,40 | f=0,0,100,40 + 100,0,100,5 | i=15,15,10,15",
+        },
+        .{
+            .what = "nothing in it, padding 20",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;height:40px;width:400px"><fieldset t=f style="margin:0;border:5px solid;padding:10px;padding:20px 10px 15px"></fieldset></div>
+            ,
+            .browser = "c=0,0,400,40 | f=0,0,100,40 + 100,0,100,5",
+        },
+    });
+}

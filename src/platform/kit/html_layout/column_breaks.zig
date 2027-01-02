@@ -524,7 +524,7 @@ pub const Runner = struct {
         const flow = &self.list.flows.items[id];
         const units = self.list.units.items;
         if (units[flow.first].kind != .begin) return;
-        const rest = units[flow.first].link - 1;
+        const rest = self.list.restOf(flow.first);
         if (units[rest].kind != .rest) return;
         while (flow.breaks.items.len != 0 and flow.breaks.items[flow.breaks.items.len - 1].unit >= rest) flow.breaks.items.len -= 1;
         flow.least = self.takenOf(flow.first, self.ends[rest]) + more;
