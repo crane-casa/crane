@@ -262,6 +262,7 @@ runSimpleDialog
 screenDetails
 screenInfo
 scrollPosition
+scrollRange
 selectAudioOutput
 selectContacts
 sendWebSocketFrame

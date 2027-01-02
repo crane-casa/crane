@@ -414,6 +414,7 @@ pub const protocol = struct {
     pub const scrollPosition = layout_ops.scrollPosition;
     pub const lastScrollPosition = layout_ops.lastScrollPosition;
     pub const setScrollPosition = layout_ops.setScrollPosition;
+    pub const scrollRange = layout_ops.scrollRange;
     pub const hitTest = layout_ops.hitTest;
     pub const isRendered = layout_ops.isRendered;
     pub const renderedText = layout_ops.renderedText;
