@@ -39,6 +39,7 @@
 //! Spec: https://drafts.csswg.org/css-transitions-2/#transition-composite-order
 const std = @import("std");
 const builtin = @import("builtin");
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -357,13 +358,16 @@ pub fn ownCustomValues(animation: *const model.Animation, effect: *const model.E
     return .{ .name = transition.property.custom, .start = transition.start.custom, .end = transition.end.custom };
 }
 
+/// What a transition of a longhand runs between: BORROWED of it.
+pub const OwnValues = struct { longhand: Longhand, start: Value, end: Value };
+
 /// A longhand transition's start and end values, while `effect` is its
 /// effect with the keyframes it was made with: effect_stack uses these
 /// computed values in place of the keyframes' serialized text, which keeps
 /// only six significant digits (CSS Transitions 1 3: the transition runs
 /// from the start value to the end value - Blink's TransitionKeyframes hold
 /// the computed values themselves).
-pub fn ownLonghandValues(animation: *const model.Animation, effect: *const model.Effect) ?struct { longhand: Longhand, start: Value, end: Value } {
+pub fn ownLonghandValues(animation: *const model.Animation, effect: *const model.Effect) ?OwnValues {
     const transition = transitionOf(animation) orelse return null;
     if (transition.property != .longhand) return null;
     const own = transition.own_effect orelse return null;
@@ -815,11 +819,15 @@ fn partOf(pseudo: ?[]const u8) u8 {
     return 1 + @as(u8, @truncate(std.hash.Wyhash.hash(0, name) % 255));
 }
 
+/// How many transitions that are over wait for a frame, which may not come: a script can start and end them for as long as it runs.
+const most_over = 256;
+
 /// What a style change event has to look at; null when no property can move.
 fn begin(element: *runtime.Instance, pseudo: ?[]const u8, event: Event, changed: *bool) ?Run {
     const realm = element.ctx;
     if (!realm.hasEngine()) return null;
     const allocator = realm.allocator;
+    if (registry_mod.of(realm)) |registry| if (registry.over.items.len > most_over) registry.letGoOfThoseOver();
     const existing = setOf(element);
     if (existing) |set| {
         // The element left the document since (its removing steps): "If an
@@ -1253,9 +1261,8 @@ pub fn complete(animation: *model.Animation) void {
 
 /// HTML update the rendering step 11, for `animation` before its CSS events:
 /// a running transition that finished completes (section 5).
-pub fn completeIfFinished(animation: *model.Animation) void {
-    if (!isRunningMember(animation)) return;
-    if (animation.playState() == .finished) complete(animation);
+pub fn completeIfFinished(animation: *model.Animation, is_finished: bool) void {
+    if (is_finished and isRunningMember(animation) and (animation.is_unseen or animation.playState() == .finished)) complete(animation);
 }
 
 // ============================================================================
@@ -1264,6 +1271,11 @@ pub fn completeIfFinished(animation: *model.Animation) void {
 
 /// Make, associate and play a CSSTransition of `property` on (element,
 /// pseudo) from `from` to `to`. Returns whether one was made.
+///
+/// Most are never looked at: a list whose rows fade starts one for each, and the next change of it ends them. So it is made without what only a script
+/// sees of it, `is_unseen` (GitHub #1543): no wrapper of it or of its effect, whose making and whose end at a collection were a quarter of what it took, and
+/// no text of its keyframes. `show` makes that up. (In Blink an Animation and its KeyframeEffect are on a collected heap as well, and have no wrapper before
+/// a script asks; its TransitionKeyframe has the two values, and their text is made for getKeyframes().)
 fn make(
     allocator: Allocator,
     element: *runtime.Instance,
@@ -1280,28 +1292,11 @@ fn make(
 ) Allocator.Error!bool {
     const realm = element.ctx;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
-    // The two keyframes' values, serialized computed values.
-    var from_text: std.ArrayList(u8) = .empty;
-    defer from_text.deinit(allocator);
-    var to_text: std.ArrayList(u8) = .empty;
-    defer to_text.deinit(allocator);
-    try serialize(allocator, property, from, &from_text);
-    try serialize(allocator, property, to, &to_text);
-    var name_buffer: std.ArrayList(u8) = .empty;
-    defer name_buffer.deinit(allocator);
-    const property_name = switch (property) {
-        .longhand => |l| l.name(),
-        .custom => |n| n,
-    };
-
     const timeline = registry_mod.defaultTimeline(document) catch return false;
     // The effect: target, timing, keyframes.
     const effect_instance = interfaces.KeyframeEffect.init(allocator, realm) catch return false;
-    const effect_generation = runtime.SlabAllocator.generationOf(effect_instance);
-    // Until the animation traces it (its wrapper made), the effect is ours to
-    // free on every early return.
-    var effect_wrapped = false;
-    defer if (!effect_wrapped) effect_instance.releaseIfUnwrapped(effect_generation);
+    var is_made = false;
+    defer if (!is_made) effect_instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(effect_instance));
     const effect = hooks.effectOf(effect_instance) orelse return false;
     effect.keyframe_effect = true;
     effect.setTarget(element);
@@ -1311,27 +1306,21 @@ fn make(
     if (timing_item) |it| if (it == .easing) {
         effect.timing.easing = try easing_mod.ofValue(allocator, it.easing);
     };
-    try appendFrame(allocator, &effect.keyframes, 0, property_name, from_text.items);
-    try appendFrame(allocator, &effect.keyframes, 1, property_name, to_text.items);
     effect.layer = effect_stack.layerOf(if (property == .longhand) .{ .longhand = property.longhand } else null);
+    // (What they bring to a style is known without them, or is looked for in them.)
+    if (property == .longhand and !@import("../style/animated_resources.zig").mayBringAnything(property.longhand)) effect.keyframes.brings = .{} else try writeKeyframes(effect, property, from, to);
 
-    // The transition, wrapped at once: its lifetime is its wrapper's, as for
-    // every platform object script has not seen yet.
     const instance = interfaces.CSSTransition.init(allocator, realm) catch return false;
-    const owned = engine.ownByWrapper(instance) catch {
-        instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(instance));
-        return false;
-    };
-    defer owned.release();
+    defer if (!is_made) instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(instance));
     const animation = hooks.animationOf(instance) orelse return false;
-    @import("root.zig").constructAnimation(instance, effect_instance, .{ .value = timeline }) catch return false;
-    effect_wrapped = true;
-    const pseudo_selector: []const u8 = if (pseudo) |p| blk: {
-        try name_buffer.appendSlice(allocator, "::");
-        try name_buffer.appendSlice(allocator, p);
-        break :blk name_buffer.items;
-    } else "";
-    try css_events.attach(animation, .transition, element, pseudo_selector, property_name);
+    animation.is_unseen = true;
+    var selector: std.ArrayList(u8) = .empty;
+    defer selector.deinit(allocator);
+    if (effect.pseudo) |p| try selector.appendSlice(allocator, p);
+    try css_events.attach(animation, .transition, element, selector.items, switch (property) {
+        .longhand => |l| .{ .constant = l.name() },
+        .custom => |n| .{ .text = n },
+    });
     const owned_property = try property.own(allocator);
     errdefer owned_property.deinit(allocator);
     const owned_pseudo: ?[]u8 = if (pseudo) |p| try allocator.dupe(u8, p) else null;
@@ -1350,10 +1339,55 @@ fn make(
         .own_effect = model.Link.to(effect_instance),
     };
     // From here nothing fails: the state owns the transition's values.
+    is_made = true;
     animation.css.?.transition = transition;
     set.running.appendAssumeCapacity(model.Link.to(instance));
-    animation.play(true) catch {};
+    registry_mod.register(animation);
+    animation.beginUnseen(timeline, effect);
     return true;
+}
+
+/// The two keyframes of a transition, with the text of its values.
+fn writeKeyframes(effect: *model.Effect, property: PropertyRef, from: TransitionValue, to: TransitionValue) Allocator.Error!void {
+    const allocator = effect.allocator;
+    const name = switch (property) {
+        .longhand => |l| l.name(),
+        .custom => |n| n,
+    };
+    var list: keyframes_mod.List = .{ .brings = effect.keyframes.brings };
+    errdefer list.deinit(allocator);
+    for ([_]TransitionValue{ from, to }, 0..) |value, at| {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(allocator);
+        try serialize(allocator, property, value, &text);
+        try appendFrame(allocator, &list, @floatFromInt(at), name, text.items);
+    }
+    effect.keyframes.deinit(allocator);
+    effect.keyframes = list;
+}
+
+/// A script is about to be handed `animation`, or an event that has it. One that nobody has seen gets what a platform object has: a wrapper, whose it is from
+/// here on with its effect, the edges to that and to its timeline, the keep of one that has work still, and the keyframes that a script can read.
+/// `animation` has work, as every one that is relevant or has an event to send, so the wrapper stays when this returns.
+pub fn show(animation: *model.Animation) engine.Error!void {
+    if (!animation.is_unseen) return;
+    invariant.assert(animation.kept, @src());
+    @import("../work_counts.zig").add(.transitions_shown);
+    const instance = animation.instance;
+    const transition = transitionOf(animation).?;
+    const effect = animation.effectModel().?;
+    if (effect.keyframes.frames.items.len == 0) try writeKeyframes(effect, switch (transition.property) {
+        .longhand => |l| .{ .longhand = l },
+        .custom => |n| .{ .custom = n },
+    }, transition.start, transition.end);
+    const owned = try engine.ownByWrapper(instance);
+    defer owned.release();
+    animation.is_unseen = false;
+    animation.kept = false;
+    try engine.keepPlatformObjectAliveChecked(instance);
+    animation.kept = true;
+    try engine.traceChildChecked(instance, animation.timeline.?.instance, model.Animation.timeline_slot);
+    try engine.traceChildChecked(instance, effect.instance, model.Animation.effect_slot);
 }
 
 fn appendFrame(allocator: Allocator, list: *keyframes_mod.List, offset: f64, name: []const u8, value: []const u8) Allocator.Error!void {
