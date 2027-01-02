@@ -239,26 +239,7 @@ pub fn emptyListProblem(arena: Allocator, step: []const u8, list: []const []cons
     return try std.fmt.allocPrint(arena, "{s}: the file list is empty ({s}) - a runner given no file runs the whole tree; not run", .{ step, what });
 }
 
-/// The source file a result stream's test URL comes from: the journal's
-/// path, with a generated test named by the file it is generated from
-/// (`url/a.any.worker.html` -> `url/a.any.js`; `.window.html`,
-/// `.worker.html` likewise).
-pub fn sourceOf(arena: Allocator, test_id: []const u8) ![]const u8 {
-    const path = build_compare.journalPathOf(test_id);
-    const generated = [_]struct { []const u8, []const u8 }{
-        .{ ".any.sharedworker.html", ".any.js" },
-        .{ ".any.serviceworker.html", ".any.js" },
-        .{ ".any.worker.html", ".any.js" },
-        .{ ".any.shadowrealm.html", ".any.js" },
-        .{ ".any.html", ".any.js" },
-        .{ ".window.html", ".window.js" },
-        .{ ".worker.html", ".worker.js" },
-    };
-    for (generated) |g| if (std.mem.endsWith(u8, path, g[0])) {
-        return std.mem.concat(arena, u8, &.{ path[0 .. path.len - g[0].len], g[1] });
-    };
-    return path;
-}
+pub const sourceOf = build_compare.sourceOf;
 
 // ---------------------------------------------------------------------------
 // Records: one side's journal against its list.

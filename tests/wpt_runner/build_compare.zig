@@ -349,6 +349,27 @@ pub fn journalPathOf(test_id: []const u8) []const u8 {
     return path;
 }
 
+/// The source file a result stream's test URL comes from: the journal's
+/// path, with a generated test named by the file it is generated from
+/// (`url/a.any.worker.html` -> `url/a.any.js`; `.window.html`,
+/// `.worker.html` likewise).
+pub fn sourceOf(arena: Allocator, test_id: []const u8) ![]const u8 {
+    const path = journalPathOf(test_id);
+    const generated = [_]struct { []const u8, []const u8 }{
+        .{ ".any.sharedworker.html", ".any.js" },
+        .{ ".any.serviceworker.html", ".any.js" },
+        .{ ".any.worker.html", ".any.js" },
+        .{ ".any.shadowrealm.html", ".any.js" },
+        .{ ".any.html", ".any.js" },
+        .{ ".window.html", ".window.js" },
+        .{ ".worker.html", ".worker.js" },
+    };
+    for (generated) |g| if (std.mem.endsWith(u8, path, g[0])) {
+        return std.mem.concat(arena, u8, &.{ path[0 .. path.len - g[0].len], g[1] });
+    };
+    return path;
+}
+
 /// Every difference between the two runs, in the production run's order
 /// (files, then tests, then subtests), then what only the bug-finding run has.
 pub fn compare(arena: Allocator, production: *const Run, bug_finding: *const Run) ![]Difference {
@@ -398,6 +419,8 @@ pub const Verdict = struct {
     /// that `--history` gave, `--stale-after` of them in all
     /// (`staleByHistory`): stale like any other.
     stale_intermittent: []const StaleIntermittent = &.{},
+    /// Known lines whose file neither run had (`reportOf`), as in a comparison of some folders: they are neither seen nor gone.
+    not_run: []const Known = &.{},
 };
 
 /// An intermittent known line in one run: seen (the builds differed as it
@@ -958,6 +981,11 @@ pub const Report = struct {
                 try w.print("\t{s}\t{s}\t{s}\tclean in the last {d} runs\n", .{ x.known.production, x.known.bug_finding, x.known.owner, x.runs });
             }
         }
+        if (self.verdict.not_run.len > 0) {
+            try w.print("{d} known difference(s) of files that were not run: nothing is said of them (first: ", .{self.verdict.not_run.len});
+            try writeEscaped(w, self.verdict.not_run[0].test_id);
+            try w.writeAll(")\n");
+        }
         // Each intermittent line's outcome here, for the next runs' --history.
         for (self.verdict.intermittent) |it| {
             try w.print("intermittent: {s} ", .{if (it.seen) "seen" else "clean"});
@@ -1140,11 +1168,19 @@ pub fn reportOf(
     handle_baseline_path: []const u8,
 ) !Report {
     const differences = try compare(arena, production, bug_finding);
+    var ran: std.ArrayList(Known) = .empty;
+    var not_run: std.ArrayList(Known) = .empty;
+    for (known) |k| {
+        const path = try sourceOf(arena, k.test_id);
+        try (if (production.files.contains(path) or bug_finding.files.contains(path)) &ran else &not_run).append(arena, k);
+    }
+    var verdict = try check(arena, differences, ran.items);
+    verdict.not_run = not_run.items;
     return .{
         .production_files = production.files.count(),
         .bug_finding_files = bug_finding.files.count(),
         .differences = differences,
-        .verdict = try check(arena, differences, known),
+        .verdict = verdict,
         .crashes = bug_finding.crashes.items,
         .ownership_violations = bug_finding.ownership_violations,
         .log = findings,
@@ -1313,6 +1349,37 @@ test "a difference the list names is known; one it does not is NEW; a listed one
     const v2 = try check(a, &moved, known[0..1]);
     try testing.expectEqual(@as(usize, 1), v2.new.len);
     try testing.expectEqual(@as(usize, 1), v2.stale.len);
+}
+
+test "a listed difference whose file neither run had is no answer: not stale, not clean, and one line of the report (GitHub #2740)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var production: Run = .{};
+    var bug_finding: Run = .{};
+    for ([_]*Run{ &production, &bug_finding }) |run| for ([_][]const u8{ "dom/a.html", "url/b.any.js" }) |path| try run.files.put(a, path, .ok);
+    var diag: KnownDiagnostic = .{};
+    const not_run = "/html/c.html\tx\tPASS\tFAIL\t#1\te\n/url/c.any.worker.html\tx\tPASS\tFAIL\t#1\te\ndom/c.html\t*\tOK\tTIMEOUT\t#1\te\n/sw/c.html\tx\tPASS|FAIL\tPASS|FAIL\t#1\te\n";
+    const partial = try reportOf(a, &production, &bug_finding, try parseKnown(a, not_run, &diag), null, null, "");
+    try testing.expectEqual(@as(usize, 0), partial.verdict.stale.len);
+    // No report says of it that it was clean: `--history` counts that.
+    try testing.expectEqual(@as(usize, 0), partial.verdict.intermittent.len);
+    var written: std.Io.Writer.Allocating = .init(a);
+    try partial.write(&written.writer);
+    try testing.expect(std.mem.indexOf(u8, written.written(), "(0 known, 0 NEW, 0 STALE)") != null);
+    try testing.expect(std.mem.indexOf(u8, written.written(), "4 known difference(s) of files that were not run: nothing is said of them (first: /html/c.html)\n") != null);
+    // A file that was run answers, by its own name, by the address that the suite makes of it, and with a variant.
+    const ran = "/dom/a.html\tx\tPASS\tFAIL\t#1\te\n/url/b.any.worker.html?1-10\tx\tPASS\tFAIL\t#1\te\ndom/a.html\t*\tOK\tTIMEOUT\t#1\te\n";
+    const whole = try reportOf(a, &production, &bug_finding, try parseKnown(a, ran, &diag), null, null, "");
+    try testing.expectEqual(@as(usize, 3), whole.verdict.stale.len);
+    var said: std.Io.Writer.Allocating = .init(a);
+    try whole.write(&said.writer);
+    try testing.expect(std.mem.indexOf(u8, said.written(), "were not run") == null);
+    // One that a single run had is a difference as before, and its line stands for it.
+    try production.files.put(a, "dom/c.html", .ok);
+    const one = try reportOf(a, &production, &bug_finding, try parseKnown(a, "dom/c.html\t*\tOK\tMISSING\t#1\te\n", &diag), null, null, "");
+    try testing.expectEqual(@as(usize, 1), one.verdict.known);
+    try testing.expectEqual(@as(usize, 0), one.verdict.new.len + one.verdict.stale.len);
 }
 
 test "a timing-bound difference lists the statuses each run takes, and is neither new when seen nor stale when not" {
