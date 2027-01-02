@@ -122,6 +122,15 @@ fn ownTrims(style: *const platform.LayoutStyle) box_tree.Trims {
     return .{ .start = style.text_box_trim_start, .end = style.text_box_trim_end };
 }
 
+/// How long the lines in the turned box of `index` are where the height of `index` is definite (`block.definiteHeight`), for who asks how wide that is. In its own layout a table or a fieldset knows how large
+/// its paddings in percent are, and its lines are as much shorter; for who is around it these count for nothing (CSS Sizing 3 5.2.1). So it may have two widths by its contents, as it has in Chrome 159 and in
+/// Firefox 162, and what is kept is kept by this and not by the height, which is the same (GitHub #2628).
+pub fn definiteLines(ctx: *const block.Context, index: Index) ?f64 {
+    const height = block.definiteHeight(ctx, index) orelse return null;
+    if (ctx.known.box != index) return height;
+    return @max(0, height - percentSides(ctx.tree, index, if (ctx.sides.box == index) ctx.sides.of else ctx.known.around[0] orelse 0)[1]);
+}
+
 /// What a grid asks of a box that is to stand by one of its lines: which one, of the box when its content box is `width` wide.
 pub const Asked = struct { baseline: box_tree.AskedBaseline, width: f64 };
 
@@ -142,9 +151,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
     defer tree.itemOf(own).?.offered = offered;
     const before = .{ ctx.known, ctx.placing, ctx.beside, ctx.across, ctx.measuring, ctx.unfinished, ctx.sides };
     defer ctx.known, ctx.placing, ctx.beside, ctx.across, ctx.measuring, ctx.unfinished, ctx.sides = before;
-    // (A table or a fieldset that knows it in its own layout has it with the paddings in percent that its turned box is without here.)
-    const sides_there: f64 = if (ctx.known.box != index) 0 else if (ctx.sides.box == index) ctx.sides.of else ctx.known.around[0] orelse 0;
-    const known_line = if (tree.get(index).part() == .cell) null else if (block.definiteHeight(ctx, index)) |line| @max(0, line - percentSides(tree, index, sides_there)[1]) else null;
+    const known_line = if (tree.get(index).part() == .cell) null else definiteLines(ctx, index);
     const parent = tree.get(index).parent;
     // (Its own layout asks in what it was offered, and so is as wide as the line that it has then.
     // A cell is asked before its row has a height.)
