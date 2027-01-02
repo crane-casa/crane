@@ -42,11 +42,6 @@ pub const report_url_path = "/resources/testharnessreport.js";
 /// encoding, as wptrunner's route serves its report "text/javascript;
 /// charset=utf8".
 pub const report_headers = @embedFile("resources/testharnessreport.js.headers");
-/// What the runner's report carries and the stock file does not: a server
-/// that answers the report URL without it was started without the runner's
-/// alias (by an older runner, or by hand), and would give every page the
-/// stock report - no results at all.
-pub const report_marker = "crane-wpt-runner-report";
 
 // ============================================================================
 // The runner's testdriver-vendor.js, served by `wpt serve` the same way
@@ -62,8 +57,12 @@ pub const vendor_js = @embedFile("resources/testdriver-vendor.js");
 pub const vendor_url_path = "/resources/testdriver-vendor.js";
 /// Its headers: the stock vendor file's own (UTF-8, cached).
 pub const vendor_headers = @embedFile("resources/testdriver-vendor.js.headers");
-/// What the runner's vendor file carries and the stock (empty) one does not.
-pub const vendor_marker = "crane-wpt-runner-vendor";
+
+/// What a runner was made with, and the server that it uses hands out, byte for byte (GitHub #2667).
+pub const Scripts = struct {
+    report: []const u8 = report_js,
+    vendor: []const u8 = vendor_js,
+};
 
 /// The config `wpt serve` is started with: the WPT root's own config.json
 /// (`base`, null when it has none), its other aliases kept, with the
@@ -124,20 +123,9 @@ pub fn serveFileStem(base: []const u8) [16]u8 {
     return out;
 }
 
-/// Whether an HTTP response (status line, headers, body) is the runner's
-/// report: a 200, served as UTF-8 (`report_headers`), whose body carries
-/// `report_marker`.
-pub fn servesRunnerReport(response: []const u8) bool {
-    return servesMarked(response, report_marker);
-}
-
-/// Whether an HTTP response is the runner's testdriver vendor file: a 200,
-/// served as UTF-8 (`vendor_headers`), whose body carries `vendor_marker`.
-pub fn servesRunnerVendor(response: []const u8) bool {
-    return servesMarked(response, vendor_marker);
-}
-
-fn servesMarked(response: []const u8, marker: []const u8) bool {
+/// Whether an HTTP response (status line, headers, body) hands out `script`, as
+/// UTF-8 (`report_headers`, `vendor_headers`).
+fn handsOut(response: []const u8, script: []const u8) bool {
     const line_end = std.mem.indexOf(u8, response, "\r\n") orelse return false;
     const status_line = response[0..line_end];
     if (std.mem.indexOf(u8, status_line, " 200") == null) return false;
@@ -151,7 +139,7 @@ fn servesMarked(response: []const u8, marker: []const u8) bool {
         if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, line[0..colon], " "), "content-type")) continue;
         if (std.ascii.findIgnoreCase(line[colon + 1 ..], "charset=utf-8") != null) utf8 = true;
     }
-    return utf8 and std.mem.indexOf(u8, response[body_start..], marker) != null;
+    return utf8 and std.mem.eql(u8, response[body_start + "\r\n\r\n".len ..], script);
 }
 
 /// The host every test URL is built from.
@@ -274,6 +262,12 @@ pub const WptServer = struct {
     /// How long a port that does not answer is retried before nothing is
     /// said to serve it.
     probe_window_ms: u32 = 5000,
+    /// What it is to hand out.
+    scripts: Scripts = .{},
+    /// Held while the runner uses the server (`startForUse`).
+    users: ?Users = null,
+    /// How long a server that hands out other scripts, and that another runner uses, is waited for: that one may be putting the right one in its place.
+    others_window_ms: u32 = 15_000,
     /// How a server is started and watched (tests substitute one).
     launcher: Launcher = Launcher.wpt_serve,
 
@@ -286,6 +280,8 @@ pub const WptServer = struct {
         spawn: *const fn (context: ?*anyopaque, server: *WptServer) anyerror!posix.pid_t,
         /// Whether the process `spawn` returned has exited; it is reaped if so.
         exited: *const fn (context: ?*anyopaque, pid: posix.pid_t) bool,
+        /// The server whose process is `pid`, another runner's, is asked to end.
+        end: *const fn (context: ?*anyopaque, pid: posix.pid_t) void = askToEnd,
 
         pub const wpt_serve: Launcher = .{ .spawn = spawnWptServe, .exited = reapIfExited };
     };
@@ -305,6 +301,7 @@ pub const WptServer = struct {
         if (self.we_spawned and self.pid != null) {
             self.stop();
         }
+        if (self.users) |users| users.leave();
         self.allocator.free(self.wpt_root);
         self.allocator.destroy(self);
     }
@@ -312,6 +309,69 @@ pub const WptServer = struct {
     /// Get lockfile path
     fn getLockfilePath(self: *WptServer) ![]u8 {
         return std.fs.path.join(self.allocator, &.{ self.wpt_root, LOCKFILE_NAME });
+    }
+
+    /// `start`, and until `deinit` this runner is one of the server's users, which hands out this runner's very scripts. Runners share the server that stands
+    /// on a host, for days on the pool, and a change of a script was measured with the old one, and nobody saw it (GitHub #2667). One that hands out others is
+    /// ended, and ours is begun, where no runner uses it: `locks`, a directory that every runner of the host has, has a file for each server, which its users
+    /// lock. Else this one stops, and says so. (A runner from before that is no user that anybody knows of.)
+    pub fn startForUse(self: *WptServer, locks: ?std.Io.Dir) !void {
+        const began = clock.Timer.start();
+        while (true) {
+            try self.start();
+            const users = try Users.open(locks, self.port);
+            errdefer users.leave();
+            if (self.handsOutOurs()) {
+                // (A runner that replaces it is waited for, and may be of another mind.)
+                try users.join();
+                if (self.handsOutOurs()) {
+                    self.users = users;
+                    return;
+                }
+            } else if (self.we_spawned) {
+                std.log.warn("the web test server that this runner began on :{d} does not hand out its scripts", .{self.port});
+                return error.ServerWithOtherScripts;
+            } else if (try users.alone()) {
+                // (Between the look at it and the lock somebody may have put the right one there.)
+                if (!self.handsOutOurs()) try self.replace();
+                try users.stay();
+                self.users = users;
+                return;
+            } else if (began.read() >= @as(u64, self.others_window_ms) * std.time.ns_per_ms) {
+                std.log.warn("the web test server on :{d} hands out another {s} or {s} than this runner was made with, and another runner uses it: " ++
+                    "run this again when no other run is under way, or land the scripts first", .{ self.port, std.fs.path.basename(report_url_path), std.fs.path.basename(vendor_url_path) });
+                return error.ServerWithOtherScripts;
+            }
+            users.leave();
+            clock.sleep(probe_interval_ms * std.time.ns_per_ms);
+        }
+    }
+
+    /// The server ends, which nobody uses, and ours takes its place.
+    fn replace(self: *WptServer) !void {
+        const pid = self.pid orelse {
+            std.log.warn("the web test server on :{d} hands out another {s} or {s} than this runner was made with, and {s}/{s} does not say which process it is: " ++
+                "end it and the next runner begins one with its own scripts, or land the scripts first where that server hands out main's", .{ self.port, std.fs.path.basename(report_url_path), std.fs.path.basename(vendor_url_path), self.wpt_root, LOCKFILE_NAME });
+            return error.ServerWithOtherScripts;
+        };
+        std.log.warn("the web test server on :{d} (pid {d}) hands out other scripts than this runner was made with, and nobody uses it: it is ended, and another one begun", .{ self.port, pid });
+        self.launcher.end(self.launcher.context, pid);
+        const asked = clock.Timer.start();
+        for ([_]u16{ self.port, self.https_port, self.h2_port }) |port| while (answersOn(port)) {
+            if (asked.read() >= ready_timeout_ms * std.time.ns_per_ms) {
+                std.log.warn("the web test server (pid {d}) did not end: :{d} still answers", .{ pid, port });
+                return error.ServerWithOtherScripts;
+            }
+            clock.sleep(probe_interval_ms * std.time.ns_per_ms);
+        };
+        self.deleteLockfileNaming(.{ .pid = pid, .port = self.port });
+        self.pid = null;
+        {
+            const spawn_lock = try SpawnLock.acquire(self.wpt_root);
+            defer spawn_lock.release();
+            if (!try self.adoptExisting(0)) try self.spawnServer();
+        }
+        if (!self.handsOutOurs()) return error.ServerWithOtherScripts;
     }
 
     /// Start the WPT server, or adopt the one that is running.
@@ -514,40 +574,22 @@ pub const WptServer = struct {
         try file.writeStreamingAll(io, bytes);
     }
 
-    /// Refuse a server that does not serve the runner's report (`report_marker`)
-    /// and its testdriver vendor file (`vendor_marker`): every page would get
-    /// the stock testharnessreport.js and no runner hook, so every file would
-    /// time out with no result - or the stock (empty) vendor file and no
-    /// testdriver client half, so every test_driver call would reject. Such a
-    /// server was started by an older runner, or by hand; it serves those
-    /// runners as before, and this one after it is restarted (any runner that
-    /// finds the port free starts one with the aliases).
-    pub fn requireRunnerReport(self: *WptServer) !void {
-        try self.requireServed(report_url_path, report_marker, "testharnessreport.js.headers", servesRunnerReport);
-        try self.requireServed(vendor_url_path, vendor_marker, "testdriver-vendor.js.headers", servesRunnerVendor);
-    }
-
-    fn requireServed(self: *WptServer, path: []const u8, marker: []const u8, headers_file: []const u8, comptime serves: fn ([]const u8) bool) !void {
-        var buf: [64 * 1024]u8 = undefined;
-        const response = self.fetchPath(path, &buf) catch |err| {
-            std.log.err("wpt serve on :{d}: could not fetch {s} ({}): is it a WPT server?", .{ self.port, path, err });
-            return error.ServerWithoutRunnerReport;
-        };
-        if (serves(response)) return;
-        std.log.err(
-            "wpt serve on :{d}{s} serves the STOCK {s}, or the runner's without its UTF-8 headers (no \"{s}\" as charset=utf-8): it was started by an older runner or by hand, or its alias directory lacks {s}. " ++
-                "Stop it once no run uses it (its lockfile is {s}/{s}); the next runner starts one that serves the runner's files.",
-            .{ self.port, if (self.pid) |pid| blk: {
-                var pid_buf: [32]u8 = undefined;
-                break :blk std.fmt.bufPrint(&pid_buf, " (pid {d})", .{pid}) catch "";
-            } else "", path, marker, headers_file, self.wpt_root, LOCKFILE_NAME },
-        );
-        return error.ServerWithoutRunnerReport;
+    /// Whether the server hands out this runner's two scripts.
+    fn handsOutOurs(self: *WptServer) bool {
+        for ([_][2][]const u8{ .{ report_url_path, self.scripts.report }, .{ vendor_url_path, self.scripts.vendor } }) |its| {
+            const response = self.fetchPath(its[0]) catch |err| {
+                std.log.warn("the web test server on :{d}: {s}: {t}", .{ self.port, its[0], err });
+                return false;
+            };
+            defer self.allocator.free(response);
+            if (!handsOut(response, its[1])) return false;
+        }
+        return true;
     }
 
     /// GET `path` from the server, as a browser would ask web-platform.test
-    /// for it: the raw HTTP response, in `buf`.
-    fn fetchPath(self: *WptServer, path: []const u8, buf: []u8) ![]const u8 {
+    /// for it: the raw HTTP response. OWNED.
+    fn fetchPath(self: *WptServer, path: []const u8) ![]u8 {
         const io = host.io();
         const address = try std.Io.net.IpAddress.parseIp4("127.0.0.1", self.port);
         const stream = try address.connect(io, .{ .mode = .stream });
@@ -560,8 +602,7 @@ pub const WptServer = struct {
         try writer.interface.flush();
         var read_buf: [4096]u8 = undefined;
         var reader = stream.reader(io, &read_buf);
-        const n = try reader.interface.readSliceShort(buf);
-        return buf[0..n];
+        return reader.interface.allocRemaining(self.allocator, .limited(1024 * 1024));
     }
 
     /// `Launcher.wpt_serve`'s exited: a non-blocking `waitpid`, which also
@@ -626,6 +667,11 @@ pub const WptServer = struct {
         host.cwd().deleteFile(host.io(), lockfile_path) catch {};
     }
 
+    /// `Launcher.wpt_serve`'s end. Its processes end with the one that started them, which needs a moment for that: one that is killed leaves them behind.
+    fn askToEnd(_: ?*anyopaque, pid: posix.pid_t) void {
+        posix.kill(pid, posix.SIG.TERM) catch {};
+    }
+
     /// SIGTERM, a moment to shut down, then SIGKILL if it is still there.
     fn signalAndWait(pid: posix.pid_t) void {
         posix.kill(pid, posix.SIG.TERM) catch {};
@@ -639,10 +685,14 @@ pub const WptServer = struct {
 
     /// Check if server is ready by attempting TCP connect
     fn isServerReady(self: *WptServer) bool {
+        return answersOn(self.port);
+    }
+
+    fn answersOn(port: u16) bool {
         // 0.16: std.net is gone. IpAddress.parse takes no Io; connect and close do,
         // and ConnectOptions.mode has no default.
         const io = host.io();
-        const address = std.Io.net.IpAddress.parseIp4("127.0.0.1", self.port) catch return false;
+        const address = std.Io.net.IpAddress.parseIp4("127.0.0.1", port) catch return false;
         const stream = address.connect(io, .{ .mode = .stream }) catch return false;
         defer stream.close(io);
         return !connectedToItself(stream, address);
@@ -781,6 +831,38 @@ pub const WptServer = struct {
             suffix,
             variant,
         });
+    }
+};
+
+/// Who uses the server on one port: a file that each of them has locked for itself and others, and the one alone who replaces it. It goes with its descriptor,
+/// however a runner ends.
+const Users = struct {
+    /// Null: there is no directory for it, and nobody knows of anybody.
+    file: ?std.Io.File,
+
+    fn open(locks: ?std.Io.Dir, port: u16) !Users {
+        const dir = locks orelse return .{ .file = null };
+        var name: [32]u8 = undefined;
+        return .{ .file = try dir.createFile(host.io(), try std.fmt.bufPrint(&name, "server-{d}.users", .{port}), .{ .truncate = false }) };
+    }
+
+    fn join(self: Users) !void {
+        if (self.file) |file| try file.lock(host.io(), .shared);
+    }
+
+    /// Whether nobody uses it, and nobody does until `stay` or `leave`.
+    fn alone(self: Users) !bool {
+        const file = self.file orelse return false;
+        return file.tryLock(host.io(), .exclusive);
+    }
+
+    /// From `alone` to one of its users.
+    fn stay(self: Users) !void {
+        if (self.file) |file| try file.downgradeLock(host.io());
+    }
+
+    fn leave(self: Users) void {
+        if (self.file) |file| file.close(host.io());
     }
 };
 
@@ -1769,15 +1851,10 @@ test "a WPT root with no config.json gets a config of the runner's aliases alone
 }
 
 test "the served vendor file is wptrunner's message-queue.js and testdriver-extra.js, unchanged, with the stock vendor file's headers" {
-    // The runner's vendor file carries its marker and the stock headers
-    // (resources/testdriver-vendor.js.headers: UTF-8, cached); a server that
-    // serves the stock (empty) file is refused.
-    try std.testing.expect(std.mem.startsWith(u8, vendor_js, "// " ++ vendor_marker));
+    // The runner's vendor file has the stock headers
+    // (resources/testdriver-vendor.js.headers: UTF-8, cached).
     try std.testing.expect(std.mem.indexOf(u8, vendor_headers, "Content-Type: text/javascript; charset=utf-8") != null);
     try std.testing.expect(std.mem.indexOf(u8, vendor_headers, "Cache-Control: max-age=3600") != null);
-    try std.testing.expect(servesRunnerVendor("HTTP/1.1 200 OK\r\nContent-Type: text/javascript; charset=utf-8\r\n\r\n// " ++ vendor_marker ++ "\n"));
-    try std.testing.expect(!servesRunnerVendor("HTTP/1.1 200 OK\r\nContent-Type: text/javascript; charset=utf-8\r\n\r\n// This file intentionally left blank\n"));
-    try std.testing.expect(!servesRunnerVendor("HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\n\r\n// " ++ vendor_marker ++ "\n"));
     // The copies are the WPT checkout's own files, byte for byte: a WPT
     // update that changes them fails here until the vendor file follows.
     // (A worktree has no WPT checkout: skipped there.)
@@ -1815,14 +1892,180 @@ test "the served report has the stock report's headers: UTF-8, cached as the har
     try std.testing.expect(std.mem.indexOf(u8, report_headers, "Cache-Control: max-age=3600") != null);
 }
 
-test "the served report carries the marker the runner checks a server for" {
-    try std.testing.expect(std.mem.indexOf(u8, report_js, report_marker) != null);
-    // An HTTP answer that carries it, as UTF-8, is the runner's report; the stock file's is not.
-    try std.testing.expect(servesRunnerReport("HTTP/1.1 200 OK\r\nContent-Type: text/javascript; charset=utf-8\r\n\r\n// " ++ report_marker ++ "\n(function(){})();"));
-    // One served without its charset - a server missing the .headers file - is refused.
-    try std.testing.expect(!servesRunnerReport("HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\n\r\n// " ++ report_marker ++ "\n(function(){})();"));
-    try std.testing.expect(!servesRunnerReport("HTTP/1.1 200 OK\r\n\r\n/* This file is intentionally empty; see \"Writing your own testharness report\" */"));
-    try std.testing.expect(!servesRunnerReport("HTTP/1.1 404 Not Found\r\n\r\n" ++ report_marker));
+test "a server hands out a script where its answer has it whole, as UTF-8" {
+    const head = "HTTP/1.1 200 OK\r\nContent-Type: text/javascript; charset=utf-8\r\n\r\n";
+    try std.testing.expect(handsOut(head ++ "let a;", "let a;"));
+    try std.testing.expect(!handsOut(head ++ "let a; ", "let a;"));
+    try std.testing.expect(!handsOut(head, "let a;"));
+    // One served without its charset - a server missing the .headers file - is none.
+    try std.testing.expect(!handsOut("HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\n\r\nlet a;", "let a;"));
+    try std.testing.expect(!handsOut("HTTP/1.1 404 Not Found\r\nContent-Type: text/javascript; charset=utf-8\r\n\r\nlet a;", "let a;"));
+}
+
+/// A server of the two scripts on a thread of this process, in place of a `wpt serve`: each runner's launcher begins one with that runner's.
+const ScriptLauncher = struct {
+    pid: posix.pid_t,
+    spawns: u32 = 0,
+    serving: ?*Serving = null,
+    /// Whose server a runner ends: the one that stands, of another runner.
+    other: ?*ScriptLauncher = null,
+
+    const Serving = struct {
+        listener: loopback_listener.LoopbackListener,
+        scripts: Scripts,
+        thread: std.Thread = undefined,
+
+        fn run(self: *Serving) void {
+            while (self.listener.accept()) |stream| {
+                defer stream.close(std.testing.io);
+                self.answer(stream) catch {};
+            }
+        }
+
+        fn answer(self: *const Serving, stream: std.Io.net.Stream) !void {
+            var input: [1024]u8 = undefined;
+            var reader = stream.reader(std.testing.io, &input);
+            const line = try reader.interface.takeDelimiterExclusive('\n');
+            const wants_report = std.mem.indexOf(u8, line, report_url_path) != null;
+            var output: [256]u8 = undefined;
+            var writer = stream.writer(std.testing.io, &output);
+            try writer.interface.print("HTTP/1.1 200 OK\r\nContent-Type: text/javascript; charset=utf-8\r\n\r\n{s}", .{if (wants_report) self.scripts.report else self.scripts.vendor});
+            try writer.interface.flush();
+            try stream.shutdown(std.testing.io, .send);
+            // What the client still sends is read: a close before that is a reset, which may take the answer with it.
+            _ = reader.interface.discardRemaining() catch {};
+        }
+
+        fn stop(self: *Serving) void {
+            self.listener.stop();
+            self.thread.join();
+            self.listener.close();
+            std.testing.allocator.destroy(self);
+        }
+    };
+
+    fn launcher(self: *ScriptLauncher) WptServer.Launcher {
+        return .{ .context = self, .spawn = spawn, .exited = exited, .end = end };
+    }
+
+    fn spawn(context: ?*anyopaque, server: *WptServer) anyerror!posix.pid_t {
+        const self: *ScriptLauncher = @ptrCast(@alignCast(context.?));
+        self.spawns += 1;
+        const serving = try std.testing.allocator.create(Serving);
+        errdefer std.testing.allocator.destroy(serving);
+        serving.* = .{ .listener = try .open(.{ .address = .{ .ip4 = .loopback(server.port) } }), .scripts = server.scripts };
+        serving.thread = try std.Thread.spawn(.{}, Serving.run, .{serving});
+        self.serving = serving;
+        return self.pid;
+    }
+
+    fn exited(context: ?*anyopaque, _: posix.pid_t) bool {
+        const self: *ScriptLauncher = @ptrCast(@alignCast(context.?));
+        return self.serving == null;
+    }
+
+    fn end(context: ?*anyopaque, pid: posix.pid_t) void {
+        const self: *ScriptLauncher = @ptrCast(@alignCast(context.?));
+        const other = self.other.?;
+        std.debug.assert(pid == other.pid);
+        other.deinit();
+    }
+
+    fn deinit(self: *ScriptLauncher) void {
+        if (self.serving) |serving| serving.stop();
+        self.serving = null;
+    }
+};
+
+/// Two runners of one host. The first has begun the server, and its process is this one, which lives.
+const TwoRunners = struct {
+    tmp: std.testing.TmpDir,
+    held: [3]HeldPort,
+    root: [:0]u8,
+    launchers: [2]ScriptLauncher,
+    servers: [2]*WptServer,
+
+    fn start(self: *TwoRunners, second: Scripts) !void {
+        const allocator = std.testing.allocator;
+        self.tmp = std.testing.tmpDir(.{});
+        self.root = try self.tmp.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+        for (&self.held) |*held| held.* = try .hold();
+        self.launchers = .{ .{ .pid = std.c.getpid() }, .{ .pid = no_such_pid } };
+        self.launchers[1].other = &self.launchers[0];
+        for (&self.servers, &self.launchers, [_]Scripts{ .{ .report = "let report;", .vendor = "let vendor;" }, second }) |*server, *launcher, scripts| {
+            server.* = try WptServer.init(allocator, self.root);
+            server.*.launcher = launcher.launcher();
+            server.*.scripts = scripts;
+            server.*.probe_window_ms = 300;
+            server.*.others_window_ms = 300;
+            server.*.port = self.held[0].port();
+            server.*.https_port = self.held[1].port();
+            server.*.h2_port = self.held[2].port();
+        }
+        try self.servers[0].startForUse(self.tmp.dir);
+        try std.testing.expect(self.servers[0].we_spawned);
+    }
+
+    /// The first runner is over, and its server stands, as on the pool.
+    fn leavesTheServer(self: *TwoRunners) void {
+        if (self.servers[0].users) |users| users.leave();
+        self.servers[0].users = null;
+    }
+
+    fn stop(self: *TwoRunners) void {
+        for (self.servers) |server| {
+            // (Its process is this one, or none.)
+            server.we_spawned = false;
+            server.deinit();
+        }
+        for (&self.launchers) |*launcher| launcher.deinit();
+        for (&self.held) |*held| held.release();
+        std.testing.allocator.free(self.root);
+        self.tmp.cleanup();
+    }
+};
+
+test "two runners that were made with the same scripts share a server" {
+    var two: TwoRunners = undefined;
+    try two.start(.{ .report = "let report;", .vendor = "let vendor;" });
+    defer two.stop();
+    try two.servers[1].startForUse(two.tmp.dir);
+    try std.testing.expect(!two.servers[1].we_spawned);
+    try std.testing.expectEqual(0, two.launchers[1].spawns);
+}
+
+test "a server that hands out another script, and that a runner uses, stops the next runner before its first test (GitHub #2667)" {
+    for ([_]Scripts{ .{ .report = "let report; ", .vendor = "let vendor;" }, .{ .report = "let report;", .vendor = "" } }) |scripts| {
+        var two: TwoRunners = undefined;
+        try two.start(scripts);
+        defer two.stop();
+        try std.testing.expectError(error.ServerWithOtherScripts, two.servers[1].startForUse(two.tmp.dir));
+        try std.testing.expect(two.servers[0].handsOutOurs());
+        try std.testing.expectEqual(0, two.launchers[1].spawns);
+    }
+}
+
+test "one that nobody uses is ended, and the runner's own takes its place" {
+    var two: TwoRunners = undefined;
+    try two.start(.{ .report = "let report = 2;", .vendor = "let vendor;" });
+    defer two.stop();
+    two.leavesTheServer();
+    try two.servers[1].startForUse(two.tmp.dir);
+    try std.testing.expect(two.servers[1].we_spawned);
+    try std.testing.expect(two.servers[1].handsOutOurs());
+    try std.testing.expect(two.launchers[0].serving == null);
+    // And it has a user now.
+    try std.testing.expectError(error.ServerWithOtherScripts, two.servers[0].startForUse(two.tmp.dir));
+}
+
+test "one that nobody uses, and of which nobody knows the process, is left alone, and the runner stops" {
+    var two: TwoRunners = undefined;
+    try two.start(.{ .report = "let report = 2;", .vendor = "let vendor;" });
+    defer two.stop();
+    two.leavesTheServer();
+    try two.tmp.dir.deleteFile(std.testing.io, LOCKFILE_NAME);
+    try std.testing.expectError(error.ServerWithOtherScripts, two.servers[1].startForUse(two.tmp.dir));
+    try std.testing.expect(two.launchers[0].serving != null);
 }
 
 test "the alias files are named by what they hold, so runners of two versions never overwrite each other's" {

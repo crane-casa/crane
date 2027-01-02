@@ -3549,7 +3549,7 @@ pub const Server = struct {
             if (is_new) self.tellWhoHolds(session);
         };
         // The cookies and the permissions of a page that has a process are the browser's.
-        if (session.kind == .page and std.mem.eql(u8, command.method, crane_webdriver.method)) if (session.target) |t| if (t.pending == null and !t.crashed) if (t.context.side.remote) |remote| if (session.page) |page| {
+        if (session.kind == .page and (std.mem.eql(u8, command.method, crane_webdriver.method) or std.mem.eql(u8, command.method, crane_webdriver.bidi_method))) if (session.target) |t| if (t.pending == null and !t.crashed) if (t.context.side.remote) |remote| if (session.page) |page| {
             if (remote.webDriverCommand(arena, page, &command) catch |err| switch (err) {
                 error.BrowserGone => return pageIsGone(session, command.id),
                 error.OutOfMemory => return dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.internal_error), "Out of memory", null),

@@ -3298,3 +3298,12 @@ kind = user-ruling
 why = 3 -> 2 in generation 316 (main e2a292d91), as in generation 313: "LoAF script: StreamPromise.resolve resolve-promise," lost in none of three re-runs. The test passes only when a fetched body comes early enough; its own race, reported as web-platform-tests/wpt#67143 (GitHub #1255).
 date = 2027-01-02
 decision = as for generation 273, main's ruling train-227 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[cookies/partitioned-cookies/partitioned-cookies-samesite-attribute.https.html]
+generation = 319
+kind = test-bug
+why = The harness completes when the page's own two tests are done, and hears of the third, a cross-site frame's, only once the frame has loaded: 3 -> 2, by which ends first. Since generation 319 the production run drives the crane that ships, which answers testdriver in a millisecond where the runner before gave each answer after a turn of up to 50 ms: among 14 busy runners 0 of 10 runs report the third test and 7 of 10 did before; alone 10 of 10 on both sides (GitHub #2040, [ruling driver-4]). Firefox's history on wpt.fyi flips in the same way. The control runs the same frame with explicit_done: a test that is really lost fails there too.
+upstream = https://github.com/web-platform-tests/wpt/issues/66636
+issue = #471
+control = crane/ck464-cross-site-document-cookie-set.https.html
+subtest.1 = In embedded cross-site contexts, partitioned cookies can only be set with explicit SameSite=None

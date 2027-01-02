@@ -40,7 +40,7 @@ const Context = browser_mod.Context;
 
 const ends = @import("browser_side_end.zig");
 const test_harness = @import("test_harness.zig");
-const testdriver_client = @import("testdriver_client.zig");
+const testdriver_inside = @import("testdriver_inside.zig");
 const test_parser = @import("test_parser.zig");
 const host = @import("host");
 const config = @import("config.zig");
@@ -58,6 +58,8 @@ const dom = @import("dom");
 const html = @import("html_full");
 const interfaces = @import("interfaces");
 const script_deadline = @import("script_deadline.zig");
+const harness_page = @import("harness_page.zig");
+const lapMs = harness_page.lapMs;
 
 const log = std.log.scoped(.wpt_browser);
 
@@ -67,19 +69,6 @@ const log = std.log.scoped(.wpt_browser);
 /// `https://web-platform.test:8443` (an `.h2.` one from :9000) and must be
 /// told so — see `originOfUrl`.
 const WPT_ORIGIN = "http://web-platform.test:8000";
-
-/// WPT's ports `http-local`, `http-public` and their https ones
-/// (tests/wpt/config.json), all of this machine, play the local network and
-/// the public web for Local Network Access: crane's
-/// --ip-address-space-overrides, which wptrunner passes to Chrome
-/// (tools/wptrunner/wptrunner/browsers/chrome.py) and sets in Firefox's
-/// profile (firefox.py `_get_address_space_override_prefs`) as WPT's RFC on
-/// address space overrides asks.
-const wpt_address_spaces = "127.0.0.1:8002=local,127.0.0.1:8003=public,127.0.0.1:8445=local,127.0.0.1:8446=public";
-
-/// The inner size of WPT's test window, CSS px (`sizeTestWindow`).
-const wpt_window_width = 800;
-const wpt_window_height = 600;
 
 const originOfUrl = wpt_server.originOfUrl;
 
@@ -120,7 +109,7 @@ pub const WptBrowser = struct {
     tests_run: usize,
     /// testdriver's local end: wptrunner's executor half, a WebDriver
     /// client of Crane's shipped remote end (testdriver_client.zig).
-    client: *testdriver_client.Client,
+    client: *testdriver_inside.Client,
     /// Ends script still running past a run's ceiling (script_deadline.zig):
     /// its thread runs only where the engine can abort a running script.
     script_deadline: script_deadline.ScriptDeadline = .{ .abort = abortAgentScript },
@@ -149,7 +138,7 @@ pub const WptBrowser = struct {
         // from :8443 at all. `wpt serve` signs its leaf certificate with a CA
         // it generates itself; nothing in the system trust store knows it.
         // The Browser's network context copies the path.
-        const ca = try wptCertificateAuthority(allocator, wpt_root);
+        const ca = try harness_page.certificateAuthority(allocator, wpt_root);
         defer if (ca) |path| allocator.free(path);
 
         // Create the underlying browser (manages V8 isolate)
@@ -179,7 +168,7 @@ pub const WptBrowser = struct {
         // A new one in the temporary directory, which goes with the runner
         // (`deinit`) - the console's --download-path.
         // And which of WPT's servers play the local network and the public
-        // web (`wpt_address_spaces`).
+        // web (harness_page.zig `address_spaces`).
         // And a Profile, which each Browser of crane's default context has: its
         // workers' and stores' memory is another heap than the page's, and what
         // crosses goes from one to the other (GitHub #1823).
@@ -191,7 +180,7 @@ pub const WptBrowser = struct {
             .poison_freed_state = make.poison_freed_state,
             .enable_test_utils = true,
             .downloads = .{ .max_files = std.math.maxInt(u32) },
-            .address_space_overrides = wpt_address_spaces,
+            .address_space_overrides = harness_page.address_spaces,
         };
         const side_end: @FieldType(WptBrowser, "side_end") = if (!ends.supported) null else if (make.process_per_tab) try .start(allocator, profile, browser_config) else null;
         errdefer if (side_end) |end| end.stop();
@@ -206,11 +195,11 @@ pub const WptBrowser = struct {
         // embedder option `.host`.
         if (browser_instance.scope.heap) |heap| if (heap.general_pools and !browser_instance.scope.general) return error.GeneralMemoryNotProduction;
 
-        const client = try testdriver_client.Client.create(allocator, browser_instance);
+        const client = try testdriver_inside.Client.create(allocator, browser_instance);
         errdefer client.destroy();
         if (side_end != null) {
-            client.remote.cookies = profile.scope.existing(cookiestore.CookieJar);
-            client.remote.permissions = try profile.scope.of(permissions.BrowserStore);
+            client.far.remote.cookies = profile.scope.existing(cookiestore.CookieJar);
+            client.far.remote.permissions = try profile.scope.of(permissions.BrowserStore);
         }
 
         self.* = WptBrowser{
@@ -237,8 +226,8 @@ pub const WptBrowser = struct {
         // testdriver's actions reach the runner through the page's own
         // message queue, which the runner reads as wptrunner's executor
         // does (testdriver_client.zig).
-        self.test_wait_js = self.loadTestWait() catch null;
-        self.resume_js = self.loadWptScript("tools/wptrunner/wptrunner/executors/testharness_webdriver_resume.js") catch null;
+        self.test_wait_js = harness_page.loadTestWait(allocator, self.wpt_root) catch null;
+        self.resume_js = harness_page.loadScript(allocator, self.wpt_root, "tools/wptrunner/wptrunner/executors/testharness_webdriver_resume.js") catch null;
 
         return self;
     }
@@ -262,26 +251,9 @@ pub const WptBrowser = struct {
     /// production one and the bug-finding one - size it here.
     fn sizeTestWindow(self: *WptBrowser) void {
         const tab = self.browser.hostTraversableId() orelse return;
-        browser_mod.viewport.setWindowBounds(self.browser.scope, tab, .{ .width = wpt_window_width, .height = wpt_window_height }) catch |err| {
-            log.warn("could not size the test window to {d}x{d}: {}", .{ wpt_window_width, wpt_window_height, err });
+        browser_mod.viewport.setWindowBounds(self.browser.scope, tab, .{ .width = harness_page.window_width, .height = harness_page.window_height }) catch |err| {
+            log.warn("could not size the test window to {d}x{d}: {}", .{ harness_page.window_width, harness_page.window_height, err });
         };
-    }
-
-    /// WPT's own certificate authority, for the Browser to trust: its path
-    /// (OWNED), or null if the checkout has none.
-    ///
-    /// Only adds a CA; it does not relax verification. A `.https.` test served
-    /// with a certificate this CA did not sign should still fail, because that
-    /// is a real defect in the server, not in the test.
-    fn wptCertificateAuthority(allocator: std.mem.Allocator, wpt_root: []const u8) !?[]u8 {
-        const ca = try std.fs.path.join(allocator, &.{ wpt_root, "tools/certs/cacert.pem" });
-        host.cwd().access(host.io(), ca, .{}) catch |err| {
-            // Not fatal: a run that touches no `.https.` test never needs it.
-            log.warn("no WPT certificate authority at {s} ({}); .https. tests will fail to connect", .{ ca, err });
-            allocator.free(ca);
-            return null;
-        };
-        return ca;
     }
 
     /// Settle the Browser onto a clean initial `about:blank` realm and force
@@ -416,39 +388,6 @@ pub const WptBrowser = struct {
             self.allocator.free(folder);
         }
         self.allocator.destroy(self);
-    }
-
-    /// wptrunner's test-wait.js, as its crashtest executor formats it
-    /// (`f.read() % {"classname": "test-wait"}`). OWNED.
-    fn loadTestWait(self: *WptBrowser) ![]const u8 {
-        const source = try self.loadWptScript("tools/wptrunner/wptrunner/executors/test-wait.js");
-        defer self.allocator.free(source);
-        return std.mem.replaceOwned(u8, self.allocator, source, "%(classname)s", "test-wait");
-    }
-
-    /// Load a script from WPT root
-    fn loadWptScript(self: *WptBrowser, relative_path: []const u8) ![]const u8 {
-        const full_path = try std.fs.path.join(self.allocator, &.{ self.wpt_root, relative_path });
-        defer self.allocator.free(full_path);
-
-        // Use cwd-relative open since wpt_root may not be absolute
-        const io = host.io();
-        const script_file = host.cwd().openFile(io, full_path, .{}) catch |err| {
-            log.warn("failed to open WPT script {s}: {}", .{ full_path, err });
-            return err;
-        };
-        defer script_file.close(io);
-
-        const stat = try script_file.stat(io);
-        const content = try self.allocator.alloc(u8, stat.size);
-        errdefer self.allocator.free(content);
-
-        const bytes_read = try script_file.readPositionalAll(io, content, 0);
-        if (bytes_read != stat.size) {
-            return error.IncompleteRead;
-        }
-
-        return content;
     }
 
     /// wptrunner's `close_old_windows` (tools/wptrunner/wptrunner/executors/
@@ -735,17 +674,6 @@ pub const WptBrowser = struct {
         }
     };
 
-    /// Milliseconds since the timer was last lapped, and reset it.
-    ///
-    /// Null timers report zero rather than failing the run: losing a phase
-    /// breakdown is not worth losing a test result over.
-    fn lapMs(timer: *?clock.Timer) u64 {
-        // Capture by pointer: `timer.* orelse ...` would lap a copy and the
-        // next phase would be measured from the wrong origin.
-        if (timer.*) |*t| return t.lap() / std.time.ns_per_ms;
-        return 0;
-    }
-
     /// No state of a previous file's harness in the fresh realm: a leak is
     /// logged.
     fn checkFreshRealm(self: *WptBrowser, ctx: *Context) !void {
@@ -807,14 +735,7 @@ pub const WptBrowser = struct {
     /// wptrunner's executor passes it (executors/base.py strip_server).
     fn beginTestDriver(self: *WptBrowser, deadline: i64, test_url: []const u8, resume_source: []const u8) void {
         const window = self.browser.hostTraversableId() orelse return;
-        self.client.beginTest(window, stripServer(test_url), resume_source, deadline);
-    }
-
-    /// strip_server: the URL's path, query and fragment.
-    fn stripServer(url: []const u8) []const u8 {
-        const scheme = std.mem.indexOf(u8, url, "://") orelse return url;
-        const path = std.mem.indexOfScalarPos(u8, url, scheme + 3, '/') orelse return "/";
-        return url[path..];
+        self.client.beginTest(window, harness_page.stripServer(test_url), resume_source, deadline);
     }
 
     /// The automation's permission reset before a test: every override a
@@ -851,13 +772,13 @@ pub const WptBrowser = struct {
         // runEventLoopBlocking's turns: at least one, then on while the loop
         // has work - and no further once the page has sent an action.
         const Goal = struct {
-            client: *testdriver_client.Client,
+            client: *testdriver_inside.Client,
             browser: *Browser,
             turns: u32 = 0,
 
             fn met(context: *anyopaque) bool {
                 const goal: *@This() = @ptrCast(@alignCast(context));
-                if (testdriver_client.Client.hasWork(goal.client)) return true;
+                if (testdriver_inside.Client.hasWork(goal.client)) return true;
                 defer goal.turns += 1;
                 if (goal.turns == 0) return false;
                 const loop = goal.browser.event_loop orelse return true;
@@ -989,12 +910,7 @@ pub const WptBrowser = struct {
     fn collectResults(self: *WptBrowser, ctx: *Context, start_time: i64, test_path: []const u8) !test_harness.TestResult {
         const duration = @as(u64, @intCast(clock.monotonicMillis() - start_time));
 
-        // Get results JSON - "=" and the JSON text, or "" when there is
-        // none to stringify (JSON.stringify(undefined) is undefined).
-        const json_script =
-            \\(function () { var s = JSON.stringify(window.__wpt_results); return typeof s === 'string' ? '=' + s : ''; })()
-        ;
-        const json_result = ctx.evaluateScriptToString(json_script, self.allocator) catch {
+        const json_result = ctx.evaluateScriptToString(harness_page.results_script, self.allocator) catch {
             var result = try test_harness.TestResult.init(self.allocator, test_path);
             result.status = .@"error";
             result.message = try self.allocator.dupe(u8, "Failed to collect test results");
@@ -1003,103 +919,11 @@ pub const WptBrowser = struct {
         };
 
         defer self.allocator.free(json_result);
-        if (json_result.len > 0) return try self.parseTestResults(json_result[1..], duration, test_path);
+        if (json_result.len > 0) return try harness_page.parseResults(self.allocator, json_result[1..], duration, test_path);
 
         var result = try test_harness.TestResult.init(self.allocator, test_path);
         result.status = .@"error";
         result.message = try self.allocator.dupe(u8, "No test results available");
-        result.duration_ms = duration;
-        return result;
-    }
-
-    /// Parse JSON test results into TestResult struct
-    fn parseTestResults(self: *WptBrowser, json_str: []const u8, duration: u64, test_path: []const u8) !test_harness.TestResult {
-        // Parse JSON
-        const parsed = std.json.parseFromSlice(std.json.Value, self.allocator, json_str, .{}) catch {
-            var result = try test_harness.TestResult.init(self.allocator, test_path);
-            result.status = .@"error";
-            result.message = try self.allocator.dupe(u8, "Failed to parse test results JSON");
-            result.duration_ms = duration;
-            return result;
-        };
-        defer parsed.deinit();
-
-        const root = parsed.value;
-        if (root != .object) {
-            var result = try test_harness.TestResult.init(self.allocator, test_path);
-            result.status = .@"error";
-            result.message = try self.allocator.dupe(u8, "Invalid test results format");
-            result.duration_ms = duration;
-            return result;
-        }
-
-        // Get harness status
-        const status_num = if (root.object.get("status")) |s| switch (s) {
-            .integer => @as(i64, s.integer),
-            .float => @as(i64, @intFromFloat(s.float)),
-            else => 2, // Error
-        } else 2;
-
-        const harness_status: test_harness.HarnessStatus = switch (status_num) {
-            0 => .ok,
-            1 => .@"error",
-            2 => .timeout,
-            else => .@"error",
-        };
-
-        // Get message
-        const message = if (root.object.get("message")) |m| switch (m) {
-            .string => try self.allocator.dupe(u8, m.string),
-            else => null,
-        } else null;
-
-        // Get subtests (Zig 0.15 ArrayList is unmanaged by default)
-        // Note: We don't defer deinit here because ownership transfers to result
-        var subtests: std.ArrayList(test_harness.SubtestResult) = .empty;
-        errdefer subtests.deinit(self.allocator);
-
-        if (root.object.get("tests")) |tests| {
-            if (tests == .array) {
-                for (tests.array.items) |test_item| {
-                    if (test_item == .object) {
-                        const name = if (test_item.object.get("name")) |n| switch (n) {
-                            .string => try self.allocator.dupe(u8, n.string),
-                            else => try self.allocator.dupe(u8, "<unknown>"),
-                        } else try self.allocator.dupe(u8, "<unknown>");
-
-                        const test_status_num = if (test_item.object.get("status")) |s| switch (s) {
-                            .integer => @as(i64, s.integer),
-                            .float => @as(i64, @intFromFloat(s.float)),
-                            else => 2,
-                        } else 2;
-
-                        const test_status: test_harness.TestStatus = switch (test_status_num) {
-                            0 => .pass,
-                            1 => .fail,
-                            2 => .timeout,
-                            3 => .notrun,
-                            else => .fail,
-                        };
-
-                        const test_message = if (test_item.object.get("message")) |m| switch (m) {
-                            .string => try self.allocator.dupe(u8, m.string),
-                            else => null,
-                        } else null;
-
-                        try subtests.append(self.allocator, .{
-                            .name = name,
-                            .status = test_status,
-                            .message = test_message,
-                        });
-                    }
-                }
-            }
-        }
-
-        var result = try test_harness.TestResult.init(self.allocator, test_path);
-        result.status = harness_status;
-        result.message = message;
-        result.subtests = subtests;
         result.duration_ms = duration;
         return result;
     }

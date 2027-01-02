@@ -354,6 +354,24 @@ test "an entrance that is another than its function's is found, whichever number
     try testing.expect(try checker.next(try splitter.part(0)) != null);
 }
 
+test "where no part says the length of another's array, another number in the part is found as ever" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const padded = try bitstream.padded(arena, try (samples.Sample{ .known = 1_234_567 }).text(arena));
+    var choice: split.Choice = .ofKept(&.{});
+    choice.constants = 0;
+    var splitter: split.Splitter = try .init(arena, padded, count, choice);
+    const without = without: {
+        for (0..count) |number| {
+            const part = try splitter.part(@intCast(number));
+            for (part.types) |of| if (of >= splitter.types.at.items.len) break :without number;
+        }
+        return error.NoneHasOne;
+    };
+    try findAnyChange(arena, &splitter, padded, @intCast(without), try splitter.part(@intCast(without)));
+}
+
 /// The checker finds it whichever number of the part is another.
 fn findAnyChange(arena: Allocator, splitter: *const split.Splitter, padded: []const u8, number: u32, part: check.Part) !void {
     const own = try bitstream.padded(arena, part.text);

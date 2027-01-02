@@ -12,11 +12,13 @@
 |---|---|---|
 | `Crane.enable`, `Crane.disable` | none | `{}`. The events below come while it is enabled. |
 | `Crane.webDriverCommand` | `command`: its name, below. `id`, `id2`: the variables of its URL, such as an element's reference and an attribute's name. `parameters`: the body of its request. `script`, `implicit`: the session's timeouts in ms; without `script` a script has none. `top`: the current browsing context is the tab's top-level one from this command on. `strict`: strict file interactability | `{"value": <WebDriver's data>}`, or `{"error": "<its error code, with _ for each space>", "message": "<text>"}` |
+| `Crane.bidiCommand` | `method`, `params`: a command of [WebDriver BiDi](https://w3c.github.io/webdriver-bidi/), one of `session.subscribe` and `session.unsubscribe` (the event `log.entryAdded`), `permissions.setPermission`, `emulation.setGeolocationOverride` | as of `Crane.webDriverCommand` |
 
 | Event | Parameters | When |
 |---|---|---|
 | `Crane.navigationFailed` | `errorText`, such as `net::ERR_CONNECTION_REFUSED` | No page comes of a navigation of the tab, whoever began it, a reload and a step of the history too. Before the empty page that is shown in its place. |
 | `Crane.heldByDialog` | `targetId`, or nothing | The page answers nothing, for the thread that it shares with another page stands in the `alert()`, `confirm()` or `prompt()` of that one, `targetId`. Without `targetId`: no more. It comes at once to who enables the domain meanwhile. |
+| `Crane.bidiEvent` | `method`, `params`: an event of WebDriver BiDi | A page does what the client subscribed to by `session.subscribe`. |
 
 The commands are those that WebDriver does in a page: `get_title`, `switch_to_frame`, `switch_to_parent_frame`, `find_element`, `find_elements`, `find_element_from_element`, `find_elements_from_element`, `find_element_from_shadow_root`, `find_elements_from_shadow_root`, `get_active_element`, `get_element_shadow_root`, `execute_script`, `execute_async_script`, `get_window_rect`, `set_window_rect`, `maximize_window`, `minimize_window`, `fullscreen_window`, `is_element_selected`, `is_element_enabled`, `get_element_attribute`, `get_element_property`, `get_element_css_value`, `get_element_text`, `get_element_tag_name`, `get_element_rect`, `get_computed_role`, `get_computed_label`, `take_screenshot`, `take_element_screenshot`, `print_page`, `element_click`, `element_clear`, `element_send_keys`, `get_page_source`, `get_all_cookies`, `get_named_cookie`, `add_cookie`, `delete_cookie`, `delete_all_cookies`, `set_storage_access`, `perform_actions`, `release_actions`, `set_permission`, `generate_test_report`, and WebAuthn's eight (`add_virtual_authenticator` and the others). Navigations, windows and prompts are Chrome's own methods.
 

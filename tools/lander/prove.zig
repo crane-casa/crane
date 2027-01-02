@@ -32,6 +32,7 @@
 //! which folders ran beside main and what they said. Fewer than the plan, or none, need --web-less=<why>, which whoever reads the
 //! round hears with it: the whole comparison runs only when it has landed. A change of what makes a page's picture has folders of
 //! reference tests in its plan as well, and --reference= says of them what --web= says of the script tests.
+//! Both sides of either are the programs that ship, never a quick build's (docs/building.md).
 //!
 //! It is a ticket and no proof: the round before a landing checks everything again.
 //!
@@ -640,6 +641,10 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         if (!isMessageOf(branch, text)) return refuse(r, "the message is another change's: this one's begins with \"Merge {s} \": {s}", .{ branch, file });
     }
 
+    // A quick build (docs/building.md) answers who made the change, between two edits. What is handed in was said by the programs that ship.
+    for ([_][]const u8{ options.web, options.reference, options.web_less }, [_][]const u8{ "web", "reference", "web-less" }) |said, option|
+        for ([_][]const u8{ "quick build", "quick-build", "quick-release", "quick runner" }) |word| if (std.ascii.findIgnoreCase(said, word) != null)
+            return refuse(r, "--{s}= says what a comparison with a quick build said (\"{s}\"): a comparison that is handed in has the program that ships on both sides", .{ option, word });
     // Which web tests the change has to run beside main, before anything else of it begins; whoever hands it in says what they said.
     var web = options.web;
     if (try webPlan(r, base, change.paths)) |plan_| {
@@ -1576,6 +1581,13 @@ test "the plan of the web tests stands at the start, and whoever ran fewer says 
         // Without a message nothing is handed in: the plan is said, and nobody is asked.
         _ = try lane.prove_(&fake, .{ .no_red = "x" });
         if (case.plan) |plan_| try lane.expectSaid(plan_) else try testing.expect(std.mem.find(u8, lane.text.written(), "web tests") == null);
+        const begun = fake.started.items.len;
+        // What a quick build said is no answer, whatever the change reaches.
+        for ([_][]const u8{ "the whole list: nothing lost, quick build against main", "A QUICK BUILD'S A/B: nothing lost", "-Dquick-release on both sides, nothing" }) |quick| for ([_]Options{ .{ .web = quick }, .{ .reference = quick }, .{ .web_less = quick } }) |said| {
+            try testing.expectEqual(1, try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = said.web, .reference = said.reference, .web_less = said.web_less }));
+            try testing.expectEqual(begun, fake.started.items.len);
+            try lane.expectSaid("a comparison that is handed in has the program that ships on both sides");
+        };
         for (case.says) |say| {
             errdefer std.debug.print("{s}, --web='{s}' --web-less='{s}':\n{s}\n", .{ case.path, say.web, say.less, lane.text.written() });
             const before = fake.started.items.len;

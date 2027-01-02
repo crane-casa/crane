@@ -10,6 +10,8 @@ pub const protocol = @import("protocol.zig");
 pub const ErrorCode = protocol.ErrorCode;
 
 pub const method = "Crane.webDriverCommand";
+/// A command of WebDriver BiDi, by its own name.
+pub const bidi_method = "Crane.bidiCommand";
 pub const enable = "Crane.enable";
 pub const disable = "Crane.disable";
 
@@ -17,6 +19,8 @@ pub const disable = "Crane.disable";
 pub const Event = struct {
     pub const navigation_failed = "Crane.navigationFailed";
     pub const held_by_dialog = "Crane.heldByDialog";
+    /// An event of WebDriver BiDi that the client subscribed to, `{method, params}`.
+    pub const bidi = "Crane.bidiEvent";
 };
 
 /// The commands the remote end runs on its Browser's thread.

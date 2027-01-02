@@ -69,9 +69,9 @@ pub const RunnerModes = struct {
     /// fault at address 0, not a trap; the bug-finding build still names the
     /// check.
     engine_headers_checked: bool = true,
-    /// The release crane as a counting console (`countingConsole`): it carries
+    /// The release crane as a quick build (`quickBuild`): it carries
     /// no debug information, and its modes file calls it one.
-    counting_console: bool = false,
+    quick: bool = false,
     /// Whether the engine adapter keeps the counts that only a test or the
     /// memory benchmark reads (engine_build_protocol.zig
     /// `LinkRequest.for_tests`, GitHub #650). The release builds do not: they
@@ -467,24 +467,33 @@ pub fn releaseLibrary(shipped: RunnerModes) RunnerModes {
     return modes;
 }
 
-/// What a counting console is called in its modes file, and so in all that
+/// What a quick build is called in its modes file, and so in all that
 /// reads one: the performance suite's pins and journals (tools/perf_bench/
-/// journal.zig `counting_console`), the release tool, the merge gate.
-pub const counting_console_name = "counting console";
+/// journal.zig `quick_build`), the release tool, the merge gate.
+pub const quick_build_name = "quick build";
 
-/// The release crane, `shipped`, as a COUNTING CONSOLE (`-Dcounting-console`,
+/// The release crane, `shipped`, as a QUICK BUILD (`-Dquick-release`,
 /// GitHub #805): what a lane builds twice, its base and its tip, to count the
 /// instructions of its own change, many times a day. The same code in the
 /// same modes, every check in place, without the two things that make the
 /// release build long and a count does not need: the optimization at link
 /// time and the debug information. It is never what ships, a cost pair's
 /// side, a smoke or a published number, and it says so by its name.
-pub fn countingConsole(shipped: RunnerModes) RunnerModes {
+pub fn quickBuild(shipped: RunnerModes) RunnerModes {
     var modes = shipped;
     modes.link_time_optimized = false;
     modes.counted_profile = false;
-    modes.counting_console = true;
+    modes.quick = true;
     return modes;
+}
+
+/// What a build is made for when nobody names a target or a processor. A
+/// quick build: this system, and the processor of what ships (the oldest of
+/// its kind: tools/release/targets.zig). It counts for the release, and it is
+/// the same program on every machine, so that one takes the objects that
+/// another made (GitHub #2201). Any other build: this machine.
+pub fn defaultTarget(quick: bool) std.Target.Query {
+    return if (quick) .{ .cpu_model = .baseline } else .{};
 }
 
 /// `-Dwpt-runner-release` and `-Dwpt-runner-release-fast`: the release build
@@ -572,12 +581,12 @@ pub fn runnerBuild(build: RunnerBuild, release: ?Release, runner_option: ?Mode, 
 /// ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc".
 /// build.zig installs it beside the release crane, as the `optimize` line of
 /// zig-out/bin/crane.modes (`writeModesFile`), so the pin is written from
-/// what was built. A counting console's begin with its name, so that nothing
+/// what was built. A quick build's begin with its name, so that nothing
 /// takes them for the release build's, and those of a build with a counted
 /// profile end in it: what such a build runs in, no build without one does.
 pub fn describe(buf: []u8, modes: RunnerModes) error{NoSpaceLeft}![]const u8 {
     return std.fmt.bufPrint(buf, "{s}root {s}, Crane modules {s}, C libraries {s}, sanitize_c {s}, {s}{s}", .{
-        if (modes.counting_console) counting_console_name ++ ", never a release: " else "",
+        if (modes.quick) quick_build_name ++ ", never a release: " else "",
         modeName(modes.root),
         modeName(modes.crane_modules),
         modeName(modes.c_libraries),
@@ -597,8 +606,8 @@ pub const counted_profile_name = "counted profile";
 /// Whether a target query takes its CPU from the build host: no `-Dcpu`, and
 /// no `-Dtarget` naming an architecture - Zig then detects the host's CPU
 /// (std.zig.system.resolveTargetQuery: `.native`, or `.determined_by_arch_os`
-/// with no architecture). `zig build` with neither option is native: build.zig's
-/// `standardTargetOptions(.{})` has no default (lane perf2b, 2026-11-06).
+/// with no architecture). `zig build` with neither option is native
+/// (lane perf2b, 2026-11-06), but for a quick build (`defaultTarget`).
 pub fn cpuIsNative(query: std.Target.Query) bool {
     return switch (query.cpu_model) {
         .native => true,
@@ -648,6 +657,29 @@ pub fn writeModesFile(w: *std.Io.Writer, modes: RunnerModes, cpu: std.Target.Cpu
     try w.print("optimize={s}\ntarget_cpu=", .{text});
     try writeCpu(w, cpu, native);
     try w.writeByte('\n');
+}
+
+/// The crane.modes beside the crane of the step `crane` (-Doptimize), which an earlier release build's would misname: `optimize` begins with a name too.
+pub fn writeDevelopmentModesFile(w: *std.Io.Writer, optimize: Mode, cpu: std.Target.Cpu, native: bool) std.Io.Writer.Error!void {
+    try w.print("optimize={s}, never a release: Crane modules {s}\ntarget_cpu=", .{ development_build_name, modeName(optimize) });
+    try writeCpu(w, cpu, native);
+    try w.writeByte('\n');
+}
+pub const development_build_name = "development build";
+
+/// What a crane is that the web tests' runner drives (GitHub #2040), as the modes file beside it says: the runner is the same program for each of them, and
+/// its run is worth what the crane is. Null: the file does not say.
+pub const Driven = enum { ships, quick, development };
+pub fn drivenBy(modes_file: []const u8) ?Driven {
+    var lines = std.mem.tokenizeScalar(u8, modes_file, '\n');
+    while (lines.next()) |line| {
+        const optimize = std.mem.cutPrefix(u8, line, "optimize=") orelse continue;
+        if (std.mem.startsWith(u8, optimize, quick_build_name ++ ",")) return .quick;
+        if (std.mem.startsWith(u8, optimize, development_build_name ++ ",")) return .development;
+        // The start of `describe`. What has another name before it nobody here knows.
+        return if (std.mem.startsWith(u8, optimize, "root ")) .ships else null;
+    }
+    return null;
 }
 
 /// `runner_option`: -Dwpt-runner-optimize, if given. `optimize`: -Doptimize's
@@ -811,9 +843,8 @@ test "a release build's modes, as a pin's build identity names them" {
 }
 
 test "a build with neither -Dcpu nor -Dtarget takes its build host's CPU" {
-    // Pins the DEFAULT: build.zig's standardTargetOptions(.{}) has no default
-    // target, so a bare `zig build` is tuned to whichever pool host built it.
-    try testing.expect(cpuIsNative(.{}));
+    // Pins the DEFAULT: such a build is tuned to whichever pool host built it.
+    try testing.expect(cpuIsNative(defaultTarget(false)));
     try testing.expect(cpuIsNative(try std.Target.Query.parse(.{ .cpu_features = "native" })));
     // -Dcpu=apple_m1 (the published rounds' fixed target) is not native.
     try testing.expect(!cpuIsNative(try std.Target.Query.parse(.{ .arch_os_abi = "aarch64-macos", .cpu_features = "apple_m1" })));
@@ -883,6 +914,24 @@ test "crane.modes: the release crane's build identity in its pin's own key=value
     );
 }
 
+test "what the runner drives is what the modes file beside it was written of (GitHub #2040)" {
+    const crane = releaseCrane(.safe).modes;
+    const cpu = std.Target.aarch64.cpu.apple_m1.toCpu(.aarch64);
+    for ([_]RunnerModes{ crane, releaseRunner(.fast), quickBuild(crane) }, [_]Driven{ .ships, .ships, .quick }) |modes, expected| {
+        var buf: [512]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buf);
+        try writeModesFile(&w, modes, cpu, false);
+        try testing.expectEqual(expected, drivenBy(w.buffered()));
+    }
+    for ([_]Mode{ .Debug, .ReleaseSafe }) |mode| {
+        var buf: [512]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buf);
+        try writeDevelopmentModesFile(&w, mode, cpu, true);
+        try testing.expectEqual(.development, drivenBy(w.buffered()));
+    }
+    for ([_][]const u8{ "", "target_cpu=baseline\n", "optimize=\n", "optimize=counting console, never a release: root ReleaseSafe\n" }) |text| try testing.expectEqual(null, drivenBy(text));
+}
+
 test "the production runner is the release crane: its modes, allocator and platform graph, exactly" {
     // The user, 2026-11-09 (15:38 ET): "I want our WPT to only ever run Crane
     // with the exact same configuration and memory setup that Crane would
@@ -950,30 +999,49 @@ test "the release crane and the production runner are optimized at link time, as
     try testing.expectEqual(@as(?std.zig.LtoMode, null), runnerModes(.ReleaseFast, .ReleaseFast, true).linkTimeOptimization(.full));
 }
 
-test "a counting console is the release crane's code, not optimized at link time, and its modes begin with its name (#805)" {
+test "a quick build is the release crane's code, not optimized at link time, and its modes begin with its name (#805)" {
     for ([_]Release{ .safe, .fast }) |release| {
         const crane = releaseCrane(release).modes;
-        const counting = countingConsole(crane);
-        try testing.expect(counting.counting_console);
-        try testing.expectEqual(@as(?std.zig.LtoMode, null), counting.linkTimeOptimization(.full));
+        const made = quickBuild(crane);
+        try testing.expect(made.quick);
+        try testing.expectEqual(@as(?std.zig.LtoMode, null), made.linkTimeOptimization(.full));
         // Every check the release crane has, and its allocator.
-        var same = counting;
-        same.counting_console = false;
+        var same = made;
+        same.quick = false;
         same.link_time_optimized = crane.link_time_optimized;
         same.counted_profile = crane.counted_profile;
         try testing.expectEqual(crane, same);
     }
     var buf: [160]u8 = undefined;
     try testing.expectEqualStrings(
-        "counting console, never a release: root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc",
-        try describe(&buf, countingConsole(releaseRunner(.safe))),
+        "quick build, never a release: root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc",
+        try describe(&buf, quickBuild(releaseRunner(.safe))),
     );
     // No build is one unless asked: neither the release crane, the runners
     // nor the library.
-    try testing.expect(!releaseCrane(.safe).modes.counting_console);
-    try testing.expect(!runnerBuild(.production, null, null, .Debug, false).modes.counting_console);
-    try testing.expect(!runnerBuild(.bug_finding, null, null, .Debug, false).modes.counting_console);
-    try testing.expect(!releaseLibrary(releaseCrane(.safe).modes).counting_console);
+    try testing.expect(!releaseCrane(.safe).modes.quick);
+    try testing.expect(!runnerBuild(.production, null, null, .Debug, false).modes.quick);
+    try testing.expect(!runnerBuild(.bug_finding, null, null, .Debug, false).modes.quick);
+    try testing.expect(!releaseLibrary(releaseCrane(.safe).modes).quick);
+}
+
+test "a quick build is made for the processor that ships, wherever it is built, and -Dcpu and -Dtarget say otherwise (#2201)" {
+    // What tools/release/targets.zig ships, system by system.
+    const ships = [_][2][]const u8{ .{ "aarch64-macos", "apple_m1" }, .{ "x86_64-macos", "baseline" }, .{ "x86_64-linux", "baseline" }, .{ "aarch64-linux", "baseline" } };
+    for (ships) |shipped| {
+        const named = try std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = shipped[0], .cpu_features = shipped[1] }));
+        // The default on a machine of that system: nothing named but the system.
+        var query = defaultTarget(true);
+        query.cpu_arch = named.cpu.arch;
+        query.os_tag = named.os.tag;
+        const made = try std.zig.system.resolveTargetQuery(testing.io, query);
+        try testing.expectEqualStrings(named.cpu.model.name, made.cpu.model.name);
+        try testing.expect(named.cpu.features.eql(made.cpu.features));
+    }
+    // So its modes do not say that the processor was the machine's.
+    try testing.expect(!cpuIsNative(defaultTarget(true)));
+    // Every other build is made for the machine, as it always was.
+    try testing.expect(cpuIsNative(defaultTarget(false)));
 }
 
 test "what ships is optimized with a counted profile, and nothing that is measured beside it or tests it is (#790)" {
@@ -986,9 +1054,9 @@ test "what ships is optimized with a counted profile, and nothing that is measur
     // And it says so.
     var buf: [160]u8 = undefined;
     try testing.expectEqualStrings("root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc, counted profile", try describe(&buf, crane));
-    // gc_bench's, the counting console's and the library's.
+    // gc_bench's, the quick build's and the library's.
     try testing.expect(!releaseRunner(.safe).counted_profile);
-    try testing.expect(!countingConsole(crane).counted_profile);
+    try testing.expect(!quickBuild(crane).counted_profile);
     try testing.expect(!releaseLibrary(crane).counted_profile);
 }
 

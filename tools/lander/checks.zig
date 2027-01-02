@@ -24,6 +24,8 @@ pub const Check = struct {
     apart: bool = false,
     /// Once a day, on the commit that a nightly would be made from; nothing waits for it.
     daily: bool = false,
+    /// The hour, Eastern Time, before which a daily one does not begin.
+    from: u8 = 0,
     /// Twice a day: on main's newest commit at noon, and on the night's. A nightly waits for it as for the others.
     twice: bool = false,
     /// Once a day, on the night's commit, and a nightly waits for it. What it finds is told and not taken out: the integrator says whether the night goes without a nightly.
@@ -159,6 +161,8 @@ test "the table: every check has a name of its own, a command or a program, and 
         try testing.expect(c.minutes > 0 and c.minutes <= 720);
         try testing.expectEqual(c.stands == .behind, c.within > 0);
         for (table[0..i]) |other| try testing.expect(!std.mem.eql(u8, other.name, c.name));
+        // An hour is for what begins once a day.
+        if (c.from != 0) try testing.expect(c.daily and c.from < 24);
     }
 }
 

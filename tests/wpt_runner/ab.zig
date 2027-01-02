@@ -26,6 +26,7 @@
 //!          [--steps=ab,bug,rerun,timers,verify[,verifybase]] [--runners=16] [--reruns=3]
 //!          [--timers=3] [--verify-repeat=10] [--server-places=N] [--wpt-root=<dir>]
 //!          [--measure=<crane-measure.sh>] [--label=<lane>] [--stop-file=<f> ...] [--dry-run]
+//!          [--quick [--quick-base=<frozen dir> --quick-base-commit=<sha>]]
 //!
 //! A frozen dir holds the runners of one tree: wpt_runner,
 //! wpt_runner_bug_finding and wpt_build_compare with a SHA256SUMS over them
@@ -41,6 +42,13 @@
 //! frozen dir with its full run's journal and result streams in full/: as
 //! the base, only the tip runs, and the base is that run, read for the
 //! listed files.
+//!
+//! A QUICK BUILD's runner (-Dquick-release; docs/building.md, "A quick build")
+//! is refused on either side, so that no comparison that counts has one by
+//! mistake. `--quick` takes it, for a lane that asks what its own change does:
+//! the tip's quick runner against main's production runs. What the tip loses
+//! is then run again with main's quick build (`--quick-base`), and the report
+//! says what that one loses too.
 //!
 //! A SHARED BASE (`--base-shared`, lane abfast1; the user's decision of
 //! 2026-12-09, "go 1+2": run main's side once per main commit and share it
@@ -99,6 +107,7 @@ const host = @import("host");
 const common = @import("window_common");
 const journal = @import("journal.zig");
 const build_compare = @import("build_compare.zig");
+const build_mode = @import("build_mode.zig");
 const server_share = @import("server_share.zig");
 
 const Allocator = std.mem.Allocator;
@@ -154,6 +163,12 @@ pub const Options = struct {
     /// `--server-places=N`: how many files at once, of all the runs on the
     /// host, have the test server hand their messages about, on both sides.
     server_places: u32 = server_share.places,
+    /// `--quick`: a side may be a quick build's runner. Its answers are for who made the change, and no comparison that
+    /// counts asks for it.
+    quick: bool = false,
+    /// `--quick-base=<frozen dir> --quick-base-commit=<sha>`: main's quick build, which runs again what the tip lost.
+    quick_base: ?[]const u8 = null,
+    quick_base_commit: ?[]const u8 = null,
     /// `Window.quiet`, for a test; never parsed.
     quiet: bool = false,
 };
@@ -872,8 +887,15 @@ pub fn writeCrashes(w: *Io.Writer, step: []const u8, crashes: []const FoundCrash
 /// the bug-finding runner and wpt_build_compare when the A/B runs its `bug`
 /// step. Every other file it lists is checked too (window_common
 /// sumsProblem): the snapshot file beside a runner from before GitHub #211.
+/// A runner that drives a `crane` (GitHub #2040, `drives_crane`) needs that
+/// beside it, with the crane.modes that says what it is, and the two are the side.
 pub const runner_files = [_][]const u8{"wpt_runner"};
 pub const bug_files = [_][]const u8{ "wpt_runner", "wpt_runner_bug_finding", "wpt_build_compare" };
+
+/// The program that the production runner drives, and the word with which that says so (main.zig `capabilities`).
+const crane_file = "crane";
+const modes_file = crane_file ++ ".modes";
+const drives_crane = "drives-crane";
 
 pub const Frozen = struct {
     dir: []const u8,
@@ -883,7 +905,11 @@ pub const Frozen = struct {
     runner: []const u8,
     bug_runner: []const u8,
     build_compare: []const u8,
+    /// The runner's, or that of its and its crane's.
     runner_sha256: [64]u8,
+    has_crane: bool,
+    /// What lies beside that and says what it is; null: nothing does.
+    crane_modes: ?[]const u8,
     worklist: []const u8,
     known: []const u8,
     /// The tree's tools/wpt_handle_leaks_baseline.txt and
@@ -917,6 +943,11 @@ pub fn checkFrozen(arena: Allocator, io: Io, dir: []const u8, commit: []const u8
     const nested = try std.fs.path.join(arena, &.{ dir, "zig-out", "bin" });
     const bin = if (exists(io, try std.fs.path.join(arena, &.{ nested, "SHA256SUMS" }))) nested else dir;
     if (try common.sumsProblem(arena, io, bin, if (need_bug) &bug_files else &runner_files)) |p| return bad(arena, "{s}", .{p});
+    const its_crane = try std.fs.path.join(arena, &.{ bin, crane_file });
+    const has_crane = exists(io, its_crane);
+    if (has_crane) if (try common.sumsProblem(arena, io, bin, &.{crane_file})) |p| return bad(arena, "{s}", .{p});
+    const crane_modes: ?[]const u8 = if (has_crane) Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ bin, modes_file }), arena, .limited(64 * 1024)) catch null else null;
+    if (crane_modes != null) if (try common.sumsProblem(arena, io, bin, &.{modes_file})) |p| return bad(arena, "{s}", .{p});
     const worklist = try std.fs.path.join(arena, &.{ dir, "worklist.txt" });
     if (!exists(io, worklist)) return bad(arena, "{s} missing", .{worklist});
     const known = try std.fs.path.join(arena, &.{ dir, "wpt_build_differences.txt" });
@@ -932,6 +963,14 @@ pub fn checkFrozen(arena: Allocator, io: Io, dir: []const u8, commit: []const u8
     const runner = try std.fs.path.join(arena, &.{ bin, "wpt_runner" });
     var sha: [64]u8 = undefined;
     try common.sha256File(io, runner, &sha);
+    if (has_crane) {
+        var both: [128]u8 = undefined;
+        both[0..64].* = sha;
+        try common.sha256File(io, its_crane, both[64..]);
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(&both, &digest, .{});
+        sha = std.fmt.bytesToHex(digest, .lower);
+    }
     return .{ .ok = .{
         .dir = dir,
         .commit = commit,
@@ -940,6 +979,8 @@ pub fn checkFrozen(arena: Allocator, io: Io, dir: []const u8, commit: []const u8
         .bug_runner = try std.fs.path.join(arena, &.{ bin, "wpt_runner_bug_finding" }),
         .build_compare = try std.fs.path.join(arena, &.{ bin, "wpt_build_compare" }),
         .runner_sha256 = sha,
+        .has_crane = has_crane,
+        .crane_modes = crane_modes,
         .worklist = worklist,
         .known = known,
         .handle_baseline = handle_baseline,
@@ -991,6 +1032,25 @@ pub fn storeClass(arena: Allocator, runners: u32, places: ?u32) ![]const u8 {
 fn capabilitiesOf(arena: Allocator, io: Io, runner: []const u8) Allocator.Error![]const u8 {
     const r = std.process.run(arena, io, .{ .argv = &.{ runner, "--capabilities" } }) catch return "";
     return std.mem.concat(arena, u8, &.{ r.stdout, r.stderr });
+}
+
+/// What the runner of a quick build says there (main.zig `capabilities`; -Dquick-release, docs/building.md "A quick build").
+pub const quick_build = "quick-build";
+
+/// Whether what `side` runs is a quick build. Where its runner drives a crane, that one says so, for the runner is the same program beside any of them; a runner that
+/// has the browser in it says it itself, in `says`. Or why it is no side.
+fn isQuickBuild(arena: Allocator, side: Frozen, says: []const u8) !Checked(bool) {
+    if (std.mem.find(u8, says, drives_crane) == null) return .{ .ok = std.mem.find(u8, says, quick_build) != null };
+    const why = why: {
+        if (!side.has_crane) break :why "there is none beside it: freeze zig-out/bin/crane and crane.modes with it, and name them in SHA256SUMS";
+        const modes = side.crane_modes orelse break :why "nothing says what that is: freeze the crane.modes that its build wrote with it, and name it in SHA256SUMS";
+        switch (build_mode.drivenBy(modes) orelse break :why "its crane.modes does not say what that is") {
+            .ships => return .{ .ok = false },
+            .quick => return .{ .ok = true },
+            .development => break :why "that is a development build, whose results count for nobody: take crane-release's",
+        }
+    };
+    return .{ .problem = try std.fmt.allocPrint(arena, "{s}: its runner drives a crane, and {s}", .{ side.bin, why }) };
 }
 
 /// The page that each new browser opens before files that are asked again (GitHub #2552). Ten upstream files measure letters of the web
@@ -1504,6 +1564,8 @@ const Window = struct {
     /// runners that take the number (server_share.zig).
     places: u32 = 0,
     take_places: []const []const u8 = &.{},
+    /// The runners that have to say which commit ran (`drives_crane`).
+    drivers: []const []const u8 = &.{},
     /// What a run that asks files again is given beside its list: the page that each new browser opens first (`first_page`), when both
     /// sides' runners take one.
     again: []const []const u8 = &.{},
@@ -1585,6 +1647,10 @@ const Window = struct {
         }
         for (w.take_places) |x| if (std.mem.eql(u8, x, runner)) {
             try argv.append(w.arena, try std.fmt.allocPrint(w.arena, "--server-places={d}", .{w.places}));
+            break;
+        };
+        for (w.drivers) |x| if (std.mem.eql(u8, x, runner)) {
+            try argv.append(w.arena, "--published");
             break;
         };
         try argv.appendSlice(w.arena, extra);
@@ -1702,6 +1768,46 @@ const Window = struct {
         if (section.written().len > 0) try w.addSection(section.written());
     }
 
+    /// What a quick build lost against a production runner, run again with main's quick build: what that one loses too is the
+    /// build's or chance, and not the change's. False when a run of it was not whole.
+    fn askMainsQuickBuild(w: *Window, main_build: ?Frozen, files: []const FileChange, subtests: []const SubtestChange, base_records: []const journal.Record, base_run: *const build_compare.Run) !bool {
+        var lost_files: std.ArrayList(FileChange) = .empty;
+        for (files) |f| if (f.lost() or f.newlyBlocking() or f.newCrash()) try lost_files.append(w.arena, f);
+        var lost_subtests: std.ArrayList(SubtestChange) = .empty;
+        for (subtests) |s| if (s.lost()) try lost_subtests.append(w.arena, s);
+        const list = try changedFiles(w.arena, lost_files.items, lost_subtests.items);
+        if (list.len == 0) return true;
+        const quick = main_build orelse {
+            try w.addSection("==== NO RUN OF MAIN'S QUICK BUILD: what is lost here may be the quick build's. Give --quick-base=<main's quick build> before you believe it\n");
+            return true;
+        };
+        var runs: std.ArrayList(Rerun) = .empty;
+        for (1..@max(1, w.opts.reruns) + 1) |i| {
+            const name = try std.fmt.allocPrint(w.arena, "quick-main{d}", .{i});
+            const r = try w.sweep(name, quick.runner, list, w.opts.runners, w.again);
+            const rows = try w.readRecords(r.dir);
+            if (!(try w.endLine(name, r.rc, rows, list)).complete) return false;
+            const side = try w.rerunSide(r.dir, rows);
+            try runs.append(w.arena, .{ .base = base_records, .tip = rows, .base_run = base_run, .tip_run = side.run });
+        }
+        var lines: Io.Writer.Allocating = .init(w.arena);
+        var there: usize = 0;
+        for (lost_files.items) |f| {
+            const n = try fileLostAgain(w.arena, f, runs.items);
+            there += @intFromBool(n > 0);
+            try lines.writer.print("  MAIN'S QUICK BUILD {d}/{d} {s}\n", .{ n, runs.items.len, f.path });
+        }
+        for (lost_subtests.items) |s| {
+            const n = subtestLostAgain(s, runs.items);
+            there += @intFromBool(n > 0);
+            try lines.writer.print("    MAIN'S QUICK BUILD {d}/{d} ", .{ n, runs.items.len });
+            try writeSubtestName(&lines.writer, s);
+            try lines.writer.writeByte('\n');
+        }
+        try w.addSection(try std.fmt.allocPrint(w.arena, "==== IN MAIN'S QUICK BUILD ({s}): {d} of the {d} lost files and subtests are lost there too, in some of {d} runs: those are the build's or chance, and not the change's\n{s}", .{ quick.commit, there, lost_files.items.len + lost_subtests.items.len, runs.items.len, lines.written() }));
+        return true;
+    }
+
     /// A run's records against its list, on its END line; false when it is
     /// not the list.
     fn endLine(w: *Window, name: []const u8, rc: u8, records: []const journal.Record, list: []const []const u8) !struct { complete: bool, side: Side } {
@@ -1767,6 +1873,8 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
         const j = try std.fs.path.join(arena, &.{ dir, "full", "journal.jsonl" });
         if (!exists(io, j)) return input(&w, "{s} missing: the generation's full run", .{j});
         generation = try std.fs.path.join(arena, &.{ dir, "full" });
+        // A generation is the production run's (older ones name no build).
+        for (try w.readRecords(generation.?)) |r| if ((r.build orelse .production) != .production) return input(&w, "{s}: {s} is of a {s} build, and a generation is the production run's", .{ j, r.path, r.build.?.toString() });
         w.say("check: base generation {s} (main {s}): its full run, read for the listed files", .{ dir, commit });
     } else if (opts.base_shared) |sha| {
         // The host's shared store for main `sha` ([ruling abfast1-1]): its
@@ -1805,6 +1913,35 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
     // as many as there are.
     const tip_says = try capabilitiesOf(arena, io, tip.runner);
     const base_says = if (base) |b| try capabilitiesOf(arena, io, b.runner) else "";
+    var drivers: std.ArrayList([]const u8) = .empty;
+    var quick: [2]bool = .{ false, false };
+    for ([_]?Frozen{ tip, base }, [_][]const u8{ tip_says, base_says }, &quick) |side, says, *its_quick| if (side) |its| {
+        its_quick.* = switch (try isQuickBuild(arena, its, says)) {
+            .ok => |is| is,
+            .problem => |p| return input(&w, "{s}", .{p}),
+        };
+        if (std.mem.find(u8, says, drives_crane) != null and !its_quick.*) try drivers.append(arena, its.runner);
+    };
+    w.drivers = drivers.items;
+    const quick_tip, const quick_base = quick;
+    if (shared != null and quick_base) return input(&w, "{s}: the base of a store is main's production runner, and this is a quick build's", .{base.?.dir});
+    if (!opts.quick) {
+        if (quick_tip or quick_base) return input(&w, "{s} is a quick build's runner: a comparison that counts has production runners alone. --quick compares with it, for who made the change", .{if (quick_tip) tip.dir else base.?.dir});
+    } else if (!quick_tip and !quick_base) return input(&w, "--quick, and neither side is a quick build's runner", .{});
+    if (opts.quick) w.say("check: QUICK BUILD on {s}: for who made the change, and never what a landing asks for", .{if (!quick_base) "the tip's side" else if (!quick_tip) "the base's side" else "both sides"});
+    // Main's quick build, for what this one loses.
+    var quick_main: ?Frozen = null;
+    if (opts.quick_base) |dir| {
+        quick_main = switch (try checkFrozen(arena, io, dir, opts.quick_base_commit.?, false)) {
+            .ok => |f| f,
+            .problem => |p| return input(&w, "{s}", .{p}),
+        };
+        const is_quick = switch (try isQuickBuild(arena, quick_main.?, try capabilitiesOf(arena, io, quick_main.?.runner))) {
+            .ok => |is| is,
+            .problem => |p| return input(&w, "{s}", .{p}),
+        };
+        if (!quick_tip or !is_quick) return input(&w, "--quick-base={s}: it and the tip have to be quick builds", .{dir});
+    }
     const tip_takes = std.mem.indexOf(u8, tip_says, "server-places") != null;
     const base_takes = std.mem.indexOf(u8, base_says, "server-places") != null;
     const old = !tip_takes or (generation == null and !base_takes);
@@ -1812,6 +1949,7 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
     var takers: std.ArrayList([]const u8) = .empty;
     if (tip_takes) try takers.appendSlice(arena, &.{ tip.runner, tip.bug_runner });
     if (base_takes) try takers.append(arena, base.?.runner);
+    if (quick_main) |m| try takers.append(arena, m.runner);
     w.take_places = takers.items;
     if (shared) |*sh| sh.class = try storeClass(arena, opts.runners, if (base_takes) w.places else null);
     w.say("check: files at once that send by the test server, on both sides: {s}{s}", .{
@@ -2019,7 +2157,8 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                 _ = try w.writeList("changed.txt", changed);
                 const findings = Findings.of(files, subs);
                 var report: Io.Writer.Allocating = .init(arena);
-                try report.writer.print("==== THE A/B {s}: base {s} against tip {s}\n", .{ w.when(false), if (base) |b| b.commit else generationCommit(opts.base_generation.?).?, tip.commit });
+                // By another name where a side is a quick build's: who reads THE A/B for a verdict (tools/merge_gate.zig, a landing) finds none.
+                try report.writer.print("==== {s} {s}: base {s} against tip {s}\n", .{ if (opts.quick) "A QUICK BUILD'S A/B" else "THE A/B", w.when(false), if (base) |b| b.commit else generationCommit(opts.base_generation.?).?, tip.commit });
                 try writeSides(&report.writer, base_side, tip_side);
                 try report.writer.print("  files whose record changed: {d} ({d} lost subtests, {d} newly blocking, {d} new crashes); tests and subtests that differ: {d}; changed files: {d}; subtests that lost their PASS: {d}\n", .{ files.len, findings.lost_files, findings.newly_blocking, findings.new_crashes, subs.len, changed.len, findings.lost_subtests });
                 for (files) |f| try report.writer.print("  {s}{s} {s}: {s} {d} -> {s} {d}\n", .{ if (f.lost()) "LOST " else if (f.tip_passed > f.base_passed) "GAINED " else "", if (f.newlyBlocking()) "NEWLY-BLOCKING" else "", f.path, f.base_status, f.base_passed, f.tip_status, f.tip_passed });
@@ -2048,6 +2187,7 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                 w.say("{s}", .{text[0..@min(text.len, 64 * 1024)]});
                 if (findings.any()) w.findings = true;
                 if (reruns.items.len > 0) try w.sayLostAgain(files, subs, reruns.items);
+                if (quick_tip and !quick_base and !try w.askMainsQuickBuild(quick_main, files, subs, base_records, &ab_base_run)) return ended(&w, .incomplete);
                 try w.replayCrashes("ab", crashed.items, sides);
             },
             .bug => {
@@ -2252,6 +2392,7 @@ const usage =
     \\              [--steps=ab,bug,rerun,timers,verify[,verifybase]] [--runners=16] [--reruns=3] [--timers=3]
     \\              [--verify-repeat=10] [--server-places=N] [--wpt-root=<dir>] --measure=<crane-measure.sh>
     \\              [--label=<lane>] [--stop-file=<f> ...] [--dry-run]
+    \\              [--quick [--quick-base=<frozen dir of main's quick build> --quick-base-commit=<sha>]]
     \\       (tests/wpt_runner/ab.zig says what each does)
     \\
 ;
@@ -2294,7 +2435,7 @@ pub fn parseArgs(arena: Allocator, argv: []const []const u8, why: *[]const u8) !
                 why.* = "--server-places: a whole number (0: as many as there are)";
                 return null;
             };
-        } else if (valueOf(arg, "--runners")) |v| o.runners = int(v) orelse 0 else if (valueOf(arg, "--reruns")) |v| o.reruns = int(v) orelse 0 else if (valueOf(arg, "--timers")) |v| o.timers = int(v) orelse 0 else if (valueOf(arg, "--verify-repeat")) |v| o.verify_repeat = int(v) orelse 0 else if (valueOf(arg, "--wpt-root")) |v| o.wpt_root = v else if (valueOf(arg, "--measure")) |v| o.measure = v else if (valueOf(arg, "--label")) |v| o.label = v else if (valueOf(arg, "--stop-file")) |v| try stops.append(arena, v) else if (std.mem.eql(u8, arg, "--dry-run")) o.dry_run = true else {
+        } else if (valueOf(arg, "--runners")) |v| o.runners = int(v) orelse 0 else if (valueOf(arg, "--reruns")) |v| o.reruns = int(v) orelse 0 else if (valueOf(arg, "--timers")) |v| o.timers = int(v) orelse 0 else if (valueOf(arg, "--verify-repeat")) |v| o.verify_repeat = int(v) orelse 0 else if (valueOf(arg, "--wpt-root")) |v| o.wpt_root = v else if (valueOf(arg, "--measure")) |v| o.measure = v else if (valueOf(arg, "--label")) |v| o.label = v else if (valueOf(arg, "--stop-file")) |v| try stops.append(arena, v) else if (std.mem.eql(u8, arg, "--dry-run")) o.dry_run = true else if (std.mem.eql(u8, arg, "--quick")) o.quick = true else if (valueOf(arg, "--quick-base")) |v| o.quick_base = v else if (valueOf(arg, "--quick-base-commit")) |v| o.quick_base_commit = v else {
             why.* = try std.fmt.allocPrint(arena, "unknown argument {s}", .{arg});
             return null;
         }
@@ -2306,6 +2447,10 @@ pub fn parseArgs(arena: Allocator, argv: []const []const u8, why: *[]const u8) !
     }
     if (o.runners == 0 or o.verify_repeat == 0) {
         why.* = "--runners and --verify-repeat are whole numbers above 0";
+        return null;
+    }
+    if ((o.quick_base != null or o.quick_base_commit != null) and !(o.quick and o.quick_base != null and o.quick_base_commit != null)) {
+        why.* = "--quick-base needs --quick and --quick-base-commit=<sha>";
         return null;
     }
     const bases = @as(u32, @intFromBool(o.base != null)) + @intFromBool(o.base_generation != null) + @intFromBool(o.base_shared != null);
@@ -2932,6 +3077,18 @@ test "a frozen dir: its runners' sums, its worklist, its commit; nested or flat"
     try testing.expect(std.mem.endsWith(u8, ok.runner, "zig-out/bin/wpt_runner"));
     try testing.expect(std.mem.endsWith(u8, ok.handle_baseline, "wpt_handle_leaks_baseline.txt"));
     try testing.expect(std.mem.indexOf(u8, (try checkFrozen(a, io, dir, "0aa42fcdc", true)).problem, "does not name commit 0aa42fcdc") != null);
+    // A crane beside the runner is part of the side: named in the sums, and two sides with one runner are two where their cranes are.
+    try tmp.dir.writeFile(io, .{ .sub_path = "zig-out/bin/crane", .data = "one" });
+    try testing.expect(std.mem.indexOf(u8, (try checkFrozen(a, io, dir, "97ab1aaf2", true)).problem, "does not cover crane") != null);
+    var of_crane: [2][64]u8 = undefined;
+    for ([_][]const u8{ "one", "two" }, &of_crane) |bytes, *its| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "zig-out/bin/crane", .data = bytes });
+        var hex: [64]u8 = undefined;
+        try common.sha256File(io, try std.fs.path.join(a, &.{ dir, "zig-out/bin/crane" }), &hex);
+        try tmp.dir.writeFile(io, .{ .sub_path = "zig-out/bin/SHA256SUMS", .data = try std.fmt.allocPrint(a, "{s}{s}  crane\n", .{ sums.written(), &hex }) });
+        its.* = (try checkFrozen(a, io, dir, "97ab1aaf2", true)).ok.runner_sha256;
+    }
+    try testing.expect(!std.mem.eql(u8, &ok.runner_sha256, &of_crane[0]) and !std.mem.eql(u8, &of_crane[0], &of_crane[1]));
     try tmp.dir.deleteFile(io, "worklist.txt");
     try testing.expect(std.mem.indexOf(u8, (try checkFrozen(a, io, dir, "97ab1aaf2", true)).problem, "worklist.txt missing") != null);
 }
@@ -2953,6 +3110,12 @@ test "the command line: required options, steps, and what is refused" {
     try testing.expectEqual(@as(?Options, null), try parseArgs(a, &.{ "--tip=/t", "--tip-commit=x", "--out=/o", "--steps=ab,cost" }, &why));
     try testing.expectEqual(@as(?Options, null), try parseArgs(a, &.{ "--tip=/t", "--tip-commit=x", "--out=/o", "--bogus" }, &why));
     try testing.expectEqualStrings("unknown argument --bogus", why);
+    const q = (try parseArgs(a, &.{ "--tip=/t", "--tip-commit=x", "--out=/o", "--quick", "--quick-base=/q", "--quick-base-commit=0aa42fcdc" }, &why)).?;
+    try testing.expect(q.quick and !o.quick);
+    try testing.expectEqualStrings("/q", q.quick_base.?);
+    // Main's quick build is asked about what a quick build lost, and by its commit.
+    try testing.expectEqual(@as(?Options, null), try parseArgs(a, &.{ "--tip=/t", "--tip-commit=x", "--out=/o", "--quick-base=/q", "--quick-base-commit=0aa42fcdc" }, &why));
+    try testing.expectEqual(@as(?Options, null), try parseArgs(a, &.{ "--tip=/t", "--tip-commit=x", "--out=/o", "--quick", "--quick-base=/q" }, &why));
 }
 
 test "the 1-in-4 sample is the lanes' awk 'NR%4==1': every fourth worklist path from the first" {
@@ -3171,18 +3334,37 @@ const FakeSides = struct {
             \\places=; first=; for x in "$@"; do case "$x" in --first=*) first=${{x#--first=}} ;; --output=*) out=${{x#--output=}} ;; --from-file=*) list=${{x#--from-file=}} ;; --server-places=*) places=${{x#--server-places=}} ;; esac; done
             \\echo "${{places:-not}} given" >> "{s}/given"
             \\echo "${{first:-none}}" >> "{s}/first"
+            \\case "$*" in *--published*) echo published ;; *) echo not ;; esac >> "{s}/published"
             \\case "{s}" in *server-places*) ;; *) [ -z "$places" ] || exit 2 ;; esac
             \\case "{s}" in *first-page*) ;; *) [ -z "$first" ] || exit 2 ;; esac
             \\mkdir -p "$out"; i=0
             \\while read -r p; do echo "{{\"index\":$i,\"path\":\"$p\",\"context\":\"\",\"status\":\"OK\",\"passed\":{d}}}" >> "$out/journal.jsonl"; i=$((i+1)); done < "$list"
             \\
-        , .{ capabilities, dir, dir, capabilities, capabilities, passed }) });
+        , .{ capabilities, dir, dir, dir, capabilities, capabilities, passed }) });
         var hex: [64]u8 = undefined;
         try common.sha256File(io, try std.fs.path.join(f.a, &.{ dir, "wpt_runner" }), &hex);
         try d.writeFile(io, .{ .sub_path = "SHA256SUMS", .data = try std.fmt.allocPrint(f.a, "{s}  wpt_runner\n", .{&hex}) });
         try d.writeFile(io, .{ .sub_path = "worklist.txt", .data = list });
         try d.writeFile(io, .{ .sub_path = "wpt_build_differences.txt", .data = "" });
         try d.writeFile(io, .{ .sub_path = "BUILD_INFO", .data = try std.fmt.allocPrint(f.a, "tree=lane/x {s}\n", .{commit}) });
+        return dir;
+    }
+
+    /// `freeze` for a runner that drives a crane, which lies beside it with what `modes` says of it; null: nothing does.
+    fn freezeDriving(f: FakeSides, name: []const u8, commit: []const u8, modes: ?[]const u8) ![]const u8 {
+        const io = testing.io;
+        const dir = try f.freeze(name, commit, now ++ " " ++ drives_crane, 2);
+        var d = try f.dir.openDir(io, name, .{});
+        defer d.close(io);
+        var sums: Io.Writer.Allocating = .init(f.a);
+        try sums.writer.writeAll(try f.told(dir, "SHA256SUMS"));
+        for ([_][]const u8{ "crane", "crane.modes" }, [_]?[]const u8{ name, modes }) |file, text| {
+            try d.writeFile(io, .{ .sub_path = file, .data = text orelse continue });
+            var hex: [64]u8 = undefined;
+            try common.sha256File(io, try std.fs.path.join(f.a, &.{ dir, file }), &hex);
+            try sums.writer.print("{s}  {s}\n", .{ &hex, file });
+        }
+        try d.writeFile(io, .{ .sub_path = "SHA256SUMS", .data = sums.written() });
         return dir;
     }
 
@@ -3245,6 +3427,127 @@ test "files that are asked again come behind a page with the tests' font on both
     }
 }
 
+test "a comparison takes a quick build's runner only where it is asked for, and never as a store's base (GitHub #2201)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const sides: FakeSides = try .init(a, tmp.dir);
+    const quick = FakeSides.now ++ " " ++ quick_build;
+    const production = try sides.freeze("store/0aa42fcdc/frozen", "0aa42fcdc", FakeSides.now, 2);
+    const quick_store = try sides.freeze("quick-store/0aa42fcdc/frozen", "0aa42fcdc", quick, 2);
+    const tip = try sides.freeze("tip", "97ab1aaf2", quick, 2);
+    const production_tip = try sides.freeze("production-tip", "97ab1aaf2", FakeSides.now ++ " of-another", 2);
+    var n: usize = 0;
+    for ([_]struct { base: []const u8, tip: []const u8, quick: bool, exit: Exit }{
+        .{ .base = production, .tip = tip, .quick = false, .exit = .input },
+        .{ .base = production, .tip = tip, .quick = true, .exit = .clean },
+        .{ .base = quick_store, .tip = production_tip, .quick = false, .exit = .input },
+        .{ .base = quick_store, .tip = production_tip, .quick = true, .exit = .input },
+        .{ .base = production, .tip = production_tip, .quick = true, .exit = .input },
+    }) |case| {
+        var o = try sides.options(case.tip, try std.fmt.allocPrint(a, "out{d}", .{n}));
+        n += 1;
+        o.base_shared = "0aa42fcdc";
+        o.store = std.fs.path.dirname(std.fs.path.dirname(case.base).?);
+        o.steps = &.{.ab};
+        o.quick = case.quick;
+        try testing.expectEqual(case.exit, try run(a, testing.io, o));
+        if (case.exit != .clean) continue;
+        const report = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(a, &.{ o.out, "ab-compare.txt" }), a, .limited(1 << 20));
+        try testing.expect(std.mem.startsWith(u8, report, "==== A QUICK BUILD'S A/B "));
+    }
+    // And two frozen dirs: both quick, or one.
+    var o = try sides.options(tip, "out-two");
+    o.base = try sides.freeze("quick-base", "0aa42fcdc", quick ++ " of-another", 2);
+    o.base_commit = "0aa42fcdc";
+    o.steps = &.{.ab};
+    try testing.expectEqual(Exit.input, try run(a, testing.io, o));
+    o.quick = true;
+    try testing.expectEqual(Exit.clean, try run(a, testing.io, o));
+}
+
+test "a runner that drives a crane is a quick build's where that one is, and no side where nothing says what its crane is (GitHub #2040)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ships = "optimize=root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc\ntarget_cpu=baseline\n";
+    const quick = "optimize=quick build, never a release: root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc\ntarget_cpu=baseline\n";
+    const development = "optimize=development build, never a release: root Debug\ntarget_cpu=baseline\n";
+    for ([_]struct { base: ?[]const u8 = ships, tip: ?[]const u8 = ships, quick: bool = false, exit: Exit }{
+        .{ .exit = .clean },
+        .{ .tip = quick, .exit = .input },
+        .{ .tip = quick, .quick = true, .exit = .clean },
+        .{ .base = quick, .exit = .input },
+        .{ .base = quick, .tip = quick, .quick = true, .exit = .clean },
+        .{ .quick = true, .exit = .input },
+        .{ .tip = null, .exit = .input },
+        .{ .tip = null, .quick = true, .exit = .input },
+        .{ .base = null, .exit = .input },
+        .{ .tip = development, .exit = .input },
+        .{ .tip = quick, .base = development, .quick = true, .exit = .input },
+    }) |case| {
+        errdefer std.debug.print("base {s}\ntip {s}\n--quick {}\n", .{ case.base orelse "nothing", case.tip orelse "nothing", case.quick });
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const sides: FakeSides = try .init(a, tmp.dir);
+        const base = try sides.freezeDriving("base", "0aa42fcdc", case.base);
+        const tip = try sides.freezeDriving("tip", "97ab1aaf2", case.tip);
+        var o = try sides.options(tip, "out");
+        o.base = base;
+        o.base_commit = "0aa42fcdc";
+        o.steps = &.{.ab};
+        o.quick = case.quick;
+        try testing.expectEqual(case.exit, try run(a, testing.io, o));
+        if (case.exit != .clean) continue;
+        // What a quick build says is given to nobody, and the other side's numbers are.
+        for ([_][]const u8{ base, tip }, [_]?[]const u8{ case.base, case.tip }) |side, modes|
+            try testing.expectEqualStrings(if (std.mem.eql(u8, modes.?, quick)) "not\n" else "published\n", try sides.told(side, "published"));
+        const report = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(a, &.{ o.out, "ab-compare.txt" }), a, .limited(1 << 20));
+        try testing.expect(std.mem.startsWith(u8, report, if (case.quick) "==== A QUICK BUILD'S A/B " else "==== THE A/B "));
+    }
+}
+
+test "what a quick build lost is run again with main's quick build, and the report says what that one loses too (GitHub #2201)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]?u32{ 1, 2, null }, [_][]const u8{
+        "==== IN MAIN'S QUICK BUILD (0aa42fcdc): 2 of the 2 lost files and subtests are lost there too",
+        "==== IN MAIN'S QUICK BUILD (0aa42fcdc): 0 of the 2 lost files and subtests are lost there too",
+        "==== NO RUN OF MAIN'S QUICK BUILD",
+    }) |passed, says| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const sides: FakeSides = try .init(a, tmp.dir);
+        const quick = FakeSides.now ++ " " ++ quick_build;
+        var o = try sides.options(try sides.freeze("tip", "97ab1aaf2", quick, 1), "out");
+        _ = try sides.freeze("store/0aa42fcdc/frozen", "0aa42fcdc", FakeSides.now, 2);
+        o.base_shared = "0aa42fcdc";
+        o.store = try std.fs.path.join(a, &.{ sides.root, "store" });
+        o.steps = &.{.ab};
+        o.quick = true;
+        if (passed) |n| {
+            o.quick_base = try sides.freeze("quick-main", "0aa42fcdc", quick ++ " of-main", n);
+            o.quick_base_commit = "0aa42fcdc";
+        }
+        // A loss is a finding, whoever else has it.
+        try testing.expectEqual(Exit.findings, try run(a, testing.io, o));
+        const report = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(a, &.{ o.out, "ab-compare.txt" }), a, .limited(1 << 20));
+        if (std.mem.find(u8, report, says) == null) {
+            std.debug.print("{s}\n", .{report});
+            return error.NotSaid;
+        }
+        // Against main's production runner it is no base.
+        if (passed != null) {
+            o.quick_base = try sides.freeze("other", "0aa42fcdc", FakeSides.now ++ " of-other", 2);
+            o.move_aside = true;
+            try testing.expectEqual(Exit.input, try run(a, testing.io, o));
+        }
+    }
+}
+
 test "a store's base run stands for windows with as many files at once that send by the test server, and not for others (GitHub #1580)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -3291,6 +3594,16 @@ test "against a generation, the tip has as many files at once that send by the t
         o.reruns = 0;
         try testing.expectEqual(Exit.clean, try run(a, testing.io, o));
         try testing.expectEqualStrings(case.given, try sides.given(tip));
+        // One of another build's run is no base.
+        for ([_][]const u8{ "quick", "bug-finding" }, 0..) |build, n| {
+            try tmp.dir.writeFile(testing.io, .{ .sub_path = "main-0aa42fcdc/full/journal.jsonl", .data = try std.fmt.allocPrint(a,
+                \\{{"index":0,"path":"dom/a.html","context":"","status":"OK","passed":1,"build":"{s}"}}
+                \\{{"index":1,"path":"{s}/b.html","context":"","status":"OK","passed":1,"build":"{s}"}}
+                \\
+            , .{ build, timers_dir, build }) });
+            o.out = try std.fs.path.join(a, &.{ sides.root, try std.fmt.allocPrint(a, "other{d}", .{n}) });
+            try testing.expectEqual(Exit.input, try run(a, testing.io, o));
+        }
     }
 }
 

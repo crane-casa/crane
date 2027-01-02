@@ -35,6 +35,12 @@ pub fn languageIn(features: []const Feature) ?[4]u8 {
     return null;
 }
 
+/// Whether `features` are those of a text on lines that go down (platform.FontFeature.of_line_down).
+pub fn goDown(features: []const Feature) bool {
+    for (features) |*feature| if (std.mem.eql(u8, &feature.tag, &.{ 0, 0, 0, 1 })) return true;
+    return false;
+}
+
 pub const Substitutes = struct {
     /// Of all lookups, in the order that they are applied in.
     subtables: []const Subtable = &.{},
@@ -48,6 +54,13 @@ pub const Substitutes = struct {
         const said_count = @min(said.len, most_features);
         @memcpy(both[by_themselves.len..][0..said_count], said[0..said_count]);
         return ofAll(allocator, gsub, both[0 .. by_themselves.len + said_count], "latn");
+    }
+
+    /// Those that a letter has on a line that goes down where it stands upright (`vert`), by the rules for the language that `asked` says, if it says one: for traditional Chinese a colon stands as it does along a
+    /// line, and for Japanese it lies.
+    pub fn standingIn(allocator: Allocator, gsub: []const u8, asked: []const Feature) Error!Substitutes {
+        const its = languageIn(asked) orelse return ofFeature(allocator, gsub, "vert");
+        return ofAll(allocator, gsub, &.{ .{ .tag = "vert".*, .value = 1 }, .{ .tag = @splat(0), .value = std.mem.readInt(u32, &its, .big) } }, "latn");
     }
 
     /// Those of the one feature `tag`.
