@@ -12,6 +12,9 @@
 //             A check stands in front as soon as a whole round with it ends within 25
 //             minutes in the middle and 35 in the worst tenth.
 //   within    behind: the hours in which what it finds is taken out again
+//   beside    behind: another check behind main, whose commits this one takes: the one that it stands at, or the newest that it
+//             passed. So both ask for the program of one commit, and it can be made once. For the night's commit nobody waits,
+//             nor for one that found something, nor longer than two hours after a landing
 //   when      always (the default), tests (some test is new or changed), or the paths that it is for
 //   daily     behind: once a day, on the commit that a nightly would be made from. Nothing waits for it:
 //             that commit is proven without it, and main does not go back for what it finds
@@ -75,6 +78,8 @@
     .{
         .name = "reference",
         .program = "reference",
+        // It draws with the crane that the web tests were asked of (the integrator's reference.sh takes it).
+        .beside = "web",
         .retry_program = "reference-file",
         .stands = .behind,
         .within = 5,
@@ -83,8 +88,10 @@
     },
     .{
         .name = "release-mac",
-        .command = "zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dcpu=apple_m1 --summary line && said=$(./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>') && echo \"$said\" && [ \"$said\" = '<html><head></head><body>42</body></html>' ]",
-        .retry = "zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dcpu=apple_m1 -Dcrane-git-sha=again-$(date +%s) --summary line",
+        .command = "zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dcpu=apple_m1 --summary line && said=$(./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>') && echo \"$said\" && [ \"$said\" = '<html><head></head><body>42</body></html>' ] && zig build wpt-runner -j2 -Dstrip-programs=false -Dcpu=apple_m1 --summary line",
+        // The web tests' runner drives the crane beside it, and its step makes that one: built by itself in another tree the same crane was
+        // optimized once more for each landing, 42 times from noon to noon on January 2, 2027. Here it is there.
+        .retry = "v=again-$(date +%s) && zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dcpu=apple_m1 -Dcrane-git-sha=$v --summary line && zig build wpt-runner -j2 -Dstrip-programs=false -Dcpu=apple_m1 -Dcrane-git-sha=$v --summary line",
         .system = .macos,
         .stands = .behind,
         .within = 3,
@@ -107,7 +114,17 @@
     .{ .name = "tests-mac", .command = "zig build test -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j7 --summary line", .retry = "zig build crane-check lints check-src-tests -j4 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 150 },
     .{ .name = "browser-mac", .command = "zig build test-browser -Dstrip-tests -Dlaunch-chance-runs=20 -Dlaunch-seed=random -j5 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 90 },
     .{ .name = "repeated-mac", .command = "zig build test-verify -Dverify-files={tests} -j5 --summary line", .when = .tests, .system = .macos, .stands = .behind, .within = 5, .minutes = 120 },
-    .{ .name = "runner-mac", .command = "zig build wpt-runner -j2 --summary line", .system = .macos, .stands = .behind, .within = 5, .minutes = 90 },
+    // Once a day the crane of a tree that has built the days before is made from nothing beside it, and the two are one program
+    // (tools/section_diff.zig): what a check takes from its tree's cache is what the compiler makes.
+    .{
+        .name = "kept-mac",
+        .command = "w='-j2 -Dstrip-programs=false -Dcpu=apple_m1 --summary line' && zig build crane-release $w && mkdir -p tmp && cp zig-out/bin/crane tmp/kept-crane && ZIG_LOCAL_CACHE_DIR=$PWD/tmp/from-nothing zig build crane-release $w && zig build section-diff -j2 -- tmp/kept-crane zig-out/bin/crane; r=$?; rm -rf tmp/from-nothing tmp/kept-crane; [ $r = 0 ]",
+        .system = .macos,
+        .stands = .behind,
+        .within = 24,
+        .daily = true,
+        .minutes = 120,
+    },
     // As somebody builds it from source with `zig build crane -Doptimize=ReleaseSafe`. The releases above are made in
     // parts, and in one piece the compiler meets the types in another order: on December 29, 2026 only this one failed
     // (GitHub #2185). The compiler says so without LLVM, whose work on the program took forty minutes more.

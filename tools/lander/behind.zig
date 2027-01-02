@@ -279,7 +279,8 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
         const day = if (c.daily or (c.isRare() and is_afternoon)) try land.dayOf(arena, l.now) else p.day;
         if (c.daily and (std.mem.eql(u8, p.day, day) or minuteOfDay(l.now) < 60 * @as(i64, c.from))) return false;
         if (c.isRare() and !p.again and !isBehind(chain, p, night) and (c.nights or !is_afternoon or std.mem.eql(u8, p.day, day))) return false;
-        const newest = (if (c.daily) lastGood(chain, passes, .but_daily) else if (isAhead(chain, p, night, undone)) night else pick(chain, passes, p, l.checks, c.within <= soon or c.isRare(), undone)) orelse return false;
+        const beside = try besideOf(l, arena, chain, passes, p, c, undone);
+        const newest = (if (c.daily) lastGood(chain, passes, .but_daily) else if (isAhead(chain, p, night, undone)) night else if (beside == .take) beside.take else if (beside == .wait) null else pick(chain, passes, p, l.checks, c.within <= soon or c.isRare(), undone)) orelse return false;
         if (hasUndone(undone, chain, newest)) return false;
         // Every other one takes what is newer than its last one.
         if (c.daily and try l.git.isAncestor(arena, newest, p.passed[p.passed.len - 1])) return false;
@@ -302,6 +303,7 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
         }
         if (may.* == null) may.* = try l.mayBegin(arena);
         if (!may.*.?) return false;
+        if (beside == .alone and beside.alone.len > 0) try l.tell(arena, .{ .at = l.now, .what = .note, .commit = next, .text = try std.fmt.allocPrint(arena, "{s} goes by itself: {s}", .{ c.name, beside.alone }) });
         // What it steps over is measured by itself behind the nightly.
         if (at_once) try single.owe(l, arena, c.name, &range);
         p.at = next;
@@ -414,6 +416,40 @@ fn pick(chain: []const []const u8, passes: []const Pass, p: *const Pass, checks:
         } else return commit;
     }
     return chain[0];
+}
+
+/// How long a check waits for the one that it goes beside (`Check.beside`), from the landing of the oldest commit that it has not passed.
+const beside_at_most = 2 * 60 * 60;
+
+/// Where a check goes that goes beside another one: to a commit, or it waits for that one's next; or it takes its commit by itself, and why.
+const Beside = union(enum) { take: []const u8, wait, alone: []const u8 };
+
+fn besideOf(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []const Pass, p: *const Pass, c: *const Check, undone: []const Undone) !Beside {
+    const name = c.beside orelse return .{ .alone = "" };
+    const lead = for (passes) |*o| {
+        if (std.mem.eql(u8, o.check, name)) break o;
+    } else return .{ .alone = try std.fmt.allocPrint(arena, "{s} has passed nothing yet", .{name}) };
+    if (commitBeside(chain, p, lead, undone)) |commit| return .{ .take = commit };
+    if (isInTrouble(lead)) return .{ .alone = try std.fmt.allocPrint(arena, "{s} found something", .{name}) };
+    const last = placeOf(chain, p.passed[p.passed.len - 1]) orelse return .{ .alone = "" };
+    if (last == 0) return .wait;
+    const landed = std.fmt.parseInt(i64, (try join.lines(arena, l.git, &.{ "log", "-1", "--format=%ct", chain[last - 1], "--" }))[0], 10) catch return .{ .alone = "" };
+    if (l.now - landed < beside_at_most) return .wait;
+    return .{ .alone = try std.fmt.allocPrint(arena, "{s} has come to nothing newer than {s} for two hours", .{ name, lead.passed[lead.passed.len - 1][0..@min(9, lead.passed[lead.passed.len - 1].len)] }) };
+}
+
+/// Whether a check looks at a failure.
+fn isInTrouble(p: *const Pass) bool {
+    return p.failed != null or p.waits_for.len > 0 or p.told.len > 0;
+}
+
+/// The newest commit behind the last one of `p` that `lead` stands at, or has passed.
+fn commitBeside(chain: []const []const u8, p: *const Pass, lead: *const Pass, undone: []const Undone) ?[]const u8 {
+    return for (chain) |commit| {
+        if (std.mem.eql(u8, commit, p.passed[p.passed.len - 1])) break null;
+        if (hasUndone(undone, chain, commit)) continue;
+        if (hasPassed(lead, commit) or (!isInTrouble(lead) and lead.at != null and std.mem.eql(u8, lead.at.?, commit))) break commit;
+    } else null;
 }
 
 /// A landing that was taken out again, and the landing which did that: their places in main's history, the newest is 0.
@@ -1367,6 +1403,68 @@ test "a check that may take its time takes the newest commit that the quick ones
     try testing.expectEqualStrings("3", lastGood(&chain, &later, .but_daily).?);
     const newest = [_]Pass{.{ .check = "slow", .passed = &.{"5"} }};
     try testing.expectEqual(null, pick(&chain, &newest, &newest[0], &checks, false, &.{}));
+}
+
+test "a check beside another one takes the commit that that one stands at, or the newest that it passed" {
+    const chain = [_][]const u8{ "5", "4", "3", "2", "1" };
+    const own: Pass = .{ .check = "pictures", .passed = &.{ "1", "2" } };
+    const web: Pass = .{ .check = "web", .passed = &.{ "1", "2", "3" }, .at = "5" };
+    try testing.expectEqualStrings("5", commitBeside(&chain, &own, &web, &.{}).?);
+    const ended: Pass = .{ .check = "web", .passed = web.passed };
+    try testing.expectEqualStrings("3", commitBeside(&chain, &own, &ended, &.{}).?);
+    // It has that one, or the other one has never come to anything newer.
+    try testing.expectEqual(null, commitBeside(&chain, &.{ .check = "pictures", .passed = &.{ "1", "3" } }, &ended, &.{}));
+    try testing.expectEqual(null, commitBeside(&chain, &own, &.{ .check = "web", .passed = &.{"1"} }, &.{}));
+    // What was taken out again is in the third.
+    try testing.expectEqual(null, commitBeside(&chain, &own, &ended, &.{.{ .landed = 3, .out = 1 }}));
+    // Where the other one found something nobody follows it, but what it passed before is there.
+    for ([_]Pass{ .{ .check = "web", .passed = web.passed, .at = "5", .failed = 7 }, .{ .check = "web", .passed = web.passed, .at = "5", .waits_for = &.{"out"} }, .{ .check = "web", .passed = web.passed, .at = "5", .told = "why" } }) |red| try testing.expectEqualStrings("3", commitBeside(&chain, &own, &red, &.{}).?);
+}
+
+test "a check beside another one begins when that one does, waits for its next, and after two hours or for the night goes by itself" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_]bool{ false, true }) |of_the_night| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var t: Trial = .{};
+        try t.init(arena, &tmp.sub_path);
+        const d = &t.d;
+        d.lander.checks = &.{ Trial.table[0], Trial.table[1], .{ .name = "pictures", .command = "pictures", .stands = .behind, .within = 5, .beside = "web", .minutes = 9 } };
+        _ = try step(&d.lander, arena);
+        const askedOf = struct {
+            fn askedOf(desk: *const land.Desk) []const u8 {
+                var last: []const u8 = "";
+                for (desk.fake.started.items) |a| if (std.mem.eql(u8, a.name, "pictures")) {
+                    last = a.commit;
+                };
+                return last;
+            }
+        }.askedOf;
+        // The web tests run on and on.
+        d.fake.slow = &.{"web"};
+        try d.handIn("one", "main", "src/a.zig", "1", 7);
+        try d.work();
+        const one = try d.at("main");
+        const landed = try std.fmt.parseInt(i64, (try join.lines(arena, d.world.repository.git, &.{ "log", "-1", "--format=%ct", "main", "--" }))[0], 10);
+        d.lander.now = landed + 60;
+        try t.work(arena);
+        try testing.expectEqualStrings(one, askedOf(d));
+        // They have not come to the next landing.
+        try d.handIn("two", "main", "src/b.zig", "2", 8);
+        try d.work();
+        const two = try d.at("main");
+        try t.work(arena);
+        try testing.expectEqualStrings(one, askedOf(d));
+        if (of_the_night) {
+            try d.lander.write(arena, "night.json", Night{ .day = try land.dayOf(arena, d.lander.now), .commit = two, .had = two });
+        } else d.lander.now += beside_at_most + 120;
+        try t.work(arena);
+        try testing.expectEqualStrings(two, askedOf(d));
+        // It is said once, and only where somebody waited.
+        try testing.expectEqual(@intFromBool(!of_the_night), std.mem.count(u8, try d.toldInFull(arena), "pictures goes by itself: web has come to nothing newer than"));
+    }
 }
 
 test "the integrator names the night's commit in the afternoon: each check takes it next, and eight o'clock leaves it" {
