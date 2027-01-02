@@ -58,7 +58,9 @@ const Ender = struct {
     fn afterCollection(_: *ffi.Isolate, _: c_int, _: c_int, data: ?*anyopaque) callconv(.c) void {
         const self: *Ender = @ptrCast(@alignCast(data.?));
         self.collections += 1;
-        if (self.collections == self.at) engine.abortRunningScript(self.agent);
+        if (self.collections == self.at) return engine.abortRunningScript(self.agent);
+        // The optimizing compiler works on a thread of its own, which may have to wait for a processor: the loop stands for a moment now and then.
+        if (self.collections < self.at and self.collections % 50 == 0) @import("clock").sleep(5 * std.time.ns_per_ms);
     }
 };
 
@@ -67,8 +69,9 @@ const Ender = struct {
 /// hundreds more.
 const at_most_after = 100;
 
-/// The collection at which most loops are asked to end: V8's optimizing compiler has them by then.
-const late = 1500;
+/// The collection at which most loops are asked to end: V8's optimizing compiler has them by then. (A loop that it takes the check out of,
+/// around `new Array(100)`, could not be ended any more at the 64th, each of 24 times.)
+const late = 300;
 
 /// `script` runs until it is asked to end, at its `at`th collection: it must not go on, nor come to its value. `prepare` and then `warm_up`, ten
 /// times, run before it.
@@ -110,7 +113,8 @@ fn expectEnds(at: u32, prepare: []const u8, warm_up: []const u8, script: []const
 }
 
 test "a loop around an array that V8 fills with holes itself, in more than its 5,000 turns, ends when it is asked to" {
-    try expectEnds(late, "", "", "(function () { let i = 0; for (; i < 1e6; i++) new Array(6000).fill(0); return i; })()");
+    // (This one makes forty turns to a collection, where the others make thousands.)
+    try expectEnds(1500, "", "", "(function () { let i = 0; for (; i < 1e6; i++) new Array(6000).fill(0); return i; })()");
 }
 
 /// `function`, `(n) => ...`, called often with ten turns, then once with `turns`. A function that is called once is compiled from inside its

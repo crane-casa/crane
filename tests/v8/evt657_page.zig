@@ -132,7 +132,12 @@ pub const Page = struct {
         /// The page's agent and its realms are restored from the snapshot: of a
         /// page that `test_process.startSnapshot` came before.
         from_snapshot: bool = false,
+        /// How large the agent's young generation may be, in bytes: with a small one (`little_young`) a page makes less until V8 collects.
+        young_generation: ?usize = v8.young_generation.limit,
     };
+
+    /// The smallest that V8 has: three spaces of a megabyte, the size that each has at first.
+    pub const little_young = v8.young_generation.semispaces_in_young_generation * v8.young_generation.min_semispace_bytes;
 
     pub fn make() !Page {
         return makeWith(.{});
@@ -155,7 +160,7 @@ pub const Page = struct {
         errdefer browser.deinit();
         // TestUtils.gc(): a test collects mid-call (crane's --enable-test-utils).
         browser.test_utils = true;
-        const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = options.from_snapshot, .hooks = options.hooks, .host = options.host, .deferred_teardown = queue, .allocator = testing.allocator });
+        const agent = try v8.protocol_agents.createAgentWithYoungGeneration(.{ .can_block = false, .from_snapshot = options.from_snapshot, .hooks = options.hooks, .host = options.host, .deferred_teardown = queue, .allocator = testing.allocator }, options.young_generation);
         errdefer engine.destroyAgent(agent);
         const realm = try windowRealm(agent, browser, options);
         errdefer engine.destroyWindowRealm(realm, .global_detached);

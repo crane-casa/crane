@@ -27,8 +27,30 @@ const granules_per_chunk = chunk / granule;
 const model_page = 4096;
 const pages_per_chunk = chunk / model_page;
 
+/// Whether a bit of `[first, last)` is set. (A word at a time: a walk of ten thousand steps asks for a hundred million bits.)
+fn anySet(set: *const std.DynamicBitSetUnmanaged, first: usize, last: usize) bool {
+    var at = first;
+    while (at < last) {
+        const end = @min(last, (at / 64 + 1) * 64);
+        const ones = @as(u64, std.math.maxInt(u64)) >> @intCast(64 - (end - at));
+        if ((set.masks[at / 64] >> @intCast(at % 64)) & ones != 0) return true;
+        at = end;
+    }
+    return false;
+}
+
+test "a range of bits has one that is set where each of them is asked" {
+    var set = try std.DynamicBitSetUnmanaged.initEmpty(testing.allocator, 130);
+    defer set.deinit(testing.allocator);
+    for ([_]usize{ 0, 1, 62, 63, 64, 100, 127, 128, 129 }) |bit| {
+        set.set(bit);
+        defer set.unset(bit);
+        for (0..130) |first| for (first..131) |last| try testing.expectEqual(first <= bit and bit < last, anySet(&set, first, last));
+    }
+}
+
 /// What the OS holds for one page of the model.
-const PageState = enum {
+const PageState = enum(u8) {
     /// Reserved, not accessible.
     inaccessible,
     /// Accessible and accounted: in the footprint once it is written.
@@ -133,9 +155,13 @@ const Model = struct {
     /// not: MADV_FREE_REUSE counts every page of its range that the kernel
     /// has not taken yet).
     fn counted(self: *const Model) usize {
+        // (Sixty-four pages at a time: a word of `resident`.)
+        comptime std.debug.assert(pages_per_chunk % 64 == 0);
+        const States = @Vector(64, u8);
         var count: usize = 0;
-        for (self.pages, 0..) |state, page| {
-            if (state == .committed and self.resident.isSet(page)) count += 1;
+        for (self.resident.masks[0 .. self.pages.len / 64], 0..) |resident, word| {
+            const states: States = @bitCast(self.pages[word * 64 ..][0..64].*);
+            count += @popCount(resident & @as(u64, @bitCast(states == @as(States, @splat(@backingInt(PageState.committed))))));
         }
         return count * model_page;
     }
@@ -159,12 +185,7 @@ const Model = struct {
         }
         const first = offset / granule;
         const last = (end + granule - 1) / granule;
-        if (block.zeroed) {
-            var at = first;
-            while (at < last) : (at += 1) {
-                if (self.written.isSet(at)) return error.BlockSaidZeroWasWritten;
-            }
-        }
+        if (block.zeroed and anySet(&self.written, first, last)) return error.BlockSaidZeroWasWritten;
         self.written.setRangeValue(.{ .start = first, .end = last }, true);
     }
 
@@ -888,8 +909,7 @@ test "ten thousand random allocations and frees: no two live blocks overlap, eve
             try f.model.use(block, size);
             const first = (block.address - f.model.base) / granule;
             const last = (block.address - f.model.base + @max(size, 1) + granule - 1) / granule;
-            var at = first;
-            while (at < last) : (at += 1) try testing.expect(!owned.isSet(at));
+            try testing.expect(!anySet(&owned, first, last));
             owned.setRangeValue(.{ .start = first, .end = last }, true);
             try live.append(testing.allocator, .{ .block = block, .size = size });
         } else {
