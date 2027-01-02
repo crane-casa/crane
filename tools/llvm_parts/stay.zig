@@ -339,6 +339,37 @@ fn makeRoom(arena: Allocator, io: Io, socket: []const u8) !void {
     for (others.items[most - 1 ..]) |other| finish(io, other.path);
 }
 
+test "of those that stay the one that was asked last the longest ago ends, not the one that was begun first" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const directory = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    const first: Place = try .of(arena, directory, "first");
+    var server = listening: {
+        const beside, const address = try Beside.enter(io, first.socket);
+        defer beside.leave(io);
+        break :listening try address.listen(io, .{});
+    };
+    defer server.deinit(io);
+    // As many as may stay, each begun a second after the one before it, and a day ago.
+    const day_ago = std.Io.Clock.real.now(io).subDuration(.fromSeconds(24 * 60 * 60));
+    for (0..most) |n| {
+        const name = if (n == 0) "first.socket" else try std.fmt.allocPrint(arena, "{d}.socket", .{n});
+        if (n > 0) try tmp.dir.writeFile(io, .{ .sub_path = name, .data = "" });
+        try tmp.dir.setTimestamps(io, name, .{ .modify_timestamp = .{ .new = day_ago.addDuration(.fromSeconds(@intCast(n))) } });
+    }
+    const asked = (try ask(arena, io, first, "", &.{}, "")).?;
+    defer asked.stream.close(io);
+    try std.testing.expect(!asked.is_new);
+    try makeRoom(arena, io, try std.fs.path.join(arena, &.{ directory, "another.socket" }));
+    try tmp.dir.access(io, "first.socket", .{});
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "1.socket", .{}));
+    try tmp.dir.access(io, "2.socket", .{});
+}
+
 test "a socket is found however deep its directory lies" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
