@@ -79,7 +79,7 @@ pub fn restingPlace(box: *Instance, from: Point, natural: Point, how: How) Point
     defer snaps.is_settling = false;
     var arena: std.heap.ArenaAllocator = .init(document.ctx.allocator);
     defer arena.deinit();
-    const look = Look.of(document, snaps, arena.allocator()) orelse return natural;
+    var look = Look.of(document, snaps, arena.allocator()) orelse return natural;
     return look.rest(id, pairOf(from), pairOf(natural), how) catch natural;
 }
 
@@ -162,7 +162,7 @@ pub fn settle(document: *Instance) void {
     defer snaps.is_settling = false;
     var arena: std.heap.ArenaAllocator = .init(document.ctx.allocator);
     defer arena.deinit();
-    const look = Look.of(document, snaps, arena.allocator()) orelse return;
+    var look = Look.of(document, snaps, arena.allocator()) orelse return;
     // (What reads a style may make a container one no more: each is found by its number.)
     const all = arena.allocator().dupe(u64, snaps.containers.keys()) catch return;
     snaps.any_moved = false;
@@ -328,6 +328,8 @@ const Look = struct {
     browser: *platform.BrowserPlatform,
     document: *Instance,
     snaps: *ScrollSnaps,
+    /// The snap areas of each container, once one was asked for its own: they are where they are as long as this looks, for no scroll moves one into another box.
+    held: ?std.AutoArrayHashMapUnmanaged(u64, std.ArrayList(u64)) = null,
 
     fn of(document: *Instance, snaps: *ScrollSnaps, allocator: Allocator) ?Look {
         return .{ .allocator = allocator, .browser = platform_state.of(document.ctx) orelse return null, .document = document, .snaps = snaps };
@@ -384,29 +386,43 @@ const Look = struct {
         return layout_source.nodeId(rootOf(self.document));
     }
 
+    /// The areas that are in the container `id`, by their numbers. All of the document's are looked at once for all containers: each container looked at all of them itself (GitHub #2736).
+    fn heldBy(self: *Look, id: u64) Allocator.Error![]const u64 {
+        if (self.held == null) {
+            var held: std.AutoArrayHashMapUnmanaged(u64, std.ArrayList(u64)) = .empty;
+            var gone: std.ArrayList(u64) = .empty;
+            for (self.snaps.areas.keys()) |number| {
+                const resolved = layout_source.resolve(self.document, .{ .id = number }) orelse {
+                    try gone.append(self.allocator, number);
+                    continue;
+                };
+                const node = dom.instance_bridge.getNodeBase(resolved.node) orelse continue;
+                if (!node.is_connected or documentOf(resolved.node) != self.document) {
+                    try gone.append(self.allocator, number);
+                    continue;
+                }
+                const around = self.aroundOf(.{ .id = number }, resolved.node) orelse continue;
+                const entry = try held.getOrPutValue(self.allocator, around.id, .empty);
+                try entry.value_ptr.append(self.allocator, number);
+            }
+            for (gone.items) |number| self.snaps.forgetArea(number);
+            self.held = held;
+        }
+        return if (self.held.?.get(id)) |list| list.items else &.{};
+    }
+
     /// The snap areas of `box`, in no order.
-    fn areasOf(self: *const Look, box: *const Box) Allocator.Error![]Area {
+    fn areasOf(self: *Look, box: *const Box) Allocator.Error![]Area {
         const page = layout_source.nodeId(self.document);
         const element = layout_source.nodeOf(self.document, box.id) orelse return &.{};
         const its = (dom.style.computedStyle(element, null) catch return &.{}) orelse return &.{};
         defer its.release();
         var out: std.ArrayList(Area) = .empty;
-        var gone: std.ArrayList(u64) = .empty;
-        for (self.snaps.areas.keys()) |number| {
+        for (try self.heldBy(box.id.id)) |number| {
             const id: LayoutNode = .{ .id = number };
-            const resolved = layout_source.resolve(self.document, id) orelse {
-                try gone.append(self.allocator, number);
-                continue;
-            };
-            const node = dom.instance_bridge.getNodeBase(resolved.node) orelse continue;
-            if (!node.is_connected or documentOf(resolved.node) != self.document) {
-                try gone.append(self.allocator, number);
-                continue;
-            }
+            const resolved = layout_source.resolve(self.document, id) orelse continue;
             const rects = platform.clientRects(self.browser, page, id, self.allocator) catch return error.OutOfMemory;
             if (rects.len == 0) continue;
-            const around = self.aroundOf(id, resolved.node) orelse continue;
-            if (around.id != box.id.id) continue;
             const held = (dom.style.computedStyle(resolved.node, if (resolved.pseudo == .none) null else layout_source.pseudoName(resolved.pseudo)) catch return error.OutOfMemory) orelse continue;
             defer held.release();
             const kinds = held.style.get(.scroll_snap_align);
@@ -440,12 +456,11 @@ const Look = struct {
             if (area.to[0] == null and area.to[1] == null or box.kind.pair and (area.to[0] == null or area.to[1] == null)) continue;
             try out.append(self.allocator, area);
         }
-        for (gone.items) |number| self.snaps.forgetArea(number);
         return out.items;
     }
 
     /// Where the scroll of the container `id` from `from` to `natural` ends, which it is snapped to from then on.
-    fn rest(self: *const Look, id: LayoutNode, from: Pair, natural: Pair, how: How) Allocator.Error!Point {
+    fn rest(self: *Look, id: LayoutNode, from: Pair, natural: Pair, how: How) Allocator.Error!Point {
         const as_asked: Point = .{ .x = natural[0], .y = natural[1] };
         const box = self.boxOf(id) orelse return as_asked;
         const areas = try self.areasOf(&box);
@@ -456,7 +471,7 @@ const Look = struct {
     }
 
     /// There was a layout: the container `id` goes with what it was snapped to.
-    fn stay(self: *const Look, id: LayoutNode) Allocator.Error!void {
+    fn stay(self: *Look, id: LayoutNode) Allocator.Error!void {
         const box = self.boxOf(id) orelse {
             const container = self.snaps.containers.getPtr(id.id) orelse return;
             container.to = .{ 0, 0 };
