@@ -22,7 +22,7 @@ const Fixture = bind621_page.Fixture;
 
 /// `young()`: the engine's young collections, two of them, by themselves.
 const young =
-    \\globalThis.young = () => { const start = minorCollections(); let made = []; for (let i = 0; i < 1e6 && minorCollections() < start + 2; i++) made = Array.from({ length: 64 }, (_, k) => [k, i, {}]); return made.length; };
+    \\globalThis.young = () => { const start = minorCollections(); let made = []; for (let i = 0; i < 1e6 && minorCollections() < start + 2; i++) made = new Array(1 << 14).fill(i); return made.length; };
     \\'ok'
 ;
 

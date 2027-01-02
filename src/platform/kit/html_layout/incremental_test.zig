@@ -8651,3 +8651,8 @@ test "fuzz: a layout in which an allocation fails keeps nothing that the next on
 test "a fuzz round that once differed (version 47): a table with a padding in percent, whose lines cross its grid's, has another width by its contents in its own layout, and that was kept as the grid's (GitHub #2628)" {
     try fuzzRoundWith(0xfc706aabe425f041, 47, .{ .paths = true });
 }
+
+test "a fuzz round that once differed (version 47): an element of a drawing kept a name to what is in it, which a layout knew only of one that had no box before (GitHub #2648)" {
+    var asked: usize = 0;
+    try fuzzRoundWith(0xb5846f878ab9c39c, 47, .{ .anchors = &asked, .changes = 40 });
+}

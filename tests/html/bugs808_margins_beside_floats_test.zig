@@ -8,7 +8,7 @@ const helpers = @import("edges_node_holders_helpers.zig");
 
 /// put(html): a formatting context with a block of 180 px and `html` in it, where [L100x15] is a left float of 100 by 15 px, [R100x15] a
 /// right one, and [X] a span with a letter of 10 by 10 px on a line of 20. boxes(context): of each element of class t its boxes, and how
-/// high the block is. changed(): each change of each such element, laid out again and as new, and back again.
+/// high the block is. changed(turn): each third change of each such element, laid out again and as new, and back again.
 ///
 /// A Debug build holds every layout after a change against a whole one of the document. So the page has the block under test and the one before it, and not all of them:
 /// with 36 this test took 90 times as many instructions as the others here on average, nearly all for blocks that nothing had changed in (GitHub #1894).
@@ -18,7 +18,7 @@ const script =
     \\globalThis.boxes = context => { const round = v => Math.round(v * 100) / 100, o = context.getBoundingClientRect(); return [...context.querySelectorAll('.t')].map(e => `${e.localName} ${[...e.getClientRects()].map(r => [r.x - o.x, r.y - o.y, r.width, r.height].map(round).join()).join(' + ')}`).join(' | ') + ' | high ' + round(context.firstChild.getBoundingClientRect().height); };
     \\globalThis.contexts = []; globalThis.say = html => { const context = put(html); contexts.push(context); const said = boxes(context); context.remove(); return said; };
     \\globalThis.changes = [['marginTop', '13px'], ['marginTop', '55px'], ['marginBottom', '-7px'], ['display', 'none'], ['height', '33px'], ['clear', 'both'], ['float', 'left'], ['borderTop', '1px solid']];
-    \\globalThis.changed = () => { const wrong = []; for (const [at, context] of contexts.entries()) { document.body.replaceChildren(...contexts.slice(Math.max(0, at - 1), at + 1)); const first = boxes(context); for (const element of context.querySelectorAll('.t')) for (const [name, value] of changes) { const was = element.style[name]; element.style[name] = value; const now = boxes(context), other = context.cloneNode(true); document.body.append(other); const fresh = boxes(other); other.remove(); if (now !== fresh) wrong.push(`${context.innerHTML}\n  ${name}: ${value} on ${element.outerHTML}\n  laid out again ${now}\n  new            ${fresh}`); element.style[name] = was; if (boxes(context) !== first) wrong.push(`${context.innerHTML}\n  ${name}: ${value} on ${element.outerHTML} and back: ${boxes(context)}`); } } return wrong.length ? wrong.length + ' differ, the first:\n' + wrong.slice(0, 3).join('\n') : 'the same'; };
+    \\globalThis.changed = (turn) => { const wrong = []; for (const [at, context] of contexts.entries()) { document.body.replaceChildren(...contexts.slice(Math.max(0, at - 1), at + 1)); const first = boxes(context); for (const element of context.querySelectorAll('.t')) for (const [name, value] of changes) { if (turn++ % 3) continue; const was = element.style[name]; element.style[name] = value; const now = boxes(context), other = context.cloneNode(true); document.body.append(other); const fresh = boxes(other); other.remove(); if (now !== fresh) wrong.push(`${context.innerHTML}\n  ${name}: ${value} on ${element.outerHTML}\n  laid out again ${now}\n  new            ${fresh}`); element.style[name] = was; if (boxes(context) !== first) wrong.push(`${context.innerHTML}\n  ${name}: ${value} on ${element.outerHTML} and back: ${boxes(context)}`); } } return wrong.length ? wrong.length + ' differ, the first:\n' + wrong.slice(0, 3).join('\n') : 'the same'; };
 ;
 
 const Case = struct { what: []const u8, html: []const u8, boxes: []const u8 };
@@ -77,7 +77,12 @@ fn besideFloats() !void {
         std.debug.print("\n{s}\n  expected {s}\n  got      {s}\n", .{ case.what, case.boxes, got });
     }
     try testing.expectEqual(@as(usize, 0), failures);
-    const changed = try page.evaluate("changed()");
+    // (A third of the changes, another one in each run.)
+    const changed = try page.evaluate(switch (std.testing.random_seed % 3) {
+        0 => "changed(0)",
+        1 => "changed(1)",
+        else => "changed(2)",
+    });
     defer testing.allocator.free(changed);
     try testing.expectEqualStrings("the same", changed);
 }

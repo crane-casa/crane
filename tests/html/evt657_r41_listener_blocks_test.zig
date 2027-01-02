@@ -12,7 +12,9 @@ const give_up = @import("give_up");
 const std = h.std;
 const testing = h.testing;
 
-const round_size = 60_000;
+const round_size = 15_000;
+/// Garbage of the engine's own behind the nodes: V8 has its young collections by it, as it has by the nodes of a loop four times as long.
+const garbage = "for (let i = 0; i < 2200; i++) globalThis.last = new Array(1000).fill(i);";
 
 const Made = struct { what: []const u8, make: []const u8 };
 
@@ -37,7 +39,7 @@ fn askedOfTheHeap() !void {
     try page.run("globalThis.f = () => {}; globalThis.o = { handleEvent() {} };");
     var failed = false;
     for (made) |case| {
-        const source = try std.fmt.allocPrint(testing.allocator, "(function () {{ for (let i = 0; i < {d}; i++) {{ {s} }} }})();", .{ round_size, case.make });
+        const source = try std.fmt.allocPrint(testing.allocator, "(function () {{ for (let i = 0; i < {d}; i++) {{ {s} }} }})(); {s}", .{ round_size, case.make, garbage });
         defer testing.allocator.free(source);
         // The first round makes what the counts begin with.
         try page.run(source);

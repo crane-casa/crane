@@ -191,12 +191,12 @@ fn edges() !void {
         \\for (const s of ['.r > .m p', '.r > .m .k > p', '.r > .k p', '.m > .m > .k > p', 'section > .m > .m .k > p', '.r > .r p', 'body > .r > .m p']) same(s);
         \\0
     );
-    // Deeper than the table has room for, and more steps than a chain keeps.
+    // Deeper than the table has room for (128 answers), and more steps than a chain keeps.
     try page.run(
         \\{
         \\  document.body.textContent = '';
         \\  let at = document.body;
-        \\  for (let i = 0; i < 400; i++) {
+        \\  for (let i = 0; i < 160; i++) {
         \\    const d = document.createElement('div');
         \\    if (i % 7 === 0) d.className = 'seven x' + (i % 3);
         \\    at.append(d, document.createElement('b'));
