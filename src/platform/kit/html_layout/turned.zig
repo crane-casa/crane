@@ -203,7 +203,8 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
         ctx.measuring = false;
         if (has_sides) tree.get(own).flags.needs_layout = true;
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = said, .baseline = question.asked, .trims = ownTrims(style) }, .normal);
-        question.width = if (tree.get(index).html_role == .list_box) list_box.heightOf(tree, index) else if (question.definite and asked == null) neededBy(tree, own) else if (question.available_width != 0) question.available_width else tree.get(own).height;
+        // (What is asked is as wide as the ratio makes it: with it goes how wide what is in it needs that to be, also where only its line is asked for. Who asks how wide it is has that answer, GitHub #2663.)
+        question.width = if (tree.get(index).html_role == .list_box) list_box.heightOf(tree, index) else if (question.definite and question.available_width == by_ratio.?) neededBy(tree, own) else if (question.available_width != 0) question.available_width else tree.get(own).height;
         question.baseline = tree.get(own).baseline;
         tree.itemOf(own).?.across = question;
         // (The box around it may answer as before and not be laid out: what is in this one can reach elsewhere all the same.)
