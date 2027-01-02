@@ -9180,3 +9180,7 @@ test "fuzz rounds that once differed (version 8): a box had the style of another
         try fuzzRoundWith(one[0], 8, .{ .marks = one[1], .changes = one[2], .anchors = &asked });
     }
 }
+
+test "a fuzz round that once differed (version 52): what was before a combined space went, and the line of that space stayed (GitHub #2721)" {
+    try fuzzRoundWith(0x100c9abfa83da289, 52, .{ .marks = true, .changes = 40 });
+}
