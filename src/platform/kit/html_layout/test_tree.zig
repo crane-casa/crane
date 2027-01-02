@@ -480,6 +480,8 @@ pub const TestTree = struct {
         var out = self.ownValueOf(n);
         if (n.isBreak()) out.size_container = false;
         if (isListBox(n)) asListBox(&out);
+        // (Nor is one of these in one space with what is in it: CSS Transforms 2 4.1, the "grouping property values", and the clips, as Crane's source has them.)
+        if (out.overflow_x != .visible or out.overflow_y != .visible or out.paint_containment or out.clip_path or out.blends) out.preserves_3d = false;
         // As Crane's source has the box of a foreignObject.
         if (!self.isForeign(n)) return out;
         if (out.display.box != .none) out.display = .{ .outer = .block };
