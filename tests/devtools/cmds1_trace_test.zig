@@ -246,6 +246,8 @@ pub fn number(event: Value, path: []const u8) !f64 {
     return switch (cdp.at(event, path) orelse return error.NoSuchMember) {
         .integer => |n| @floatFromInt(n),
         .float => |n| n,
+        // (One with more digits than a whole number of 64 bits has.)
+        .number_string => |digits| std.fmt.parseFloat(f64, digits),
         else => error.NoNumber,
     };
 }
@@ -259,6 +261,29 @@ pub fn inATask(trace: *const Trace, event: Value) !bool {
         if (int(task, "ts") <= from and int(task, "ts") + int(task, "dur") >= to) return true;
     }
     return false;
+}
+
+test "a trace has each mark and each measure of a page, whenever it says that they were" {
+    for (events.forms) |in_processes| {
+        var fx: events.Fixture = .{ .own_processes = in_processes };
+        try fx.start(.{}, &pages);
+        defer fx.stop();
+        const page: Tab = .first(&fx);
+        try page.go("/other");
+        _ = try page.ok("Tracing.start", Start{});
+        // (Farther than a clock of nanoseconds goes, and a measure that begins as far before it.)
+        _ = try page.says("performance.mark('late', { startTime: 1e300 }), performance.measure('long', { end: 5, duration: 1e300 }), performance.measure('back', { start: 1e300, end: 5 }), performance.mark('now')");
+        const trace = try Trace.endBy(page);
+        try testing.expect(trace.is_whole);
+        const now = int(try trace.where("now", "cat", "blink.user_timing"), "ts");
+        const late = try trace.where("late", "cat", "blink.user_timing");
+        try testing.expect(int(late, "ts") > now);
+        try testing.expectEqual(1e300, try number(late, "args.data.startTime"));
+        for ([_][]const u8{ "long", "back" }) |name| for ([_][]const u8{ "b", "e" }) |which| {
+            _ = try trace.where(name, "ph", which);
+        };
+        try testing.expect(int(try trace.where("long", "ph", "b"), "ts") < now);
+    }
 }
 
 test "a trace that is full stops, or lets go of the oldest, as its client has chosen, and says so" {
