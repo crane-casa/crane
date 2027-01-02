@@ -17,6 +17,7 @@ pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime Made:
 }
 
 pub fn deinitOwn(instance: *runtime.Instance) void {
+    if (canvas_text.Own.get(instance)) |own| own.deinit();
     canvas_text.Own.remove(instance);
 }
 
@@ -29,11 +30,11 @@ pub fn get_width(instance: *runtime.Instance) anyerror!f64 {
 }
 
 pub fn get_actualBoundingBoxLeft(instance: *runtime.Instance) anyerror!f64 {
-    return (try figures(instance)).actualBoundingBoxLeft;
+    return (try canvas_text.withInk(instance)).actualBoundingBoxLeft;
 }
 
 pub fn get_actualBoundingBoxRight(instance: *runtime.Instance) anyerror!f64 {
-    return (try figures(instance)).actualBoundingBoxRight;
+    return (try canvas_text.withInk(instance)).actualBoundingBoxRight;
 }
 
 pub fn get_fontBoundingBoxAscent(instance: *runtime.Instance) anyerror!f64 {
@@ -45,11 +46,11 @@ pub fn get_fontBoundingBoxDescent(instance: *runtime.Instance) anyerror!f64 {
 }
 
 pub fn get_actualBoundingBoxAscent(instance: *runtime.Instance) anyerror!f64 {
-    return (try figures(instance)).actualBoundingBoxAscent;
+    return (try canvas_text.withInk(instance)).actualBoundingBoxAscent;
 }
 
 pub fn get_actualBoundingBoxDescent(instance: *runtime.Instance) anyerror!f64 {
-    return (try figures(instance)).actualBoundingBoxDescent;
+    return (try canvas_text.withInk(instance)).actualBoundingBoxDescent;
 }
 
 pub fn get_emHeightAscent(instance: *runtime.Instance) anyerror!f64 {
