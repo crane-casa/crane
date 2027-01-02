@@ -16,6 +16,7 @@
 //! system and the others where scroll bars lie over the page.
 
 const std = @import("std");
+const dropping = @import("dropping");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
@@ -85,7 +86,7 @@ pub const Laid = struct {
     fn partsOf(self: *Laid, own: usize, text: Text, style: *const platform.LayoutStyle, allocator: Allocator, scratch: Allocator) Allocator.Error![]const Line {
         const lines = self.lines.items;
         if (self.goes == .unknown) {
-            self.parts.clearRetainingCapacity();
+            dropping.all(&self.parts);
             const seen = try page_text.bothWays(text, style, lines, scratch);
             if (seen.ptr != lines.ptr) try self.parts.appendSlice(allocator, seen);
             self.goes = if (seen.ptr == lines.ptr) .right else .both_ways;
@@ -150,7 +151,7 @@ pub const Asked = struct {
         const doc = self.doc;
         const out = &doc.control;
         out.node = 0;
-        out.lines.clearRetainingCapacity();
+        dropping.all(&out.lines);
         out.goes = .unknown;
         out.made += 1;
         defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
