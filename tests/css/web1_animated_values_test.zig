@@ -303,19 +303,13 @@ test "a line's width is cut to whole pixels, but not for a last digit that a com
     }
 }
 
-fn everything(allocator: Allocator) !void {
-    try all(allocator, ends);
-    try all(allocator, origins);
-    try all(allocator, directions);
-    try all(allocator, turns);
-    try all(allocator, functions);
-    try all(allocator, percentages);
-    try all(allocator, layers);
-    try all(allocator, others);
-    try accumulations(allocator);
-    try beyond(allocator);
-}
-
 test "nothing is lost where memory runs out in between" {
-    try sweep("web1_animated_values_test", everything, .{});
+    // (A sweep for each. One of them all goes through the first ones again for each allocation of the later ones, and asks no more.)
+    inline for (.{ ends, origins, directions, turns, functions, percentages, layers, others }) |cases| inline for (cases) |c| try sweep("web1_animated_values_test", struct {
+        fn one(allocator: Allocator) !void {
+            try check(allocator, c[0], c[1], c[2], c[3], c[4], c[5], c[6]);
+        }
+    }.one, .{});
+    try sweep("web1_animated_values_test", accumulations, .{});
+    try sweep("web1_animated_values_test", beyond, .{});
 }

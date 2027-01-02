@@ -135,8 +135,8 @@ fn nested(allocator: std.mem.Allocator, depth: usize) ![]u8 {
 }
 
 const DepthChecks = if (@hasDecl(css, "image_values")) struct {
-    fn accepted(allocator: std.mem.Allocator) !void {
-        const input = try nested(allocator, 128);
+    fn accepted(allocator: std.mem.Allocator, levels: usize) !void {
+        const input = try nested(allocator, levels);
         defer allocator.free(input);
         const declaration = try std.fmt.allocPrint(allocator, "list-style-image:{s}", .{input});
         defer allocator.free(declaration);
@@ -169,8 +169,10 @@ const DepthChecks = if (@hasDecl(css, "image_values")) struct {
 /// `checkAllAllocationFailures` for a callback that allocates a lot, made
 /// fast without dropping a failure point or a leak check.
 ///
-/// The 128-level case makes 1,577 allocations, and the failure sweep replays
-/// the callback for each, about 1.24 million allocations in all. Through
+/// The 128-level case makes 1,577 allocations, and a failure sweep replays
+/// the callback for each, about 1.24 million allocations in all: a level is
+/// made as every other, so 16 of them have the whole sweep, and the 128 one
+/// failure in each seventeen (GitHub #2043). Through
 /// `std.testing.allocator` each costs ~78 us, almost all of it the stack trace
 /// it records (124 ms per full run against 1.2 ms with smp_allocator; the
 /// sweep took 93 s, over the launcher's 60 s timeout). So the unlimited run
@@ -181,18 +183,34 @@ const DepthChecks = if (@hasDecl(css, "image_values")) struct {
 /// prints the failed allocation's trace), and the allocator's own leak check
 /// runs at the end (lesson testing-the-test-allocator-costs-more-than-a-fast-
 /// native-operation.md).
-fn checkAllAllocationFailuresUntraced(comptime test_fn: anytype) !void {
-    try test_fn(testing.allocator);
+fn checkAllAllocationFailuresUntraced() !void {
+    try DepthChecks.accepted(testing.allocator, 128);
     var debug: @import("root").poisoning.DebugAllocator(.{ .stack_trace_frames = 0 }) = .init;
-    const swept = testing.checkAllAllocationFailures(debug.allocator(), test_fn, .{});
+    const swept = testing.checkAllAllocationFailures(debug.allocator(), DepthChecks.accepted, .{16});
+    const some = checkSomeAllocationFailures(debug.allocator());
     const check = debug.deinit();
     try swept;
+    try some;
     try testing.expectEqual(std.heap.Check.ok, check);
+}
+
+/// Every seventeenth of the 128 levels' allocations fails, each in a run of its own.
+fn checkSomeAllocationFailures(backing: std.mem.Allocator) !void {
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 17) {
+        var failing: testing.FailingAllocator = .init(backing, .{ .fail_index = fail_index, .resize_fail_index = 0 });
+        const result = DepthChecks.accepted(failing.allocator(), 128);
+        if (!failing.has_induced_failure) break;
+        errdefer std.debug.print("allocation {d} failed\n", .{fail_index});
+        try testing.expectError(error.OutOfMemory, result);
+        try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+    }
+    try testing.expect(fail_index > 1_000);
 }
 
 test "128 composite image levels parse compute and release at every allocation failure" {
     if (comptime !@hasDecl(css, "image_values")) return error.TypedImagesNotImplemented;
-    try checkAllAllocationFailuresUntraced(DepthChecks.accepted);
+    try checkAllAllocationFailuresUntraced();
 }
 
 test "129 composite image levels reject without a partial value or leaked reference" {

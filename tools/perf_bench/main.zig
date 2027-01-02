@@ -39,8 +39,8 @@
 //!                  [--runs=3] [--at-once=4] [--only=<text>] [--most=20]
 //!                  [--same-commit] <base console dir> <tip console dir>
 //!       the instructions a change adds or takes away, row by row, between
-//!       two consoles of a lane's own - two counting consoles
-//!       (`-Dcounting-console`, GitHub #805) or two release consoles, never
+//!       two consoles of a lane's own - two quick builds
+//!       (`-Dquick-release`, GitHub #805) or two release consoles, never
 //!       one of each (count.zig). Each dir holds crane, crane.modes and a
 //!       BUILD_INFO that names commit=. Pages run side by side and the host
 //!       need not be quiet: instructions alone are read. Every row is in
@@ -594,7 +594,7 @@ fn checkInputs(arena: Allocator, io: Io, args: *const Args) !Inputs {
         error.PinsSameCommit => fail("a Crane base and another Crane pin of the same commit compare nothing", .{}),
         error.PinsTwoCommits => fail("--same-commit, but the Crane base and the tip are two commits: a base-vs-base pair is one commit against itself", .{}),
         error.PinBaseWithoutTip => fail("a crane_base pin needs the crane pin it is the base of", .{}),
-        error.PinCountingBesideRelease => fail("a " ++ journal.counting_console ++ " beside a release build: two kinds of build differ by more than the change; build both sides alike", .{}),
+        error.PinQuickBesideRelease => fail("a " ++ journal.quick_build ++ " beside a release build: two kinds of build differ by more than the change; build both sides alike", .{}),
         // The user, 2026-11-06: one fixed CPU target for every Crane build
         // compared (docs/performance.md, "The CPU target").
         error.PinWrongTarget => {
@@ -1032,11 +1032,11 @@ fn runGcBench(gpa: Allocator, arena: Allocator, io: Io, args: *const Args) !void
     }
 }
 
-/// A counting console's journal is a lane's own count: no verdict, report or
-/// published round reads it (journal.zig `counting_console`).
-fn refuseCountingConsole(path: []const u8, records: []const journal.Record) void {
-    const r = journal.countedByCountingConsole(records) orelse return;
-    fail("{s}: rows of a " ++ journal.counting_console ++ " ({s} {s}): a lane's own count, never a cost pair, a report or a published round", .{ path, @tagName(r.engine.name), r.engine.version });
+/// A quick build's journal is a lane's own count: no verdict, report or
+/// published round reads it (journal.zig `quick_build`).
+fn refuseQuickBuild(path: []const u8, records: []const journal.Record) void {
+    const r = journal.firstOfQuickBuild(records) orelse return;
+    fail("{s}: rows of a " ++ journal.quick_build ++ " ({s} {s}): a lane's own count, never a cost pair, a report or a published round", .{ path, @tagName(r.engine.name), r.engine.version });
 }
 
 /// Every *.jsonl below `dir`.
@@ -1060,7 +1060,7 @@ fn readJournals(arena: Allocator, io: Io, dir_path: []const u8) ![]const journal
         const bytes = try dir.readFileAlloc(io, p, arena, .limited(1 << 30));
         var failure: journal.Failure = .{};
         const records = journal.parseJournal(arena, bytes, &failure) catch |err| fail("{s}/{s}:{d}: {t}", .{ dir_path, p, failure.line, err });
-        refuseCountingConsole(try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, p }), records);
+        refuseQuickBuild(try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, p }), records);
         try all.appendSlice(arena, records);
     }
     if (all.items.len == 0) fail("no journal records below {s}", .{dir_path});
@@ -1382,7 +1382,7 @@ fn runRelabel(arena: Allocator, io: Io, args: *const Args) !void {
         const bytes = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 30)) catch |err| fail("{s}: {t}", .{ path, err });
         var failure: journal.Failure = .{};
         const own = journal.parseJournal(arena, bytes, &failure) catch |err| fail("{s}:{d}: {t}", .{ path, failure.line, err });
-        refuseCountingConsole(path, own);
+        refuseQuickBuild(path, own);
         try records.appendSlice(arena, own);
     }
     const out_records = relabel.apply(arena, records.items, opts) catch |err| switch (err) {

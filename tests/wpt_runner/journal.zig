@@ -35,20 +35,25 @@ pub const Leftovers = struct {
 /// `RunnerBuild`; the user, 2026-11-09). Only the production run's records
 /// are published (tools/wpt_progress.py refuses the others); a record with
 /// none is older than the split - the hybrid runner of generation 213 and
-/// before.
+/// before. `quick`: the production runner made for answers alone
+/// (-Dquick-release, docs/building.md "A quick build"): the same code and
+/// checks, optimized in parts. Never published, and never timed.
 pub const Build = enum {
     production,
+    quick,
     bug_finding,
 
     pub fn toString(self: Build) []const u8 {
         return switch (self) {
             .production => "production",
+            .quick => "quick",
             .bug_finding => "bug-finding",
         };
     }
 
     pub fn fromString(s: []const u8) ?Build {
         if (std.mem.eql(u8, s, "production")) return .production;
+        if (std.mem.eql(u8, s, "quick")) return .quick;
         if (std.mem.eql(u8, s, "bug-finding")) return .bug_finding;
         return null;
     }
@@ -1507,6 +1512,7 @@ test "a run's journal says how many files at once could send by the test server 
 test "a build's wire name is the one build_mode.zig gives it" {
     try std.testing.expectEqualStrings("production", Build.production.toString());
     try std.testing.expectEqualStrings("bug-finding", Build.bug_finding.toString());
+    for (std.enums.values(Build)) |build| try std.testing.expectEqual(@as(?Build, build), Build.fromString(build.toString()));
     try std.testing.expectEqual(@as(?Build, .bug_finding), Build.fromString("bug-finding"));
     try std.testing.expectEqual(@as(?Build, null), Build.fromString("release"));
 }

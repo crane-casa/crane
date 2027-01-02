@@ -344,10 +344,10 @@ test "the macOS builder's default host is macos-1.local, chat.local before the p
     try testing.expectEqualStrings("macos-1.local", targets.default_mac_host);
 }
 
-test "only the release build is packaged: a counting console and any other build are refused by their modes (#805)" {
+test "only the release build is packaged: a quick build and any other build are refused by their modes (#805)" {
     const safe = "root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc\ntarget_cpu=x86_64\n";
     try testing.expectEqual(@as(?[]const u8, null), targets.modesProblem("optimize=" ++ safe));
-    try testing.expect(targets.modesProblem("optimize=counting console, never a release: " ++ safe) != null);
+    try testing.expect(targets.modesProblem("optimize=quick build, never a release: " ++ safe) != null);
     try testing.expect(targets.modesProblem("optimize=root ReleaseFast, Crane modules ReleaseFast, C libraries ReleaseFast, sanitize_c off, libc malloc\n") != null);
     try testing.expect(targets.modesProblem("") != null);
 }

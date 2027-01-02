@@ -400,6 +400,12 @@ tmp/nightly/, `latest` and `index.tsv`), and each runs by hand with `test` or
   `way`). Every plain run of tests/devtools has this one behind it, as
   `tests-devtools-page-processes`; alone:
   `zig build test-launch -Dspec=devtools -Dpage-processes -j2`.
+  That second run has only the tests that asked the runner which way it is
+  (`pagesHaveProcesses`, which the shared fixtures ask), and those that did not
+  pass in the first: whoever never asks does the same both times (GitHub #2662).
+  With `-Dlaunch-seed=random` it takes the seed that the first one drew.
+  `-Dpage-processes-all` has them all, and fails where one that never asked
+  differs.
 
   The other way round, **`-Dplatform-without=page_processes`** builds a Crane that has every page in
   its one process, as iOS has it and as a program does that Crane is built into (GitHub #2149): what

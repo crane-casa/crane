@@ -118,14 +118,12 @@ test "transform display guard leaves contents and ancestor suppression unchanged
 }
 
 test "transform nonfinite and own display none paths release every allocation failure" {
-    try testing.checkAllAllocationFailures(testing.allocator, allocationFailure, .{});
+    // (A sweep for each. One of them all goes through the first ones again for each allocation of the later ones, and asks no more.)
+    inline for (finite_overflow_cases) |case| try testing.checkAllAllocationFailures(testing.allocator, h.check, .{ "transform", case[0], case[1], true });
+    inline for (.{ hugeFinite, finiteCases, allocationFailure }) |part| try testing.checkAllAllocationFailures(testing.allocator, part, .{});
 }
 
 fn allocationFailure(allocator: h.Allocator) !void {
-    inline for (finite_overflow_cases) |case|
-        try h.check(allocator, "transform", case[0], case[1], true);
-    try hugeFinite(allocator);
-    try finiteCases(allocator);
     try h.check(allocator, "transform", "scale(-1e308) scale(2)", "matrix(-infinity, 0, 0, -infinity, 0, 0)", true);
     try h.check(allocator, "transform", "scale(1e200) scale(1e200) scale(0)", "matrix(NaN, 0, 0, NaN, 0, 0)", true);
     try h.check(allocator, "transform", "scale3d(1e308, 1, 2) scale3d(2, 1, 1)", "matrix3d(infinity, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1)", true);

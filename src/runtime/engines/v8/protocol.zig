@@ -20,6 +20,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 
 const ffi = @import("ffi.zig");
 const isolate_templates = @import("isolate_templates.zig");
@@ -1831,7 +1832,18 @@ pub fn bindConstructed(instance: *Instance) Error!bool {
 /// must not free one only a world's wrapper reaches (main's ruling of
 /// 2026-11-23 12:17 PM ET, lane rc8; Blink keeps a wrapper per world in each
 /// world's DOMDataStore, and any of them keeps its object).
-pub fn hasWrapper(instance: *Instance) bool {
+///
+/// An object that is no node says itself which record its main world's
+/// wrapper has: whoever asks of one that script just handed in, as the steps
+/// that make `response.headers`, asks no more than that word (GitHub #2653).
+pub fn hasWrapper(instance: *Instance) callconv(hot) bool {
+    // (In a realm with a cache: nothing else was ever wrapped.)
+    if (instance.ctx.getV8WrapperCacheStorage() != null and @import("wrapper_cache.zig").mainRecordOf(instance) != null) return true;
+    return hasWrapperElsewhere(instance);
+}
+
+noinline fn hasWrapperElsewhere(instance: *Instance) bool {
+    @import("wrapper_cache.zig").countSearch(instance.ctx.getV8WrapperCacheStorage());
     if (hasOwnRealmWrapper(instance)) return true;
     if (!protocol_worlds.realmMayHaveWorlds(instance.ctx)) return false;
     return protocol_worlds.hasWrapperInOtherWorld(instance);
@@ -2188,6 +2200,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "wrapped_instance_bytes_dead", .value = @intCast(ffi.v8_Debug_WrappedInstanceDeadBytes(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "wrapped_instance_mispredictions", .value = @intCast(@import("wrapper_cache.zig").liveMispredictionCount()) },
         .{ .name = "wrapper_cache_pending", .value = @intCast(@import("wrapper_cache.zig").livePendingCount()) },
+        .{ .name = "wrapper_searches", .value = @intCast(@import("wrapper_cache.zig").liveSearchCount()) },
         // The current agent's call roots (isolate_templates.CallRoots): the
         // Globals its frames keep now and its open frames - both 0 between
         // tasks (lane wedge1, GitHub #604).

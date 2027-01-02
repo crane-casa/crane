@@ -549,7 +549,10 @@ pub fn get_headers(instance: *runtime.Instance) anyerror!*runtime.Instance {
     //
     // The Headers object's list IS this response's header list, by reference,
     // so it keeps this response alive - see Headers.InternalState.Owner.
-    return interfaces.Headers.initWith(internal.allocator, instance.ctx, .{
+    //
+    // (`try`, and not the answer handed on whole: it is written in two stores then, and a copy of both in one load waits for all that is
+    // written before them, five hundred cycles on a Cortex-X925; docs/lessons/performance-find-a-store-forwarding-stall-*.)
+    return try interfaces.Headers.initWith(internal.allocator, instance.ctx, .{
         .header_list = &internal.response.header_list,
         .guard = internal.headers_guard,
         .owner = instance,

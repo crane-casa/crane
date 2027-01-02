@@ -284,16 +284,17 @@ test "bst598: code that V8 has compiled answers for one as the interpreter does"
     defer queue.deinit();
     var both = try Both.open(&queue);
     defer both.close();
+    // (V8's optimizing compiler has each of the two functions after some ten thousand turns.)
     try ok(both.world,
         \\globalThis.lists = [div.children, div.childNodes, div.classList, table.rows];
-        \\globalThis.ask = (list) => { let sum = 0; for (let i = 0; i < 100000; i++) sum += list.length; return sum; };
-        \\globalThis.first = (list) => { let same = 0; for (let i = 0; i < 100000; i++) if (list[0] === one) same++; return same; };
+        \\globalThis.ask = (list) => { let sum = 0; for (let i = 0; i < 25000; i++) sum += list.length; return sum; };
+        \\globalThis.first = (list) => { let same = 0; for (let i = 0; i < 25000; i++) if (list[0] === one) same++; return same; };
         \\'ok'
     );
     for (0..3) |_| {
-        try expect(both.world, "lists.map(ask).join()", "200000,300000,200000,100000");
-        try expect(both.world, "[first(div.children), first(div.childNodes), first(table.rows)].join()", "100000,100000,0");
+        try expect(both.world, "lists.map(ask).join()", "50000,75000,50000,25000");
+        try expect(both.world, "[first(div.children), first(div.childNodes), first(table.rows)].join()", "25000,25000,0");
     }
     // Lists of other makings at the same places.
-    try expect(both.world, "[ask(document.getElementsByTagName('td')), ask(document.querySelectorAll('td')), ask(lists[0])].join()", "200000,200000,200000");
+    try expect(both.world, "[ask(document.getElementsByTagName('td')), ask(document.querySelectorAll('td')), ask(lists[0])].join()", "50000,50000,50000");
 }

@@ -51,16 +51,27 @@ fn idlAttribute(comptime property: []const u8, comptime lowercase_first: bool) [
 
 const Supported = struct { name: []const u8, is: properties.Property };
 
-fn supportedProperties() []const Supported {
+const supported_count = properties.lexicographic.len + @typeInfo(properties.Shorthand).@"enum".field_values.len + properties.legacy_alias_names.len;
+
+fn supportedProperties() [supported_count]Supported {
     comptime {
         @setEvalBranchQuota(10_000_000);
-        var list: []const Supported = &.{};
-        for (properties.lexicographic) |l| list = list ++ .{Supported{ .name = l.name(), .is = .{ .longhand = l } }};
+        // (Into one array: a list that grows by one is made anew each time.)
+        var list: [supported_count]Supported = undefined;
+        var n: usize = 0;
+        for (properties.lexicographic) |l| {
+            list[n] = .{ .name = l.name(), .is = .{ .longhand = l } };
+            n += 1;
+        }
         for (@typeInfo(properties.Shorthand).@"enum".field_values) |value| {
             const s: properties.Shorthand = @fromBackingInt(@intCast(value));
-            list = list ++ .{Supported{ .name = s.name(), .is = .{ .shorthand = s } }};
+            list[n] = .{ .name = s.name(), .is = .{ .shorthand = s } };
+            n += 1;
         }
-        for (properties.legacy_alias_names) |name| list = list ++ .{Supported{ .name = name, .is = properties.lookup(name).? }};
+        for (properties.legacy_alias_names) |name| {
+            list[n] = .{ .name = name, .is = properties.lookup(name).? };
+            n += 1;
+        }
         return list;
     }
 }
@@ -76,19 +87,24 @@ fn supportedProperties() []const Supported {
 /// attributes").
 pub const attributes: []const Attribute = blk: {
     @setEvalBranchQuota(10_000_000);
-    var list: []const Attribute = &.{};
-    var dashed: []const Attribute = &.{};
+    var list: [2 * supported_count]Attribute = undefined;
+    var count: usize = 0;
+    var dashed: [supported_count]Attribute = undefined;
+    var dashed_count: usize = 0;
     for (supportedProperties()) |supported| {
         const property = supported.name;
-        list = list ++ .{Attribute{ .name = idlAttribute(property, false), .property = property, .is = supported.is }};
+        list[count] = .{ .name = idlAttribute(property, false), .property = property, .is = supported.is };
+        count += 1;
         if (std.mem.startsWith(u8, property, "-webkit-")) {
-            list = list ++ .{Attribute{ .name = idlAttribute(property, true), .property = property, .is = supported.is }};
+            list[count] = .{ .name = idlAttribute(property, true), .property = property, .is = supported.is };
+            count += 1;
         }
         if (std.mem.indexOfScalar(u8, property, '-') != null) {
-            dashed = dashed ++ .{Attribute{ .name = (property ++ "\x00")[0..property.len :0], .property = property, .is = supported.is }};
+            dashed[dashed_count] = .{ .name = (property ++ "\x00")[0..property.len :0], .property = property, .is = supported.is };
+            dashed_count += 1;
         }
     }
-    break :blk list ++ dashed;
+    break :blk list[0..count] ++ dashed[0..dashed_count];
 };
 
 test "camel-cased, webkit-cased and dashed attributes" {

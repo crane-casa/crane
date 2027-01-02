@@ -26,7 +26,7 @@ const browsers = [_][]const u8{
     "registrationInfo", "registrationCount",   "runningCount",    "environmentKeys",     "controllerOf",    "terminateRunning",
     "decideFetch",      "updateIfStale",       "windowDataLost",  "workerOfEnvironment", "isOfOrigin",      "originOfWorker",
     "clientSource",     "environmentOfClient", "workerOfOp",      "reservedFacts",       "controllerFacts", "reservedFactsNow",
-    "jobFetches",       "fetched",             "usage",
+    "jobFetches",       "fetched",             "usage",           "watch",               "unwatch",
 };
 
 const functions = names: {

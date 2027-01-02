@@ -91,7 +91,6 @@ pub const Response = struct {
             "blob",
             "bytes",
             "formData",
-            "json",
             "text",
             "textStream",
         };

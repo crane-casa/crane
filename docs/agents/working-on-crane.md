@@ -147,6 +147,18 @@ ReleaseSafe runner build about 12, and a sweep over an hour. Never pay those for
 - **Merge current main into your branch before you report.** If your gated tip's tree is the tree the
   integrator would merge, your gates stand and the merge needs no re-run.
 
+### A quick build for your own answers (January 1, 2027, GitHub #2201)
+
+Between two edits you want to know whether a change lost a web test, or what it costs. That takes no release: a quick build is a tenth of the work after a change (docs/building.md, "A quick build"). The pool's hosts keep main's objects and every lane's in one directory, so the first one in a new tree is quick too.
+
+| You ask | With |
+| :--- | :--- |
+| the script tests of some folders | `bash ~/crane-quick-web.sh <main's base, ten digits> --dirs=dom/,html/dom/` on a host that has that base. What is lost is asked three times more on both sides, and then of main's own quick build |
+| the reference tests of some folders | `bash ~/crane-quick-ref.sh css/css-flexbox/,compat/` on the host that has the suite's container. Beside the list of those that main passes; what is lost is asked three times more, and then with main's last crane-webdriver |
+| the instructions of a row | two quick builds and `perf_bench count` (docs/performance.md, "Counting a change of your own"): it finds a move of more than 3 %, and clears no row |
+
+Each is one pool job in your own mirror. None of them goes into a hand-in: the web tests and the cost pair of a hand-in have the program that ships on both sides, and the tools refuse a quick build there.
+
 ### How a change lands: `lander run` (the user, 2026-12-28, GitHub #2175)
 
 A change waited ten hours for a landing after it was proven. A program lands now, all day, and a change that is handed in is on main about an hour later. Why each part is as it is: `tools/lander/land.zig`, `round.zig` and `behind.zig`, at their heads.
