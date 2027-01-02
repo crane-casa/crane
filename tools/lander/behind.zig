@@ -1555,6 +1555,38 @@ test "the night's commit is measured in one step, and behind the nightly each la
     try testing.expectEqual(all, d.fake.started.items.len);
 }
 
+test "a daily check with an hour waits for it, each day" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = .{};
+    try t.init(arena, &tmp.sub_path);
+    const d = &t.d;
+    d.lander.checks = &(Trial.table ++ [_]Check{.{ .name = "late", .command = "all of it", .stands = .behind, .within = 24, .daily = true, .from = 17, .minutes = 9 }});
+    const began = struct {
+        fn began(desk: *const land.Desk) usize {
+            var n: usize = 0;
+            for (desk.fake.started.items) |a| n += @intFromBool(std.mem.eql(u8, a.name, "late"));
+            return n;
+        }
+    }.began;
+    // Two minutes before five in the afternoon, Eastern Time.
+    d.lander.now = 1_798_765_200 - 3 * std.time.s_per_hour - 120;
+    try testing.expectEqual(16 * 60 + 58, minuteOfDay(d.lander.now));
+    _ = try step(&d.lander, arena);
+    for (1..3) |day| {
+        try d.handIn(try std.fmt.allocPrint(arena, "change{d}", .{day}), "main", try std.fmt.allocPrint(arena, "src/{d}.zig", .{day}), "1", @intCast(5 + day));
+        try t.work(arena);
+        try testing.expectEqual(day - 1, began(d));
+        d.lander.now += 180;
+        try t.work(arena);
+        try testing.expectEqual(day, began(d));
+        d.lander.now += std.time.s_per_day - 180;
+    }
+}
+
 test "a daily check begins once a day, on the commit that the others have passed, and holds nothing back" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
