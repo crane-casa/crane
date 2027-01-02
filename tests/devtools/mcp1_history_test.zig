@@ -184,7 +184,7 @@ const Probe = struct {
     }
 
     /// Page.navigateToHistoryEntry to entry `index`; `within`: one of the
-    /// same document, which is at this URL then; null: a
+    /// same document, which is at this URL then, and its frame at the other one; null: a
     /// cross-document traversal, waited for as Puppeteer's goBack waits
     /// (LifecycleWatcher, puppeteer aee14430ade2): the main frame's new
     /// document - Page.frameNavigated - then its lifecycle's "load", which
@@ -193,11 +193,14 @@ const Probe = struct {
     /// back/forward cache shows again fires no load event (lane bfh1, GitHub
     /// #534; Crane sends frameStoppedLoading after its pageshow, Chrome before
     /// its frameNavigated).
-    fn go(self: *Probe, index: usize, within: ?[]const u8) !void {
+    fn go(self: *Probe, index: usize, within: ?[2][]const u8) !void {
         const start = self.rec.log.items.len;
         const params = try std.fmt.allocPrint(self.arena, "{{\"entryId\":{d}}}", .{try self.entryId(index)});
         _ = try self.rec.result(try self.rec.send("Page.navigateToHistoryEntry", params, self.session));
-        if (within) |url| return self.until("Page.navigatedWithinDocument", "params.url", url, start);
+        if (within) |urls| {
+            try self.until("Page.navigatedWithinDocument", "params.url", urls[0], start);
+            return self.until("Page.frameNavigated", "params.frame.url", urls[1], start);
+        }
         const main: []const replay.Check = &.{.{ .path = "params.frame.id", .equals = self.main_frame }};
         const navigated = try self.rec.awaitEvent("Page.frameNavigated", self.session, start, main);
         const swapped = std.mem.eql(u8, cdp.stringAt(self.rec.at(navigated), "params.type") orelse "", "BackForwardCacheRestore");
@@ -258,7 +261,8 @@ fn check(allocator: Allocator, arena: Allocator, client: *cdp.Client, s: *replay
     // one was given before it was left (GitHub #449; `shown_again`).
     try testing.expectEqualStrings("/ /", try probe.value("location.pathname + location.hash + ' ' + new URL(document.URL).pathname + new URL(document.URL).hash"));
     const back_far = try probe.history("navigateToHistoryEntry 0");
-    try probe.go(3, "/pushed#x");
+    // (The frame has to load its page again, which takes a request. What the page asks of its history before is not this test's.)
+    try probe.go(3, .{ "/pushed#x", "/data.json" });
     const forward_same = try probe.history("navigateToHistoryEntry 3");
     const unknown = try probe.errorOf("Page.navigateToHistoryEntry", "{\"entryId\":987654321}");
     try probe.runUntil("history.back()", "Page.navigatedWithinDocument", "params.url", "/pushed");
