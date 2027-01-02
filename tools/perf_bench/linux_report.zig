@@ -3710,9 +3710,9 @@ test "Speedometer 3.1: each browser's score beside the round before's Crane, the
     const sec = try sectionOf(page, "speedometer");
     const text = try textOf(a, sec);
     try expectSays(text, "Speedometer 3.1");
-    // Longer is better here alone, and Crane does not paint: both are said.
+    // Longer is better here alone, and Crane paints for who asks: both are said.
     try expectSays(text, "Score a longer bar is better Crane 17.7 Crane 27L 16.0 Chrome 24.6 Firefox 19.1");
-    try expectSays(text, "Crane lays a page out and does not paint it, so the script’s part is the fair comparison.");
+    try expectSays(text, "Crane paints a page when somebody asks for its picture, and here nobody does; the others paint each frame. So the script’s part is the fair comparison.");
     // The middle of four iterations is half way between the middle two: 46 and 210 ms, 24 and 98, 41 and 119.
     try expectSays(text, "Script 2 tests once Crane 256 ms Chrome 122 ms Firefox 160 ms");
     try expectSays(text, "Until the page is drawn 2 tests once Crane 25.6 ms Chrome 12.2 ms Firefox 16.0 ms");
@@ -3786,13 +3786,15 @@ test "JetStream 3 and MotionMark: a score for each browser, longer is better, wi
     const m = try report.build(a, (try fiveBrowsers(a, 28, "2026-12-28T10:00:00Z")).items);
     const page = (try render(a, .{ .linux = &m, .jetstream = try suiteOf(a, .jetstream), .motionmark = try suiteOf(a, .motionmark) }, .{})).index_html;
     const jet = try textOf(a, try sectionOf(page, "jetstream"));
+    // Two browsers with one engine are no comparison of engines, and the page says which engine it is.
+    try expectSays(jet, "Crane and Chrome run the same JavaScript engine, V8 (Crane’s is 15.7.112.43), so between these two it shows how the engine is built and set up.");
     try expectSays(jet, "Score a longer bar is better Crane 431.0 Crane 27L 401.2 Chrome 420.6");
     try expectSays(jet, "Score a longer bar is better Crane 500.7 Firefox 317.1 Safari 521.1");
     try expectSays(jet, "Program, score Crane Firefox Safari richards 2,003 1,268 2,084 sync-fs 501 not finished 521");
     try expectSays(jet, "Apple M4 Pro, December 28, 2026: Crane 8f3e0dc9d82 , Firefox 162.0 and Safari 27.3. A number is the average of its runs. The benchmark is 06785cf861ac");
     try expectSays(jet, "Safari’s figures are those of its engine in a web view of the system.");
     const images = try textOf(a, try sectionOf(page, "motionmark"));
-    try expectSays(images, "Of its eight tests Crane has no figure where it does not draw yet what the test shows.");
+    try expectSays(images, "Of its eight tests only Images is run, in every browser: it works on the pixels of a canvas. Crane paints anything else when somebody asks for the picture, and here nobody does, so its figure in the other seven would be of work left out. Crane draws with the processor.");
     try expectSays(images, "Images a longer bar is better Crane 1,293 Crane 27L 1,204 Chrome 1,262 Paths a longer bar is better Crane 431.0 Crane 27L 401.2 Chrome 420.6");
     try expectSays(images, "Paths a longer bar is better Crane 500.7 Safari 521.1");
     try testing.expect(!has(images, "richards") and !has(images, "Program"));
