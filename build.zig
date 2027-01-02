@@ -498,6 +498,8 @@ const TestLaunch = struct {
     /// into no Browser of their own (tests/devtools/page_ways.zig; GitHub
     /// #691).
     page_processes: bool,
+    /// -Dpage-processes-all: the second run of a suite (`addPageProcessesRun`) leaves nobody out.
+    page_processes_all: bool,
     /// No page of this build can have one: there is no such variant.
     one_process: bool,
     /// -Dstrip-tests: every test executable `addSuiteRun` runs is built
@@ -3519,13 +3521,14 @@ fn addTestRootWith(
     groups: []const SuiteGroup,
 ) *std.Build.Step.Compile {
     const test_exe = makeTestExe(builder, builder.path(root_path), name, target, modules, runs_engine, launch, engine_link);
-    step.dependOn(&addSuiteRunWith(builder, launch, test_exe, name, config_name, groups).step);
+    const plain = addSuiteRunWith(builder, launch, test_exe, name, config_name, groups);
+    step.dependOn(&plain.step);
     // A -Dtest-file executable is named after its file and takes its
     // directory's row (`config_name`).
     if (runs_engine and holdsEngineTests(launch.engine, config_name orelse name, groups)) {
         if (addEngineLateRun(builder, launch, test_exe, name, groups)) |late| step.dependOn(&late.step);
     }
-    if (addPageProcessesRun(builder, launch, test_exe, name)) |both| step.dependOn(&both.step);
+    if (addPageProcessesRun(builder, launch, test_exe, name, plain)) |both| step.dependOn(&both.step);
     return test_exe;
 }
 
@@ -3718,7 +3721,11 @@ fn addEngineLateRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Bui
 /// page-processes variant): `crane` has its pages in both ways, and a client
 /// sees no difference (GitHub #691). The same executable, so nothing more is
 /// compiled; only the plain run of the whole directory has it.
-fn addPageProcessesRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.Step.Compile, name: []const u8) ?*std.Build.Step.Run {
+///
+/// It is behind that one, `plain`, which leaves a note of the tests that asked
+/// the runner for this (tools/test_launcher/asked.zig): half of them never do,
+/// so here they would do the same again, and are left out (GitHub #2662).
+fn addPageProcessesRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.Step.Compile, name: []const u8, plain: *std.Build.Step.Run) ?*std.Build.Step.Run {
     if (launch.one_process or launch.page_processes or launch.sanitize_thread or launch.many_browsers or launch.held_loop != null or launch.filters.len != 0) return null;
     if (!test_suites.isSuiteOf(name, "tests/devtools")) return null;
     const config = suiteConfig(launch.engine, name);
@@ -3736,6 +3743,8 @@ fn addPageProcessesRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.
     run.addArg(b.fmt("--out=tmp/test-launch/{s}.page-processes.jsonl", .{name}));
     run.addArg(b.fmt("--timings=tmp/test-launch/{s}.jsonl", .{name}));
     run.addArg("--child-env=CRANE_TEST_PAGE_PROCESSES=1");
+    run.addPrefixedFileArg("--asked-of=", plain.addPrefixedOutputFileArg("--asked-note=", "asked.txt"));
+    if (launch.page_processes_all) run.addArg("--asked-all");
     addSuiteRuntimeInputs(b, run, launch, name, &.{});
     run.setCwd(b.path("."));
     if (std.mem.eql(u8, launch.seed, "random")) run.has_side_effects = true;
@@ -4886,6 +4895,7 @@ pub fn build(b: *std.Build) void {
         const many_browsers = b.option(bool, "many-browsers", "The many-Browsers variant: every test runs beside a second, busy Browser on another thread of its process (suites that link the engine)") orelse false;
         const held_loop = b.option(u32, "held-loop", "The held-loop variant: each call that turns a Browser's event loop loses its own time before its first turn, this many milliseconds at most, as on a machine that has none to spare (500 finds every test that reads an answer after a fixed time; suites with a Browser)");
         const page_processes = b.option(bool, "page-processes", "The page-processes variant: the remote end's tests have a process for each page, those that look into no Browser of their own") orelse false;
+        const page_processes_all = b.option(bool, "page-processes-all", "The second run of tests/devtools, with a process for each page, leaves out no test that never asked the runner for that, and fails where one of them does not pass as in the first run") orelse false;
         if (page_processes and one_process) std.debug.panic("-Dpage-processes needs what -Dplatform-without=page_processes leaves out", .{});
         const test_log_level = b.option(std.log.Level, "test-log-level", "The test executables' log level: compiled and printed while a test runs (default: compiled at info, printed at warn; debug for a local diagnosis)");
         // The CRANE_POISON_FREES switch the launcher reads for libc's
@@ -4995,6 +5005,18 @@ pub fn build(b: *std.Build) void {
         });
         _ = useCraneTestRunner(b, held_fixture, &engine, compared_globals, "test_held_loop_fixture", .fail, .per_test, &.{}, false, test_log_level);
         launcher_fixture_options.addOptionPath("held_loop_path", held_fixture.getEmittedBin());
+        // Who asks the runner whether pages have a process each (tests/
+        // test_runner_fixture/asked_fixture.zig; GitHub #2662).
+        const asked_fixture = b.addTest(.{
+            .name = "test_asked_fixture",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/test_runner_fixture/asked_fixture.zig"),
+                .target = target,
+                .link_libc = true,
+            }),
+        });
+        _ = useCraneTestRunner(b, asked_fixture, &engine, compared_globals, "test_asked_fixture", .fail, .per_test, &.{}, false, test_log_level);
+        launcher_fixture_options.addOptionPath("asked_path", asked_fixture.getEmittedBin());
         // A test that races, built with ThreadSanitizer: child.zig's tests
         // check that the launcher's TSAN_OPTIONS make the race a crash of
         // its process, blamed on that test (-Dsanitize-thread's contract).
@@ -5095,6 +5117,30 @@ pub fn build(b: *std.Build) void {
             test_step.dependOn(&run.step);
             launcher_tests_step.dependOn(&run.step);
         }
+        // The two runs of a suite, with a fixture in which eight tests ask, never ask, fail or are
+        // skipped: who passed in the first and never asked is left out of the second; behind the
+        // note of another seed nobody is; and with --asked-all one who never asked and does
+        // otherwise there fails it.
+        const first_run = b.addRunArtifact(launcher);
+        const note_of_who_asked = first_run.addPrefixedOutputFileArg("--asked-note=", "asked.txt");
+        const in_processes = [_][]const u8{ "--child-env=CRANE_TEST_PAGE_PROCESSES=1", "--child-env=FIXTURE_IS_IN_PROCESSES=1" };
+        for ([_]struct { said: []const u8, run: *std.Build.Step.Run, args: []const []const u8 = &in_processes, seed: []const u8 = "7", says: []const []const u8 }{
+            .{ .said = "first run", .run = first_run, .args = &.{}, .says = &.{"PASS 6  SKIP 1  FAIL 1 "} },
+            .{ .said = "second run", .run = b.addRunArtifact(launcher), .says = &.{ "3 tests are left out, for they never asked; ", "PASS 3  SKIP 1  FAIL 1 " } },
+            .{ .said = "second run with another seed", .run = b.addRunArtifact(launcher), .seed = "8", .says = &.{ "nobody is left out, for the first run's note of who asked says nothing: it is of another program, another seed", "PASS 5  SKIP 1  FAIL 2 " } },
+            .{ .said = "second run with all tests", .run = b.addRunArtifact(launcher), .args = &(in_processes ++ .{"--asked-all"}), .says = &.{ "does otherwise in the second run, and never asks passed in the first run and never asked, and here it is FAIL", "PASS 5  SKIP 1  FAIL 2 " } },
+        }) |case| {
+            const run = case.run;
+            run.setName(b.fmt("the launcher's fixture of who asks, {s}", .{case.said}));
+            run.addArtifactArg(asked_fixture);
+            run.addArgs(&.{ "--batch=1", b.fmt("--launch-seed={s}", .{case.seed}) });
+            run.addArgs(case.args);
+            if (run != first_run) run.addPrefixedFileArg("--asked-of=", note_of_who_asked);
+            for (case.says) |words| run.expectStdOutMatch(words);
+            run.expectExitCode(1);
+            test_step.dependOn(&run.step);
+            launcher_tests_step.dependOn(&run.step);
+        }
 
         // Every test executable compiled, none run: tests/ directories and
         // src's in-file test roots alike (addSuiteRunWith), and the
@@ -5134,6 +5180,7 @@ pub fn build(b: *std.Build) void {
             .many_browsers = many_browsers,
             .held_loop = held_loop,
             .page_processes = page_processes,
+            .page_processes_all = page_processes_all,
             .one_process = one_process,
             .strip_tests = strip_tests,
             .log_level = test_log_level,
