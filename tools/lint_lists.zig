@@ -7,7 +7,7 @@
 //! what a list is:
 //! - docs/deviations.md: a table whose rows each speak of another thing;
 //! - docs/lessons/README.md: no lesson twice, and none whose file is gone;
-//! - tests/wpt_0_1_worklist.txt, tests/wpt_guard.txt: each path once, in order;
+//! - tests/wpt_0_1_worklist.txt, tests/wpt_guard.txt: each path once, in order (a number may stand behind a tab);
 //! - tests/platform/protocol_functions.txt: each name once, in order.
 //!
 //! `zig build lint-lists -- --update` puts right what needs no thought: a line that is
@@ -285,6 +285,8 @@ test "a lesson once, a path once and in order, and no mark of a conflict" {
     try expectProblems(.paths, "# head\na/b.html\na/c.html\n", &.{});
     try expectProblems(.paths, "# head\na/c.html\na/b.html\na/c.html\n", &.{ 3, 4 });
     try expectProblems(.paths, "<<<<<<< HEAD\n", &.{1});
+    // A merge that took both sides of a file's number.
+    try expectProblems(.paths, "a/b.html\na/c.html\t21\na/c.html\t22\na/d.html\n", &.{3});
 }
 
 test "tidy: what needs no thought, and nothing else" {
