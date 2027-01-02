@@ -309,15 +309,24 @@ pub const Share = struct {
 const first_line = "crane counted profile 1";
 
 const list_line = "by use: ";
+const pages_line = "pages: ";
 
 /// The profile's text: its head, then a line for each function that ran, then
-/// the list of what runs when, if there is one, and the list of what runs.
+/// one for each page with what it did most, then the list of what runs when, if there is one, and the list of what runs.
 pub fn writeProfile(out: *Io.Writer, profile: Profile) Io.Writer.Error!void {
     try out.print("{s}\ntarget: {s}\ncommit: {s}\nfunctions: {d}\n", .{ first_line, profile.target, profile.commit, profile.functions.len });
     for (profile.functions) |f| {
         try out.print("{s}\t{d}/{d}\t{x}\t", .{ f.name, f.rank + 1, f.of, f.shape });
         for (f.counts, 0..) |c, i| try out.print("{s}{d}", .{ if (i == 0) "" else " ", c });
         try out.writeByte('\n');
+    }
+    if (profile.pages.len > 0) {
+        try out.print("{s}{d}\n", .{ pages_line, profile.pages.len });
+        for (profile.pages) |page| {
+            try out.print("{s}\t", .{page.name});
+            for (page.shares) |share| try out.print(" {d}:{d}", .{ share.function, share.millionths });
+            try out.writeByte('\n');
+        }
     }
     if (profile.by_use.len > 0) {
         try out.print("{s}{d}\n", .{ list_line, profile.by_use.len });
@@ -355,13 +364,33 @@ pub fn parseProfile(arena: Allocator, whole: []const u8) ParseError!Profile {
         for (counts) |*c| c.* = std.fmt.parseInt(u64, each.next().?, 10) catch return error.BadLine;
         f.counts = counts;
     }
-    const after = lines.next() orelse "";
-    if (after.len == 0) return .{ .target = target, .commit = commit, .functions = functions, .seen = seen };
+    var after = lines.next() orelse "";
+    var pages: []Page = &.{};
+    if (std.mem.cutPrefix(u8, after, pages_line)) |many| {
+        pages = try arena.alloc(Page, std.fmt.parseInt(u32, many, 10) catch return error.BadLine);
+        for (pages) |*page| page.* = try parsePage(arena, lines.next() orelse return error.BadLine, functions.len);
+        after = lines.next() orelse "";
+    }
+    if (after.len == 0) return .{ .target = target, .commit = commit, .functions = functions, .pages = pages, .seen = seen };
     const listed = std.mem.cutPrefix(u8, after, list_line) orelse return error.BadLine;
     const list = try arena.alloc(by_use.Listed, std.fmt.parseInt(u32, listed, 10) catch return error.BadLine);
     for (list) |*f| f.* = try by_use.parseLine(lines.next() orelse return error.BadLine);
     if (lines.next()) |last| if (last.len != 0) return error.BadLine;
-    return .{ .target = target, .commit = commit, .functions = functions, .by_use = list, .seen = seen };
+    return .{ .target = target, .commit = commit, .functions = functions, .pages = pages, .by_use = list, .seen = seen };
+}
+
+/// A page's line, of a profile of so many functions.
+fn parsePage(arena: Allocator, line: []const u8, functions: usize) ParseError!Page {
+    const tab = std.mem.findScalar(u8, line, '\t') orelse return error.BadLine;
+    var shares: std.ArrayList(Share) = .empty;
+    var each = std.mem.tokenizeScalar(u8, line[tab + 1 ..], ' ');
+    while (each.next()) |said| {
+        const colon = std.mem.findScalar(u8, said, ':') orelse return error.BadLine;
+        const function = std.fmt.parseInt(u32, said[0..colon], 10) catch return error.BadLine;
+        if (function >= functions) return error.BadLine;
+        try shares.append(arena, .{ .function = function, .millionths = std.fmt.parseInt(u32, said[colon + 1 ..], 10) catch return error.BadLine });
+    }
+    return .{ .name = line[0..tab], .shares = shares.items };
 }
 
 // ----------------------------------------------------------------------------
@@ -460,7 +489,9 @@ pub const Fit = struct {
 pub fn measure(arena: Allocator, profile: Profile, fitted: Fitted, refused: *const std.StringHashMapUnmanaged(void)) Allocator.Error!Fit {
     var all: Fit = .{ .functions = profile.functions.len };
     var gone: std.ArrayList(Counted) = .empty;
-    for (profile.functions, fitted.given) |counted, names| {
+    const is_gone = try arena.alloc(bool, profile.functions.len);
+    @memset(is_gone, false);
+    for (profile.functions, fitted.given, is_gone) |counted, names, *is| {
         const weight = counted.total();
         all.counts +|= weight;
         for (names) |name| {
@@ -468,7 +499,10 @@ pub fn measure(arena: Allocator, profile: Profile, fitted: Fitted, refused: *con
             all.functions_kept += 1;
             all.counts_kept +|= weight;
             break;
-        } else try gone.append(arena, counted);
+        } else {
+            is.* = true;
+            try gone.append(arena, counted);
+        }
     }
     std.mem.sort(Counted, gone.items, {}, struct {
         fn heavier(_: void, a: Counted, b: Counted) bool {
@@ -476,6 +510,20 @@ pub fn measure(arena: Allocator, profile: Profile, fitted: Fitted, refused: *con
         }
     }.heavier);
     all.gone = gone.items[0..@min(gone.items.len, Fit.named)];
+    const pages = try arena.alloc(Fit.Lost, profile.pages.len);
+    for (pages, profile.pages) |*lost, page| {
+        var millionths: u64 = 0;
+        for (page.shares) |share| {
+            if (is_gone[share.function]) millionths += share.millionths;
+        }
+        lost.* = .{ .percent = @as(f64, @floatFromInt(millionths)) / 10_000, .page = page.name };
+    }
+    std.mem.sortUnstable(Fit.Lost, pages, {}, struct {
+        fn less(_: void, a: Fit.Lost, b: Fit.Lost) bool {
+            return a.percent < b.percent;
+        }
+    }.less);
+    all.pages = pages;
     return all;
 }
 
@@ -1256,7 +1304,7 @@ fn merge(arena: Allocator, io: Io, args: []const []const u8, directories: []cons
         if (found == 0) fail("{s}: no process of this program left its counters there", .{path});
     }
     const counted = try tally.functionsOf(arena, program, &functions);
-    var profile: Profile = .{ .target = need(args, "target"), .commit = need(args, "commit"), .functions = counted, .by_use = list };
+    var profile: Profile = .{ .target = need(args, "target"), .commit = need(args, "commit"), .functions = counted, .pages = try pagesOf(arena, program, counted, ran.items), .by_use = list };
     // The counts are of a program that was divided by what a profile had seen, and fit one that is
     // divided the same way: that is the new profile's too. Where it was one part, it is made here.
     const divided: what_runs.Seen = if (option(args, "divided-by")) |path| (what_runs.cutSeen(arena, read(arena, io, path)) catch |err| fail("{s}: {t}", .{ path, err }))[1] else .{};
@@ -1302,20 +1350,26 @@ fn whatRuns(arena: Allocator, index: what_runs.Index, counted: []const Counted, 
     return names;
 }
 
-/// All that the directory `path` holds of the program's processes counts for
-/// `weight`, each process for as much as any other. Says how many they were.
+/// All that the directory `path` holds of the program's processes, in it and below it, counts for
+/// `weight`, each process for as much as any other. Says how many they were; `ran` gets each.
 fn addDirectory(arena: Allocator, io: Io, path: []const u8, program: Program, tally: *Tally, weight: f64, ran: *std.ArrayList(Ran)) !usize {
-    _ = ran;
     var dir = Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| fail("{s}: {t}", .{ path, err });
     defer dir.close(io);
     var alone: Tally = try .init(arena, program);
     var found: usize = 0;
-    var it = dir.iterate();
+    var it = try dir.walk(arena);
     while (try it.next(io)) |entry| {
-        if (entry.kind != .file or firstCounter(entry.name) == null) continue;
-        const file = dir.readFileAlloc(io, entry.name, std.heap.smp_allocator, .limited(1 << 30)) catch |err| fail("{s}/{s}: {t}", .{ path, entry.name, err });
+        if (entry.kind != .file) continue;
+        const first = firstCounter(entry.basename) orelse continue;
+        const file = dir.readFileAlloc(io, entry.path, std.heap.smp_allocator, .limited(1 << 30)) catch |err| fail("{s}/{s}: {t}", .{ path, entry.path, err });
         defer std.heap.smp_allocator.free(file);
-        if (alone.add(program, entry.name, file, 1)) found += 1;
+        if (!alone.add(program, entry.basename, file, 1)) continue;
+        found += 1;
+        // A page has a directory of its own (training.zig `countedIn`); a crane that another tool
+        // started goes by the number of its process.
+        const own = std.fs.path.dirname(entry.path) orelse entry.basename[0 .. std.mem.findScalar(u8, entry.basename, '-') orelse entry.basename.len];
+        const page = try std.fmt.allocPrint(arena, "{s}/{s}", .{ std.fs.path.basename(path), own });
+        try ran.append(arena, try .of(arena, program, page, file[first..][0..program.bytes]));
     }
     if (found == 0) return 0;
     // A whole directory's counts add up to this much.
@@ -1325,19 +1379,66 @@ fn addDirectory(arena: Allocator, io: Io, path: []const u8, program: Program, ta
 }
 
 /// A process of the recording, and what it did most, by the numbers of the program's functions.
-const Ran = struct { page: []const u8, shares: []const Share };
+const Ran = struct {
+    page: []const u8,
+    shares: []const Share,
+
+    /// `counters`: a process's file from its first counter on.
+    fn of(arena: Allocator, program: Program, page: []const u8, counters: []const u8) Allocator.Error!Ran {
+        const sumOf = struct {
+            fn sumOf(all: []const u8, first: usize, len: usize) u64 {
+                var sum: u64 = 0;
+                for (first..first + len) |i| sum +|= std.mem.readInt(u64, all[i * 8 ..][0..8], .little);
+                return sum;
+            }
+        }.sumOf;
+        const all: u128 = sumOf(counters, 0, program.bytes / 8);
+        var shares: std.ArrayList(Share) = .empty;
+        for (program.functions, 0..) |f, i| {
+            const millionths = @as(u128, sumOf(counters, f.first, f.len)) * 1_000_000 / all;
+            if (millionths >= Share.least) try shares.append(arena, .{ .function = @intCast(i), .millionths = @intCast(millionths) });
+        }
+        return .{ .page = page, .shares = shares.items };
+    }
+};
 
 /// The processes that ran as pages of the profile.
 fn pagesOf(arena: Allocator, program: Program, counted: []const Counted, ran: []const Ran) Allocator.Error![]const Page {
-    _ = .{ arena, program, counted, ran };
-    return &.{};
+    // Where each of the program's functions stands in the profile: by its name, which a link may have
+    // put another one before, and its shape.
+    var at: std.AutoHashMapUnmanaged([2]u64, u32) = .empty;
+    for (counted, 0..) |f, i| for ([_][]const u8{ "", "ld-temp.o;" }) |before|
+        try at.put(arena, .{ keyOf(try std.mem.concat(arena, u8, &.{ before, f.name })), f.shape }, @intCast(i));
+    const pages = try arena.alloc(Page, ran.len);
+    for (pages, ran) |*page, process| {
+        var shares: std.ArrayList(Share) = .empty;
+        for (process.shares) |share| {
+            const f = program.functions[share.function];
+            try shares.append(arena, .{ .function = at.get(.{ f.key, f.shape }) orelse continue, .millionths = share.millionths });
+        }
+        page.* = .{ .name = process.page, .shares = shares.items };
+    }
+    // The directory's order is the file system's: one recording is to be one text.
+    std.mem.sort(Page, pages, {}, struct {
+        fn before(_: void, a: Page, b: Page) bool {
+            return std.mem.lessThan(u8, a.name, b.name);
+        }
+    }.before);
+    return pages;
 }
 
 /// What a program has of its profile. Less than `least` percent of the counts
-/// is too little (`too_old`).
+/// is too little (`too_old`), and so is a page that has lost what it does most.
 fn reportText(arena: Allocator, profile: Profile, kept: Fit, least: f64) Allocator.Error![]const u8 {
     var text: std.ArrayList(u8) = .empty;
     try text.print(arena, "{d:.1} percent of the counts are of functions that this program has as they were counted: {d} of {d} functions, counted on {s} at {s}\n", .{ kept.percent(), kept.functions_kept, kept.functions, profile.target, profile.commit });
+    if (kept.pages.len > 0) {
+        const most = kept.pages[kept.pages.len - 1];
+        text.items.len -= 1;
+        try text.print(arena, counted_bar.lost_line ++ "{d:.1} percent of what it does, {s}; the middle one of {d}: {d:.1} percent\n", .{ most.percent, most.page, kept.pages.len, kept.pages[kept.pages.len / 2].percent });
+    }
+    const page_lost = if (kept.pages.len > 0) kept.pages[kept.pages.len - 1].percent >= counted_bar.most_of_a_page else false;
+    if (page_lost and kept.percent() >= least) try text.print(arena, "TOO OLD: less than {d} percent of what a training page does is as it was counted. Pages like it are slower for it. Record it again (docs/releasing.md, \"The counted profile\").\n", .{100 - counted_bar.most_of_a_page});
     if (kept.percent() < least) try text.print(arena, "TOO OLD: less than {d} percent. Too much of Crane has changed since the profile was recorded. The program is slower for it, and its build can take more: with 78 percent one took 42 GB of memory and 13 minutes at the link in place of 28 GB and 8 (GitHub #1841). Record it again (docs/releasing.md, \"The counted profile\").\n", .{least});
     if (kept.gone.len > 0) try text.print(arena, "the most of the others, in percent of all counts:\n", .{});
     for (kept.gone) |counted| try text.print(arena, "{d:>6.2}  {s}\n", .{ 100.0 * @as(f64, @floatFromInt(counted.total())) / @as(f64, @floatFromInt(kept.counts)), counted.bare[0..@min(counted.bare.len, 150)] });

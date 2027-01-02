@@ -23,7 +23,7 @@
 //! so that what keeps them runs as well.
 //!
 //! Every process that a group starts leaves its counters in the group's
-//! directory (counted_runtime.zig).
+//! directory (counted_runtime.zig), in one of its page's name.
 //!
 //! Beside them the program runs for the list of what runs when (by_use.zig),
 //! `lists`: once with nothing; with a first small page, in a window and printed,
@@ -248,12 +248,11 @@ const Visit = struct {
     leaves: bool = false,
 };
 
-/// The group that the counters of a job's process go to; null: they are not
-/// kept. A page's are its group's already when the list has it run again.
+/// Where the counters of a job's process go, in the group's directory one of the page's own, so
+/// that they say whose they are; null: they are not kept. A page's are its group's already when the list has it run again.
 fn countedIn(arena: Allocator, job: Job) Allocator.Error!?[]const u8 {
-    _ = arena;
-    if (!std.mem.eql(u8, job.group, lists)) return job.group;
-    return if (frontOf(job.what) != null) start_group else null;
+    const group = if (!std.mem.eql(u8, job.group, lists)) job.group else if (frontOf(job.what) != null) start_group else return null;
+    return try std.fmt.allocPrint(arena, "{s}/{s}", .{ group, job.what });
 }
 
 const Runner = struct {
@@ -355,12 +354,16 @@ const Runner = struct {
 
     fn environOf(self: *Runner, arena: Allocator, group: ?[]const u8) !std.process.Environ.Map {
         var environ = try self.options.environ.clone(arena);
-        if (group) |name| try environ.put("CRANE_COUNTERS", try std.fs.path.resolve(arena, &.{ self.options.work, name }));
+        if (group) |name| {
+            const directory = try std.fs.path.resolve(arena, &.{ self.options.work, name });
+            try Io.Dir.cwd().createDirPath(self.io, directory);
+            try environ.put("CRANE_COUNTERS", directory);
+        }
         return environ;
     }
 
     /// Runs `argv` to its end, its output on ours, its cranes' counters in
-    /// `group`'s directory. Its exit code.
+    /// `group` below the directory of this run. Its exit code.
     fn start(self: *Runner, what: []const u8, argv: []const []const u8, group: ?[]const u8) !u8 {
         var state: std.heap.ArenaAllocator = .init(self.gpa);
         defer state.deinit();
