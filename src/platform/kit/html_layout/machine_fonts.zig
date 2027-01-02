@@ -13,6 +13,7 @@ const emoji = @import("emoji.zig");
 const font_advances = @import("font_advances.zig");
 const platform = @import("platform");
 const text_metrics = @import("text_metrics.zig");
+const trims = @import("trims.zig");
 
 const Face = text_metrics.Face;
 const is_there = platform.capabilities.font_fallback != .unsupported;
@@ -69,6 +70,8 @@ const Machine = struct {
     emoji: Joined = .empty,
     /// By the kinds of `tables` and the scripts of glyphs/syllables.zig, the one of them whose rules a word has.
     of_words: [kinds][glyphs.syllables.script_count]union(enum) { unasked, none, some: *Shaped } = @splat(@splat(.unasked)),
+    /// By the kinds of `tables` and the language: of the font that has the marks of Chinese and Japanese, made once, by whoever meets one first.
+    halves: [kinds][std.enums.values(platform.LayoutHan).len]std.atomic.Value(?*Halves) = @splat(@splat(.init(null))),
     /// A test's own fonts, while it runs.
     of_test: if (builtin.is_test) ?OfTest else void = if (builtin.is_test) null else {},
 
@@ -90,6 +93,9 @@ const probes = [_]u21{ 0x628, 0x712, 0x7CC };
 
 /// A font of the machine as far as a line is concerned: how high it is, and nothing of its letters.
 const Lines = struct { key: u64, which: u32, face: Face };
+
+/// The marks with an empty half that a font of the machine can take away, along a line and down one.
+const Halves = [2][]const platform.FontHalf;
 
 const Shaped = struct { key: u64, which: u32, font: glyphs.Font, forms: glyphs.joining.Forms, words: glyphs.words.Words = .{} };
 
@@ -275,11 +281,57 @@ const Reader = struct {
     }
 };
 
+/// What the font that a text in `face` has of the machine for its marks takes away of `character`; null for none.
+pub noinline fn halfOf(face: *const Face, character: u21, on: trims.On) ?platform.FontHalf {
+    if (!asks) return null;
+    const place = &machine.halves[kindOf(face)][@backingInt(on.han)];
+    const all = place.load(.acquire) orelse first: {
+        const allocator = std.heap.c_allocator;
+        const shaped = shapedIn(face, 0x300C, on.han.tag());
+        const own = allocator.create(Halves) catch return null;
+        own.* = if (shaped) |its| readHalves(allocator, &its.font) else @splat(&.{});
+        if (place.cmpxchgStrong(null, own, .acq_rel, .acquire)) |other| {
+            freeHalves(allocator, own);
+            break :first other.?;
+        }
+        break :first own;
+    };
+    return if (platform.FontHalf.in(all[@intFromBool(on.down)], character)) |half| half.* else null;
+}
+
+fn readHalves(allocator: std.mem.Allocator, font: *const glyphs.Font) Halves {
+    const none: []const u8 = &.{};
+    var out: Halves = @splat(&.{});
+    for (&out, [_]bool{ false, true }) |*own, down| {
+        const found = glyphs.halves.of(allocator, .{ .gsub = font.table("GSUB") catch none, .gpos = font.table("GPOS") catch none, .gdef = font.table("GDEF") catch none }, &.{}, down, font) catch continue;
+        defer allocator.free(found);
+        const all = allocator.alloc(platform.FontHalf, found.len) catch continue;
+        for (all, found) |*half, its| half.* = .{ .character = its.character, .moves = inEm(its.moves, font.units_per_em), .narrows = inEm(its.narrows, font.units_per_em) };
+        own.* = all;
+    }
+    return out;
+}
+
+fn inEm(units: i32, units_per_em: f32) i16 {
+    return std.math.lossyCast(i16, @as(f32, @floatFromInt(units)) * text_metrics.units_per_em / units_per_em);
+}
+
+fn freeHalves(allocator: std.mem.Allocator, own: *Halves) void {
+    for (own) |all| allocator.free(all);
+    allocator.destroy(own);
+}
+
 /// The font of the machine that has `character` for a text in `face`, open.
 fn shapedFor(face: *const Face, character: u21) ?*const Shaped {
+    return shapedIn(face, character, "");
+}
+
+fn shapedIn(face: *const Face, character: u21, language: []const u8) ?*const Shaped {
     std.Io.Threaded.mutexLockUncancelable(&machine.mutex);
     defer std.Io.Threaded.mutexUnlock(&machine.mutex);
-    return opened(&requestOf(face, character));
+    var request = requestOf(face, character);
+    request.language = .from(language);
+    return opened(&request);
 }
 
 /// The one for `request`. Under the lock.
@@ -396,6 +448,7 @@ fn forget() void {
         allocator.destroy(own);
     }
     machine.fonts.clearAndFree(allocator);
+    for (&machine.halves) |*of_kind| for (of_kind) |*place| if (place.swap(null, .acquire)) |own| freeHalves(allocator, own);
     machine.emoji.clearAndFree(allocator);
     machine.of_words = @splat(@splat(.unasked));
 }
@@ -702,5 +755,41 @@ test "letters that are joined over the end of a line are each as wide as they ar
         errdefer std.debug.print("letter {d}\n", .{i});
         try testing.expectEqual(1, own.len);
         try testing.expectEqual(wanted, own[0].width);
+    }
+}
+
+test "a mark of a text in an installed font loses its empty half where the machine's font for the text's language says it has one, and nowhere else" {
+    const testing = std.testing;
+    forget();
+    defer forget();
+    const allocator = std.heap.c_allocator;
+    // The font for Japanese says it of the two brackets, and that for Chinese of nothing.
+    const halves = [_]platform.FontHalf{ .{ .character = 0x300C, .moves = -1024, .narrows = -1024 }, .{ .character = 0x300D, .moves = 0, .narrows = -1024 } };
+    for (&machine.halves) |*of_kind| for (of_kind, std.enums.values(platform.LayoutHan)) |*place, han| {
+        const own = try allocator.create(Halves);
+        own.* = if (han == .japanese) .{ try allocator.dupe(platform.FontHalf, &halves), try allocator.dupe(platform.FontHalf, &halves) } else @splat(&.{});
+        place.store(own, .release);
+    };
+    for ([_]struct { []const u8, []const f64 }{ .{ "ja", &.{ 100, 50, 100, 50, 100 } }, .{ "zh-Hans", &.{ 100, 100, 100, 100, 100 } }, .{ "en", &.{ 100, 100, 100, 100, 100 } } }) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        var page = try @import("test_page.zig").Page.init("<div t=word>\u{6F22}\u{300D}\u{300D}\u{300C}\u{6F22}</div>", "");
+        defer page.deinit();
+        const node = page.node("word");
+        try page.tree.setAttribute(node, "lang", row[0]);
+        const style = &page.tree.at(node).style;
+        style.font_size, style.font_family_len, style.font_generic, style.fonts = .{ 100, 0, .sans_serif, null };
+        style.text_wrap_mode = .nowrap;
+        _ = try page.rect(node);
+        const text: platform.LayoutNode = .{ .id = page.tree.at(node).children.items[0] };
+        var all: f64 = 0;
+        for (row[1], 0..) |wanted, i| {
+            errdefer std.debug.print("letter {d}\n", .{i});
+            const own = try page.layout.textRects(@import("test_tree.zig").TestTree.document, text, 3 * i, 3 * (i + 1), testing.allocator);
+            defer testing.allocator.free(own);
+            try testing.expectEqual(1, own.len);
+            try testing.expectEqual(wanted, own[0].width);
+            try testing.expectEqual(all, own[0].x - (try page.rect(node)).x);
+            all += wanted;
+        }
     }
 }

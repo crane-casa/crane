@@ -35,6 +35,7 @@ pub const Network = @import("Network.zig");
 pub const Page = @import("Page.zig");
 pub const Performance = @import("Performance.zig");
 pub const Security = @import("Security.zig");
+pub const ServiceWorker = @import("ServiceWorker.zig");
 pub const Storage = @import("Storage.zig");
 pub const Target = @import("Target.zig");
 pub const Tracing = @import("Tracing.zig");

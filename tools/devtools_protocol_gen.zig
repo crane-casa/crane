@@ -51,6 +51,8 @@ pub const full_domains = [_][]const u8{
     "Performance",
     "Runtime",
     "Security",
+    // What is registered (GitHub #2659; src/devtools/domains/service_workers.zig).
+    "ServiceWorker",
     "Storage",
     "Target",
     "Tracing",

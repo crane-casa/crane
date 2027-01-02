@@ -463,10 +463,12 @@ pub fn compliantStringFor(allocator: std.mem.Allocator, expected: Kind, this: *r
 /// WindowEventHandlers, HTMLMediaElement's and SVGAnimationElement's). Each is
 /// a static name: a direct writer of an attribute (Element's
 /// `direct_setAttribute`) knows by the name's static id that this step has to
-/// be asked, and would write a name it does not find there unasked.
-const event_handler_names = blk: {
+/// be asked, and would write a name it does not find there unasked. The
+/// Sanitizer takes the same away.
+pub const event_handler_names = blk: {
     @setEvalBranchQuota(5_000_000);
     var names: []const []const u8 = &.{};
+    var seen: [attribute_names.names.len]bool = @splat(false);
     for (.{
         interfaces.HTMLElement,
         interfaces.Element,
@@ -477,12 +479,9 @@ const event_handler_names = blk: {
         for (.{ Interface.Meta.properties, event_handlers.emulatedRows(Interface) }) |rows| for (rows) |property| {
             const name: []const u8 = property[0];
             if (name.len <= 2 or !std.mem.startsWith(u8, name, "on")) continue;
-            var seen = false;
-            for (names) |n| {
-                if (std.mem.eql(u8, n, name)) seen = true;
-            }
-            if (seen) continue;
-            if (attribute_names.staticLocalId(name) == null) @compileError(name ++ " is an event handler content attribute: add it to attribute_names.names");
+            const id = attribute_names.static_index.get(name) orelse @compileError(name ++ " is an event handler content attribute: add it to attribute_names.names");
+            if (seen[id]) continue;
+            seen[id] = true;
             names = names ++ .{name};
         };
     }

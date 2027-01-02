@@ -44,16 +44,46 @@ pub const compared = builtin.mode == .debug;
 
 /// The constant `name` of v8_layout.h.
 fn constant(comptime name: []const u8) comptime_int {
-    @setEvalBranchQuota(2_000_000);
     comptime {
-        const source = @embedFile("v8_layout.h");
-        const key = "(" ++ name ++ ", ";
-        const at = std.mem.indexOf(u8, source, key) orelse @compileError("v8_layout.h has no constant " ++ name);
-        const rest = source[at + key.len ..];
-        const end = std.mem.indexOfScalar(u8, rest, ',') orelse @compileError("v8_layout.h: no value for " ++ name);
-        return std.fmt.parseInt(i128, rest[0..end], 0) catch @compileError("v8_layout.h: " ++ name ++ "'s value is not an integer");
+        if (!@hasField(constants.Name, name)) @compileError("v8_layout.h has no constant " ++ name);
+        return constants.list.values[@backingInt(@field(constants.Name, name))];
     }
 }
+
+/// What v8_layout.h lists, read once: its names as an enum's, where the compiler finds one without a walk. (The file was read from its beginning for
+/// each of them: more than a second of the compiler's for each program, GitHub #2611.)
+const constants = struct {
+    const source = @embedFile("v8_layout.h");
+    const Name = @Enum(u16, .exhaustive, &list.names, &std.simd.iota(u16, list.names.len));
+    const list = read: {
+        @setEvalBranchQuota(10_000);
+        // A line of the list is the only one that begins with a C.
+        var begins = places('\n') & (places('C') >> 1);
+        const opening = places('(');
+        const commas = places(',');
+        var names: [@popCount(begins)][]const u8 = undefined;
+        var values: [names.len]i128 = undefined;
+        for (&names, &values) |*own, *value| {
+            const name = next(opening, @ctz(begins)) + 1;
+            const end = next(commas, name);
+            own.* = source[name..end];
+            value.* = std.fmt.parseInt(i128, source[end + 2 .. next(commas, end + 1)], 0) catch @compileError("v8_layout.h: " ++ own.* ++ "'s value is not an integer");
+            begins &= begins - 1;
+        }
+        break :read .{ .names = names, .values = values };
+    };
+
+    const Places = @Int(.unsigned, source.len);
+
+    /// Where `character` is in it, all at once: to go over its bytes one by one is most of what it costs to read it.
+    fn places(comptime character: u8) Places {
+        return @bitCast(@as(@Vector(source.len, u8), source.*) == @as(@Vector(source.len, u8), @splat(character)));
+    }
+
+    fn next(comptime of: Places, comptime from: usize) usize {
+        return from + @ctz(of >> from);
+    }
+};
 
 /// The range of a Smi: `PlatformSmiTagging::IsValidSmi`.
 const Smi = @Int(.signed, constant("smi_value_bits"));

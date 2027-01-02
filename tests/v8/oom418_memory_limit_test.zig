@@ -92,6 +92,8 @@ const Bystander = struct {
             _ = self.runs.fetchAdd(1, .acq_rel);
             self.started.store(true, .release);
             if (self.stop.load(.acquire)) break;
+            // (It is there to run, not to take a processor for itself: between two scripts it rests.)
+            std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
         }
     }
 };

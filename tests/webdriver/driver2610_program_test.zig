@@ -5,6 +5,7 @@
 const std = @import("std");
 const testing = std.testing;
 const platform = @import("platform");
+const give_up = @import("give_up");
 const webdriver = @import("webdriver");
 const Client = @import("session_site.zig").Client;
 const Page = @import("session_site.zig").Page;
@@ -70,6 +71,12 @@ test "a browser that ends by itself ends no more than its session's commands, an
     try client.go("/one");
     const session = client.sessions.getSession(client.id).?;
     platform.killPageProcess(webdriver.child.processOf(&session.browser));
+    // What it is asked until then it may answer yet, and truly: the system ends it in its own time (GitHub #2679).
+    const waiting: give_up.Deadline = .default();
+    while (!webdriver.child.hasEnded(&session.browser)) {
+        try waiting.check("the end of the browser");
+        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
     try client.expect("unknown error", .GET, "/title", "");
     try client.expect("unknown error", .POST, "/url", "{\"url\":\"about:blank\"}");
     // Another one is as good as the first.

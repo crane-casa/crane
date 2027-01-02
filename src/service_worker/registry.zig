@@ -589,6 +589,10 @@ pub const Effects = struct {
     /// to handle, so the user agent may terminate it (2.1.1) - the owner
     /// does once it has stayed so for its idle timeout.
     idle: *const fn (ctx: *anyopaque, worker: *Worker) void,
+    /// `registration` has come into the registration map (`in_map`), or has just left it.
+    registered: *const fn (ctx: *anyopaque, registration: *const Registration) void = heardByNobody,
+
+    fn heardByNobody(_: *anyopaque, _: *const Registration) void {}
 };
 
 /// The fetch the Update algorithm's step 7 makes, as the owner performs it
@@ -1590,6 +1594,7 @@ pub const Registry = struct {
         try self.registrations.append(self.allocator, registration);
         registration.in_map = true;
         registration.refs += 1;
+        self.effects.registered(self.effects.ctx, registration);
         return registration;
     }
 
@@ -1614,6 +1619,7 @@ pub const Registry = struct {
         // Unregistered: it hears no cookie change from now on.
         self.clearCookieSubscriptions(registration);
         registration.in_map = false;
+        self.effects.registered(self.effects.ctx, registration);
         try self.detached.append(self.allocator, registration);
         self.releaseRegistration(registration);
     }

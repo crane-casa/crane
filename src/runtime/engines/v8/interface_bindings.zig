@@ -95,15 +95,7 @@ pub fn namespaceIsEngineProvided(comptime name: []const u8) bool {
 
 /// Check if an interface name should be skipped
 pub fn shouldSkipInterface(comptime name: []const u8) bool {
-    // Using a simple array lookup since this is called at comptime
-    // and the skip list is small
-    return comptime blk: {
-        for (interface_skip_list) |skip| {
-            if (std.mem.eql(u8, name, skip)) break :blk true;
-        }
-        if (!interfaceAllowed(name)) break :blk true;
-        break :blk false;
-    };
+    return comptime runtime.rows_by_name.has(interface_skip_list, name) or !interfaceAllowed(name);
 }
 
 /// Is `name` in the -Dinterfaces allow-list?
@@ -447,15 +439,7 @@ fn isSecureContextOnly(comptime T: type) bool {
     }
 }
 
-fn exposureOf(comptime T: type) std.EnumSet(helpers.GlobalScope) {
-    comptime {
-        var set = std.EnumSet(helpers.GlobalScope).empty;
-        for (std.enums.values(helpers.GlobalScope)) |scope| {
-            if (helpers.isExposedIn(T, scope)) set.insert(scope);
-        }
-        return set;
-    }
-}
+const exposureOf = helpers.exposureOf;
 
 /// The globals that get `T`'s interface object: those `T` is exposed in
 /// ([Exposed]) less those that codegen's table leaves it off
@@ -613,18 +597,30 @@ pub const constructs = blk: {
     break :blk final;
 };
 
-/// The index in `constructs` of the construct named `name`, by the global's
-/// property name.
-const construct_index = blk: {
+/// The places in `constructs` by their names, each one higher and 0 for none:
+/// open addressing by the key of the name.
+const construct_places = blk: {
     @setEvalBranchQuota(100_000_000);
-    var entries: [constructs.len]struct { []const u8, u16 } = undefined;
-    for (constructs, 0..) |c, i| entries[i] = .{ c.name, i };
-    break :blk std.StaticStringMap(u16).initComptime(entries);
+    var table: [std.math.ceilPowerOfTwoAssert(usize, constructs.len * 2)]u16 = @splat(0);
+    for (constructs, 1..) |construct, place| {
+        var at = runtime.interfaceKey(construct.name) & (table.len - 1);
+        while (table[at] != 0) : (at = (at + 1) & (table.len - 1)) {
+            if (std.mem.eql(u8, constructs[table[at] - 1].name, construct.name)) @compileError("two constructs are named " ++ construct.name);
+        }
+        table[at] = place;
+    }
+    break :blk table;
 };
 
-/// The construct `name` - a global's property - names, if any.
+/// The index in `constructs` of the construct that `name` - a global's
+/// property - names, if any.
 pub fn constructNamed(name: []const u8) ?u16 {
-    return construct_index.get(name);
+    var at = runtime.interfaceKey(name) & (construct_places.len - 1);
+    while (construct_places[at] != 0) : (at = (at + 1) & (construct_places.len - 1)) {
+        const index = construct_places[at] - 1;
+        if (std.mem.eql(u8, constructs[index].name, name)) return index;
+    }
+    return null;
 }
 
 /// The indices of the constructs `scope` exposes unconditionally (on the
@@ -1706,7 +1702,7 @@ pub const WrapperFacts = struct {
     state_blocks: []const StateBlock = &.{},
 };
 
-/// Every interface's WrapperFacts, by name. `born_changed`: every interface
+/// Every interface's WrapperFacts that has any. `born_changed`: every interface
 /// whose instances are born with an own property
 /// (interface.instancesAreBornWithOwnProperties: a [LegacyUnforgeable] member
 /// of its own or inherited - Event and all that inherit from it, Location,
@@ -1715,7 +1711,7 @@ pub const WrapperFacts = struct {
 const wrapper_facts = blk: {
     @setEvalBranchQuota(100_000_000);
     const decl_names = @typeInfo(interfaces).@"struct".decl_names;
-    var entries: [decl_names.len]struct { []const u8, WrapperFacts } = undefined;
+    var entries: [decl_names.len]struct { name: []const u8, facts: WrapperFacts } = undefined;
     var count: usize = 0;
     for (decl_names) |decl_name| {
         const InterfaceType = @field(interfaces, decl_name);
@@ -1728,17 +1724,18 @@ const wrapper_facts = blk: {
             .state_blocks = if (@hasDecl(InterfaceType, "State")) stateBlocksOf(InterfaceType.State) else &.{},
         };
         if (!facts.born_changed and !facts.gets_a_stack and facts.state_blocks.len == 0) continue;
-        entries[count] = .{ name, facts };
+        entries[count] = .{ .name = name, .facts = facts };
         count += 1;
     }
-    const final = entries[0..count].*;
-    break :blk std.StaticStringMap(WrapperFacts).initComptime(final);
+    break :blk entries[0..count].*;
 };
 
 /// The WrapperFacts of the interface named `interface_name`; the defaults -
 /// an ordinary wrapper, no block - for a name no interface has.
 pub fn wrapperFactsOf(interface_name: []const u8) WrapperFacts {
-    return wrapper_facts.get(interface_name) orelse .{};
+    // (A name that no interface has may have the key of one.)
+    const place = factsPlace(runtime.interfaceKey(interface_name)) orelse return .{};
+    return if (std.mem.eql(u8, wrapper_facts[place].name, interface_name)) wrapper_facts[place].facts else .{};
 }
 
 /// `wrapper_facts` by `VTable.interface_key`: an open-addressed table of the
@@ -1747,46 +1744,39 @@ pub fn wrapperFactsOf(interface_name: []const u8) WrapperFacts {
 /// 397 instructions for a MutationObserver).
 const facts_table = blk: {
     @setEvalBranchQuota(100_000_000);
-    const names = wrapper_facts.keys();
-    var table: [std.math.ceilPowerOfTwoAssert(usize, names.len * 2)]struct { key: u32 = 0, place: u16 = 0 } = @splat(.{});
-    for (names, 0..) |name, place| {
-        const key = runtime.interfaceKey(name);
+    var table: [std.math.ceilPowerOfTwoAssert(usize, wrapper_facts.len * 2)]struct { key: u32 = 0, place: u16 = 0 } = @splat(.{});
+    for (wrapper_facts, 0..) |own, place| {
+        const key = runtime.interfaceKey(own.name);
         var at = key & (table.len - 1);
         while (table[at].key != 0) : (at = (at + 1) & (table.len - 1)) {
-            if (table[at].key == key) @compileError("two interfaces have one key: " ++ name ++ " (runtime.interfaceKey)");
+            if (table[at].key == key) @compileError("two interfaces have one key: " ++ own.name ++ " (runtime.interfaceKey)");
         }
         table[at] = .{ .key = key, .place = place };
     }
-    // An interface with no facts of its own must find none.
-    for (@typeInfo(interfaces).@"struct".decl_names) |decl_name| {
-        const InterfaceType = @field(interfaces, decl_name);
-        // hasdecl: every generated interface (src/webidl/interfaces/) declares `pub const Meta`; the root's other declarations have none
-        if (@typeInfo(InterfaceType) != .@"struct" or !@hasDecl(InterfaceType, "Meta")) continue;
-        // hasdecl: every generated interface's Meta declares `pub const name`
-        if (!@hasDecl(InterfaceType.Meta, "name")) continue;
-        const name: []const u8 = InterfaceType.Meta.name;
-        const key = runtime.interfaceKey(name);
-        var at = key & (table.len - 1);
-        while (table[at].key != 0) : (at = (at + 1) & (table.len - 1)) {
-            if (table[at].key == key and !std.mem.eql(u8, names[table[at].place], name)) @compileError("two interfaces have one key: " ++ name ++ " (runtime.interfaceKey)");
-        }
-    }
     break :blk table;
 };
+
+/// The place in `wrapper_facts` of the interface with `key`, if it has any.
+/// That an interface with none finds none, and not those of another with its
+/// key, is a test's (tests/v8/node650_interface_key_test.zig asks every
+/// interface both ways): to ask all of them here took the compiler a second
+/// for each program (GitHub #2611).
+fn factsPlace(key: u32) ?u16 {
+    var at = key & (facts_table.len - 1);
+    while (facts_table[at].key != 0) : (at = (at + 1) & (facts_table.len - 1)) {
+        if (facts_table[at].key == key) return facts_table[at].place;
+    }
+    return null;
+}
 
 /// The WrapperFacts of the interface whose vtable is `vtable`: `wrapperFactsOf`
 /// its name, found by its key.
 pub fn wrapperFactsFor(vtable: *const runtime.VTable) WrapperFacts {
     const key = vtable.interface_key;
     if (key == 0) return wrapperFactsOf(vtable.name);
-    var at = key & (facts_table.len - 1);
-    while (facts_table[at].key != 0) : (at = (at + 1) & (facts_table.len - 1)) {
-        if (facts_table[at].key != key) continue;
-        const place = facts_table[at].place;
-        if (builtin.mode == .debug) invariant.assert(std.mem.eql(u8, wrapper_facts.keys()[place], vtable.name), @src());
-        return wrapper_facts.values()[place];
-    }
-    return .{};
+    const place = factsPlace(key) orelse return .{};
+    if (builtin.mode == .debug) invariant.assert(std.mem.eql(u8, wrapper_facts[place].name, vtable.name), @src());
+    return wrapper_facts[place].facts;
 }
 
 /// Whether a wrapper of the interface named `interface_name` is, from the
@@ -1908,7 +1898,9 @@ pub fn materializeInterfaceObjectByName(
     inline for (iface_decls) |decl| {
         // At comptime: a skipped interface's binding is never analysed, and
         // some cannot be.
-        if (comptime shouldSkipInterface(decl.name)) continue;
+        // One with a global property was found above, by its name and its
+        // alias.
+        if (comptime shouldSkipInterface(decl.name) or hasInterfaceObject(decl.name)) continue;
         const InterfaceType = @field(interfaces, decl.name);
         if (@typeInfo(InterfaceType) != .@"struct") continue;
         if (!@hasDecl(InterfaceType, "Meta")) continue;

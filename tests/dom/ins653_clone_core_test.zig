@@ -16,7 +16,7 @@
 //!   create per element.
 //! - Children changed: once per parent. Red before: once per child. Each kind that declares such
 //!   steps has the result that a build with one insertion per child has.
-//! - A tree 100,000 deep is cloned. Red before: the stack overflows.
+//! - A tree deeper than the stack is long is cloned. Red before: the stack overflows.
 //! - An allocation that fails anywhere in a clone of five nodes leaves the node count, the DOM
 //!   memory figure and the document's counts as they were.
 //! - The attribute change steps of a copied attribute run once for a name that has some, and are not
@@ -28,6 +28,7 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const webidl = @import("webidl");
 const dom = @import("dom");
+const small_stack = @import("small_stack.zig");
 
 const Node = *runtime.Instance;
 const NodeBase = dom.NodeBase;
@@ -568,17 +569,17 @@ test "each kind with children changed steps has, cloned, the result of one inser
 // Depth
 // ---------------------------------------------------------------------------------------------
 
-test "a tree 100,000 deep is cloned" {
+fn deepTree() !void {
     var page: Page = undefined;
     try page.open(testing.allocator);
     defer page.close();
-    // A chain, its copy linked under its bottom, and again: 2^17 = 131,072 deep in 17 clones and 17
+    // A chain, its copy linked under its bottom, and again: 2^14 = 16,384 deep in 14 clones and 14
     // insertions, each of which walks what it links once.
     const root = try page.element("div");
     defer drop(root);
     var bottom = base(root);
     var depth: usize = 1;
-    while (depth < 100_000) : (depth *= 2) {
+    while (depth < small_stack.deep) : (depth *= 2) {
         const copy = try clone(root);
         _ = try interfaces.Node.call_appendChild(bottom.instance(), copy);
         while (bottom.firstChild()) |child| bottom = child;
@@ -587,6 +588,10 @@ test "a tree 100,000 deep is cloned" {
     const copy = try clone(root);
     defer drop(copy);
     try expectSameTree(root, copy, page.document);
+}
+
+test "a tree deeper than the stack is long is cloned" {
+    try small_stack.on(deepTree);
 }
 
 // ---------------------------------------------------------------------------------------------

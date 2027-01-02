@@ -8,7 +8,7 @@ const Named = struct { name: []const u8, property: properties.Property };
 
 /// Every property by its name. (A legacy name's is held to the others by properties.zig's own test.)
 const all = names: {
-    @setEvalBranchQuota(100_000);
+    @setEvalBranchQuota(1_000_000);
     const longhands = std.enums.values(properties.Longhand);
     const shorthands = std.enums.values(properties.Shorthand);
     const legacy = properties.legacy_alias_names;
@@ -19,9 +19,25 @@ const all = names: {
     break :names out;
 };
 
-/// What `lookup` said before it had a table: each name after the other, letter by letter.
+/// Those with so many letters, one list for each number.
+const of_length = lists: {
+    @setEvalBranchQuota(1_000_000);
+    var out: [64][]const Named = undefined;
+    for (all) |one| std.debug.assert(one.name.len < out.len);
+    for (&out, 0..) |*list, length| {
+        var those: []const Named = &.{};
+        for (all) |one| if (one.name.len == length) {
+            those = those ++ .{one};
+        };
+        list.* = those;
+    }
+    break :lists out;
+};
+
+/// What `lookup` said before it had a table: each name of that length after the other, letter by letter.
 fn plainly(text: []const u8) ?properties.Property {
-    for (&all) |*one| if (one.name.len == text.len and std.ascii.eqlIgnoreCase(one.name, text)) return one.property;
+    if (text.len >= of_length.len) return null;
+    for (of_length[text.len]) |*one| if (std.ascii.eqlIgnoreCase(one.name, text)) return one.property;
     return null;
 }
 

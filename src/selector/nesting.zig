@@ -6,6 +6,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 const p = @import("parser.zig");
 const Allocator = std.mem.Allocator;
 
@@ -33,6 +34,12 @@ pub const SharedList = struct {
     actual: p.SelectorList,
     guarded: ?p.SelectorList = null,
     frozen: bool = false,
+    /// How many selectors a walk comes to that goes into the parent's list wherever one of these names it.
+    weight: u32 = 0,
+    /// Whether `specificity` is known.
+    is_weighed: bool = false,
+    /// Of the most specific one that `&` stands for (`specificityOf`).
+    specificity: p.Specificity = .{},
     signature: u64 = 0,
     /// Of one that `createPlain` made: how many bytes behind this, in its
     /// block, are the selectors of `actual`, and the text of their names,
@@ -56,7 +63,8 @@ pub const SharedList = struct {
         if (Plain.of(source, parent != null)) |plain| return createPlain(allocator, source, parent, plain);
         const node = try allocator.create(SharedList);
         errdefer allocator.destroy(node);
-        node.* = .{ .allocator = allocator, .actual = try resolveWithParent(allocator, source, parent) };
+        var copier: Copier = .{ .allocator = allocator, .parent = parent };
+        node.* = .{ .allocator = allocator, .actual = try copier.resolve(source), .weight = copier.weight };
         errdefer node.actual.deinit();
         if (hasPseudoElementBranch(&node.actual)) {
             var guarded = try clone(allocator, &node.actual);
@@ -70,6 +78,26 @@ pub const SharedList = struct {
         node.signature = node.fingerprint();
         node.frozen = true;
         return node;
+    }
+
+    /// The specificity of `view`, one of its two lists. That of the one which a rule names is found when a rule that names it is compiled, and stays: a sheet
+    /// that several threads read, the browser's own, was compiled before they do.
+    pub fn specificityOf(self: *SharedList, view: *const p.SelectorList) p.Specificity {
+        if (view != self.named()) return view.maxSpecificity();
+        if (!self.is_weighed) {
+            self.specificity = view.maxSpecificity();
+            self.is_weighed = true;
+        }
+        return self.specificity;
+    }
+
+    /// From so many selectors on a list is deep: a walk that goes into it, and into each that one of its selectors names, comes to more of them than are worth
+    /// it, twice as many for each rule around it where each names its parent's twice. (Few sheets have one. So that the tests of nested rules have some, a
+    /// Debug build takes those for deep that are in a few others.)
+    const deep_from: u32 = if (builtin.mode == .debug) 3 else 64;
+
+    pub fn isDeep(self: *const SharedList) callconv(hot) bool {
+        return self.weight > deep_from;
     }
 
     /// Borrow under the caller's existing slot/component count.
@@ -87,8 +115,13 @@ pub const SharedList = struct {
         return @constCast(view);
     }
 
+    /// The list that `&` stands for.
+    fn named(self: *SharedList) *p.SelectorList {
+        return if (self.guarded) |*guarded| guarded else &self.actual;
+    }
+
     fn nestingView(self: *SharedList) *p.SelectorList {
-        return self.retainView(if (self.guarded) |*guarded| guarded else &self.actual);
+        return self.retainView(self.named());
     }
 
     pub fn unref(self: *SharedList) void {
@@ -123,6 +156,7 @@ pub const SharedList = struct {
             .actual = .{ .selectors = room.complexes, .allocator = p.owners_memory },
             .behind = @intCast(bytes.len - @sizeOf(SharedList)),
             .names = names,
+            .weight = copier.weight +| @as(u32, @truncate(source.selectors.len)),
         };
         node.actual.shared_owner = node;
         node.signature = node.fingerprint();
@@ -167,6 +201,28 @@ pub const SharedList = struct {
         return hash.final();
     }
 };
+
+/// What a walk of selectors found in the last list that it was in of those that `&` stands for and that are deep. Each of these is in the next one, so a walk
+/// that is done with one and comes to a list again comes to that one: and a rule that names its parent's list twice has it in two places, where a walk that
+/// goes into both has twice the work for each rule around it (GitHub #2665). One that is not deep is gone into each time: that is less than to keep it.
+pub fn Last(comptime Found: type) type {
+    return struct {
+        /// Null, and `found` is not written, until it was in one.
+        list: ?*const p.SelectorList = null,
+        found: Found = undefined,
+
+        /// What was found in `list`, if that is the last one.
+        pub fn of(self: *const @This(), list: *const p.SelectorList) callconv(hot) ?Found {
+            return if (self.list == list) self.found else null;
+        }
+
+        /// `found` in `list`, which is the last one from here on if it is deep.
+        pub fn keep(self: *@This(), list: *const p.SelectorList, found: Found) callconv(hot) Found {
+            if (list.isDeep()) self.* = .{ .list = list, .found = found };
+            return found;
+        }
+    };
+}
 
 /// How much a list is made of, all of whose selectors are names, `*`, `&` and pseudo-classes with no argument.
 const Plain = struct {
@@ -236,6 +292,8 @@ const PlainCopier = struct {
     said: usize = 0,
     pairs: usize = 0,
     simples: usize = 0,
+    /// `SharedList.weight` of the parents that were named so far.
+    weight: u32 = 0,
 
     fn complex(self: *PlainCopier, from: *const p.ComplexSelector, to: *p.ComplexSelector) void {
         to.* = from.*;
@@ -251,7 +309,10 @@ const PlainCopier = struct {
         const simples = self.room.simples[self.simples..][0..from.simple_selectors.len];
         self.simples += simples.len;
         for (from.simple_selectors, simples) |*simple, *copy| copy.* = switch (simple.*) {
-            .Nesting => .{ .PseudoClass = .{ .kind = .{ .Is = self.parent.?.nestingView() } } },
+            .Nesting => parent: {
+                self.weight +|= self.parent.?.weight;
+                break :parent .{ .PseudoClass = .{ .kind = .{ .Is = self.parent.?.nestingView() } } };
+            },
             .Type => |one| type_selector: {
                 const written = self.say(one.tag_name);
                 break :type_selector .{ .Type = .{ .tag_name = written, .lower_name = if (one.lower_name.ptr == one.tag_name.ptr) written else self.say(one.lower_name), .namespace = one.namespace } };
@@ -382,12 +443,19 @@ pub fn contains(list: *const p.SelectorList) bool {
 const Search = enum { nesting, scope, has };
 
 fn containsKind(list: *const p.SelectorList, kind: Search) bool {
-    for (list.selectors) |*complex| if (complexContains(complex, kind)) return true;
-    return false;
+    var last: Last(bool) = .{};
+    return listContains(list, kind, &last);
+}
+
+fn listContains(list: *const p.SelectorList, kind: Search, last: *Last(bool)) bool {
+    if (last.of(list)) |known| return known;
+    for (list.selectors) |*complex| if (complexContains(complex, kind, last)) return last.keep(list, true);
+    return last.keep(list, false);
 }
 
 pub fn containsScope(complex: *const p.ComplexSelector) bool {
-    return complexContains(complex, .scope);
+    var last: Last(bool) = .{};
+    return complexContains(complex, .scope, &last);
 }
 
 /// Where the root of a scope is that a selector in an @scope rule names, beside the element that the selector is for (Cascade 6 3.5.1, 3.5.3).
@@ -402,21 +470,22 @@ pub const RootPlace = enum(u8) {
 };
 
 pub fn rootPlace(complex: *const p.ComplexSelector) RootPlace {
-    for (complex.combinators) |*pair| if (compoundRootPlace(&pair.compound) != .unknown) return .above;
-    return compoundRootPlace(&complex.compound);
+    var last: Last(RootPlace) = .{};
+    return complexRootPlace(complex, &last);
 }
 
-fn compoundRootPlace(compound: *const p.CompoundSelector) RootPlace {
+fn complexRootPlace(complex: *const p.ComplexSelector, last: *Last(RootPlace)) RootPlace {
+    for (complex.combinators) |*pair| if (compoundRootPlace(&pair.compound, last) != .unknown) return .above;
+    return compoundRootPlace(&complex.compound, last);
+}
+
+fn compoundRootPlace(compound: *const p.CompoundSelector, last: *Last(RootPlace)) RootPlace {
     for (compound.simple_selectors) |*simple| switch (simple.*) {
         .PseudoClass => |*pseudo| switch (pseudo.kind) {
             .Scope => return .subject,
             .Is, .Where => |list| {
-                var place: ?RootPlace = null;
-                for (list.selectors) |*each| {
-                    const said = rootPlace(each);
-                    if (place != null and place.? != said) break;
-                    place = said;
-                } else if (place) |all| if (all != .unknown) return all;
+                const place = listRootPlace(list, last);
+                if (place != .unknown) return place;
             },
             else => {},
         },
@@ -425,29 +494,42 @@ fn compoundRootPlace(compound: *const p.CompoundSelector) RootPlace {
     return .unknown;
 }
 
-/// Whether `compound` names a `:scope` anywhere in it.
-pub fn compoundContainsScope(compound: *const p.CompoundSelector) bool {
-    return compoundContains(compound, .scope);
+/// The place that each selector of `list` says, where they all say one.
+fn listRootPlace(list: *const p.SelectorList, last: *Last(RootPlace)) RootPlace {
+    if (last.of(list)) |known| return known;
+    var place: ?RootPlace = null;
+    for (list.selectors) |*each| {
+        const said = complexRootPlace(each, last);
+        if (place != null and place.? != said) return last.keep(list, .unknown);
+        place = said;
+    }
+    return last.keep(list, place orelse .unknown);
 }
 
-fn complexContains(complex: *const p.ComplexSelector, kind: Search) bool {
-    if (compoundContains(&complex.compound, kind)) return true;
-    for (complex.combinators) |*pair| if (compoundContains(&pair.compound, kind)) return true;
+/// Whether `compound` names a `:scope` anywhere in it.
+pub fn compoundContainsScope(compound: *const p.CompoundSelector) bool {
+    var last: Last(bool) = .{};
+    return compoundContains(compound, .scope, &last);
+}
+
+fn complexContains(complex: *const p.ComplexSelector, kind: Search, last: *Last(bool)) bool {
+    if (compoundContains(&complex.compound, kind, last)) return true;
+    for (complex.combinators) |*pair| if (compoundContains(&pair.compound, kind, last)) return true;
     return false;
 }
 
-fn compoundContains(compound: *const p.CompoundSelector, kind: Search) bool {
+fn compoundContains(compound: *const p.CompoundSelector, kind: Search, last: *Last(bool)) bool {
     for (compound.simple_selectors) |simple| switch (simple) {
         .Nesting => if (kind == .nesting) return true,
         .PseudoClass => |pseudo| switch (pseudo.kind) {
             .Scope => if (kind == .scope) return true,
-            .Is, .Where, .Not => |list| if (containsKind(list, kind)) return true,
-            .Has => |list| if (kind == .has or containsKind(list, kind)) return true,
-            .Host => |maybe| if (maybe) |list| if (containsKind(list, kind)) return true,
-            .NthChild, .NthLastChild => |pattern| if (pattern.of) |list| if (containsKind(list, kind)) return true,
+            .Is, .Where, .Not => |list| if (listContains(list, kind, last)) return true,
+            .Has => |list| if (kind == .has or listContains(list, kind, last)) return true,
+            .Host => |maybe| if (maybe) |list| if (listContains(list, kind, last)) return true,
+            .NthChild, .NthLastChild => |pattern| if (pattern.of) |list| if (listContains(list, kind, last)) return true,
             else => {},
         },
-        .PseudoElement => |pseudo| if (pseudo.argument) |list| if (containsKind(list, kind)) return true,
+        .PseudoElement => |pseudo| if (pseudo.argument) |list| if (listContains(list, kind, last)) return true,
         else => {},
     };
     return false;
@@ -466,11 +548,7 @@ pub fn resolve(allocator: Allocator, source: *const p.SelectorList, parent: ?*co
 
 fn resolveWithParent(allocator: Allocator, source: *const p.SelectorList, parent: ?*SharedList) Allocator.Error!p.SelectorList {
     var copier = Copier{ .allocator = allocator, .parent = parent };
-    defer copier.deinit();
-    var result = try copier.copyList(source);
-    errdefer result.deinit();
-    result.strings = try copier.strings.toOwnedSlice(allocator);
-    return result;
+    return copier.resolve(source);
 }
 
 /// CSSNestedDeclarations takes the parent's actual selector list, without
@@ -498,6 +576,18 @@ const Copier = struct {
     strings: std.ArrayList([]u8) = .empty,
     /// What is copied is in a `:has()`.
     in_has: bool = false,
+    /// `SharedList.weight` of what was copied.
+    weight: u32 = 0,
+
+    /// A copy of `source` with the names that it has. Nothing is the copier's any more.
+    fn resolve(self: *Copier, source: *const p.SelectorList) Allocator.Error!p.SelectorList {
+        defer self.deinit();
+        self.weight = @truncate(source.selectors.len);
+        var result = try self.copyList(source);
+        errdefer result.deinit();
+        result.strings = try self.strings.toOwnedSlice(self.allocator);
+        return result;
+    }
 
     fn deinit(self: *Copier) void {
         for (self.strings.items) |text| self.allocator.free(text);
@@ -524,7 +614,10 @@ const Copier = struct {
     }
 
     fn boxed(self: *Copier, source: *const p.SelectorList) Allocator.Error!*p.SelectorList {
-        if (source.shared_owner) |owner| return owner.retainView(source);
+        if (source.shared_owner) |owner| {
+            self.weight +|= owner.weight;
+            return owner.retainView(source);
+        }
         const owned = try self.allocator.create(p.SelectorList);
         errdefer self.allocator.destroy(owned);
         owned.* = try self.copyList(source);
@@ -561,7 +654,11 @@ const Copier = struct {
 
     fn copySimple(self: *Copier, source: p.SimpleSelector) Allocator.Error!p.SimpleSelector {
         return switch (source) {
-            .Nesting => if (self.parent) |parent| .{ .PseudoClass = .{ .kind = .{ .Is = if (self.in_has and containsKind(&parent.actual, .has)) try self.withoutHas(parent) else parent.nestingView() } } } else try scopeReference(self.allocator),
+            .Nesting => if (self.parent) |parent| parent: {
+                if (self.in_has and containsKind(&parent.actual, .has)) break :parent .{ .PseudoClass = .{ .kind = .{ .Is = try self.withoutHas(parent) } } };
+                self.weight +|= parent.weight;
+                break :parent .{ .PseudoClass = .{ .kind = .{ .Is = parent.nestingView() } } };
+            } else try scopeReference(self.allocator),
             .Universal => source,
             .Type => |t| .{ .Type = .{ .tag_name = try self.string(t.tag_name), .lower_name = try self.string(t.lower_name), .namespace = t.namespace } },
             .Class => |c| .{ .Class = .{ .class_name = try self.string(c.class_name) } },
@@ -607,7 +704,8 @@ const Copier = struct {
         const valid = try self.allocator.alloc(p.ComplexSelector, whole.selectors.len);
         defer self.allocator.free(valid);
         var count: usize = 0;
-        for (whole.selectors) |*complex| if (!complexContains(complex, .has)) {
+        var last: Last(bool) = .{};
+        for (whole.selectors) |*complex| if (!complexContains(complex, .has, &last)) {
             valid[count] = complex.*;
             count += 1;
         };
