@@ -218,13 +218,44 @@ test "what somebody types who builds Crane from source on a Mac is compiled ther
     return error.NobodyBuildsIt;
 }
 
-test "the library is made and linked for both kinds of Mac before the nightly does it" {
-    const c = for (table) |*c| {
-        if (std.mem.eql(u8, c.name, "library-mac")) break c;
-    } else return error.NoCheck;
-    // Two builds in one piece, an hour of a machine: once a day, and nothing waits for it.
-    try testing.expect(c.stands == .behind and c.daily and c.system == .macos and c.when == .always);
-    try testing.expect(std.mem.endsWith(u8, c.command, "crane_release library-check --targets=macos-arm64,macos-x86_64"));
+test "the C libraries of the library that ships are joined for each target, in front of a landing that touches the build or one of them" {
+    // On December 28, 2026 a change of the order of one's files gave an archive that could be joined with the others on no Mac,
+    // and every test was green (GitHub #2185). The two targets of each system are made where the nightly makes them.
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_]struct { jobs.System, []const u8 }{
+        .{ .linux, "-Dtarget=x86_64-linux-gnu.2.31 -Dcpu=baseline " },
+        .{ .linux, "-Dtarget=aarch64-linux-gnu.2.31 -Dcpu=baseline " },
+        .{ .macos, "-Dtarget=aarch64-macos.13.0 -Dcpu=apple_m1 " },
+        .{ .macos, "-Dtarget=x86_64-macos.13.0 -Dcpu=baseline " },
+    }) |target| {
+        const wanted = try std.fmt.allocPrint(arena, "zig build check-lib-archives {s}", .{target[1]});
+        const c = for (table) |*c| {
+            if (std.mem.find(u8, c.command, wanted) != null) break c;
+        } else return error.NobodyJoinsThem;
+        try testing.expect(c.stands == .front and c.system == target[0]);
+        // No landing waits for long for a Mac, which may all be closed: the same is asked behind main.
+        if (c.system == .macos) for (table) |b| {
+            if (b.stands == .behind and std.mem.eql(u8, b.command, c.command)) break try testing.expect(b.system == .macos and b.within == 3 and !b.daily and !b.isRare());
+        } else return error.NobodyAsksBehind;
+        for ([_][]const u8{ "build.zig", "build.zig.zon", "src/platform/kit/sqlite/sqlite_build.zig", "src/platform/adapters/darwin/platform_build.zig", "src/platform/kit/image_codecs/av1.c", "src/runtime/engines/v8/engine_build.zig", "tools/release/bundle_archive.zig" }) |path| {
+            try testing.expect(try commandOf(arena, c, &.{}, .{ .paths = &.{path}, .tests = &.{}, .commit = "1", .base = "0" }) != null);
+        }
+        try testing.expectEqual(null, try commandOf(arena, c, &.{}, .{ .paths = &.{ "src/dom/node.zig", "tests/dom/a_test.zig" }, .tests = &.{}, .commit = "1", .base = "0" }));
+    }
+}
+
+test "the program and the library of the night's targets are made and run from its commit before the nightly makes them, and it waits for them" {
+    var targets: usize = 0;
+    for (table) |*c| {
+        const begins = std.mem.find(u8, c.command, "crane_release builds-check --targets=") orelse continue;
+        try testing.expect(c.stands == .behind and c.nights and c.when == .always);
+        var it = std.mem.splitScalar(u8, c.command[begins + "crane_release builds-check --targets=".len ..], ',');
+        while (it.next()) |name| : (targets += 1) try testing.expect(std.mem.startsWith(u8, name, if (c.system == .macos) "macos-" else "linux-"));
+    }
+    // The two of Linux come on January 3, 2027: the evening before has both of its machines for something else.
+    try testing.expect(targets == 2 or targets == 4);
 }
 
 test "a Crane that has every page in its one process is tested behind main" {
@@ -373,8 +404,10 @@ test "what runs on hosts that stand idle follows each landing, and the standard'
         try testing.expectEqual(std.mem.eql(u8, c.name, "test262"), c.twice);
         // Who takes his time is not waited for by the others (behind.zig `pick`).
         // And the random pages on the night's commit, on no x86-64 machine.
-        try testing.expectEqual(std.mem.eql(u8, c.name, "seeds"), c.nights);
-        if (c.nights) try testing.expect(c.stands == .behind and !c.daily and !c.twice and !c.apart and c.system == .macos and c.within == 12);
+        // What ships is made then too, where the nightly makes it.
+        const is_build = std.mem.startsWith(u8, c.name, "builds-");
+        try testing.expectEqual(is_build or std.mem.eql(u8, c.name, "seeds"), c.nights);
+        if (c.nights) try testing.expect(c.stands == .behind and !c.daily and !c.twice and !c.apart and (is_build or c.system == .macos) and c.within == 12);
         if (c.twice) try testing.expect(c.stands == .behind and !c.daily and !c.apart and c.within == 12);
         for ([_][]const u8{ "release-mac", "browser-mac", "repeated-mac", "links-mac", "threads-mac", "tests-arm" }) |name| if (std.mem.eql(u8, name, c.name)) {
             n += 1;
