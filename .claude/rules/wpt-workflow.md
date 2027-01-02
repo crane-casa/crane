@@ -172,7 +172,12 @@ tree (`tests/wpt_runner/build_mode.zig` `RunnerBuild`, pinned by its tests):
   web tests run in **the very program that ships**: the runner has no browser
   in it, starts the `crane` that lies beside it, and drives it over its
   DevTools pipe, as any client does (docs/devtools.md). **Whoever copies
-  `wpt_runner` copies `crane` with it, and names both in SHA256SUMS.** Each
+  `wpt_runner` copies `crane` and `crane.modes` with it, and names the three
+  in SHA256SUMS.** The runner is the same program beside a quick build's
+  `crane` (docs/building.md), so it asks that `crane.modes` what its run is:
+  a quick build's is journalled `"build":"quick"` and refused for anything
+  that counts, and without the file, or beside a development build, nothing
+  runs. Each
   file has a window of its own in the one browser context, as in the session
   that wptrunner has of a browser: what earlier files fetched and stored is
   there, and their windows, cookies, cookie controls and permissions are not.

@@ -1974,17 +1974,19 @@ fn run(init: std.process.Init) !u8 {
     }
 
     var said_of_crane: [1024]u8 = undefined;
-    options.build, const made_as = try buildOfRun(allocator, &said_of_crane) orelse return 2;
-    if (options.published and options.build == .quick) {
-        print("{s}: --published, and the crane is a quick build's ({s}): its results are for who made the change\n", .{ runner_build.binaryName(), made_as });
-        return 2;
-    }
+    const its_build = try buildOfRun(allocator, &said_of_crane);
 
     // What a sweep script asks before it relies on the shared queue: a frozen
     // runner from before it rejects the option (exit 2) and is run the old way.
     if (options.capabilities) {
-        print("wpt_runner capabilities: {s}{s}\n", .{ capabilities, if (options.build == .quick) " quick-build" else "" });
+        print("wpt_runner capabilities: {s}{s}\n", .{ capabilities, if (its_build != null and its_build.?[0] == .quick) " quick-build" else "" });
         return 0;
+    }
+
+    options.build, const made_as = its_build orelse return 2;
+    if (options.published and options.build == .quick) {
+        print("{s}: --published, and the crane is a quick build's ({s}): its results are for who made the change\n", .{ runner_build.binaryName(), made_as });
+        return 2;
     }
 
     // Which build produced this run, once per run (not per supervised child).
