@@ -14478,6 +14478,14 @@ pub fn isPrinted(document: *runtime.Instance) bool {
     return ((engine.rare orelse return false).paper orelse return false).is_printed;
 }
 
+/// Whether all of `document` is to be seen that it shows, wherever that is: it is printed now (html.page_print), or for paper or a picture that no window shows (`paperOf`).
+pub fn isSeenWhole(document: *runtime.Instance) bool {
+    if (paperOf(document) != null) return true;
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    const context = @import("../browser_state.zig").browsingContextOf(window) orelse return false;
+    return context.getTop().printing != null;
+}
+
 /// How large the page is that `document` is laid out as, which no window shows; null for any other.
 pub fn paperOf(document: *runtime.Instance) ?@import("platform").Size {
     const paper = placeOf(document) orelse return null;
