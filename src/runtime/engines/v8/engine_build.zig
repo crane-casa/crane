@@ -612,11 +612,11 @@ const Apart = enum {
 /// into 26 cache entries (server2, 0.57 GB and 25 needless compiles). As a
 /// static library of identical configuration in every executable it is one
 /// compile, which the others find in the cache. The library is compiled as
-/// the root module would compile it: the same target and mode, and the
+/// the root module would compile it - the same target and mode, and the
 /// module's C sanitizer (in Debug, -fsanitize=undefined), whose runtime the
-/// executable links once - so the library bundles none. Nothing else changes:
-/// the executable references the wrapper's symbols, so the linker takes the
-/// one object whole, as before.
+/// executable links once, so the library bundles none - but optimized
+/// (`apartFlags`). Nothing else changes: the executable references the
+/// wrapper's symbols, so the linker takes the one object whole, as before.
 fn addSource(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved, apart: Apart, extra: []const []const u8) void {
     if (apart == .no) return addSourceTo(b, module, resolved, wrapper_source, extra);
     const sanitized = apart == .thread_sanitized;
@@ -637,10 +637,29 @@ fn addSource(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved
         wrapper.link_function_sections = true;
         wrapper.link_data_sections = true;
     }
-    const flags = if (sanitized) std.mem.concat(b.allocator, []const u8, &.{ extra, &.{"-DCRANE_V8_WRAPPER_APART_FOR_TSAN=1"} }) catch @panic("OOM") else extra;
-    addSourceTo(b, wrapper.root_module, resolved, wrapper_source, flags);
+    const own: []const []const u8 = if (sanitized) &.{"-DCRANE_V8_WRAPPER_APART_FOR_TSAN=1"} else &.{};
+    addSourceTo(b, wrapper.root_module, resolved, wrapper_source, std.mem.concat(b.allocator, []const u8, &.{ extra, own, apartFlags(wrapper.root_module.optimize.?) }) catch @panic("OOM"));
     module.linkLibrary(wrapper);
     module.link_libc = true;
+}
+
+/// The flags of the wrapper where it is compiled apart (`addSource`), by the
+/// mode of the programs that link it: in a Debug program it is optimized.
+///
+/// The link keeps one copy of each function of a C++ template, the first that
+/// it comes to, and that is this file's. So without them V8's own code, which
+/// its archives have optimized, ran in every test program on vectors, strings
+/// and hash tables that no compiler had: a DevTools message of a megabyte was
+/// copied a byte at a time, and the middle one of 1,500 small tests took a
+/// sixth more instructions (GitHub #2660).
+///
+/// Flags, and not a mode of Zig's: a release one would define NDEBUG and leave
+/// out the checks for undefined behaviour. Every check stays as the mode has
+/// it, and so do the frames: a stack is as long in a crash's report as it was,
+/// with a frame for each function that is not inlined, one that ends with a
+/// call too (tests/v8/header_checks_test.zig).
+fn apartFlags(optimize: std.builtin.OptimizeMode) []const []const u8 {
+    return if (optimize == .debug) &.{ "-O2", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls" } else &.{};
 }
 
 /// The wrapper as LLVM code, for the optimizer of the program `module` links
@@ -1118,8 +1137,12 @@ const cxx_runtime_source = "src/runtime/engines/v8/build/cxx_runtime_program.cpp
 /// the exceptions and the type information that v8_wrapper.cpp does without:
 /// it throws and casts across the C++ library and the ABI library that every
 /// product holds (`cxxLibrary`; tests/v8/cxx_runtime_test.zig runs it).
+///
+/// Beside them `debug_programs`, whose C++ is compiled as the wrapper that the
+/// programs of a Debug build share (`apartFlags`).
 pub fn addSanitizerTestPrograms(b: *std.Build, resolved: *const Resolved, builds: []const engine_build.SanitizedBuild, programs: *std.Build.Step.Options) void {
-    for (builds) |sanitized| {
+    const debug_programs: engine_build.SanitizedBuild = .{ .name = "debug_programs", .target = builds[0].target, .optimize = .debug, .sanitize_c = null, .request = .of_debug_programs };
+    for (std.mem.concat(b.allocator, engine_build.SanitizedBuild, &.{ builds, &.{debug_programs} }) catch @panic("OOM")) |sanitized| {
         const program = b.addExecutable(.{
             .name = b.fmt("header_checks_{s}", .{sanitized.name}),
             .root_module = b.createModule(.{
@@ -1128,7 +1151,7 @@ pub fn addSanitizerTestPrograms(b: *std.Build, resolved: *const Resolved, builds
                 .sanitize_c = sanitized.sanitize_c,
             }),
         });
-        const request_flags = requestFlags(b, sanitized.request);
+        const request_flags = std.mem.concat(b.allocator, []const u8, &.{ requestFlags(b, sanitized.request), if (sanitized.request.one_of_many) apartFlags(sanitized.optimize) else &.{} }) catch @panic("OOM");
         addSourceTo(b, program.root_module, resolved, header_checks_source, request_flags);
         // The last of two flags holds.
         const with_exceptions = std.mem.concat(b.allocator, []const u8, &.{ request_flags, &.{ "-fexceptions", "-frtti" } }) catch @panic("OOM");
