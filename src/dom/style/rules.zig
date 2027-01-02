@@ -2176,6 +2176,18 @@ test "a sheet's rules: kinds, CSS's ordering constraints, dropped rules" {
     try testing.expect(rules.items[5].data.supports.holds);
 }
 
+test "each @import rule of a sheet has a place of its own among them" {
+    var rules: std.ArrayList(*Rule) = .empty;
+    defer freeForTest(&rules);
+    const count = 65_540;
+    const text = try testing.allocator.alloc([12]u8, count);
+    defer testing.allocator.free(text);
+    @memset(text, "@import 'a';".*);
+    try parseForTest(@ptrCast(text), &rules);
+    try testing.expectEqual(@as(usize, count), rules.items.len);
+    for ([_]usize{ 0, 1, 65_534, 65_535, 65_536, count - 1 }) |place| try testing.expectEqual(place, @as(usize, rules.items[place].data.import.index.?));
+}
+
 test "serialize a CSS rule" {
     var rules: std.ArrayList(*Rule) = .empty;
     defer freeForTest(&rules);
