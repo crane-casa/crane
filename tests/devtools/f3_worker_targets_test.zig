@@ -223,7 +223,10 @@ test "F3a 8: a session that detaches while its command waits gets no answer on i
     const worker_session = sessionOf(attached.value, &session_buffer);
     try fx.expectLog(1, "started");
 
-    try startBusy(&fx, 1_500);
+    // The worker stands in a request that is answered when the test says so.
+    gpa.allocator().free(try fx.evaluate("w.postMessage('sync|/later.json'); 0"));
+    const standing: @import("give_up").Deadline = .default();
+    while (fx.site.countOf("/later.json") == 0) try standing.check("the worker's request");
     const waiting = try fx.sendOnly("Runtime.enable", "{}", worker_session);
     var params_buffer: [96]u8 = undefined;
     try fx.ok("Target.detachFromTarget", try std.fmt.bufPrint(&params_buffer, "{{\"sessionId\":\"{s}\"}}", .{worker_session}), fx.page_session);
@@ -231,9 +234,10 @@ test "F3a 8: a session that detaches while its command waits gets no answer on i
     detached.deinit();
     // The worker finishes its task and runs on; the command it then took
     // answers nobody.
-    try fx.expectLog(3, "started,busy start,busy done");
+    fx.site.sendRest();
+    try fx.expectLog(2, "started,status 200 first,last");
     gpa.allocator().free(try fx.evaluate("w.postMessage('after'); 0"));
-    try fx.expectLog(4, "started,busy start,busy done,got after");
+    try fx.expectLog(3, "started,status 200 first,last,got after");
     try testing.expect(!try fx.answered(waiting));
 }
 

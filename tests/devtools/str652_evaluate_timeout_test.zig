@@ -116,7 +116,8 @@ test "#708: evaluate_script gives up on a promise that does not settle within it
 }
 
 test "#708: evaluate_script stops a script that still runs at its timeout, and the page answers the next call" {
-    var h: Harness = .{};
+    // (A job of a promise's that is to stop has as little time as it needs here.)
+    var h: Harness = .{ .config = .{ .jobs_wait_ms = 50 } };
     try h.start();
     defer h.stop();
     try expectStopped(&h, "\"function\":\"() => { window.ran = 1; for (;;); }\"", "1");

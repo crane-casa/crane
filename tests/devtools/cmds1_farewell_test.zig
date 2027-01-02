@@ -205,7 +205,8 @@ test "who disposes of a context on a session of its page's worker is answered wh
 }
 
 fn workerDisposes(pages_in: PagesIn) !void {
-    var fx: events.Fixture = .{ .own_processes = pages_in == .processes };
+    // (The page's handler never returns: it has the time in which its worker goes.)
+    var fx: events.Fixture = .{ .own_processes = pages_in == .processes, .close_wait_ms = 100 };
     try fx.start(.{}, &pages);
     defer fx.stop();
     const browser: Tab = .browser(&fx);

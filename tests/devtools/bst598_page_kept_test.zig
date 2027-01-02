@@ -37,6 +37,7 @@ fn next(two: *ends.Two, way: Way) !void {
             two.hurry();
             try two.mine.navigate("/echo");
             two.rest();
+            try two.untilEndedBySystem(process);
         },
     }
     try two.untilGone(process);

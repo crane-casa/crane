@@ -59,7 +59,7 @@ pub const Harness = struct {
             .threads => {
                 self.host = try browser_mod.BrowserHost.start(allocator, self.config);
                 if (self.first) |first| if (first.goes == .before_server) try self.goToFirst();
-                self.server = try devtools.Server.start(allocator, .{ .default_host = self.host });
+                self.server = try devtools.Server.start(allocator, .{ .default_host = self.host, .stop_wait_ms = 1 });
                 if (self.first) |first| if (first.goes == .behind_server) try self.goToFirst();
             },
             .processes => {

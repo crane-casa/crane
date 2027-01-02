@@ -156,15 +156,15 @@ test "busy page 2: the address bar navigates away from an infinite scroll that h
 // /heavy.html, whose every task runs 500 ms: the navigation's order
 // ============================================================================
 
-/// A fixture on /heavy.html with its page session observed, read until
-/// chain 0 has started its second round: the moment a test starts its
-/// navigation.
+/// A fixture on /heavy.html, which has loaded, with its page session
+/// observed, read until a round of its queue has begun (chain 0's task): the
+/// moment a test starts its navigation.
 fn openHeavy(allocator: std.mem.Allocator, site: *Site, stream: *Stream, fx: *fixture.Fixture) !void {
     stream.* = .watching(fx.client.?, allocator, (try fx.browserHost()));
     try stream.observe(fx.page_session);
     var url_buffer: [128]u8 = undefined;
     allocator.free(try (try fx.browserHost()).navigate(allocator, fx.tab, try site.url(&url_buffer, "/heavy.html"), .{ .wait = .complete, .timeout_ms = give_up.hostCall(guard_ms) }));
-    try stream.untilChainZero(2);
+    try stream.untilChainZero(1);
 }
 
 test "busy page 3: the address bar navigates away from a page whose every task runs 500 ms: neither the command nor the response waits for the page's queued tasks, the commit waits for one queue at most, and none of the old page's tasks runs after it" {
@@ -294,7 +294,7 @@ test "busy page 7: the old page's tasks that run while the navigation commits se
 
     var url_buffer: [128]u8 = undefined;
     allocator.free(try (try fx.browserHost()).navigate(allocator, fx.tab, try site.url(&url_buffer, "/heavy-log.html"), .{ .wait = .complete, .timeout_ms = give_up.hostCall(guard_ms) }));
-    try stream.untilChainZero(2);
+    try stream.untilChainZero(1);
     const loaded = try (try fx.browserHost()).navigate(allocator, fx.tab, try site.url(&url_buffer, "/other.html"), .{ .wait = .complete, .timeout_ms = give_up.hostCall(guard_ms) });
     allocator.free(loaded);
     const legs = try readLegs(&stream, "/other.html", .response_received);

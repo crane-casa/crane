@@ -22,7 +22,10 @@
 //! - `/mixed.html`: all of the above at once.
 //! - `/heavy.html`: `heavy_chains` setTimeout(0) chains whose every task runs
 //!   500 ms - a page whose tasks each return, but whose queue always holds
-//!   one task of each chain. Each task logs its chain to the console as it
+//!   one task of each chain. It stands for most of that time in a request that
+//!   is not asynchronous (`/held`), for the rest in a loop: either way the thread
+//!   has nothing else until the task returns, and the first costs the host
+//!   nothing. Each task logs its chain to the console as it
 //!   starts (`console.log("busynav1-task", chain)`), so a DevTools session
 //!   with Runtime enabled sees every task's start in the order the Browser
 //!   ran it, among the navigation's events (GH #453).
@@ -35,7 +38,8 @@
 //!   that task logs its start as /heavy.html's tasks do (chain 0).
 //! - `/hang-once.html`: the same the first time the tab loads it (its
 //!   sessionStorage remembers), a plain page after.
-//! - `/data?..`: a short text; `/slow?..`: the same after 100 ms;
+//! - `/data?..`: a short text; `/slow?..`: the same after 100 ms; `/held?..`:
+//!   after `held_ms`;
 //!   `/img?..`: a 1x1 GIF.
 //!
 //! Every busy page counts its work in `window.n`.
@@ -119,10 +123,26 @@ pub const heavy_chains = 8;
 /// it starts, before its chain's index.
 pub const task_log = "busynav1-task";
 
+/// How long `/held` keeps the request of a heavy page's task.
+const held_ms = 485;
+
+/// `runs500()`, the 500 ms of a heavy page's task.
+const runs500_js =
+    \\let held = 0;
+    \\function runs500() {
+    \\  const end = performance.now() + 500;
+    \\  const request = new XMLHttpRequest();
+    \\  request.open('GET', '/held?' + held++, false);
+    \\  try { request.send(); } catch (x) {}
+    \\  while (performance.now() < end) {}
+    \\}
+    \\
+;
+
 /// Each chain is started by a task of its own, so the page's script returns
 /// at once; chain 0 is the first task of every round of them.
-const heavy_js = std.fmt.comptimePrint(
-    \\for (let i = 0; i < {d}; i++) setTimeout(function f() {{ console.log('{s}', i); const end = performance.now() + 500; while (performance.now() < end) {{}} window.n = (window.n || 0) + 1; setTimeout(f, 0); }}, 0);
+const heavy_js = runs500_js ++ std.fmt.comptimePrint(
+    \\for (let i = 0; i < {d}; i++) setTimeout(function f() {{ console.log('{s}', i); runs500(); window.n = (window.n || 0) + 1; setTimeout(f, 0); }}, 0);
 , .{ heavy_chains, task_log });
 
 fn page(comptime title: []const u8, comptime body: []const u8, comptime script: []const u8) []const u8 {
@@ -137,7 +157,7 @@ pub const fanout_html = page("fanout", "<p>fanout", fanout_js);
 pub const feed_html = page("feed", "<div id=feed></div>", feed_js);
 pub const heavy_html = page("heavy", "<p>heavy", heavy_js);
 
-const heavy_log_js =
+const heavy_log_js = runs500_js ++
     \\const loaded = document;
     \\function note(kind) {
     \\  const log = JSON.parse(sessionStorage.log || '[]');
@@ -147,7 +167,7 @@ const heavy_log_js =
     \\addEventListener('pagehide', () => note('pagehide'));
     \\
 ++ std.fmt.comptimePrint(
-    \\for (let i = 0; i < 4; i++) setTimeout(function f() {{ console.log('{s}', i); const end = performance.now() + 500; while (performance.now() < end) {{}} note('task'); setTimeout(f, 0); }}, 0);
+    \\for (let i = 0; i < 4; i++) setTimeout(function f() {{ console.log('{s}', i); runs500(); note('task'); setTimeout(f, 0); }}, 0);
 , .{task_log});
 pub const heavy_log_html = page("heavy-log", "<p>heavy-log", heavy_log_js);
 /// The task that never returns logs its start as a busy page's task does
@@ -249,6 +269,9 @@ pub const Site = struct {
         else if (std.mem.eql(u8, path, "/slow")) blk: {
             std.Io.sleep(std.testing.io, .fromMilliseconds(100), .awake) catch {};
             break :blk .{ .content_type = "text/plain", .body = "slow" };
+        } else if (std.mem.eql(u8, path, "/held")) blk: {
+            std.Io.sleep(std.testing.io, .fromMilliseconds(held_ms), .awake) catch {};
+            break :blk .{ .content_type = "text/plain", .body = "held" };
         } else if (std.mem.eql(u8, path, "/img"))
             .{ .content_type = "image/gif", .body = gif }
         else

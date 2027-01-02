@@ -86,8 +86,9 @@ test "a page that is closed is told of until its documents have been left, and i
 }
 
 test "a command whose script is running as its page is closed has no answer" {
-    var fx: events.Fixture = .{};
-    try fx.start(.{}, &pages);
+    // (No page here has anything to do for its end, and what runs never comes to one.)
+    var fx: events.Fixture = .{ .close_wait_ms = 1 };
+    try fx.start(.{ .jobs_wait_ms = 50 }, &pages);
     defer fx.stop();
     const browser: Tab = .browser(&fx);
     const opener: Tab = .first(&fx);

@@ -49,7 +49,8 @@ test "a page that closes has one time for all that it does about it" {
     for (all_ways) |pages_in| {
         errdefer std.debug.print("the pages have {t}\n", .{pages_in});
         var fx: events.Fixture = .{ .own_processes = pages_in == .processes, .close_wait_ms = @import("give_up").floor_ms };
-        try fx.start(.{}, &pages);
+        // (Promise jobs that do not end have their second in a page's process, which is told for longer than that, and less on a thread.)
+        try fx.start(.{ .jobs_wait_ms = if (pages_in == .processes) 1000 else 50 }, &pages);
         defer fx.stop();
         _ = try Tab.browser(&fx).ok("Target.setDiscoverTargets", .{ .discover = true });
         for (cases) |case| {

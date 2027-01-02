@@ -140,7 +140,7 @@ test "a client's session on a worker has ended when the next page has loaded, ho
     try fx.ok("Page.enable", "{}", fx.page_session);
     // (Its page is one that the cache does not keep.) What it does has no place where the engine looks whether it is to end.
     fx.allocator.free(try fx.evaluate(
-        \\window.w = new Worker(URL.createObjectURL(new Blob(["const text = '[' + '1,'.repeat(2e7) + '1]'; postMessage('in'); for (;;) JSON.parse(text)"])));
+        \\window.w = new Worker(URL.createObjectURL(new Blob(["const text = '[' + '1,'.repeat(3e6) + '1]'; postMessage('in'); for (;;) JSON.parse(text)"])));
         \\new Promise((done) => { w.onmessage = done; }).then(() => 1)
     ));
     var buffer: [64]u8 = undefined;

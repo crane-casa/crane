@@ -859,7 +859,8 @@ test "hung tab 16: a terminateExecution that comes before a Runtime.callFunction
 test "hung tab 17: a terminateExecution covers the promise jobs that the script it met leaves, whether it ended the script or came at its last interrupt check; nothing after them" {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
-    var fx = try Fixture.open(gpa.allocator(), .{});
+    // (The promise jobs that do not end have a tenth of a second here: three times in this test that time has to pass.)
+    var fx = try Fixture.open(gpa.allocator(), .{ .jobs_wait_ms = 100 });
     defer fx.close();
     try fx.ok("Page.enable", "{}", fx.page_session);
     try fx.ok("Runtime.enable", "{}", fx.page_session);
@@ -890,8 +891,8 @@ test "hung tab 17: a terminateExecution covers the promise jobs that the script 
 
     // The stop is over with that task: a later one runs as long as it likes,
     // past the bound that a checkpoint has.
-    // wall-clock: lower bound: the job has to last longer than that bound, a second, and load only lengthens it
-    const later = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"new Promise(done => setTimeout(() => Promise.resolve().then(() => { const until = performance.now() + 1500; while (performance.now() < until) {} done('ran'); }), 0))\",\"awaitPromise\":true}", fx.page_session);
+    // wall-clock: lower bound: the job has to last longer than that bound, and load only lengthens it
+    const later = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"new Promise(done => setTimeout(() => Promise.resolve().then(() => { const until = performance.now() + 300; while (performance.now() < until) {} done('ran'); }), 0))\",\"awaitPromise\":true}", fx.page_session);
     const ran = try expectAnswer(&fx, later, "a job of a later task");
     defer ran.deinit();
     try testing.expectEqualStrings("ran", cdp.stringAt(ran.value, "result.result.value") orelse "");

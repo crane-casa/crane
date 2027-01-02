@@ -55,12 +55,14 @@ pub const Limits = struct {
     leave_ms: i64 = @import("give_up").default_ms,
     busy_ms: i64 = @import("give_up").default_ms,
     unseen_ms: i64 = @import("give_up").default_ms,
+    /// The server's own end waits for no script of a Browser that is the test's.
+    stop_wait_ms: u32 = 1,
 
     /// One with an end of its own that a test may wait for.
     pub const short: Limits = .{ .leave_ms = 1, .busy_ms = 1, .unseen_ms = 1 };
 
     pub fn put(self: Limits, options: *devtools.ServerOptions) void {
-        inline for (.{ "leave_ms", "busy_ms", "unseen_ms" }) |name| if (@hasField(devtools.ServerOptions, name)) {
+        inline for (.{ "leave_ms", "busy_ms", "unseen_ms", "stop_wait_ms" }) |name| if (@hasField(devtools.ServerOptions, name)) {
             @field(options, name) = @field(self, name);
         };
     }

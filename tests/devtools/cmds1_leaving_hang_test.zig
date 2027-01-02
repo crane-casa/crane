@@ -138,7 +138,8 @@ test "a script that begins to stand between the word of a navigation and the nav
         var fx: events.Fixture = .{ .own_processes = in_own_process, .limits = .{ .busy_ms = busy_ms } };
         var between: Between = .{ .fx = &fx, .child = fx.gpa.allocator() };
         fx.server_allocator = between.allocator();
-        try fx.start(.{}, &pages);
+        // (What stands is a promise's job.)
+        try fx.start(.{ .jobs_wait_ms = busy_ms }, &pages);
         defer fx.stop();
         const tab: Tab = .first(&fx);
         fx.site.hold("/go");

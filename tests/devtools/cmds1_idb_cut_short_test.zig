@@ -146,8 +146,9 @@ const Next = struct {
 
 /// A Browser of its own for its page: what the embedder's `--user-data-dir` is.
 fn start(fx: *events.Fixture, profile: *const Profile) !Tab {
-    fx.* = .{ .shares = false };
-    try fx.start(.{ .profile_dir = profile.path }, &pages);
+    // (What hangs is to be stopped, and not to have its time first.)
+    fx.* = .{ .shares = false, .close_wait_ms = 50 };
+    try fx.start(.{ .profile_dir = profile.path, .jobs_wait_ms = 50 }, &pages);
     errdefer fx.stop();
     const page: Tab = .first(fx);
     try page.go("/page");

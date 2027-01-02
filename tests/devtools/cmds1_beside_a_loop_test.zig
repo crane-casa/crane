@@ -216,7 +216,8 @@ fn stopsAtABreakpoint(fx: *events.Fixture) !void {
 test "a page in whose breakpoint a client has begun a loop is closed, and the pages beside it go on" {
     for ([_][]const u8{ "Target.closeTarget", "Page.close" }) |method| {
         errdefer std.debug.print("{s}\n", .{method});
-        var fx: events.Fixture = .{};
+        // (A loop comes to no end in the time that a page has for its own.)
+        var fx: events.Fixture = .{ .close_wait_ms = 1 };
         try fx.start(.{}, &pages);
         defer fx.stop();
         const other: Tab = .first(&fx);
