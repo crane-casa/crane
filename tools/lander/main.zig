@@ -30,7 +30,8 @@ const Allocator = std.mem.Allocator;
 
 const usage =
     \\usage: lander prove [--message=<file>] [--red=<commit> | --no-red=<why>] [--base=<commit>] [--tests=<directory below tests/>]...
-    \\                    [--web='<which folders of the web tests ran beside main, and what they said>'] [--web-less='<why fewer than the plan, or none>']
+    \\                    [--web='<which folders of the web tests ran beside main, and what they said>'] [--reference='<the same of the reference tests>']
+    \\                    [--web-less='<why fewer than the plan, or none>']
     \\       lander prove --rides --message=<file>
     \\       lander wait <branch>
     \\       lander failures <log of a job>...
@@ -97,6 +98,8 @@ const Options = struct {
                 o.prove.no_red = value;
             } else if (std.mem.eql(u8, name, "--web")) {
                 o.prove.web = value;
+            } else if (std.mem.eql(u8, name, "--reference")) {
+                o.prove.reference = value;
             } else if (std.mem.eql(u8, name, "--web-less")) {
                 o.prove.web_less = value;
             } else if (std.mem.eql(u8, name, "--tests")) {
