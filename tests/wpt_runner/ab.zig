@@ -3304,18 +3304,37 @@ const FakeSides = struct {
             \\places=; first=; for x in "$@"; do case "$x" in --first=*) first=${{x#--first=}} ;; --output=*) out=${{x#--output=}} ;; --from-file=*) list=${{x#--from-file=}} ;; --server-places=*) places=${{x#--server-places=}} ;; esac; done
             \\echo "${{places:-not}} given" >> "{s}/given"
             \\echo "${{first:-none}}" >> "{s}/first"
+            \\case "$*" in *--published*) echo published ;; *) echo not ;; esac >> "{s}/published"
             \\case "{s}" in *server-places*) ;; *) [ -z "$places" ] || exit 2 ;; esac
             \\case "{s}" in *first-page*) ;; *) [ -z "$first" ] || exit 2 ;; esac
             \\mkdir -p "$out"; i=0
             \\while read -r p; do echo "{{\"index\":$i,\"path\":\"$p\",\"context\":\"\",\"status\":\"OK\",\"passed\":{d}}}" >> "$out/journal.jsonl"; i=$((i+1)); done < "$list"
             \\
-        , .{ capabilities, dir, dir, capabilities, capabilities, passed }) });
+        , .{ capabilities, dir, dir, dir, capabilities, capabilities, passed }) });
         var hex: [64]u8 = undefined;
         try common.sha256File(io, try std.fs.path.join(f.a, &.{ dir, "wpt_runner" }), &hex);
         try d.writeFile(io, .{ .sub_path = "SHA256SUMS", .data = try std.fmt.allocPrint(f.a, "{s}  wpt_runner\n", .{&hex}) });
         try d.writeFile(io, .{ .sub_path = "worklist.txt", .data = list });
         try d.writeFile(io, .{ .sub_path = "wpt_build_differences.txt", .data = "" });
         try d.writeFile(io, .{ .sub_path = "BUILD_INFO", .data = try std.fmt.allocPrint(f.a, "tree=lane/x {s}\n", .{commit}) });
+        return dir;
+    }
+
+    /// `freeze` for a runner that drives a crane, which lies beside it with what `modes` says of it; null: nothing does.
+    fn freezeDriving(f: FakeSides, name: []const u8, commit: []const u8, modes: ?[]const u8) ![]const u8 {
+        const io = testing.io;
+        const dir = try f.freeze(name, commit, now ++ " " ++ drives_crane, 2);
+        var d = try f.dir.openDir(io, name, .{});
+        defer d.close(io);
+        var sums: Io.Writer.Allocating = .init(f.a);
+        try sums.writer.writeAll(try f.told(dir, "SHA256SUMS"));
+        for ([_][]const u8{ "crane", "crane.modes" }, [_]?[]const u8{ name, modes }) |file, text| {
+            try d.writeFile(io, .{ .sub_path = file, .data = text orelse continue });
+            var hex: [64]u8 = undefined;
+            try common.sha256File(io, try std.fs.path.join(f.a, &.{ dir, file }), &hex);
+            try sums.writer.print("{s}  {s}\n", .{ &hex, file });
+        }
+        try d.writeFile(io, .{ .sub_path = "SHA256SUMS", .data = sums.written() });
         return dir;
     }
 
@@ -3417,6 +3436,47 @@ test "a comparison takes a quick build's runner only where it is asked for, and 
     try testing.expectEqual(Exit.input, try run(a, testing.io, o));
     o.quick = true;
     try testing.expectEqual(Exit.clean, try run(a, testing.io, o));
+}
+
+test "a runner that drives a crane is a quick build's where that one is, and no side where nothing says what its crane is (GitHub #2040)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ships = "optimize=root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc\ntarget_cpu=baseline\n";
+    const quick = "optimize=quick build, never a release: root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc\ntarget_cpu=baseline\n";
+    const development = "optimize=development build, never a release: root Debug\ntarget_cpu=baseline\n";
+    for ([_]struct { base: ?[]const u8 = ships, tip: ?[]const u8 = ships, quick: bool = false, exit: Exit }{
+        .{ .exit = .clean },
+        .{ .tip = quick, .exit = .input },
+        .{ .tip = quick, .quick = true, .exit = .clean },
+        .{ .base = quick, .exit = .input },
+        .{ .base = quick, .tip = quick, .quick = true, .exit = .clean },
+        .{ .quick = true, .exit = .input },
+        .{ .tip = null, .exit = .input },
+        .{ .tip = null, .quick = true, .exit = .input },
+        .{ .base = null, .exit = .input },
+        .{ .tip = development, .exit = .input },
+        .{ .tip = quick, .base = development, .quick = true, .exit = .input },
+    }) |case| {
+        errdefer std.debug.print("base {s}\ntip {s}\n--quick {}\n", .{ case.base orelse "nothing", case.tip orelse "nothing", case.quick });
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const sides: FakeSides = try .init(a, tmp.dir);
+        const base = try sides.freezeDriving("base", "0aa42fcdc", case.base);
+        const tip = try sides.freezeDriving("tip", "97ab1aaf2", case.tip);
+        var o = try sides.options(tip, "out");
+        o.base = base;
+        o.base_commit = "0aa42fcdc";
+        o.steps = &.{.ab};
+        o.quick = case.quick;
+        try testing.expectEqual(case.exit, try run(a, testing.io, o));
+        if (case.exit != .clean) continue;
+        // What a quick build says is given to nobody, and the other side's numbers are.
+        for ([_][]const u8{ base, tip }, [_]?[]const u8{ case.base, case.tip }) |side, modes|
+            try testing.expectEqualStrings(if (std.mem.eql(u8, modes.?, quick)) "not\n" else "published\n", try sides.told(side, "published"));
+        const report = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(a, &.{ o.out, "ab-compare.txt" }), a, .limited(1 << 20));
+        try testing.expect(std.mem.startsWith(u8, report, if (case.quick) "==== A QUICK BUILD'S A/B " else "==== THE A/B "));
+    }
 }
 
 test "what a quick build lost is run again with main's quick build, and the report says what that one loses too (GitHub #2201)" {
