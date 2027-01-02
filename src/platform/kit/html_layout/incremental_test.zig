@@ -9101,3 +9101,27 @@ test "a fuzz round that once differed (version 47): a block that is to `stretch`
     var asked: usize = 0;
     try fuzzRoundWith(0x8b74798ace2786b6, 47, .{ .marks = false, .changes = 1, .anchors = &asked });
 }
+
+test "nobody is at a point in a box whose height, or whose width, is too little to add to its place, and that the map of the boxes has nowhere (GitHub #2431)" {
+    for ([_]struct { f64, bool }{ .{ std.math.floatTrueMin(f64), false }, .{ 1e-20, false }, .{ 1.0 / 1024.0, true }, .{ 1, true } }) |case| for ([_]bool{ false, true }) |is_wide| {
+        const size, const is_there = case;
+        errdefer std.debug.print("{d} px, of its {s}\n", .{ size, if (is_wide) "width" else "height" });
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var style = sized(test_tree.block(), if (is_wide) size else 50, if (is_wide) 50 else size);
+        style.margin = @splat(LayoutLength.fixed(10.5));
+        const box = try f.tree.element(body, "div", style);
+        try f.start();
+        const hits = try f.layout.hitTest(TestTree.document, .{ .x = if (is_wide) 10 else 30, .y = if (is_wide) 30 else 10 }, .all, testing.allocator);
+        defer testing.allocator.free(hits);
+        var found = false;
+        for (hits) |node| found = found or node.id == box;
+        try testing.expectEqual(is_there, found);
+    };
+}
+
+test "a fuzz round that once differed (version 52): a box 5e-324 px high was at a point where the map of the boxes had none (GitHub #2431)" {
+    var made: usize = 0;
+    try fuzzRoundWith(0xadbbdbe6e8c4a82c, 52, .{ .extremes = &made, .paints = true });
+}
