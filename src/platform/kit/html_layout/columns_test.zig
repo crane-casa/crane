@@ -9733,6 +9733,8 @@ test "the header or the footer of a table is said again in each column that the 
 test "what sticks out of a heading across the columns of a container makes the columns around that higher (CSS Multicol 1 6 and 7.1, CSS Fragmentation 3 5, GitHub #1603)" {
     // Chrome 160. Safari 27.3 has the same columns and pieces, and Firefox 162 but for a last digit; it has a piece of no height of the heading and of its container in each column that something in them goes on in. That is so in
     // Chrome for what is in the flow alone, and in Safari for nothing. What sticks out of any other box that says how high it is counts as well, in all three and here. (A third of 100 px is 33.34 in Chrome, for it counts in 64ths.)
+    // Where they differ: "one that is whole" Safari parts, as any scroll container, and the heading that clips; and a page with a heading in the outer container too has columns of 5 px above that in Safari, which puts the
+    // pieces of the positioned box below it.
     try test_page.expectPieces(&.{
         .{
             .what = "its contents",
@@ -9817,6 +9819,118 @@ test "what sticks out of a heading across the columns of a container makes the c
             \\<div t=c style="columns:2;column-gap:0;width:400px"><div t=i style="columns:2;column-gap:0;position:relative"><div t=h style="column-span:all;height:10px"><div t=p style="position:absolute;top:0;width:20px;"><div style="height:100px"></div></div></div></div></div>
             ,
             .browser = "c=0,0,400,50 | i=0,0,200,10 | h=0,0,200,10 | p=0,0,20,50 + 200,0,20,50",
+        },
+        .{
+            .what = "height 30, 100 positioned",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:400px;height:30px;column-fill:auto"><div t=i style="columns:2;column-gap:0"><div t=h style="column-span:all;position:relative;height:10px"><div t=p style="position:absolute;top:0;width:20px;"><div style="height:100px"></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,30 | i=0,0,200,10 | h=0,0,200,10 | p=0,0,20,30 + 200,0,20,30 + 400,0,20,30 + 600,0,20,10",
+        },
+        .{
+            .what = "height 30, four columns, 40 above",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;width:400px;height:30px;column-fill:auto"><div t=y style="height:40px"></div><div t=i style="columns:2;column-gap:0"><div t=h style="column-span:all;position:relative;height:10px"><div t=p style="position:absolute;top:0;width:20px;"><div style="height:70px"></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,30 | y=0,0,100,30 + 100,0,100,10 | i=100,10,100,10 | h=100,10,100,10 | p=100,10,20,20 + 200,0,20,30 + 300,0,20,20",
+        },
+        .{
+            .what = "height 100, heading 160, 190 positioned",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;width:400px;height:100px;column-fill:auto"><div style="height:40px"></div><div t=i style="columns:2;column-gap:0"><div t=h style="column-span:all;position:relative;height:160px"><div t=p style="position:absolute;top:0;width:20px;"><div style="height:290px"></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,100 | i=0,40,100,60 + 100,0,100,100 | h=0,40,100,60 + 100,0,100,100 | p=0,40,20,60 + 100,0,20,100 + 200,0,20,100 + 300,0,20,30",
+        },
+        .{
+            .what = "a gap of 20",
+            .page =
+            \\<div t=c style="columns:3;column-gap:20px;width:400px;height:40px;column-fill:auto"><div t=i style="columns:2;column-gap:0"><div t=h style="column-span:all;position:relative;height:10px"><div t=p style="position:absolute;top:0;width:20px;"><div style="height:100px"></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,40 | i=0,0,120,10 | h=0,0,120,10 | p=0,0,20,40 + 140,0,20,40 + 280,0,20,20",
+        },
+        .{
+            .what = "a border around the inner one",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:400px"><div t=i style="columns:2;column-gap:0;border:3px solid;padding:2px"><div t=h style="column-span:all;position:relative;height:10px"><div t=p style="position:absolute;top:0;width:20px;"><div style="height:100px"></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,52.5 | i=0,0,200,20 | h=5,5,190,10 | p=5,5,20,47.5 + 205,0,20,52.5",
+        },
+        .{
+            .what = "a border, sliced, fixed",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;width:400px;height:30px;column-fill:auto"><div t=i style="columns:2;column-gap:0;border:3px solid;padding:2px"><div t=h style="column-span:all;position:relative;height:10px"><div t=p style="position:absolute;top:0;width:20px;"><div style="height:70px"></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,30 | i=0,0,100,20 | h=5,5,90,10 | p=5,5,20,25 + 105,0,20,30 + 205,0,20,15",
+        },
+        .{
+            .what = "a margin at the left of the inner one",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:400px"><div t=i style="columns:2;column-gap:0;margin:0 0 0 20px"><div t=h style="column-span:all;position:relative;height:10px"><div t=p style="position:absolute;top:0;width:20px;"><div style="height:100px"></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,50 | i=20,0,180,10 | h=20,0,180,10 | p=20,0,20,50 + 220,0,20,50",
+        },
+        .{
+            .what = "bottom: 0",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:400px"><div t=i style="columns:2;column-gap:0"><div t=h style="column-span:all;position:relative;height:10px"><div t=p style="position:absolute;bottom:0;width:20px;height:100px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,5 | i=0,0,200,5 + 200,0,200,5 | h=0,0,200,5 + 200,0,200,5 | p=0,-90,20,95 + 200,0,20,5",
+        },
+        .{
+            .what = "top:100%",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:400px"><div t=i style="columns:2;column-gap:0"><div t=h style="column-span:all;position:relative;height:10px"><div t=p style="position:absolute;top:100%;width:20px;height:100px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,55 | i=0,0,200,10 | h=0,0,200,10 | p=0,10,20,45 + 200,0,20,55",
+        },
+        .{
+            .what = "lines in it",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:400px"><div t=i style="columns:2;column-gap:0"><div t=h style="column-span:all;position:relative;height:10px"><div t=p style="position:absolute;top:0;width:20px">A B C D E F</div></div></div></div>
+            ,
+            .browser = "c=0,0,400,30 | i=0,0,200,10 | h=0,0,200,10 | p=0,0,20,30 + 200,0,20,30",
+        },
+        .{
+            .what = "one that is whole",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:400px"><div t=i style="columns:2;column-gap:0"><div t=h style="column-span:all;position:relative;height:10px"><div t=p style="position:absolute;top:0;width:20px;height:60px;overflow:hidden;break-inside:avoid"></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,60 | i=0,0,200,10 | h=0,0,200,10 | p=0,0,20,60",
+        },
+        .{
+            .what = "a heading that clips",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:400px"><div t=i style="columns:2;column-gap:0"><div t=h style="column-span:all;position:relative;height:10px;overflow:hidden"><div t=p style="position:absolute;top:0;width:20px;"><div style="height:100px"></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,10 | i=0,0,200,10 | h=0,0,200,10 | p=0,0,20,100",
+        },
+        .{
+            .what = "two positioned",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:400px"><div t=i style="columns:2;column-gap:0"><div t=h style="column-span:all;position:relative;height:10px"><div t=p style="position:absolute;top:0;width:20px;"><div style="height:100px"></div></div><div t=q style="position:absolute;top:0;left:50px;width:20px;height:60px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,50 | i=0,0,200,10 | h=0,0,200,10 | p=0,0,20,50 + 200,0,20,50 | q=50,0,20,50 + 250,0,20,10",
+        },
+        .{
+            .what = "one in the other",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:400px"><div t=i style="columns:2;column-gap:0"><div t=h style="column-span:all;position:relative;height:10px"><div t=p style="position:absolute;top:0;width:20px;height:20px"><div t=q style="position:absolute;top:0;width:10px;height:90px"></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,45 | i=0,0,200,10 | h=0,0,200,10 | p=0,0,20,20 | q=0,0,10,45 + 200,0,10,45",
+        },
+        .{
+            .what = "the page from right to left",
+            .page =
+            \\<div style="direction:rtl;width:400px"><div t=c style="columns:2;column-gap:0;width:400px"><div t=i style="columns:2;column-gap:0"><div t=h style="column-span:all;position:relative;height:10px"><div t=p style="position:absolute;top:0;width:20px;"><div style="height:100px"></div></div></div></div></div></div>
+            ,
+            .browser = "c=0,0,400,50 | i=200,0,200,10 | h=200,0,200,10 | p=380,0,20,50 + 180,0,20,50",
+        },
+        .{
+            .what = "a heading in the outer one after it",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:400px"><div t=i style="columns:2;column-gap:0"><div t=h style="column-span:all;position:relative;height:10px"><div t=p style="position:absolute;top:0;width:20px;"><div style="height:100px"></div></div></div></div><div t=z style="column-span:all;height:10px"></div><div t=y style="height:20px"></div></div>
+            ,
+            .browser = "c=0,0,400,70 | i=0,0,200,10 | h=0,0,200,10 | p=0,0,20,50 + 200,0,20,50 | z=0,50,400,10 | y=0,60,200,10 + 200,60,200,10",
         },
     });
 }

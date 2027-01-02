@@ -97,7 +97,15 @@ pub const Runner = struct {
     /// Where each float ends, its margin with it, and where that is in the one column.
     floats: std.ArrayList(struct { y: f64, place: Place }) = .empty,
 
-    const Tally = struct { lack: f64 = inf, violates: bool = false, appeal: Appeal = .perfect };
+    pub const Tally = struct {
+        lack: f64 = inf,
+        violates: bool = false,
+        appeal: Appeal = .perfect,
+
+        pub fn with(self: Tally, other: Tally) Tally {
+            return .{ .lack = @min(self.lack, other.lack), .violates = self.violates or other.violates, .appeal = self.appeal.worst(other.appeal) };
+        }
+    };
 
     pub fn of(list: *List) Allocator.Error!Runner {
         const scratch = list.scratch;
@@ -179,13 +187,24 @@ pub const Runner = struct {
     }
 
     /// Flow `id`, of a box that stands across the columns, begins at `here`, in the first of the columns of another container that `rooms` has the heights of. `endless`: the one of these that
-    /// goes on without an end, which no break ends either.
-    pub fn runAcross(self: *Runner, id: u32, here: Place, rooms: []const f64, endless: u32) Allocator.Error!Flowed {
+    /// goes on without an end, which no break ends either. `measures`: no column has an end, and the highest of what is not to be parted is asked for (`tallest`).
+    pub fn runAcross(self: *Runner, id: u32, here: Place, rooms: []const f64, endless: u32, measures: bool) Allocator.Error!Flowed {
         const own = .{ self.folds, self.per_fold, self.row, self.endless };
         defer self.folds, self.per_fold, self.row, self.endless = own;
         self.folds, self.per_fold, self.row, self.endless = .{ rooms, 1, here.row, @min(self.endless, endless) };
-        self.measuring = false;
+        self.measuring, self.tallest = .{ measures, 0 };
+        defer self.measuring = false;
         return self.runBeside(id, here, self.list.flows.items[id].top);
+    }
+
+    /// The same of a positioned box that such a one holds: where it ends. `tallest` and `placed` are what it asks of the columns.
+    pub fn runHeld(self: *Runner, id: u32, here: Place, rooms: []const f64, measures: bool) Allocator.Error!Place {
+        const own = .{ self.folds, self.per_fold, self.row };
+        defer self.folds, self.per_fold, self.row = own;
+        self.folds, self.per_fold, self.row = .{ rooms, 1, here.row };
+        self.measuring, self.tallest, self.placed, self.is_placing = .{ measures, 0, .{}, true };
+        defer self.measuring, self.is_placing = .{ false, false };
+        return (try self.runBeside(id, self.settled(here, self.isFlat(id)), self.list.flows.items[id].top)).end;
     }
 
     /// What a flow comes to.
@@ -1296,7 +1315,9 @@ const Walk = struct {
             const low: Place = .{ .row = here.row, .column = here.column + out.low.column };
             try runner.fill(low);
             runner.reaches(unit.parent, low);
-        }
+        } else if (out.low.column == out.folds and out.low.y > out.y) try runner.fill(at.down(out.low.y - out.y));
+        runner.placed = runner.placed.with(out.placed_asks);
+        if (out.placed_low.column > out.folds or out.placed_low.y > out.y) try runner.fill(.{ .row = here.row, .column = here.column + out.placed_low.column, .y = if (out.placed_low.column == 0) here.y + out.placed_low.y else frames[0] + out.placed_low.y });
         self.at = at;
         self.y = unit.bottom;
         if (out.folds != 0) {
