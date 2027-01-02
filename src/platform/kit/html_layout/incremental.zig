@@ -966,7 +966,7 @@ const Pass = struct {
         if (parent_box.html_role == .option_group and self.isHtml(child, "legend")) return self.regenerateLevel(p, true);
         // Which legend of a fieldset is the rendered one may be another now.
         if (parent_box.html_role == .fieldset and self.isHtml(child, "legend")) return self.regenerateLevel(p, true);
-        if (tree.turnedIn(p) != none) return self.regenerateLevel(p, true);
+        if (tree.turnedIn(p) != none or (tree.has_combined_spaces and parent_box.kind != .inline_box)) return self.regenerateLevel(p, true);
         const part = parent_box.part();
         // The parts of a table stand in it with others: beside one of nobody's, or in the line that one is on.
         if (part == .column_group or (parent_box.kind == .inline_box and self.holdsWrapper(p))) return self.regenerateLevel(p, true);
@@ -1140,7 +1140,7 @@ const Pass = struct {
             return self.regenerateLevel(up, true);
         // (It may have been the legend of a group of options, in the place of its label.)
         if (parent_box.html_role == .option_group and tree.groupLabel(up) == none) return self.regenerateLevel(up, true);
-        if (parent_box.kind == .inline_box and self.holdsWrapper(up)) return self.regenerateLevel(up, true);
+        if (if (parent_box.kind == .inline_box) self.holdsWrapper(up) else tree.has_combined_spaces) return self.regenerateLevel(up, true);
         const box = tree.get(index);
         // Another legend may be the rendered one of the fieldset then.
         if (box.out_of_flow == .legend) return self.regenerateLevel(up, true);
