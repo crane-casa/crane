@@ -2843,6 +2843,9 @@ pub const StateReads = struct {
     /// of the same element (GitHub #1088).
     language_of: ?*const NodeBase = null,
     language: []const u8 = "",
+    /// The link that the match takes for visited: a picture's own (visited_links.zig), which
+    /// keeps nothing of it. Null in every other match: to script all links are unvisited.
+    visited: ?*const NodeBase = null,
 
     /// For a part of a match whose reads are kept apart from `outer`'s.
     fn within(outer: *const StateReads) StateReads {
@@ -5389,6 +5392,11 @@ const Matcher = struct {
         return @call(.always_inline, matchesPseudoClass, .{ self, node, data, kind });
     }
 
+    /// Whether `node` is the link that a picture shows as visited (`StateReads.visited`).
+    fn takesForVisited(self: *const Matcher, node: *const NodeBase) bool {
+        return if (self.state_reads) |reads| reads.visited == node else false;
+    }
+
     fn matchesPseudoClass(self: *const Matcher, node: *NodeBase, data: ElementData, kind: PseudoClassKind) bool {
         const element = instanceOf(node) orelse return false;
         return switch (kind) {
@@ -5450,8 +5458,9 @@ const Matcher = struct {
             .Defined => custom_elements.isDefined(element),
             // Selectors 4 8.2 / HTML: the document's target element.
             .Target => forced(element, .target) or if (self.document) |document| target_element.get(document) == element else false,
-            .AnyLink, .Link => element_data.isHyperlink(data),
-            .Visited => forced(element, .visited) or html_pseudo_classes.matches(element, .visited),
+            .AnyLink => element_data.isHyperlink(data),
+            .Link => element_data.isHyperlink(data) and !self.takesForVisited(node),
+            .Visited => forced(element, .visited) or self.takesForVisited(node) or html_pseudo_classes.matches(element, .visited),
             .Enabled => forced(element, .enabled) or html_pseudo_classes.matches(element, .enabled),
             .Disabled => forced(element, .disabled) or html_pseudo_classes.matches(element, .disabled),
             .ReadOnly => forced(element, .read_only) or html_pseudo_classes.matches(element, .read_only),

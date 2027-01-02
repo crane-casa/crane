@@ -12,6 +12,7 @@
 //! line: no other one of this repository has a title.
 
 const std = @import("std");
+const glob = @import("filter.zig").glob;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -104,15 +105,41 @@ const Files = struct {
     }
 };
 
+/// Where `test ` stands in a text, one after the other. The build asks each file of a directory for it, in an unoptimized program: so many
+/// letters are looked at at a time.
+const Words = struct {
+    text: []const u8,
+    at: usize = 0,
+
+    const word = "test ";
+    const wide = 64;
+
+    fn next(self: *Words) ?usize {
+        while (self.at + wide + word.len <= self.text.len) : (self.at += wide) {
+            var here: @Vector(wide, bool) = @splat(true);
+            inline for (word, 0..) |letter, n| here &= @as(@Vector(wide, u8), self.text[self.at + n ..][0..wide].*) == @as(@Vector(wide, u8), @splat(letter));
+            const bits: u64 = @bitCast(here);
+            if (bits == 0) continue;
+            const found = self.at + @ctz(bits);
+            self.at = found + 1;
+            return found;
+        }
+        while (self.at + word.len <= self.text.len) {
+            self.at += 1;
+            if (std.mem.eql(u8, self.text[self.at - 1 ..][0..word.len], word)) return self.at - 1;
+        }
+        return null;
+    }
+};
+
 /// The titles of the tests in the source `text`.
 pub fn titlesOf(arena: Allocator, text: []const u8) !std.array_hash_map.String(bool) {
     var titles: std.array_hash_map.String(bool) = .empty;
-    const begin = "test \"";
-    var from: usize = 0;
-    while (std.mem.findPos(u8, text, from, begin)) |at| {
-        const quote = at + begin.len - 1;
-        from = quote + 1;
-        if (at > 0 and text[at - 1] != '\n') continue;
+    var words: Words = .{ .text = text };
+    while (words.next()) |at| {
+        const quote = at + Words.word.len;
+        if ((at > 0 and text[at - 1] != '\n') or quote == text.len or text[quote] != '"') continue;
+        var from = quote + 1;
         while (from < text.len and text[from] != '"' and text[from] != '\n') from += if (text[from] == '\\') 2 else 1;
         if (from >= text.len or text[from] != '"') continue;
         from += 1;
@@ -123,6 +150,74 @@ pub fn titlesOf(arena: Allocator, text: []const u8) !std.array_hash_map.String(b
         try titles.put(arena, title, false);
     }
     return titles;
+}
+
+/// What a source says of the names of its tests, for who asks before there is a program (build.zig `canHaveTest`).
+pub const Said = struct {
+    titles: []const []const u8,
+    /// How many have no title: a number is the last of their names.
+    unnamed: usize,
+    /// Whether it has others: one in a structure has that one's name before its title, and one that is called as a
+    /// declaration has that one's.
+    others: bool,
+    text: []const u8,
+
+    /// `text` is kept.
+    pub fn of(arena: Allocator, text: []const u8) !Said {
+        var said: Said = .{ .titles = (try titlesOf(arena, text)).keys(), .unnamed = 0, .others = false, .text = text };
+        var words: Words = .{ .text = text };
+        while (words.next()) |at| {
+            const before = std.mem.trimEnd(u8, text[0..at], " ");
+            if (before.len > 0 and before[before.len - 1] != '\n') continue;
+            const then = if (at + Words.word.len < text.len) text[at + Words.word.len] else '\n';
+            if (then == '{') said.unnamed += 1;
+            if (before.len < at or (then != '{' and then != '"')) said.others = true;
+        }
+        return said;
+    }
+
+    /// Whether `pattern` (filter.zig) may match one of them. `begin`: what their names begin with, `dir.file.`.
+    pub fn mayMatch(said: Said, arena: Allocator, pattern: []const u8, begin: []const u8) !bool {
+        if (said.others and hasWords(pattern, begin, said.text)) return true;
+        for (0..said.unnamed) |n| if (glob(pattern, try std.fmt.allocPrint(arena, "{s}test_{d}", .{ begin, n }))) return true;
+        for (said.titles) |title| if (glob(pattern, try std.mem.concat(arena, u8, &.{ begin, mark[1..], title }))) return true;
+        return false;
+    }
+};
+
+/// Those of `names`, a program's tests, that no file in `directory` says to be there: -Dtest-filter would not make the program for them.
+pub fn unsaid(arena: Allocator, io: Io, directory: []const u8, names: []const []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var known: std.StringHashMapUnmanaged(?Said) = .empty;
+    for (names) |name| {
+        const is_said = for (name, 0..) |c, at| {
+            if (c != '.' or at == 0) continue;
+            const file = try known.getOrPut(arena, name[0..at]);
+            if (!file.found_existing) {
+                const path = try std.fmt.allocPrint(arena, "{s}/{s}.zig", .{ directory, name[0..at] });
+                // (A name that begins with a point is that of a hidden file.)
+                std.mem.replaceScalar(u8, path[directory.len + 2 ..][0 .. at - 1], '.', std.fs.path.sep);
+                file.value_ptr.* = if (Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 26))) |text| try .of(arena, text) else |err| switch (err) {
+                    error.FileNotFound, error.NotDir, error.NameTooLong => null,
+                    else => |other| return other,
+                };
+            }
+            if (file.value_ptr.*) |said| if (try said.mayMatch(arena, name, name[0 .. at + 1])) break true;
+        } else false;
+        if (!is_said) try out.append(arena, name);
+    }
+    return out.items;
+}
+
+/// Whether each word of `pattern`, as its points and stars part them, stands somewhere in the source `text` or in
+/// what the names of its tests begin with: no test of it has a name without them.
+fn hasWords(pattern: []const u8, begin: []const u8, text: []const u8) bool {
+    var words = std.mem.tokenizeAny(u8, pattern, "*.");
+    return while (words.next()) |word| {
+        // (A title has these in another way in the source, and any letter may have one.)
+        if (std.mem.findAny(u8, word, "\"\\\n\t") != null) continue;
+        if (std.mem.find(u8, begin, word) == null and std.mem.find(u8, text, word) == null and std.mem.find(u8, "decltest", word) == null and !std.mem.startsWith(u8, word, "test_")) break std.mem.find(u8, text, "\\x") != null or std.mem.find(u8, text, "\\u{") != null;
+    } else true;
 }
 
 /// What names a test by its title in a list on a command line, where a title could not stand.
@@ -199,6 +294,52 @@ test "a test that its file has no more is found, and one that the program lacks"
     try testing.expectEqual(@as(usize, 2), wrong.lacking.len);
     try testing.expectEqualStrings("a_test.test.says \"two\"", wrong.lacking[0]);
     try testing.expectEqualStrings("c_test.test.five", wrong.lacking[1]);
+}
+
+test "a source says whether a pattern may match one of its tests" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text = "const x = 1; // removes\ntest \"says \\\"two\\\"\" {}\ntest {}\ntest four {}\n\nconst Inner = struct {\n    test \"a child\" {}\n};\n";
+    for ([_][]const u8{ "*two*", "nav.b.test.says \"two\"", "*b.test_0", "*four", "*.decltest.*", "*Inner*", "*a child", "nav.b*" }) |pattern| try testing.expect(try (try Said.of(arena, text)).mayMatch(arena, pattern, "nav.b."));
+    for ([_][]const u8{ "*three*", "*b.testing*", "other*", "*a boy*" }) |pattern| try testing.expect(!try (try Said.of(arena, text)).mayMatch(arena, pattern, "nav.b."));
+    try testing.expect(!try (try Said.of(arena, "const x = 1; // removes\ntest \"one\" {}\n")).mayMatch(arena, "*removes*", "nav.b."));
+    try testing.expect(!try (try Said.of(arena, "test {}\ntest \"one\" {}\n")).mayMatch(arena, "*test_1", "nav.b."));
+}
+
+test "each place of a word is found, however long the text is" {
+    var text: [200]u8 = @splat('t');
+    for (0..text.len - 4) |at| {
+        @memset(&text, 't');
+        @memcpy(text[at..][0..5], "test ");
+        for ([_][]const u8{ &text, text[0 .. at + 5] }) |all| {
+            var words: Words = .{ .text = all };
+            try testing.expectEqual(at, words.next());
+            try testing.expectEqual(null, words.next());
+        }
+    }
+}
+
+test "the words of a pattern stand in the file, whichever way a title writes them" {
+    const text = "test \"one \\\"two\\\"\" {}\n";
+    try testing.expect(hasWords("*one \"two\"*", "a.", text));
+    try testing.expect(hasWords("a.test.one*", "a.", text));
+    try testing.expect(hasWords("*a.test_0", "a.", "test {}\n"));
+    try testing.expect(!hasWords("*three*", "a.", text));
+    try testing.expect(hasWords("*three*", "a.", "test \"\\x74hree\" {}\n"));
+}
+
+test "a name that no file says to be there is found" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "test");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".all.zig", .data = "test {}\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "test/a.zig", .data = "test \"one. a * and more\" {}\nconst Inner = struct {\n    test \"two\" {}\n};\n" });
+    const names = [_][]const u8{ ".all.test_0", "test.a.test.one. a * and more", "test.a.Inner.test.two", "test.a.test.three", ".all.test_1", "b.test.one" };
+    try testing.expectEqualDeep(@as([]const []const u8, names[3..]), try unsaid(arena, testing.io, try tmp.dir.realPathFileAlloc(testing.io, ".", arena), &names));
 }
 
 test "a directory may be called test, and a test may stand in a structure" {

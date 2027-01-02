@@ -178,7 +178,7 @@ pub const Player = struct {
                 },
                 .clip_rect => |clip| {
                     self.path.clear();
-                    const is = try shapes.shape(&self.path, self.doc.grid(), before.matrix, &clip.shape, clip.edges);
+                    const is = if (clip.shape.isRound()) try shapes.shape(&self.path, self.doc.grid(), before.matrix, &clip.shape, clip.edges) else try shapes.rectangle(&self.path, self.doc.grid(), before.matrix, clip.shape.rect, clip.edges, before.clip);
                     // (One around all that is seen anyway cuts nothing off.)
                     const cuts = clip.shape.isRound() or !before.matrix.keepsRectangles() or !is.has(before.clip);
                     try self.openClip(is, if (cuts) .nonzero else null);
@@ -211,7 +211,7 @@ pub const Player = struct {
         switch (self.list.item(command)) {
             .fill_rect => |fill| {
                 self.path.clear();
-                try self.fillPath(try shapes.shape(&self.path, self.doc.grid(), self.now.matrix, &.{ .rect = fill.rect }, fill.edges), .nonzero, &fill.paint);
+                try self.fillPath(try shapes.rectangle(&self.path, self.doc.grid(), self.now.matrix, fill.rect, fill.edges, self.now.clip), .nonzero, &fill.paint);
             },
             .fill_round_rect => |fill| {
                 self.path.clear();

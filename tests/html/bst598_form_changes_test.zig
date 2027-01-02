@@ -389,17 +389,18 @@ test "a control behind a text area has the style of one behind a valid one when 
 /// any, and Chrome 160 on five.)
 const random_page =
     \\{ let seed = @SEED@; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; }, one = (list) => list[next(list.length)];
-    \\// A page of one kind of element, whose groups have several, and which has no rule but for the state that one of a group takes from another; or of all kinds.
-    \\const about = '@ABOUT@', kind = { radio: 'input', option: 'option', details: 'details' }[about], roots = [], names = about ? ['g', 'h'] : ['g', 'h', 'k'], ids = ['x', 'y', 'z'], tags = { radio: ['input', 'input', 'input', 'form', 'div'], option: ['select', 'select', 'option', 'option', 'option', 'optgroup', 'form', 'div'], details: ['details', 'details', 'summary', 'div'] }[about] ?? ['form', 'fieldset', 'legend', 'input', 'input', 'input', 'button', 'select', 'optgroup', 'option', 'datalist', 'textarea', 'output', 'div', 'span', 'slot', 'field-like'];
-    \\const on = about === 'details' ? ':open' : ':checked', states = about ? [on, on, on, `:not(${on})`, ':first-child', ''] : [':valid', ':invalid', ':default', ':indeterminate', on, ':disabled', ':enabled', ':required', ':read-only', ':placeholder-shown', ':in-range', ':user-valid', ':user-invalid', ':first-child', ':last-child', ':empty', '', ''];
+    \\// A page of one kind of element, whose groups have several, and which has no rule but for the state that one of a group takes from another; or of controls whose validity their form and their fieldsets
+    \\// show; or of all kinds.
+    \\const about = '@ABOUT@', kind = { radio: 'input', option: 'option', details: 'details', validity: 'input' }[about], roots = [], names = about ? ['g', 'h'] : ['g', 'h', 'k'], ids = ['x', 'y', 'z'], tags = { radio: ['input', 'input', 'input', 'form', 'div'], option: ['select', 'select', 'option', 'option', 'option', 'optgroup', 'form', 'div'], details: ['details', 'details', 'summary', 'div'], validity: ['form', 'fieldset', 'input', 'input', 'input', 'div'] }[about] ?? ['form', 'fieldset', 'legend', 'input', 'input', 'input', 'button', 'select', 'optgroup', 'option', 'datalist', 'textarea', 'output', 'div', 'span', 'slot', 'field-like'];
+    \\const on = about === 'details' ? ':open' : ':checked', states = about === 'validity' ? [':valid', ':invalid', ':valid', ':invalid', ':indeterminate', ':default'] : about ? [on, on, on, `:not(${on})`, ':first-child', ''] : [':valid', ':invalid', ':default', ':indeterminate', on, ':disabled', ':enabled', ':required', ':read-only', ':placeholder-shown', ':in-range', ':user-valid', ':user-invalid', ':first-child', ':last-child', ':empty', '', ''];
     \\if (!customElements.get('field-like')) customElements.define('field-like', class extends HTMLElement { static formAssociated = true; constructor() { super(); this.i = this.attachInternals(); } no(v) { this.i.setValidity(v ? { customError: true } : {}, v ? 'no' : ''); } });
-    \\const compound = () => one(about ? ['', '', '*', kind, kind, kind, 'div', ':not(form)'] : ['', '', 'form', 'fieldset', 'input', 'button', 'select', 'option', 'div', '*', 'legend', 'slot', ':not(form)']) + one(states) || 'span', part = () => next(6) ? compound() : `:has(${one(['', '> ', '+ ', '~ '])}${compound()})`;
+    \\const compound = () => one(about === 'validity' ? ['form', 'form', 'fieldset', 'fieldset', 'input', '*', ''] : about ? ['', '', '*', kind, kind, kind, 'div', ':not(form)'] : ['', '', 'form', 'fieldset', 'input', 'button', 'select', 'option', 'div', '*', 'legend', 'slot', ':not(form)']) + one(states) || 'span', part = () => next(6) ? compound() : `:has(${one(['', '> ', '+ ', '~ '])}${compound()})`;
     \\const selector = () => { let s = part(); for (let k = next(3); k > 0; k--) s += one([' ', ' > ', ' + ', ' ~ ']) + part(); return s; }, value = () => next(9), rule = () => selector() + one([` { color: rgb(${value()}, 0, 0) }`, ` { margin-left: ${value()}px }`, ` { --v: ${value()} }`, ` { top: ${value()}px }`]);
     \\const text = () => Array.from({ length: 3 + next(5) }, rule).join('\n'); document.head.innerHTML = '<style></style>'; document.head.firstChild.textContent = text();
     \\const all = () => [...document.body.querySelectorAll('*'), ...roots.flatMap((r) => [...r.querySelectorAll('*')])].filter((e) => e.localName !== 'style');
     \\const read = () => all().map((e) => { const s = getComputedStyle(e); return s.color + s.marginLeft + s.getPropertyValue('--v') + s.top; });
-    \\const ways = { radio: [2, 3, 4, 4, 6, 11, 14, 17, 18, 18, 20], option: [4, 4, 11, 15, 17], details: [2, 21, 21] };
-    \\const set = (e) => { const t = e.localName; switch (about && next(4) ? one(ways[about]) : next(20)) { case 0: e.toggleAttribute('disabled'); break; case 1: e.toggleAttribute('required'); break; case 2: e.name = one(names); break; case 3: if (t === 'input') e.type = one(about ? ['radio', 'radio', 'radio', 'checkbox'] : ['text', 'radio', 'radio', 'checkbox', 'submit', 'number', 'hidden']); if (t === 'button') e.type = one(['submit', 'button', 'reset']); break;
+    \\const ways = { validity: [0, 1, 1, 5, 5, 6, 7, 12], radio: [2, 3, 4, 4, 6, 11, 14, 17, 18, 18, 20], option: [4, 4, 11, 15, 17], details: [2, 21, 21] };
+    \\const set = (e) => { const t = e.localName; switch (about && next(4) ? one(ways[about]) : next(20)) { case 0: e.toggleAttribute('disabled'); break; case 1: e.toggleAttribute('required'); break; case 2: e.name = one(names); break; case 3: if (t === 'input') e.type = one(about === 'validity' ? ['text', 'text', 'radio', 'submit'] : about ? ['radio', 'radio', 'radio', 'checkbox'] : ['text', 'radio', 'radio', 'checkbox', 'submit', 'number', 'hidden']); if (t === 'button') e.type = one(['submit', 'button', 'reset']); break;
     \\  case 4: if ('checked' in e) e.checked = !e.checked; if (t === 'option') e.selected = !e.selected; break; case 5: if ('value' in e && t !== 'output') e.value = one(['', 'v', '7']); break; case 6: if (next(2)) e.setAttribute('form', one(ids)); else e.removeAttribute('form'); break; case 7: e.id = one(ids); break;
     \\  case 8: if (t === 'field-like') e.no(next(2)); break; case 9: if (t === 'input') { e.min = one(['', '3']); e.placeholder = one(['', 'p']); } break; case 10: e.toggleAttribute('readonly'); break;
     \\  case 11: (t === 'form' ? e : e.form)?.reset(); break; case 12: e.setCustomValidity?.(one(['', 'no'])); break; case 13: e.reportValidity?.(); break; case 14: if ('indeterminate' in e) e.indeterminate = !e.indeterminate; break;
@@ -407,7 +408,7 @@ const random_page =
     \\  case 17: if ('defaultChecked' in e) e.defaultChecked = !e.defaultChecked; if (t === 'option') e.defaultSelected = !e.defaultSelected; break; case 18: if (['checkbox', 'radio', 'reset'].includes(e.type)) e.click(); break;
     \\  case 19: if (t === 'input') { e.max = one(['', '5']); e.pattern = one(['', 'v']); } break;
     \\  case 20: if (['checkbox', 'radio'].includes(e.type)) { e.addEventListener('click', (v) => { read(); v.preventDefault(); }, { once: true }); e.click(); } break; case 21: if (t === 'details') e.open = !e.open; break; } return e; };
-    \\const make = (d) => { const e = document.createElement(one(tags)); if (about === 'radio' && e.localName === 'input') e.type = 'radio'; if (about && 'name' in e) e.name = one(names); if (about === 'option' && e.localName === 'select') for (let k = 2 + next(3); k > 0; k--) e.append(document.createElement('option')); for (let k = next(4); k > 0; k--) set(e); for (let k = d ? next(4) : 0; k > 0; k--) e.append(next(6) ? make(d - 1) : 't'); return e; };
+    \\const make = (d) => { const e = document.createElement(one(tags)); if (about === 'radio' && e.localName === 'input') e.type = 'radio'; if (about === 'validity' && e.localName === 'input') e.type = one(['text', 'text', 'radio', 'submit']); if (about && 'name' in e) e.name = one(names); if (about === 'option' && e.localName === 'select') for (let k = 2 + next(3); k > 0; k--) e.append(document.createElement('option')); for (let k = next(4); k > 0; k--) set(e); for (let k = d ? next(4) : 0; k > 0; k--) e.append(next(6) ? make(d - 1) : 't'); return e; };
     \\document.body.innerHTML = ''; const form = about === 'option' || about && next(2) ? document.body.appendChild(document.createElement('form')) : document.body, home = () => form.isConnected ? form : document.body; for (let k = 0; k < 6; k++) home().append(make(3)); for (let k = 0; k < 2; k++) { const host = document.createElement('div'); document.body.append(host); const r = host.attachShadow({ mode: 'open' }); r.append(make(2), document.createElement('slot')); r.lastChild.append(make(1)); if (k) host.append(make(1)); const s = document.createElement('style'); s.textContent = text(); r.append(s); roots.push(r); }
     \\const some = () => { const own = about && next(4) ? all().filter((e) => e.localName === kind) : []; return one(own.length ? own : all()); };
     \\globalThis.step = () => { const e = some(), into = one([home(), one(roots), one(all()), one(all())]); try { switch (next(about ? 14 : 9)) { case 0: case 1: into.insertBefore(make(next(3)), one([null, into.firstChild])); break; case 2: case 3: e.remove(); break; case 4: case 5: into.insertBefore(e, one([null, into.firstChild])); break;
@@ -416,14 +417,14 @@ const random_page =
 ;
 
 fn asMadeAnew() !void {
-    try heldAgainstNew(&@as([12][]const u8, @splat("")));
+    try heldAgainstNew(&.{ "", "", "validity", "", "validity" });
 }
 
 fn groupsAsMadeAnew() !void {
-    try heldAgainstNew(&.{ "radio", "option", "radio", "details", "radio", "option", "radio", "option", "radio", "details", "radio", "option" });
+    try heldAgainstNew(&.{ "radio", "option", "radio", "details", "radio" });
 }
 
-/// One random page for each of `kinds`: `random_page`'s `about`.
+/// One random page for each of `kinds`: `random_page`'s `about`. Each run has others: more than fifteen hundred a day for each test.
 fn heldAgainstNew(kinds: []const []const u8) !void {
     var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x1408);
     for (kinds) |about| {

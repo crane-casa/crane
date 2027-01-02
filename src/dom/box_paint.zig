@@ -32,6 +32,7 @@ const available_images = @import("style/available_images.zig");
 const resource_loading = @import("style/resource_loading.zig");
 const refcount = @import("refcount.zig");
 const view_transitions = @import("view_transitions.zig");
+const visited_links = @import("visited_links.zig");
 const font_loading = @import("style/font_loading.zig");
 const style_engine = @import("style/engine.zig");
 const svg_fragments = @import("svg_fragments.zig");
@@ -140,11 +141,14 @@ pub const Picturing = struct {
     highlighted: std.AutoHashMapUnmanaged(*Instance, highlight_paint.Highlights) = .empty,
     lines: std.ArrayList(platform.TextLine) = .empty,
     shadows: std.ArrayList(platform.TextShadow) = .empty,
+    /// What it shows as visited; null where it is of no page (an image): nothing.
+    seen: ?visited_links.Seen = null,
     /// Of a page that is printed: what else is said of it.
     marks: ?*print_marks.Marks = null,
 
     /// Lets go of the documents that it read.
     pub fn deinit(self: *Picturing) void {
+        if (self.seen) |*seen| seen.forget();
         for (self.drawings.values()) |file| {
             if (platform.capabilities.layout != .unsupported) if (file.page_size != null) if (self.browser) |browser| if (file.document.get()) |document| platform.discardLayout(browser, layout_source.nodeId(document));
             file.document.release();

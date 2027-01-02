@@ -109,7 +109,7 @@ pub const Desk = struct {
     jobs: jobs_.Jobs,
     settings: *const settings_.Settings,
     checks: []const Check,
-    /// Names of tests whose failure has an issue.
+    /// Names of tests whose failure has an issue, and words that have one, between » and « (`results.saysKnown`).
     known: []const []const u8 = &.{},
     /// Whether the checks behind main are there to take out what they find. Until then all stand in front.
     behind: bool = false,
@@ -390,11 +390,16 @@ const Judging = struct {
             if (which == .each_time and c.stands != .front) continue;
             // What failed by chance has been asked again already.
             if (which == .all) for (try results.chances(arena, done.log)) |f| {
-                if (!(try seen.getOrPut(arena, f.names[0])).found_existing) try self.note(.chance, c, f, done.path);
+                if (!(try seen.getOrPut(arena, f.names[0])).found_existing) try self.note(if (self.saysKnown(f)) .known else .chance, c, f, done.path);
             };
             var groups: std.array_hash_map.String(std.ArrayList(Failure)) = .empty;
             for (try results.failures(arena, done.log, done.exit)) |f| for (try results.apart(arena, f)) |one| {
                 if (which == .each_time and (one.kind != .@"test" or !results.failedEachTime(one))) continue;
+                // What it says has an issue: nobody is asked whose it is.
+                if (self.saysKnown(one)) {
+                    if (which == .all) try self.note(.known, c, one, done.path);
+                    continue;
+                }
                 // One test may fail in two checks.
                 if (one.kind == .@"test" and (try seen.getOrPut(arena, one.names[0])).found_existing) continue;
                 const of = switch (one.kind) {
@@ -542,6 +547,12 @@ const Judging = struct {
     fn isKnown(self: *const Judging, failure: Failure) bool {
         return for (self.d.known) |k| {
             if (std.mem.eql(u8, k, failure.names[0])) break true;
+        } else false;
+    }
+
+    fn saysKnown(self: *const Judging, failure: Failure) bool {
+        return for (self.d.known) |k| {
+            if (results.saysKnown(k, failure)) break true;
         } else false;
     }
 
@@ -1152,6 +1163,34 @@ test "a test that nobody changed runs alone, then on what was there before: chan
     try testing.expect(std.mem.startsWith(u8, nobodys.stuck, "x_test.test.y ends its process or leaks now and then, and 0 changes"));
     t.known = &.{"x_test.test.y"};
     try testing.expectEqual(.known, (try t.verdict(arena, &.{try t.end(arena, "tests", "words", 1, failing("tests-storage", "x_test.test.y", "leak"))})).green[0].kind);
+}
+
+test "a failure whose own words have an issue is known, whatever the test and its seed, and one without them is not" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = try .init(arena, &tmp.sub_path);
+    const words = "a style that is made again differs from the cascade";
+    const at = comptime "test\n+- test tests-html 3 pass, 1 fail (4 total)\nerror: 'random_test.test.pages' failed:\n       FAIL random_test.test.pages (first run: crash, batch 614 position 0, seed 0x1; alone: crash crash)\n       thread 7 panic: ";
+    const known = try t.end(arena, "tests", "words", 1, at ++ words ++ " in its flags\nfailed command: x");
+    const other = try t.end(arena, "tests", "words", 1, at ++ "index out of bounds\nfailed command: x");
+    const both = try t.end(arena, "tests", "words", 1, at ++ words ++ " in rotate\nerror: 'random_test.test.lines' failed:\n       FAIL random_test.test.lines (first run: crash, batch 1 position 0, seed 0x1; alone: crash crash)\n       thread 8 panic: index out of bounds\nfailed command: x");
+    t.known = &.{"»" ++ words ++ "«"};
+    const green = (try t.verdict(arena, &.{known})).green;
+    try testing.expectEqual(1, green.len);
+    try testing.expectEqual(.known, green[0].kind);
+    // It fails each time with its seed, and nobody is asked about it.
+    try testing.expectEqualStrings("tests@words repeated@words", try t.started(arena));
+    for ([_]jobs_.Fake.End{ other, both }) |fails| {
+        _ = try t.verdict(arena, &.{fails});
+        try testing.expect(std.mem.find(u8, try t.started(arena), "alone@") != null);
+    }
+    // The words of a failure and no others: a test that has them for its name is not meant.
+    t.known = &.{words};
+    _ = try t.verdict(arena, &.{known});
+    try testing.expect(std.mem.find(u8, try t.started(arena), "alone@") != null);
 }
 
 test "a test that came to no end is asked again with a limit from what it takes on main, and once is enough" {

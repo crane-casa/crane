@@ -254,6 +254,10 @@ zig build test -j2 -Dtest-filter='a_test*' -Dtest-filter='b_test*'   # repeatabl
 zig build test -j2 -Dtest-filter='navigation.nav2_sync_*'            # tests/html/navigation/: "<subdir>.<stem>"
 ```
 
+A program is not made when no file of its root's directory has a test that a
+pattern can match, as far as the text of the files says: with `-Dspec=html` and
+a file of `tests/html/` that is eight programs of nine.
+
 A suite with no matching test runs nothing and passes, and its launcher line
 says so (`test_launcher: tests-css: filter mutation_test*: no test of 1674
 matches, nothing run`). When no suite of the step has one, the step fails, and
@@ -295,6 +299,13 @@ a stub, and the old one cannot do incremental either (ziglang/zig on Codeberg:
 linkers", open). Retry when the pin moves. And it could
 save at most the Sema and code generation share (about 40% of a test binary's
 rebuild): LLVM Emit Object (about 58%) is redone whole either way.
+
+**A random round of the layout that differs is made small by a program**, not by hand (GitHub #2628): `smallest_page.zig` in `src/platform/kit/html_layout`.
+Put the round that the failure names into a test of incremental_test.zig, `try fuzzRoundWith(<seed>, <version>, .{ <as the failing test has them>, .shrinks = true })`, and run that alone: in a minute or
+two its log (`tmp/test-launch/kit_html_layout*.log`) has "THE SMALLEST PAGE", a few elements with the properties that the fault needs, each read and what the layout was told before it, and the boxes of both
+layouts. What is left has the same kind of fault in the end, and may still have it for another reason: run the round itself again after the repair. Where the steps of the round do not end as it did, it says so
+and at which step the layout did something else: then `Step` has not all of what the round does, and the test "the steps of a round are all of what its layout was told and asked" should have said it. What stays
+in the tree is the round without `.shrinks`.
 
 **Test binaries: two layouts (`-Dtest-binaries`)** (lanes onebin1 and onebin2;
 the user chose the hybrid, 2026-11-03):

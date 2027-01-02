@@ -195,6 +195,21 @@ pub fn failedEachTime(failure: Failure) bool {
     return false;
 }
 
+/// Whether a test failed with the words that have an issue, whatever the test: a line of `known.txt` with `»words«` in the place of the test's name.
+/// A random page that meets a bug of main's fails each time with its seed, and another test meets it in another run (GitHub #2634). Each failure of the
+/// test has to say them, so one that fails in two ways is no known one.
+pub fn saysKnown(name: []const u8, failure: Failure) bool {
+    const words = std.mem.cutSuffix(u8, std.mem.cutPrefix(u8, name, "»") orelse return false, "«") orelse return false;
+    if (words.len == 0 or failure.kind != .@"test" or failure.names.len != 1) return false;
+    var said: usize = 0;
+    var ends: usize = 0;
+    for (failure.lines) |line| {
+        said += @intFromBool(std.mem.find(u8, line, words) != null);
+        ends += @intFromBool(std.mem.find(u8, line, " panic: ") != null);
+    }
+    return said > 0 and said >= ends;
+}
+
 /// Whether it is one test that failed once and then passed each time that the launcher ran it alone:
 /// "FLAKY <test> (first run: timeout, ...; alone: pass pass)".
 pub fn passedAlone(failure: Failure) bool {

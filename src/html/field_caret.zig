@@ -23,6 +23,7 @@ const platform = @import("platform");
 const infra = @import("infra");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
+const caret_sides = @import("caret_sides.zig");
 const caret_view = @import("caret_view.zig");
 const form_associated = @import("form_associated.zig");
 const layout_reads = @import("layout_reads.zig");
@@ -77,7 +78,8 @@ const Last = struct {
     field: Link,
     selection: dom.form_controls.EditorSelection,
     caret: u32,
-    /// It is at the end of a line that wraps there: the next line begins at the same offset.
+    /// It is at the end of a line that wraps there, where the next line begins at the same offset; or behind the letter before it, where the one behind it is
+    /// seen elsewhere on the line.
     upstream: bool,
     /// How far from the start of the lines the arrows take it, over those that are shorter; null after
     /// any other step.
@@ -97,7 +99,7 @@ pub const Place = struct {
 
 /// The text of a field as its user edits it, and what the layout has of it: the same, or of a password
 /// a dot for each code point (dom.layout_source).
-const Shown = struct {
+pub const Shown = struct {
     field: *Instance,
     text: runtime.DOMString,
     is_password: bool,
@@ -117,6 +119,11 @@ const Shown = struct {
 
     fn at(self: *const Shown, offset: u32, upstream: bool) ?Place {
         return self.ask(.{ .kind = .offset, .offset = self.shownAt(offset), .upstream = upstream });
+    }
+
+    /// Where the caret is before byte `at` of the text, which is no password, or behind the letter before it.
+    pub fn caretAt(self: *const Shown, at_byte: usize, upstream: bool) ?Rect {
+        return (layout_reads.textPlace(self.field, .{ .kind = .offset, .offset = at_byte, .upstream = upstream }) orelse return null).caret;
     }
 
     /// Where `offset`, in the units of the DOM, is in bytes of what the layout has.
@@ -362,6 +369,19 @@ pub fn along(field: *Instance, caret: u32, motion: Motion) ?To {
         else => there.offset,
     };
     return .{ .offset = offset, .by_lines = true, .is_vertical = axes != .across, .upstream = there.upstream and offset == there.offset, .column = column, .page = if (motion == .page_up or motion == .page_down) (if (axes == .across) there.line.y - here.line.y else there.line.x - here.line.x) else 0 };
+}
+
+/// Where an arrow to the left or to the right takes the caret of `field` from `caret`, over the letter that is seen beside it (caret_sides.zig). Null: the
+/// text runs to the right, or nobody lays it out, and the letters follow each other in its order.
+pub fn toSide(field: *Instance, caret: u32, side: caret_sides.Side) ?union(enum) { to: To, along: struct { from: u32, is_forward: bool } } {
+    if (!has_layout) return null;
+    var shown = Shown.of(field) orelse return null;
+    defer shown.deinit();
+    const text = shown.text.asSlice();
+    return switch (caret_sides.stepInField(&shown, infra.wtf8.positionOfCodeUnit(text, caret).byte, isUpstream(field, caret), side)) {
+        .along => |from| .{ .along = .{ .from = form_associated.utf16Length(text[0..from.at]), .is_forward = from.is_forward } },
+        .to => |place| .{ .to = .{ .offset = form_associated.utf16Length(text[0..place.at]), .by_lines = true, .upstream = place.upstream } },
+    };
 }
 
 /// How many lines a page of `field` goes on by: as many as there are in what a page scrolls by, so that

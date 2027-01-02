@@ -393,6 +393,7 @@ pub const kept_media = @import("kept_media.zig");
 /// What few Documents set, made on first use (lane perf2 batch 7).
 pub const document_rare_data = @import("document_rare_data.zig");
 pub const heading_offsets = @import("heading_offsets.zig");
+pub const editors_seen = @import("editors_seen.zig");
 /// DocumentOrShadowRoot's fullscreen, pointer lock and Picture-in-Picture
 /// elements: the document's, retargeted against each scope (lane perf2 batch 8).
 pub const designated_elements = @import("designated_elements.zig");
@@ -559,6 +560,7 @@ pub const image_sources = @import("image_sources.zig");
 /// cannot outlive their node.
 pub const layout_source = @import("layout_source.zig");
 pub const box_paint = @import("box_paint.zig");
+pub const visited_links = @import("visited_links.zig");
 pub const print_marks = @import("print_marks.zig");
 /// The rows of the shape that text goes around (CSS Shapes 1).
 pub const float_shapes = @import("float_shapes.zig");

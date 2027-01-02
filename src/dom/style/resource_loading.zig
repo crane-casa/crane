@@ -484,7 +484,7 @@ pub const Entry = struct {
             if (@import("element_style.zig").existingOf(resolved.node)) |state| if (resolved.pseudo == .none) {
                 // (An element that shows the picture in the place of what is in it.)
                 state.layout.own = true;
-            } else state.layout.markPseudo(@tagName(resolved.pseudo));
+            } else state.layout.markPseudo(layout_source.pseudoName(resolved.pseudo));
             layout_source.changed(resolved.node, .style);
         }
         self.waiting.clearRetainingCapacity();

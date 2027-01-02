@@ -99,17 +99,20 @@ pub const Host = struct {
 
 /// The supplement.
 pub const DeveloperConsole = struct {
-    /// Guards `host`; held across a host's `report`.
+    allocator: std.mem.Allocator,
+    /// Guards what is below; held across each `report`.
     mutex: std.Io.Mutex = .init,
     host: ?Host = null,
+    /// Those that hear beside it (`listen`).
+    listeners: std.ArrayListUnmanaged(Host) = .empty,
 
     pub fn init(allocator: std.mem.Allocator) DeveloperConsole {
-        _ = allocator;
-        return .{};
+        return .{ .allocator = allocator };
     }
 
     pub fn deinit(self: *DeveloperConsole) void {
         self.host = null;
+        self.listeners.deinit(self.allocator);
     }
 
     fn lock(self: *DeveloperConsole) void {
@@ -141,13 +144,33 @@ pub fn detach(scope: *runtime.BrowserScope) void {
     console.host = null;
 }
 
-/// Whether `realm`'s Browser has a developer console attached: what a caller
+/// `listener` hears every message of `scope`'s Browser too, until `stopListening`, whoever shows the console: a client of the browser's that asks for its
+/// pages' logs (WebDriver BiDi's log.entryAdded). A message that only listeners have is still the caller's to print.
+pub fn listen(scope: *runtime.BrowserScope, listener: Host) std.mem.Allocator.Error!void {
+    const console = try scope.of(DeveloperConsole);
+    console.lock();
+    defer console.unlock();
+    try console.listeners.append(console.allocator, listener);
+}
+
+/// No call reaches the listener of `context` once this returns.
+pub fn stopListening(scope: *runtime.BrowserScope, context: *const anyopaque) void {
+    const console = scope.existing(DeveloperConsole) orelse return;
+    console.lock();
+    defer console.unlock();
+    for (console.listeners.items, 0..) |one, i| if (one.context == context) {
+        _ = console.listeners.orderedRemove(i);
+        return;
+    };
+}
+
+/// Whether `realm`'s Browser has a developer console attached, or listeners: what a caller
 /// asks before it formats a message only the console would read.
 pub fn isAttached(realm: runtime.Context) bool {
     const console = consoleOf(realm) orelse return false;
     console.lock();
     defer console.unlock();
-    return console.host != null;
+    return console.host != null or console.listeners.items.len != 0;
 }
 
 /// Report `message` to its realm's Browser's developer console. False when
@@ -157,6 +180,7 @@ pub fn report(message: *const Message) bool {
     const console = consoleOf(message.realm) orelse return false;
     console.lock();
     defer console.unlock();
+    for (console.listeners.items) |one| one.report(one.context, message);
     const host = console.host orelse return false;
     host.report(host.context, message);
     return true;

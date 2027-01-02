@@ -112,8 +112,8 @@ pub const LoadedFont = struct {
     key: u64 = 0,
 
     const Featured = struct { features: []const platform.FontFeature, letters: ?*platform.FontLetters };
-    /// (A page has two or three such texts in a font. What asks for one more gets the font's own letters.)
-    const most_featured = 24;
+    /// (A page has two or three such texts in a font, and one that shows what a font can do has one for each of its features: the largest have some ninety. What asks for one more gets the font's own letters.)
+    const most_featured = 128;
 
     /// Whether it has rules of their own for `language`, a tag of OpenType's.
     pub fn knows(self: *const LoadedFont, language: u32) bool {

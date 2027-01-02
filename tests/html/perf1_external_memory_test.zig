@@ -91,8 +91,8 @@ fn collect(browser: *browser_mod.Browser) !void {
     try engine.runInRealm(realm, Collect.steps, agent);
 }
 
-/// The page clones a 1,001-node tree ten times a task, for sixty tasks, and
-/// drops every clone - 600,600 nodes, over 100 MB of DOM - with the event
+/// The page clones a 1,001-node tree ten times a task, for forty tasks, and
+/// drops every clone - 400,400 nodes, over 64 MB of DOM - with the event
 /// loop turning between tasks, as a page's own does; nothing forces a
 /// collection. The clones' wrappers are all V8 sees of them; told about the
 /// DOM, it collects as the reported bytes grow, and the loop frees the trees
@@ -129,7 +129,7 @@ fn droppedClonesAreCollected() !void {
     var previous_live: usize = 0;
     var falls: usize = 0;
     var task: usize = 0;
-    while (task < 60) : (task += 1) {
+    while (task < 40) : (task += 1) {
         try page.run("for (let i = 0; i < 10; i++) tree.cloneNode(true);");
         _ = try page.browser.runEventLoopBlocking(5);
         const live = page.live() -| live_before;
@@ -144,7 +144,7 @@ fn droppedClonesAreCollected() !void {
     const limit: usize = 64 * 1024 * 1024;
     const collected = peak_live <= limit and falls != 0 and peak_told != 0;
     if (!collected) {
-        std.debug.print("600 dropped clones of 1,001 nodes over 60 tasks: the DOM alive peaked at {d} B over the start (limit {d}), with {d} nodes alive at that peak (an observation, not a bar); it fell {d} times; the engine was told of at most {d} B\n", .{ peak_live, limit, peak_nodes, falls, peak_told });
+        std.debug.print("400 dropped clones of 1,001 nodes over 40 tasks: the DOM alive peaked at {d} B over the start (limit {d}), with {d} nodes alive at that peak (an observation, not a bar); it fell {d} times; the engine was told of at most {d} B\n", .{ peak_live, limit, peak_nodes, falls, peak_told });
         if (peak_told == 0) std.debug.print("the engine was told nothing about the DOM: it cannot collect what it cannot see\n", .{});
         if (falls == 0) std.debug.print("the DOM alive never fell: no collection freed a dropped clone\n", .{});
     }

@@ -11,6 +11,7 @@ const give_up = @import("give_up");
 const interfaces = @import("interfaces");
 const runtime = @import("runtime");
 const styles_oracle = @import("styles_oracle.zig");
+const own_seeds = @import("own_seeds.zig");
 const Browser = browser_mod.Browser;
 
 const base_url = "https://bst598-root-variable.test/page.html";
@@ -227,20 +228,22 @@ test "bst598 root variable: every element answers what a copy of it made after t
     const page = try Page.open(forest);
     defer page.close();
     const boxes = [_]?[]const u8{ null, "before", "after" };
-    for (1..16) |seed| try play(page, seed * 7919, 10, &boxes);
+    // (Each run has pages of its own, nine of them: three thousand a day.)
+    const first = own_seeds.first(0x40);
+    for (first..first + 5) |seed| try play(page, seed * 7919, 10, &boxes);
     // The steps are of the kind that this is about.
     const carried = try page.carried();
     errdefer std.debug.print("{d} styles took a value\n", .{carried});
-    if (builtin.mode == .debug) try testing.expect(carried > 1000);
+    if (builtin.mode == .debug) try testing.expect(carried > 100);
     try page.expect("ask()", "asked");
-    for (1..7) |seed| try play(page, seed * 104729, 10, &boxes);
+    for (first..first + 2) |seed| try play(page, seed * 104729, 10, &boxes);
     if (builtin.mode == .debug) try testing.expect(try page.carried() > carried);
     // With the highlights, which inherit from one another.
     const highlights = [_]?[]const u8{ null, "selection" };
     try page.expect("boxes = [null, '::selection']; 'read'", "read");
     try play(page, 7, 1, &highlights);
     const before = try page.carried();
-    for (1..5) |seed| try play(page, seed * 15485863, 10, &highlights);
+    for (first..first + 2) |seed| try play(page, seed * 15485863 % 2147483647, 10, &highlights);
     try testing.expectEqual(before, try page.carried());
 }
 

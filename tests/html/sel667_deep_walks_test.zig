@@ -144,7 +144,12 @@ test "VTTCue.getCueAsHTML() keeps the order of tags beside and in one another" {
 test "assignedNodes({ flatten: true }) of 8,192 slots in one another is what is in the innermost" {
     try page(
         \\const root = document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' });
-        \\const leaf = deep(root, () => document.createElement('slot'), FEW).appendChild(document.createElement('i'));
+        \\// (Each has a name of its own: among those of one name each that comes has the first of them looked for.)
+        \\const first = document.createElement('slot');
+        \\let bottom = first;
+        \\for (let i = 1; i < FEW; i++) { bottom = bottom.appendChild(document.createElement('slot')); bottom.name = 's' + i; }
+        \\const leaf = bottom.appendChild(document.createElement('i'));
+        \\root.append(first);
         \\const flat = root.firstChild.assignedNodes({ flatten: true });
         \\equal([flat.length, flat[0] === leaf, root.firstChild.assignedElements({ flatten: true })[0] === leaf], [1, true, true]);
     );

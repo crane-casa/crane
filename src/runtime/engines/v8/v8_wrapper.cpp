@@ -263,6 +263,8 @@ struct PlatformStart {
     /// Whether one of V8's worker threads has asked for the rate of the
     /// processor's clock (AskForClockRate).
     std::atomic<bool> clock_rate_asked = false;
+    /// v8_test_Platform_GivenToWorkers.
+    std::atomic<size_t> given_to_workers = 0;
 #endif
 };
 // process-wide: V8's platform - V8::InitializePlatform once per process, never again after V8::Dispose; its start, flags and end are ordered by its own mutex, and `started` is read with acquire.
@@ -3607,7 +3609,10 @@ class CranePlatform final : public Platform {
     /// compilers' are for as long as their isolate or the process, so theirs are made as V8's own platform makes them (default-platform.cc,
     /// CreateJobImpl), but that they ask this one, and have the threads as soon as there are some.
     std::unique_ptr<JobHandle> CreateJobImpl(TaskPriority priority, std::unique_ptr<JobTask> job, const SourceLocation& location) override {
-        if (Platform* workers = workers_.load(std::memory_order_acquire)) return workers->CreateJob(priority, std::move(job), location);
+        if (Platform* workers = workers_.load(std::memory_order_acquire)) {
+            countGiven();
+            return workers->CreateJob(priority, std::move(job), location);
+        }
         if (isOfCollection(location)) return backend_->CreateJob(priority, std::move(job), location);
         return platform::NewDefaultJobHandle(this, priority, std::move(job), static_cast<size_t>(most_workers_));
     }
@@ -3636,6 +3641,12 @@ class CranePlatform final : public Platform {
     /// it, has two others. Beyond that the oldest goes, whose job is over as a rule; else that compiler has one helper less until it is made anew.
     static constexpr size_t most_offers_ = 64;
 
+    static void countGiven() {
+#if CRANE_FOR_TESTS
+        g_platform.given_to_workers.fetch_add(1, std::memory_order_relaxed);
+#endif
+    }
+
     /// `is_help`: isHelpWithJob.
     void post(TaskPriority priority, std::unique_ptr<Task> task, double delay, bool is_help, const SourceLocation& location) {
         Platform* workers = workers_.load(std::memory_order_acquire);
@@ -3660,6 +3671,7 @@ class CranePlatform final : public Platform {
                 return;
             }
         }
+        countGiven();
         if (delay > 0) return workers->PostDelayedTaskOnWorkerThread(priority, std::move(task), delay, location);
         workers->PostTaskOnWorkerThread(priority, std::move(task), location);
     }
@@ -4301,6 +4313,11 @@ void v8_Platform_LimitWorkers(uint32_t most) {
 /// tests/v8: PlatformStart::clock_rate_asked.
 bool v8_test_Platform_ClockRateAsked() {
     return g_platform.clock_rate_asked.load(std::memory_order_acquire);
+}
+
+/// tests/v8: how many jobs and tasks V8's worker threads have been given since the process began.
+size_t v8_test_Platform_GivenToWorkers() {
+    return g_platform.given_to_workers.load(std::memory_order_relaxed);
 }
 
 /// What keeps all of V8's worker threads busy, as other work of the machine may: v8_test_Platform_OccupyWorkers.

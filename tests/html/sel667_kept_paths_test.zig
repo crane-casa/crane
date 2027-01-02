@@ -15,6 +15,7 @@ const builtin = @import("builtin");
 const testing = std.testing;
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
+const rules_in_one_read = @import("rules_in_one_read.zig");
 
 fn rareOf(page: helpers.Page) !*dom.style.engine.StyleEngine.Rare {
     const engine = dom.style.engine.engineOf(page.browser.current_context.?.document_instance.?) orelse return error.NoStyleEngine;
@@ -128,13 +129,13 @@ const random_page =
     \\  const name = () => next(3) ? pool[next(24)] : 'own' + seed + '-' + fresh++;
     \\  const compound = () => ['.' + pool[next(24)], '#' + pool[next(24)], pool[next(24)] + '-x', `[data-${pool[next(24)]}]`, `[data-${pool[next(24)]}="${pool[next(24)]}"]`, '.' + pool[next(24)] + ':not(.' + pool[next(24)] + ')', `:is(.${pool[next(24)]}, .${pool[next(24)]})`][next(7)];
     \\  const selector = () => { let s = compound(); for (let i = next(3); i > 0; i--) s += [' ', ' > '][next(2)] + compound(); return s; };
-    \\  const selectors = Array.from({ length: 60 }, selector), text = (s, k) => `${s} { --r${k}: on }`;
-    \\  const sheet = document.createElement('style'), root = document.createElement('main'); sheet.textContent = selectors.map(text).join('\n');
+    \\  const selectors = Array.from({ length: 60 }, selector), text = (s, k) => `${s} { --r${k}: ${k} }`;
+    \\  const sheet = document.createElement('style'), root = document.createElement('main'); sheet.textContent = selectors.map(text).join('\n') + allRules(60);
     \\  const dress = (e) => { e.className = Array.from({ length: next(4) }, name).join(' '); if (next(3)) e.removeAttribute('id'); else e.id = name(); for (const a of [...e.attributes]) if (a.name.startsWith('data-')) e.removeAttribute(a.name); if (next(2)) e.setAttribute('data-' + name(), name()); };
     \\  const make = () => { const e = document.createElement(next(2) ? 'div' : name() + '-x'); dress(e); return e; };
     \\  let all = [root]; for (let i = 0; i < 40; i++) { const e = make(); all[Math.max(0, all.length - 1 - next(5))].append(e); all.push(e); }
     \\  document.body.replaceChildren(sheet, root);
-    \\  const wrong = (e, when) => { const style = getComputedStyle(e); for (let k = 0; k < selectors.length; k++) { const wanted = e.matches(selectors[k]); if ((style.getPropertyValue('--r' + k) === 'on') !== wanted) return `${when}: ${selectors[k]} is not ${wanted} of ${e.outerHTML.slice(0, 80)}`; } return ''; };
+    \\  const wrong = (e, when) => { const has = rulesOf(getComputedStyle(e)); for (let k = 0; k < selectors.length; k++) { const wanted = e.matches(selectors[k]); if (has.has(k) !== wanted) return `${when}: ${selectors[k]} is not ${wanted} of ${e.outerHTML.slice(0, 80)}`; } return ''; };
     \\  for (let step = 0; step < 60; step++) {
     \\    const e = all[1 + next(all.length - 1)], to = all[next(all.length)];
     \\    switch (next(8)) {
@@ -152,13 +153,13 @@ const random_page =
     \\  }
     \\  return '';
     \\};
-    \\for (let k = 0; k < 60; k++) CSS.registerProperty({ name: '--r' + k, syntax: '*', inherits: false });
+    \\tellRules(60);
 ;
 
 fn randomReads() !void {
     const page = try helpers.Page.open();
     defer page.close();
-    try page.run(random_page);
+    try page.run(rules_in_one_read.script ++ "\n" ++ random_page);
     try check(page, "for (let seed = 1; seed <= 30; seed++) { const bad = random(seed * 7919); if (bad) return 'page ' + seed + ', ' + bad; }");
 }
 

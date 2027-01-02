@@ -126,7 +126,7 @@ zig build test-launch -j4 -Dspec=dom -Dstay                                     
 zig build test-launch -j4 -Dspec=dom -Dstay -- --filter='remove_child_test*'      # after each edit
 ```
 
-What stands after `--` is given to the test launcher. `-Dtest-filter` does the same, but another option is another configuration of the build, which takes longer than the change.
+What stands after `--` is given to the test launcher. `-Dtest-filter='remove_child_test*'` does the same and more: where the names of the files say that a program has no such test, it is not made, and the directory `tests/html` has nine programs. But another pattern is another configuration of the build, which takes a few seconds the first time.
 
 The compiler takes a change up where it was, in a second or two. The tests of `src/dom`, from the save to the linked programs, in the middle of sixty commits of one week in December 2026 that were taken back and put again one after the other, on machines that had other work too:
 
@@ -140,10 +140,10 @@ A change of the build itself begins the programs from nothing, and on x86_64 one
 
 - **On Linux x86_64** the compiler makes the machine code itself, and puts the changed functions into the program that it linked before (`tools/llvm_parts/patched.zig`). The program has the names of its functions, and a trace may say wrong lines: the launcher says so when a test fails.
 - **On arm64 and on macOS** LLVM makes the code. It gets the parts of the program that are others, one to four of 64, and the program is linked anew.
-- **It holds memory:** about 3 GB for the tests of `dom`, 6 for those of `html`. A compiler ends when nobody has asked it for 20 minutes, when the machine has less than 4 GB left, or when more than eight stay in one cache.
+- **It holds memory:** about 3 GB for the tests of `dom`, 6 for those of `html`. A compiler ends when nobody has asked it for 20 minutes, when the machine has less than 4 GB left, or when more than sixteen stay in one cache: then the one that nobody asked for the longest time.
 - **It is right:** `zig build check-llvm-parts`, one of the lints, changes a small program twenty times and compares what the compiler that stays makes of it with what one from nothing does, part for part, and on x86_64 by what the two programs say. The test launcher reads the files too: it runs no test that was taken out of its file, and nothing of a program that lacks a test which its files have.
 - **An edit that may give a type another layout begins from nothing,** and the build says the place. A compiler that stays keeps constants of the old layout, and nothing that it says tells of them, so the tool reads the sources itself: the types of all members, and what they name ([`tools/llvm_parts/layouts.zig`](../tools/llvm_parts/layouts.zig)). A type with a member more or less that no other one holds is the exception: it is a new type to the compiler, which goes on. It takes 20 thousandths of a second. After a file was saved in the middle of a build the next one begins from nothing too, because nobody knows which text the compiler read. Of 330 commits of the last days of 2026, one in four has such an edit in it.
-- **It may end by itself,** by a fault of its own in the middle of an edit. Another takes its place, and who asked has the answer all the same. One that ends from nothing too has met a program that the compiler's own back end for x86_64 cannot make, as there are in Zig 0.17.1. LLVM makes that one, which takes longer, and a line says so. Each end stands in `llvm-parts/stay/ended` of the cache.
+- **It may end by itself,** by a fault of its own in the middle of an edit. Another takes its place, and who asked has the answer all the same. One that ends from nothing too has met a program at which the linker that puts changes into programs ends, as there are in Zig 0.17.1 for x86_64. The linker of a build without `-Dstay` makes that one from nothing, and a line says so. Each end stands in `llvm-parts/stay/ended` of the cache.
 - **It is not for everything.** A program with the thread checker is made from nothing all the same: one that was patched keeps marks of functions that the checker would leave out. The check before a merge is made without it.
 
 ### A release in five steps

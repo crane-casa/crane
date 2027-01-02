@@ -1026,9 +1026,7 @@ pub const Marker = struct {
         const pictures = style_mod.picturesOf(style);
         if (style.list_style_none and pictures.len == 0) return null;
         const font: text_metrics.Font = .of(style);
-        const line = style_mod.lineHeight(style, font);
-        const above = font.ascent() + style_mod.leadingAbove(line - (font.ascent() + font.descent()));
-        var out: Marker = .{ .above = above, .below = line - above };
+        var out = ofLetters(style);
         for (pictures) |*picture| {
             const height = replaced_mod.ownHeight(&turn_mod.pictureIn(picture.size, space), space);
             // (On a line that goes by its middle a picture stands on its own.)
@@ -1036,6 +1034,14 @@ pub const Marker = struct {
             out = .{ .above = @max(out.above, height - under), .below = @max(out.below, under) };
         }
         return out;
+    }
+
+    /// Of a line of the letters of `style`.
+    fn ofLetters(style: *const LayoutStyle) Marker {
+        const font: text_metrics.Font = .of(style);
+        const line = style_mod.lineHeight(style, font);
+        const above = font.ascent() + style_mod.leadingAbove(line - (font.ascent() + font.descent()));
+        return .{ .above = above, .below = line - above };
     }
 };
 
@@ -2545,6 +2551,17 @@ pub const Tree = struct {
         const box = self.get(index);
         if (box.kind != .anonymous_block) return self.markers.get(index);
         return if (box.parent != none and self.isFirstInFlow(index)) self.markers.get(box.parent) else null;
+    }
+
+    /// What a ::marker of `style` beside a list item, in whose box `inside` the item's contents are, adds to its first line; null for one that has the item's own letters, as one without a rule
+    /// has: that is as high as the line is without it. (The source may name such a one or not: it does where any rule of the page gives a marker letters, dom.style.engine `mayMoveLine`.)
+    pub fn markerBeside(self: *const Tree, inside: Index, style: *const LayoutStyle) ?Marker {
+        const space = self.spaceOf(inside);
+        const marker = Marker.of(style, space) orelse return null;
+        const item = self.nodeStyle(if (self.get(inside).html_role == .turned) self.get(inside).parent else inside);
+        if (style.picture_count != 0 or !item.display.list_item or item.list_style_none) return marker;
+        const own = Marker.ofLetters(item);
+        return if (marker.above == own.above and marker.below == own.below) null else marker;
     }
 
     /// The marker beside the list item of box `index` is `marker` from here on, or none. Whether it was another one.
@@ -4622,7 +4639,7 @@ pub const Builder = struct {
                 // An outside ::marker sits outside its list item's content
                 // box, and moves nothing in it but the first line (`Marker`).
                 if (kind == .marker and style.list_style_position == .outside) {
-                    const marker: ?Marker = .of(style, self.space);
+                    const marker = self.tree.markerBeside(parent, style);
                     self.tree.styles.release(self.allocator, style);
                     self.noBox(child);
                     if (marker != null) _ = try self.tree.setMarker(self.allocator, parent, marker);

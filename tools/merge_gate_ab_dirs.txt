@@ -440,7 +440,7 @@ src/dom/designated_elements.zig	*	designated elements
 src/dom/fetch_objects.zig	*	fetch's objects for documents
 src/dom/style/timeline_names.zig	scroll-animations,css,web-animations	the names of scroll and view progress timelines
 src/dom/style/**	css,html,dom,shadow-dom,custom-elements,web-animations,editing,selection,fullscreen,forced-colors-mode,mathml,html-aam,accname,wai-aria,svg	computed style is read everywhere
-src/dom/animations/**	web-animations,scroll-animations,css/css-animations,css/css-transitions,css/motion,css/css-view-transitions,css/css-typed-om	animations
+src/dom/animations/**	css,svg,web-animations,scroll-animations,dom/nodes/moveBefore	animations: every property has a folder of tests that moves it (css/*/animation)
 src/dom/smil/**	svg,sanitizer-api,html/dom,web-animations	SMIL
 src/dom/xpath/**	domxpath	XPath
 src/dom/svg_*.zig	svg,html/dom,html/syntax,dom/nodes,content-security-policy,sanitizer-api,svg-aam,web-animations,css,shadow-dom	SVG

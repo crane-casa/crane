@@ -152,3 +152,43 @@ fn scopedToItsContext() !void {
 test "a subscription to a context hears that context's console, and the session's end detaches it" {
     try h.onFreshThread(scopedToItsContext);
 }
+
+/// Who shows a Browser's console, as `crane` does: the text of each message.
+const Shown = struct {
+    text: std.ArrayListUnmanaged(u8) = .empty,
+
+    fn report(context: *anyopaque, message: *const @import("browser").Browser.developer_console.Message) void {
+        const self: *Shown = @ptrCast(@alignCast(context));
+        self.text.print(testing.allocator, "{s} ", .{message.text}) catch {};
+    }
+};
+
+fn besideTheConsole() !void {
+    var harness = try h.Harness.start("<!doctype html><body></body>");
+    defer harness.deinit();
+    var heard: Heard = .{};
+    defer heard.deinit();
+    harness.remote.setEventSink(heard.sink());
+    var shown: Shown = .{};
+    defer shown.text.deinit(testing.allocator);
+    try harness.browser.attachDeveloperConsole(.{ .context = &shown, .report = Shown.report });
+    defer harness.browser.detachDeveloperConsole();
+    try print(&harness, "console.log('before');");
+    const subscribed = try harness.bidi("session.subscribe", "{\"events\":[\"log.entryAdded\"]}");
+    defer subscribed.deinit();
+    const id = try subscriptionOf(subscribed);
+    defer testing.allocator.free(id);
+    try print(&harness, "console.log('meanwhile');");
+    var params: [64]u8 = undefined;
+    const unsubscribed = try harness.bidi("session.unsubscribe", try std.fmt.bufPrint(&params, "{{\"subscriptions\":[\"{s}\"]}}", .{id}));
+    defer unsubscribed.deinit();
+    _ = try unsubscribed.data();
+    try print(&harness, "console.log('after');");
+    try testing.expectEqual(1, heard.events.items.len);
+    try testing.expectEqualStrings("before meanwhile after ", shown.text.items);
+}
+
+// GitHub #2635.
+test "who shows a Browser's console hears it while a session is subscribed to its log, and after" {
+    try h.onFreshThread(besideTheConsole);
+}
