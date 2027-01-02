@@ -46,7 +46,6 @@ const pages = [_]events.Page{
     .{ "/once", standing("Timeout", ""), "" },
     .{ "/again", standing("Interval", ""), "" },
     // (It stands in a request first, which takes no processor.)
-    .{ "/rests-once", standing("Timeout", works), "" },
     .{ "/rests-again", standing("Interval", works), "" },
     .{ "/leaving", "<!doctype html><title>stands</title><script>onpagehide = () => { fetch('/stands', { keepalive: true }); for (;;) (() => 0)(); }</script>", "" },
     .{ "/waits", "<!doctype html><title>waits</title><script>fetch('/go').then(() => { fetch('/stands'); for (;;) (() => 0)(); })</script>", "" },
@@ -212,22 +211,23 @@ test "an embedder's navigation leaves a page whose script begins to stand meanwh
             self.landed = self.host.navigate(testing.allocator, self.tab, self.url, .{ .wait = .complete, .timeout_ms = give_up.hostCall(give_up.default_ms) });
         }
     };
-    for ([_][]const u8{ "/rests-once", "/rests-again", "/leaving" }) |path| {
+    for ([_][]const u8{ "/once", "/rests-again", "/leaving" }) |path| {
         errdefer std.debug.print("{s}\n", .{path});
-        // (The embedder's own Browser has the time itself, from the command on: nobody can say that it is over.)
-        var fx: events.Fixture = .{ .own_processes = false, .limits = .{ .busy_ms = 1000 } };
+        const leaves = std.mem.eql(u8, path, "/leaving");
+        var fx: events.Fixture = .{ .own_processes = false };
         try fx.start(.{}, &pages);
         defer fx.stop();
         const tab: Tab = .first(&fx);
         try tab.go(path);
+        // (The embedder's own Browser has the time itself: nobody can say that it is over. What loops in its last handler has nothing to do before.)
+        fx.host.config.busy_ms = if (leaves) 1 else 1000;
         fx.site.hold("/next");
         fx.site.holdToo("/work");
         var command: Command = .{ .host = fx.host, .tab = fx.tab, .url = try tab.format("{s}/next", .{fx.origin}) };
         const thread = try std.Thread.spawn(.{}, Command.run, .{&command});
-        const stood = std.mem.eql(u8, path, "/leaving") or fx.site.awaitAsked("/stands");
-        // wall-clock: lower bound: most of the script's time passes before it comes to its loop, or to its last handler
-        std.Io.sleep(testing.io, .fromMilliseconds(800), .awake) catch {};
-        fx.site.letGo();
+        const stood = leaves or fx.site.awaitAsked("/stands");
+        // (The one that stands in a request stays there until it is stopped.)
+        fx.site.letGoOf("/next");
         thread.join();
         const landed = try command.landed;
         defer testing.allocator.free(landed);
