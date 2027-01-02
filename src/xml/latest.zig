@@ -3,6 +3,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
+const dropping = @import("dropping");
 const hot = @import("invariant").hot;
 
 const few = 16;
@@ -67,7 +68,7 @@ pub fn Latest(comptime Key: type, comptime Value: type, comptime Context: type) 
         /// Those from `start` on go.
         pub fn popTo(self: *Self, start: usize) callconv(hot) void {
             if (self.entries.items.len > few) self.dropFromTable(start);
-            self.entries.items.len = start;
+            dropping.from(&self.entries, start);
         }
 
         noinline fn dropFromTable(self: *Self, start: usize) void {
@@ -83,9 +84,9 @@ pub fn Latest(comptime Key: type, comptime Value: type, comptime Context: type) 
         /// All go at once. (To empty a table takes as long as it has room, so a large one goes: each tag behind a long one would pay for it.)
         pub fn clear(self: *Self, allocator: Allocator) callconv(hot) void {
             if (self.entries.items.len > few) {
-                if (self.table.capacity() > 256) self.table.clearAndFree(allocator) else self.table.clearRetainingCapacity();
+                if (self.table.capacity() > 256) self.table.clearAndFree(allocator) else dropping.all(&self.table);
             }
-            self.entries.items.len = 0;
+            dropping.all(&self.entries);
         }
     };
 }
@@ -146,12 +147,12 @@ test "names come and go, a few or many" {
             switch (random.uintLessThan(u8, 20)) {
                 0 => {
                     names.clear(testing.allocator);
-                    plain.clearRetainingCapacity();
+                    dropping.all(&plain);
                 },
                 1...8 => {
                     const left = random.uintAtMost(usize, plain.items.len);
                     names.popTo(left);
-                    plain.shrinkRetainingCapacity(left);
+                    dropping.from(&plain, left);
                 },
                 else => if (plain.items.len < most) {
                     try testing.expectEqual(last(plain.items, name), try names.push(testing.allocator, name, plain.items.len));
