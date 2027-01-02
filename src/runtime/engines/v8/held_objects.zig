@@ -190,6 +190,18 @@ const kinds: []const Kind = kinds: {
     break :kinds all;
 };
 
+/// The interfaces whose attributes nodes keep objects for (`kept_objects`).
+const owners: []const type = owners: {
+    @setEvalBranchQuota(400_000);
+    var all: []const type = &.{};
+    for (@typeInfo(interfaces).@"struct".decl_names) |decl| {
+        const Interface = @field(interfaces, decl);
+        // hasdecl: a generated interface's table is pub (`kinds`).
+        if (@TypeOf(Interface) == type and @typeInfo(Interface) == .@"struct" and @hasDecl(Interface, "kept_objects")) all = all ++ .{Interface};
+    }
+    break :owners all;
+};
+
 fn placeIn(comptime list: []const Kind, comptime number: u8) ?usize {
     for (list, 0..) |kind, i| if (kind.number == number) return i;
     return null;
@@ -564,10 +576,7 @@ fn isOf(isolate: *ffi.Isolate, comptime kind: Kind, value: *ffi.Object) bool {
 /// what the attribute's own getter answers, in that world's wrapper. OWNED.
 fn ownObjectIn(comptime number: u8, isolate: *ffi.Isolate, of: *runtime.Instance, world: engine.WorldId) error{OutOfMemory}!?*ffi.Object {
     @setEvalBranchQuota(400_000);
-    inline for (comptime @typeInfo(interfaces).@"struct".decl_names) |decl| {
-        const Owner = @field(interfaces, decl);
-        // hasdecl: a generated interface's table is pub (`kinds`).
-        if (comptime @TypeOf(Owner) != type or @typeInfo(Owner) != .@"struct" or !@hasDecl(Owner, "kept_objects")) continue;
+    inline for (owners) |Owner| {
         inline for (Owner.kept_objects) |row| if (comptime row[4] == number) if (of.implements(Owner.State)) {
             if (try keptFor(comptime KeptAttribute.ofRow(Owner, row), isolate, of, world)) |object| return object;
             const answer = @field(Owner, row[0])(of) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
