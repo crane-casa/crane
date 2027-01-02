@@ -52,6 +52,58 @@ test "stable gives a stable sort's one answer at every length" {
     };
 }
 
+/// An item of `bytes`, whose first half is its key and whose second one where it was; what it has beside them goes with it.
+fn Sized(comptime bytes: usize) type {
+    const Part = if (bytes < 8) u16 else u32;
+    const beside = bytes - 2 * @sizeOf(Part);
+    return extern struct {
+        key: Part,
+        index: Part,
+        rest: [beside]u8,
+
+        const Self = @This();
+
+        fn of(key: usize, index: usize) Self {
+            return .{ .key = @intCast(key), .index = @intCast(index), .rest = @splat(@truncate(index)) };
+        }
+
+        fn byKey(compared: *usize, a: Self, b: Self) bool {
+            compared.* += 1;
+            return a.key < b.key;
+        }
+    };
+}
+
+test "stable has equal items in their order whatever their size, in lists that have no room beside them, with no more than two comparisons where a merge has one" {
+    var prng = std.Random.DefaultPrng.init(0x2005);
+    const random = prng.random();
+    inline for (.{ 4, 8, 12, 16, 20, 24, 32, 40, 48, 56, 200, 1024, 2048 }) |bytes| {
+        const One = Sized(bytes);
+        comptime std.debug.assert(@sizeOf(One) == bytes);
+        const items = try testing.allocator.alloc(One, if (bytes > 256) 700 else 5000);
+        defer testing.allocator.free(items);
+        for ([_]usize{ 33, 40, 65, 255, 257, 700, 5000 }) |len| for (std.enums.values(Shape)) |shape| {
+            errdefer std.debug.print("{d} items of {d} bytes, {t}\n", .{ len, bytes, shape });
+            if (len > items.len) continue;
+            const list = items[0..len];
+            for (list, 0..) |*item, i| item.* = .of(switch (shape) {
+                .random => random.uintLessThan(usize, 60),
+                .ascending => i / 3,
+                .descending => (len - i) / 3,
+                .equal => 1,
+            }, i);
+            var compared: usize = 0;
+            sorting.stable(One, list, &compared, One.byKey);
+            for (list[1..], list[0 .. len - 1]) |*item, *before| {
+                try testing.expect(before.key < item.key or before.key == item.key and before.index < item.index);
+            }
+            for (list) |*item| for (item.rest) |byte| try testing.expectEqual(@as(u8, @truncate(item.index)), byte);
+            // (A Debug build asks each comparison the other way around too where it says yes: `less`.)
+            try testing.expect(compared <= 4 * len * (std.math.log2_int_ceil(usize, len) + 1));
+        };
+    }
+}
+
 test "unstable gives std.mem.sortUnstable's answer at every length, equal items included" {
     var prng = std.Random.DefaultPrng.init(0x303);
     var items: [700]Item = undefined;
@@ -162,4 +214,34 @@ test "a short list of large items is sorted without filling a buffer" {
     try testing.expect(try instruction_count.perCall(50, 3, sortStandard, .{&items}) >= buffer);
     try testing.expect(try instruction_count.perCall(50, 3, sortStable, .{&items}) * 4 < buffer);
     try testing.expect(try instruction_count.perCall(50, 3, sortUnstable, .{&items}) * 4 < buffer);
+}
+
+/// An item for 512 of which the standard sort's buffer is 1 MB.
+const Huge = struct {
+    key: u64,
+    rest: [255]u64 = @splat(0),
+
+    /// Keeps in `deepest` how far down the stack a comparison began.
+    fn less(deepest: *usize, a: Huge, b: Huge) bool {
+        deepest.* = @min(deepest.*, @frameAddress());
+        return a.key < b.key;
+    }
+};
+
+/// The bytes of stack between a sort's caller and its comparisons: its buffer, and the frames.
+noinline fn stackBelow(items: []Huge) usize {
+    const here = @frameAddress();
+    var deepest: usize = here;
+    sorting.stable(Huge, items, &deepest, Huge.less);
+    return here - deepest;
+}
+
+test "a long list of large items is sorted without a buffer for 512 of them (GitHub #2005)" {
+    const items = try testing.allocator.alloc(Huge, 40);
+    defer testing.allocator.free(items);
+    for (items, 0..) |*item, i| item.* = .{ .key = 1000 - i };
+    const stack = stackBelow(items);
+    errdefer std.debug.print("{d} bytes of stack\n", .{stack});
+    try testing.expect(stack > 0);
+    try testing.expect(stack < 64 * 1024);
 }
