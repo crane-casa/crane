@@ -51,7 +51,7 @@ fn stays(page: Tab) !void {
 
 fn obeys(browser: Tab, page: Tab, does: Does) !void {
     const from = page.fx.rec.log.items.len;
-    const loop = "console.log('runs'); for (;;);";
+    const loop = "console.log('runs'); for (;;) (() => 0)();";
     // (Asked to close, the page runs that in the handler of the question.)
     const script = if (does == .closes) "onbeforeunload = () => { " ++ loop ++ " }" else "onbeforeunload = null; " ++ loop;
     const evaluated = try page.tell("Runtime.evaluate", .{ .expression = script });
@@ -65,7 +65,7 @@ fn obeys(browser: Tab, page: Tab, does: Does) !void {
             return page.expect("page", "document.title");
         },
         .navigates => {
-            page_ways.setLimits(page.fx.server, .{ .busy_ms = 1000 });
+            page_ways.setLimits(page.fx.server, .{ .busy_ms = 100 });
             defer page_ways.setLimits(page.fx.server, .{});
             try page.goOn("/other");
             return page.expect("other", "document.title");
@@ -73,5 +73,8 @@ fn obeys(browser: Tab, page: Tab, does: Does) !void {
         .closes_target => _ = try browser.ok("Target.closeTarget", .{ .targetId = page.target }),
         .closes => {},
     }
+    // (Its user is asked no more: it has no time but for that loop.)
+    page_ways.timeIsOver(page.fx.server);
+    defer page_ways.hasTime(page.fx.server);
     _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
 }

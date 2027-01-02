@@ -174,6 +174,9 @@ pub const BrowserConfig = struct {
     /// Chrome 160, Firefox 162 and Safari 27.3 have no end for a page of the same site: they wait for as long as its script takes, in a process or for a tab that
     /// is its alone. Here every tab of a Browser shares its thread. DevTools' navigations have the same time (devtools `Options.busy_ms`).
     busy_ms: u32 = 8_000,
+    /// How long promise jobs that do not end go on after their tab's script was asked to stop (`BrowserHost.ScriptAbort`): whoever stops one takes those of every
+    /// other tab away with it.
+    jobs_wait_ms: u32 = 1000,
     /// Initial URL to navigate to (optional)
     initial_url: ?[]const u8 = null,
     /// Enable debug logging

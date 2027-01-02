@@ -657,7 +657,7 @@ test "hung tab 10: a terminateExecution that finds the tab inside a microtask ch
 test "hung tab 11: a microtask chain that never ends is stopped once the checkpoint has run past its bound on the Browser's clock - never by the host's time - and the tab runs script after" {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
-    var fx = try Fixture.open(gpa.allocator(), .{ .virtual_clock = true });
+    var fx = try Fixture.open(gpa.allocator(), .{ .virtual_clock = true, .jobs_wait_ms = 100 });
     defer fx.close();
     const clock = try browserClockOf(&fx);
 
@@ -674,15 +674,15 @@ test "hung tab 11: a microtask chain that never ends is stopped once the checkpo
     // checkpoint runs. A wait for at least that long - load only lengthens
     // it - then an absence check (before, the host's clock ended the chain
     // here).
-    sleepMs(@intCast(2 * @divTrunc(browser_mod.BrowserHost.TabScriptAbort.microtask_bound_ns, std.time.ns_per_ms)));
+    const bound_ms = (try fx.browserHost()).config.jobs_wait_ms;
+    sleepMs(4 * bound_ms);
     try expectStillRunning(&fx, six, "3 + 3, behind the hung checkpoint");
 
     // The Browser's clock passes the bound (the testing platform's clock,
     // moved through the protocol's fast-forward, as its advanceClock moves
     // it). The next interrupt - the requester's renewal, or this second
     // request - aborts the chain where it stands.
-    const bound: u64 = @intCast(browser_mod.BrowserHost.TabScriptAbort.microtask_bound_ns);
-    _ = clock.maybeFastForwardToWakeUp(.{ .ns = clock.monotonicNow().ns + bound });
+    _ = clock.maybeFastForwardToWakeUp(.{ .ns = clock.monotonicNow().ns + @as(u64, bound_ms) * std.time.ns_per_ms });
     const again = try fx.sendOnly("Runtime.terminateExecution", "{}", fx.page_session);
     const again_answer = try expectAnswer(&fx, again, "the second Runtime.terminateExecution");
     again_answer.deinit();
@@ -856,11 +856,28 @@ test "hung tab 16: a terminateExecution that comes before a Runtime.callFunction
     }
 }
 
+/// The promise jobs that a stop finds have `ms` from when it was asked for (`BrowserConfig.jobs_wait_ms`), and where the page has a process, as long as ever: a
+/// second. Who waits for their end has them wait until the job has said that it runs, and not for a time that it may not have begun in on a busy machine.
+fn jobsHave(fx: *Fixture, ms: i64) void {
+    const host = fx.browserHost() catch return;
+    std.Io.Threaded.mutexLockUncancelable(&host.script_abort.lock);
+    defer std.Io.Threaded.mutexUnlock(&host.script_abort.lock);
+    host.script_abort.microtasks_have_ns = ms * std.time.ns_per_ms;
+}
+
+/// A job that runs for `ms`, in a task of its own.
+fn laterJob(comptime ms: []const u8) []const u8 {
+    // wall-clock: lower bound: the job has to last longer than that bound, and load only lengthens it
+    return "{\"expression\":\"new Promise(done => setTimeout(() => Promise.resolve().then(() => { const until = performance.now() + " ++ ms ++ "; while (performance.now() < until) {} done('ran'); }), 0))\",\"awaitPromise\":true}";
+}
+
 test "hung tab 17: a terminateExecution covers the promise jobs that the script it met leaves, whether it ended the script or came at its last interrupt check; nothing after them" {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     var fx = try Fixture.open(gpa.allocator(), .{});
     defer fx.close();
+    const as_long_as_it_takes = @import("give_up").floor_ms;
+    jobsHave(&fx, as_long_as_it_takes);
     try fx.ok("Page.enable", "{}", fx.page_session);
     try fx.ok("Runtime.enable", "{}", fx.page_session);
 
@@ -873,7 +890,9 @@ test "hung tab 17: a terminateExecution covers the promise jobs that the script 
     const first_answer = try expectAnswer(&fx, first, "Runtime.terminateExecution");
     first_answer.deinit();
     try expectLog(&fx, fx.page_session, "job");
+    jobsHave(&fx, 1);
     try evaluateUntil(&fx, fx.page_session, "String(1 + 1)", "2");
+    jobsHave(&fx, as_long_as_it_takes);
 
     // A listener that returns after one more interrupt check, where the stop
     // is decided and comes too late for it (hung tab 14).
@@ -886,12 +905,12 @@ test "hung tab 17: a terminateExecution covers the promise jobs that the script 
     const handled = try fx.call("Page.handleJavaScriptDialog", "{\"accept\":true}", fx.page_session);
     handled.deinit();
     try expectLog(&fx, fx.page_session, "second job");
+    jobsHave(&fx, 1);
     try evaluateUntil(&fx, fx.page_session, "String(2 + 2)", "4");
 
     // The stop is over with that task: a later one runs as long as it likes,
     // past the bound that a checkpoint has.
-    // wall-clock: lower bound: the job has to last longer than that bound, a second, and load only lengthens it
-    const later = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"new Promise(done => setTimeout(() => Promise.resolve().then(() => { const until = performance.now() + 1500; while (performance.now() < until) {} done('ran'); }), 0))\",\"awaitPromise\":true}", fx.page_session);
+    const later = try fx.sendOnly("Runtime.evaluate", if (fx.own_host != null) comptime laterJob("300") else comptime laterJob("1500"), fx.page_session);
     const ran = try expectAnswer(&fx, later, "a job of a later task");
     defer ran.deinit();
     try testing.expectEqualStrings("ran", cdp.stringAt(ran.value, "result.result.value") orelse "");

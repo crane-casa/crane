@@ -354,7 +354,7 @@ pub const BrowserHost = struct {
         var config = given;
         const own_profile = try @import("Profile.zig").Profile.ofItsOwn(allocator, &config);
         defer if (own_profile) |profile| profile.release();
-        self.* = .{ .allocator = allocator, .config = config };
+        self.* = .{ .allocator = allocator, .config = config, .script_abort = .{ .microtasks_have_ns = @min(@as(i64, config.jobs_wait_ms) * std.time.ns_per_ms, ScriptAbort.microtask_bound_ns) } };
         self.beside = .{ .abort = &self.script_abort, .blocking = &self.script_abort.blocking };
         self.thread = try platform.spawnThread(.{ .name = .from("crane-browser"), .stack_size = stack_size, .qos = .user_interactive }, threadMain, self);
         self.started.wait();
@@ -2115,13 +2115,16 @@ pub const ScriptAbort = struct {
     /// Whether the agent's scripts are pages'. A worker's is asked for as `any_tab`: it is of no page, and its microtasks are nobody else's, so that
     /// none of them is waited for.
     of_pages: bool = true,
+    /// How long a request waits for the microtask checkpoint it found
+    /// running before it aborts the asked tab's microtask regardless
+    /// (`BrowserConfig.jobs_wait_ms`).
+    microtasks_have_ns: i64 = microtask_bound_ns,
 
     /// Whichever tab's script runs.
     pub const any_tab: u64 = 0;
     const max_requests = 16;
-    /// How long a request waits for the microtask checkpoint it found
-    /// running before it aborts the asked tab's microtask regardless.
-    pub const microtask_bound_ns: i64 = std.time.ns_per_s;
+    /// What `microtasks_have_ns` is where nobody says otherwise, and at most.
+    pub const microtask_bound_ns: i64 = @as(i64, (BrowserConfig{}).jobs_wait_ms) * std.time.ns_per_ms;
 
     /// Which script of its tab a request is for.
     const Script = union(enum) {
@@ -2179,7 +2182,7 @@ pub const ScriptAbort = struct {
     };
 
     fn microtaskWaitNs(self: *const ScriptAbort) i64 {
-        return if (self.of_pages) microtask_bound_ns else 0;
+        return if (self.of_pages) self.microtasks_have_ns else 0;
     }
 
     fn acquire(self: *ScriptAbort) void {

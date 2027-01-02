@@ -106,8 +106,8 @@ const SharedDevtoolsHandlers = struct {
 /// ends with it, so at once; one it does not (the console's own, which runs
 /// on after the server's stop) only once its script has held the thread a
 /// second (GH #130).
-fn stopAbortAfterMs(context: *const targets.Context) u32 {
-    return if (context.owned) 0 else 1000;
+fn stopAbortAfterMs(server: *const Server, context: *const targets.Context) u32 {
+    return if (context.owned) 0 else server.options.stop_wait_ms;
 }
 const worker_fetch_observer = @import("worker_fetch_observer.zig");
 
@@ -190,6 +190,8 @@ pub const Options = struct {
     busy_ms: i64 = 8_000,
     /// How long a page that was left so goes on at most. Then it ends as a page that somebody closes, whose script is stopped.
     unseen_ms: i64 = 30_000,
+    /// How long a script of the embedder's own Browser may keep the server from its end (`stop`): then it is stopped. That Browser goes on without the server.
+    stop_wait_ms: u32 = 1000,
 
     pub const Pipe = struct {
         read_fd: i32 = 3,
@@ -2078,7 +2080,7 @@ pub const Server = struct {
         if (!context.disposed) {
             context.disposed = true;
             self.endPagesIfEnding(context);
-            self.uninstallSide(context, stopAbortAfterMs(context));
+            self.uninstallSide(context, stopAbortAfterMs(self, context));
             if (context.owned) context.host.stop();
         }
         // Its Profile's slot lets go of the door first (a context's first
@@ -4911,7 +4913,7 @@ const StopTask = struct {
             c.door.close();
             if (!c.disposed) {
                 c.disposed = true;
-                server.uninstallSide(c, stopAbortAfterMs(c));
+                server.uninstallSide(c, stopAbortAfterMs(server, c));
                 if (c.owned) c.host.stop();
             }
         }
@@ -5068,7 +5070,7 @@ const Ending = struct {
 
     fn end(self: *const Ending, c: *targets.Context) void {
         const kept: ?*PageSession = if (self.kept) |k| (if (k.side == c.side) k.page else null) else null;
-        browser_side.uninstallAndWaitAborting(c.side, stopAbortAfterMs(c), kept, if (c.owned) &self.server.leaves else null);
+        browser_side.uninstallAndWaitAborting(c.side, stopAbortAfterMs(self.server, c), kept, if (c.owned) &self.server.leaves else null);
         if (c.owned) c.host.stop();
     }
 

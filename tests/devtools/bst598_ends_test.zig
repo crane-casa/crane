@@ -11,7 +11,8 @@ const testing = std.testing;
 const devtools = @import("devtools");
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
-const all_ways = @import("page_ways.zig").ways;
+const page_ways = @import("page_ways.zig");
+const all_ways = page_ways.ways;
 const Tab = @import("cmds1_tabs.zig").Tab;
 
 const pages = [_]events.Page{
@@ -20,7 +21,7 @@ const pages = [_]events.Page{
 };
 
 /// What takes the page's time: it says that it has begun, and does not come back.
-const loop = "console.log('begins'); for (;;);";
+const loop = "console.log('begins'); for (;;) (() => 0)();";
 /// (A job that returned the promise of the next one would keep them all: each would wait for the one behind it, a gigabyte of them in
 /// half a second on a quick machine; GitHub #2301.)
 const jobs = "console.log('begins'); const again = () => { Promise.resolve().then(again); }; again();";
@@ -47,8 +48,9 @@ const cases = [_]Case{
 test "a page that closes has one time for all that it does about it" {
     for (all_ways) |pages_in| {
         errdefer std.debug.print("the pages have {t}\n", .{pages_in});
-        var fx: events.Fixture = .{ .own_processes = pages_in == .processes };
-        try fx.start(.{}, &pages);
+        var fx: events.Fixture = .{ .own_processes = pages_in == .processes, .close_wait_ms = @import("give_up").floor_ms };
+        // (Promise jobs that do not end have their second in a page's process, which is told for longer than that, and less on a thread.)
+        try fx.start(.{ .jobs_wait_ms = if (pages_in == .processes) 1000 else 50 }, &pages);
         defer fx.stop();
         _ = try Tab.browser(&fx).ok("Target.setDiscoverTargets", .{ .discover = true });
         for (cases) |case| {
@@ -69,7 +71,10 @@ fn closes(fx: *events.Fixture, case: Case) !void {
     try page.runIn(world, case.script);
     const from = fx.rec.log.items.len;
     const asked = std.mem.eql(u8, case.method, "Page.close");
+    page_ways.hasTime(fx.server);
     _ = if (asked) try page.ok(case.method, .{}) else try browser.ok(case.method, .{ .targetId = page.target });
+    _ = try hearsLog(page, from, "begins");
+    page_ways.timeIsOver(fx.server);
     _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
     try testing.expectEqual(1, fx.rec.countEvents("Runtime.consoleAPICalled", page.session, from, &.{}));
 }
@@ -77,7 +82,7 @@ fn closes(fx: *events.Fixture, case: Case) !void {
 test "a page whose time is over loses the listeners that are left, and nothing of what it has done" {
     for (all_ways) |pages_in| {
         errdefer std.debug.print("the pages have {t}\n", .{pages_in});
-        var fx: events.Fixture = .{ .own_processes = pages_in == .processes };
+        var fx: events.Fixture = .{ .own_processes = pages_in == .processes, .close_wait_ms = @import("give_up").floor_ms };
         try fx.start(.{}, &pages);
         defer fx.stop();
         const browser: Tab = .browser(&fx);
@@ -90,9 +95,13 @@ test "a page whose time is over loses the listeners that are left, and nothing o
             try page.expect("ready", "(async () => { const q = indexedDB.open('last', 1); q.onupgradeneeded = () => q.result.createObjectStore('s'); " ++
                 "await new Promise((done, fail) => { q.onsuccess = done; q.onerror = fail; }); const cache = await caches.open('last'); " ++
                 "onpagehide = () => { localStorage.last = 'kept'; cache.put('/last', new Response('kept')); navigator.sendBeacon('/sent'); " ++
-                "const t = q.result.transaction('s', 'readwrite'); t.objectStore('s').put('kept', 'last'); t.commit(); for (;;); }; return 'ready'; })()");
+                "const t = q.result.transaction('s', 'readwrite'); t.objectStore('s').put('kept', 'last'); t.commit(); " ++ loop ++ " }; return 'ready'; })()");
+            _ = try page.ok("Runtime.enable", .{});
+            page_ways.hasTime(fx.server);
             const from = fx.rec.log.items.len;
             _ = if (std.mem.eql(u8, method, "Page.close")) try page.ok(method, .{}) else try browser.ok(method, .{ .targetId = page.target });
+            _ = try hearsLog(page, from, "begins");
+            page_ways.timeIsOver(fx.server);
             _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
             try other.expect("kept, kept, kept", "(async () => { const q = indexedDB.open('last', 1); const db = await new Promise((done, fail) => { q.onsuccess = () => done(q.result); q.onerror = fail; }); " ++
                 "const r = db.transaction('s').objectStore('s').get('last'); await new Promise((done) => { r.onsuccess = done; }); db.close(); " ++
@@ -107,7 +116,7 @@ test "a page whose time is over loses the listeners that are left, and nothing o
 test "a page whose question has taken its time has its end, and one that stays has its listeners as before" {
     for (all_ways) |pages_in| {
         errdefer std.debug.print("the pages have {t}\n", .{pages_in});
-        var fx: events.Fixture = .{ .own_processes = pages_in == .processes };
+        var fx: events.Fixture = .{ .own_processes = pages_in == .processes, .close_wait_ms = @import("give_up").floor_ms };
         try fx.start(.{}, &pages);
         defer fx.stop();
         const browser: Tab = .browser(&fx);
@@ -122,6 +131,7 @@ test "a page whose question has taken its time has its end, and one that stays h
         _ = try page.hears("Page.javascriptDialogOpening", from, &.{.{ .path = "params.type", .equals = "beforeunload" }});
         _ = try page.ok("Page.handleJavaScriptDialog", .{ .accept = false });
         _ = try hearsLog(page, from, "begins");
+        page_ways.thatIsOver(fx.server, page.target);
         try page.run("location.hash = 'stays'");
         _ = try hearsLog(page, from, "goes on");
         // Its user lets it go now.
@@ -129,6 +139,8 @@ test "a page whose question has taken its time has its end, and one that stays h
         _ = try page.ok("Page.close", .{});
         _ = try page.hears("Page.javascriptDialogOpening", from, &.{.{ .path = "params.type", .equals = "beforeunload" }});
         _ = try page.ok("Page.handleJavaScriptDialog", .{ .accept = true });
+        _ = try hearsLog(page, from, "begins");
+        page_ways.thatIsOver(fx.server, page.target);
         _ = try hearsLog(page, from, "ends");
         _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
     }
@@ -162,7 +174,7 @@ test "the word that a page's time is over stops no script of it once its user ha
 }
 
 fn hearsLate(pages_in: @import("page_ways.zig").Way) !void {
-    var fx: events.Fixture = .{ .own_processes = pages_in == .processes };
+    var fx: events.Fixture = .{ .own_processes = pages_in == .processes, .close_wait_ms = @import("give_up").floor_ms };
     try fx.start(.{}, &pages);
     defer fx.stop();
     const browser: Tab = .browser(&fx);
@@ -186,8 +198,11 @@ fn hearsLate(pages_in: @import("page_ways.zig").Way) !void {
     try testing.expectEqualStrings("200 4999950000", cdp.stringAt(answer, "result.result.value") orelse "");
     // A script without an end keeps it from being asked again.
     from = fx.rec.log.items.len;
-    _ = try page.tell("Runtime.evaluate", .{ .expression = "for (;;);" });
+    _ = try page.ok("Runtime.enable", .{});
+    _ = try page.tell("Runtime.evaluate", .{ .expression = loop });
+    _ = try hearsLog(page, from, "begins");
     _ = try page.ok("Page.close", .{});
+    page_ways.thatIsOver(fx.server, page.target);
     _ = try page.hears("Page.javascriptDialogOpening", from, &.{.{ .path = "params.type", .equals = "beforeunload" }});
     _ = try page.ok("Page.handleJavaScriptDialog", .{ .accept = true });
     _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});

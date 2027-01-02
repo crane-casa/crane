@@ -147,11 +147,11 @@ test "what a page asks while a client takes it elsewhere is answered no, and no 
 }
 
 test "a page whose script never ends, and one that asks without end, are taken elsewhere by a navigation, a reload and a history step" {
-    var fx: events.Fixture = .{ .limits = .{ .busy_ms = 1000 } };
+    var fx: events.Fixture = .{ .limits = .{ .busy_ms = 100 } };
     try fx.start(.{}, &pages);
     defer fx.stop();
     const page: Tab = .first(&fx);
-    for ([_][]const u8{ "for (;;) alert('?')", "console.log('runs'); for (;;);" }) |script| for (ways) |way| {
+    for ([_][]const u8{ "for (;;) alert('?')", "console.log('runs'); for (;;) (() => 0)();" }) |script| for (ways) |way| {
         errdefer std.debug.print("{s} beside {s}\n", .{ way.method, script });
         try arrive(page);
         // Beside a script that runs nothing is answered but what stops it.

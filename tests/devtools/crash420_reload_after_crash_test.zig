@@ -48,7 +48,7 @@ const ways = page_ways.ways;
 const Parsed = std.json.Parsed(std.json.Value);
 
 const mb = 1024 * 1024;
-const memory_limit = 48 * mb;
+const memory_limit = 24 * mb;
 
 const page_url = "data:text/html,<title>page</title><p>page";
 const other_url = "data:text/html,<title>other</title><p>other";

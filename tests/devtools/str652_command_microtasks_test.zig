@@ -52,7 +52,7 @@ fn isTrue(fx: *Fixture, comptime condition: []const u8) !bool {
 /// its microtasks. On a busy machine that happens now and then (GitHub #2444), and here for sure. So who asks looks whether they ran, and asks again where
 /// they did not. `name`: the page's note that it has been so.
 fn heldBackOnce(comptime name: []const u8) []const u8 {
-    return "if (!window." ++ name ++ ") { window." ++ name ++ " = true; for (;;); } ";
+    return "if (!window." ++ name ++ ") { window." ++ name ++ " = true; for (;;) (() => 0)(); } ";
 }
 
 test "#803: the microtasks of a command's script run before its answer, which sees what they did" {
@@ -81,7 +81,7 @@ test "#803: a command's timeout ends a loop its microtasks come to, and the page
     const asking: give_up.Deadline = .default();
     // Awaited: its promise never settles, so it has no answer.
     while (true) {
-        const stopped = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"" ++ comptime heldBackOnce("one") ++ "(async () => { await 0; window.ran = 9; for (;;); })()\",\"timeout\":40,\"awaitPromise\":true}", fx.page_session);
+        const stopped = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"" ++ comptime heldBackOnce("one") ++ "(async () => { await 0; window.ran = 9; for (;;) (() => 0)(); })()\",\"timeout\":40,\"awaitPromise\":true}", fx.page_session);
         if (!try isTrue(&fx, "window.ran === 9")) {
             if (asking.on("a microtask that begins before its command's time is over")) continue;
             return error.NeverRan;
@@ -93,7 +93,7 @@ test "#803: a command's timeout ends a loop its microtasks come to, and the page
     // ran, and what was queued behind it never does.
     while (true) {
         _ = fx.client.?.dropQueued("Runtime.consoleAPICalled");
-        const r = try fx.call("Runtime.evaluate", "{\"expression\":\"" ++ comptime heldBackOnce("two") ++ "Promise.resolve().then(() => { console.log('before'); window.logged = 1; }); Promise.resolve().then(() => { for (;;); }); Promise.resolve().then(() => console.log('behind')); 'x'\",\"timeout\":40}", fx.page_session);
+        const r = try fx.call("Runtime.evaluate", "{\"expression\":\"" ++ comptime heldBackOnce("two") ++ "Promise.resolve().then(() => { console.log('before'); window.logged = 1; }); Promise.resolve().then(() => { for (;;) (() => 0)(); }); Promise.resolve().then(() => console.log('behind')); 'x'\",\"timeout\":40}", fx.page_session);
         defer r.deinit();
         const logged = fx.client.?.dropQueued("Runtime.consoleAPICalled");
         if (!try isTrue(&fx, "window.logged === 1")) {
@@ -117,7 +117,7 @@ test "#803: a mutation observer whose notification was queued behind a loop that
     try fx.ok("Runtime.evaluate", "{\"expression\":\"window.seen = 0; new MutationObserver((r) => { seen += r.length; }).observe(document, { childList: true, subtree: true });\"}", fx.page_session);
     const asking: give_up.Deadline = .default();
     while (true) {
-        const r = try fx.call("Runtime.evaluate", "{\"expression\":\"" ++ comptime heldBackOnce("three") ++ "Promise.resolve().then(() => { document.body.append('x'); for (;;); }); 'x'\",\"timeout\":40}", fx.page_session);
+        const r = try fx.call("Runtime.evaluate", "{\"expression\":\"" ++ comptime heldBackOnce("three") ++ "Promise.resolve().then(() => { document.body.append('x'); for (;;) (() => 0)(); }); 'x'\",\"timeout\":40}", fx.page_session);
         defer r.deinit();
         if (!try isTrue(&fx, "document.body.lastChild?.data === 'x'")) {
             if (asking.on("a microtask that begins before its command's time is over")) continue;
