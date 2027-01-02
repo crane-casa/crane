@@ -62,7 +62,9 @@ pub const Options = struct {
     rides: bool = false,
     /// Which web tests ran beside main and what they said.
     web: []const u8 = "",
-    /// Why they are fewer than the plan's, or none.
+    /// Which reference tests, and what they said.
+    reference: []const u8 = "",
+    /// Why either kind is fewer than the plan's, or none.
     web_less: []const u8 = "",
 };
 
@@ -1521,6 +1523,63 @@ test "the plan of the web tests stands at the start, and whoever ran fewer says 
             try testing.expectEqual(0, ended);
             try lane.expectSaid(" is handed in");
             const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/w{d}.json", .{ lane.settings.ready, i }), arena, .unlimited);
+            try testing.expectEqualStrings(say.paper, (try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).web);
+        }
+    }
+}
+
+test "a change that reaches what is drawn has folders of reference tests in its plan too, and a hand-in says what both kinds said" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    const r = &lane.repository;
+    try r.do(&.{ "switch", "-q", "main" });
+    try lane.write("tools/merge_gate_ab_dirs.txt", "src/csp/**\tcss/css-text/\twhy\nsrc/picture/print/**\tfetch/api/\twhy\nsrc/picture/**\tcss/css-text/,fetch/api/\twhy\nsrc/**\t*\twhy\n");
+    try lane.write("tests/wpt_reference_guard.txt", "# 2 tests\n/css/css-text/a.html\n/svg/b.html\tempty\n");
+    _ = try r.commit("the map", 1_700_000_250);
+    const plan_ = "the reference tests that this change reaches: css/css-text (src/picture/a.zig)";
+    const scripts = "css/css-text, fetch/api: nothing lost";
+    const Say = struct { web: []const u8 = scripts, reference: []const u8 = "", less: []const u8 = "", lacks: ?[]const u8 = null, paper: []const u8 = "" };
+    const Case = struct { path: []const u8, plan: ?[]const u8, says: []const Say };
+    for ([_]Case{
+        .{ .path = "src/picture/a.zig", .plan = plan_, .says = &.{
+            .{ .lacks = "css/css-text" },
+            .{ .reference = "css/css-text/text-spacing-trim: none lost", .lacks = "css/css-text" },
+            .{ .reference = "css/css-text/: none lost", .paper = scripts ++ "; reference tests: css/css-text/: none lost" },
+            .{ .less = "no letter moves", .paper = scripts ++ "; reference tests: none ran, and the plan has css/css-text: no letter moves" },
+            .{ .reference = "12 tests: none lost", .less = "no letter moves", .paper = scripts ++ "; reference tests: 12 tests: none lost; fewer than the plan, without css/css-text: no letter moves" },
+        } },
+        .{ .path = "src/dom/style/engine.zig", .plan = "the reference tests that this change reaches: the whole list (src/dom/style/engine.zig)", .says = &.{
+            .{ .web = "the whole list: nothing lost", .reference = "css: none lost", .lacks = "the whole list" },
+            .{ .web = "the whole list: nothing lost", .reference = "the whole list: none lost", .paper = "the whole list: nothing lost; reference tests: the whole list: none lost" },
+        } },
+        // What its folders have are script tests alone.
+        .{ .path = "src/picture/print/a.zig", .plan = null, .says = &.{.{ .web = "fetch/api: nothing lost", .paper = "fetch/api: nothing lost" }} },
+        // It draws nothing.
+        .{ .path = "src/csp/a.zig", .plan = null, .says = &.{.{ .web = "css/css-text: nothing lost", .paper = "css/css-text: nothing lost" }} },
+    }, 0..) |case, i| {
+        try r.do(&.{ "switch", "-q", "-c", try std.fmt.allocPrint(arena, "lane/r{d}", .{i}), "main" });
+        try lane.write(case.path, "x\n");
+        lane.tip = try r.commit("a change", 1_700_000_300 + @as(i64, @intCast(i)));
+        const message = try lane.message();
+        var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{} };
+        defer fake.deinit();
+        _ = try lane.prove_(&fake, .{ .no_red = "x" });
+        if (case.plan) |words| try lane.expectSaid(words) else try testing.expect(std.mem.find(u8, lane.text.written(), "reference tests") == null);
+        for (case.says) |say| {
+            errdefer std.debug.print("{s}, --web='{s}' --reference='{s}' --web-less='{s}':\n{s}\n", .{ case.path, say.web, say.reference, say.less, lane.text.written() });
+            const ended = try lane.prove_(&fake, .{ .no_red = "x", .message = message, .web = say.web, .reference = say.reference, .web_less = say.less });
+            if (say.lacks) |lacks| {
+                try testing.expectEqual(1, ended);
+                try lane.expectSaid(try std.fmt.allocPrint(arena, "--reference names no run of {s}", .{lacks}));
+                continue;
+            }
+            try testing.expectEqual(0, ended);
+            const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/r{d}.json", .{ lane.settings.ready, i }), arena, .unlimited);
             try testing.expectEqualStrings(say.paper, (try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).web);
         }
     }
