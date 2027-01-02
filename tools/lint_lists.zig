@@ -7,7 +7,7 @@
 //! what a list is:
 //! - docs/deviations.md: a table whose rows each speak of another thing;
 //! - docs/lessons/README.md: no lesson twice, and none whose file is gone;
-//! - tests/wpt_0_1_worklist.txt, tests/wpt_guard.txt: each path once, in order;
+//! - tests/wpt_0_1_worklist.txt, tests/wpt_guard.txt: each path once, in order (a number may stand behind a tab);
 //! - tests/platform/protocol_functions.txt: each name once, in order.
 //!
 //! `zig build lint-lists -- --update` puts right what needs no thought: a line that is
@@ -138,7 +138,7 @@ fn linesOf(arena: Allocator, text: []const u8) !std.StringHashMapUnmanaged(void)
 /// What names an entry; null for a line that is none.
 fn keyOf(kind: Kind, line: []const u8) ?[]const u8 {
     switch (kind) {
-        .paths => return if (line.len == 0 or line[0] == '#') null else line,
+        .paths => return if (line.len == 0 or line[0] == '#') null else line[0 .. std.mem.findScalar(u8, line, '\t') orelse line.len],
         .departures => return if (std.mem.startsWith(u8, line, "| ") and !std.mem.startsWith(u8, line, "| Area | ")) line else null,
         .lessons => {
             if (!std.mem.startsWith(u8, line, "- [")) return null;
@@ -285,6 +285,8 @@ test "a lesson once, a path once and in order, and no mark of a conflict" {
     try expectProblems(.paths, "# head\na/b.html\na/c.html\n", &.{});
     try expectProblems(.paths, "# head\na/c.html\na/b.html\na/c.html\n", &.{ 3, 4 });
     try expectProblems(.paths, "<<<<<<< HEAD\n", &.{1});
+    // A merge that took both sides of a file's number.
+    try expectProblems(.paths, "a/b.html\na/c.html\t21\na/c.html\t22\na/d.html\n", &.{3});
 }
 
 test "tidy: what needs no thought, and nothing else" {
