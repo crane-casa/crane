@@ -31,7 +31,7 @@ const Way = struct {
 /// A loop that hears of no end.
 const small_arrays = "const keep = []; for (;;) keep.push(new Array(100).fill(0))";
 /// The same, which keeps nothing until V8 has optimized it.
-const small_arrays_later = "const keep = []; for (let i = 0; ; i++) { if (i < 3e5) keep.length = 0; keep.push(new Array(100).fill(0)); }";
+const small_arrays_later = "const keep = []; for (let i = 0; ; i++) { if (i < 3e5) keep.length = 0; keep.push(new Array(100).fill(0.5)); }";
 
 fn endsAlone(way: Way) !void {
     if (!ends.supported) return error.SkipZigTest;
