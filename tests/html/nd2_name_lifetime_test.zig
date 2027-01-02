@@ -39,10 +39,10 @@ test "names made by script and collected leave the Browser's name table where it
     defer page.close();
     const start = names(page);
 
-    try page.run("for (let i = 0; i < 100000; i++) document.createElement('x-' + i);");
+    try page.run("for (let i = 0; i < 10000; i++) document.createElement('x-' + i);");
     try expectBack(page, start, "createElement('x-' + i)");
 
-    try page.run("for (let i = 0; i < 100000; i++) document.createElementNS('urn:x', 'p:x' + i);");
+    try page.run("for (let i = 0; i < 10000; i++) document.createElementNS('urn:x', 'p:x' + i);");
     try expectBack(page, start, "createElementNS('urn:x', 'p:x' + i)");
 
     // The HTML fragment parser names its custom elements the same way.

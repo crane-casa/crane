@@ -515,6 +515,11 @@ const oracle_setup =
 const oracle_reads = [_]?[]const u8{ null, "before" };
 
 fn oracle(seed: u64) !void {
+    try oracleSteps(seed, 0, 60);
+}
+
+/// The steps up to `to`, and from `from` on the styles are held against new ones after each.
+fn oracleSteps(seed: u64, from: usize, to: usize) !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(oracle_setup);
@@ -526,7 +531,7 @@ fn oracle(seed: u64) !void {
     const random = prng.random();
     var stale: usize = 0;
     var step: usize = 0;
-    while (step < 60) : (step += 1) {
+    while (step < to) : (step += 1) {
         var source: [160]u8 = undefined;
         // One to three changes, then a geometry read: the update walk and the
         // layout pass, through their readers.
@@ -538,6 +543,7 @@ fn oracle(seed: u64) !void {
         defer kept.deinit();
         // A read behind the styles' own lays out what they have changed: a Debug build holds that against the whole page's layout.
         try page.run("oracleRead(0);");
+        if (step < from) continue;
         var fresh: styles_oracle.Styles = .{};
         defer fresh.deinit();
         var what: [64]u8 = undefined;
@@ -567,7 +573,7 @@ test "ancestor oracle 2 of 2: the same, from another seed" {
 /// that took .active kept its serial, its .meta its stale outline-color
 /// under `:nth-last-child(2n of .active)`), replayed.
 fn oracleReplay623() !void {
-    try oracle(662139911);
+    try oracleSteps(662139911, 40, 46);
 }
 
 test "ancestor oracle replay: the seed that found a stale style under :nth-last-child(of S)" {

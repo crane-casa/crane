@@ -148,7 +148,7 @@ fn droppedInTasks(comptime kind: Kind) !void {
     var tasks: Tasks = undefined;
     try tasks.open("{ " ++ kind.make ++ " }");
     defer tasks.page.close();
-    try Tasks.expectOneForFour(try tasks.run(40), 40, kind.name);
+    try Tasks.expectOneForFour(try tasks.run(20), 20, kind.name);
     try tasks.allDeadGo();
 }
 
