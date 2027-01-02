@@ -403,6 +403,7 @@ tmp/nightly/, `latest` and `index.tsv`), and each runs by hand with `test` or
   That second run has only the tests that asked the runner which way it is
   (`pagesHaveProcesses`, which the shared fixtures ask), and those that did not
   pass in the first: whoever never asks does the same both times (GitHub #2662).
+  With `-Dlaunch-seed=random` it takes the seed that the first one drew.
   `-Dpage-processes-all` has them all, and fails where one that never asked
   differs.
 
