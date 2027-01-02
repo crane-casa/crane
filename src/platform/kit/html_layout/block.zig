@@ -3009,9 +3009,12 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
     }
     const height: ?f64 = if (style_mod.contentSize(style, style.height, available.height, extra_v)) |h| style_mod.clamp(style, h, style.min_height, style.max_height, available.height, extra_v) else null;
     const own = style_mod.contentSize(style, style.width, available.width, extra_h);
-    const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style) or holdsTable(ctx.tree, child) or crossesLines(style) or (isOfContents(asksAcross(ctx.tree, box)) and (style.aspect_ratio <= 0 or height == null))));
+    // (One that is to `stretch` is as wide as there is room for it, whatever is in it, its alignment and its ratio say: so its layout has it, and Chrome 159. Firefox 162 has `-moz-available` in its place, which it
+    // puts below the float.)
+    const stretches = style.width.kind == .stretch;
+    const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style) or holdsTable(ctx.tree, child) or (!stretches and (crossesLines(style) or (isOfContents(asksAcross(ctx.tree, box)) and (style.aspect_ratio <= 0 or height == null))))));
     const sizes: ?Intrinsic = if (asks) try widthsAs(ctx, .{ .box = child, .height = height, .quirk_height = height }) else null;
-    const width = own orelse if (sizes) |of| (if (style.width.kind == .max_content) of.max else if (style.width.says_room) ofContents(of, style_mod.roomToFit(style, style.width, available.width, extra_h, 0, 0), .fit_content) else of.min) else if (style.aspect_ratio > 0 and height != null) ratioWidth(style, height.?, extra_h, extra_v) else narrowest: {
+    const width = own orelse if (sizes) |of| (if (style.width.kind == .max_content) of.max else if (style.width.says_room) ofContents(of, style_mod.roomToFit(style, style.width, available.width, extra_h, 0, 0), .fit_content) else of.min) else if (style.aspect_ratio > 0 and height != null and !stretches) ratioWidth(style, height.?, extra_h, extra_v) else narrowest: {
         // One whose width is automatic is so wide at the least that it and its margins come to nothing (CSS 2 10.3.3): with negative ones it does not fit where that is more than there is
         // (WPT css/CSS2/floats/floats-wrap-bfc-with-margin-001.html; Chrome, Firefox and Safari).
         const sides = style_mod.margins(style, available.width);
