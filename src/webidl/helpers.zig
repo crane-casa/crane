@@ -100,6 +100,7 @@ pub fn isExposedIn(comptime T: type, scope: GlobalScope) bool {
         const Meta = T.Meta;
 
         // Fast path: check exposed_in_all_contexts flag first
+        // hasdecl: codegen writes it pub into a generated interface's Meta (codegen/writer.zig).
         if (@hasDecl(Meta, "exposed_in_all_contexts")) {
             if (Meta.exposed_in_all_contexts) {
                 return true;
@@ -107,6 +108,7 @@ pub fn isExposedIn(comptime T: type, scope: GlobalScope) bool {
         }
 
         // Check extended_attributes for [Exposed] attribute
+        // hasdecl: as above.
         if (@hasDecl(Meta, "extended_attributes")) {
             return checkExposedAttribute(Meta.extended_attributes, scope);
         }
@@ -124,6 +126,41 @@ pub fn isExposedIn(comptime T: type, scope: GlobalScope) bool {
     }
 
     return false;
+}
+
+/// The global scopes that `T` is exposed in: `isExposedIn` of each, with its
+/// [Exposed] read once. (The bindings ask it of every interface, and ten
+/// questions of each took the compiler more than a second for each program,
+/// GitHub #2611.)
+pub fn exposureOf(comptime T: type) std.EnumSet(GlobalScope) {
+    comptime {
+        const Meta = T.Meta;
+        // hasdecl: codegen writes both pub into a generated interface's Meta (codegen/writer.zig).
+        if (@hasDecl(Meta, "exposed_in_all_contexts") and Meta.exposed_in_all_contexts) return .full;
+        // hasdecl: as above.
+        if (!@hasDecl(Meta, "extended_attributes")) return .empty;
+        for (Meta.extended_attributes) |attr| {
+            if (!std.mem.eql(u8, attr.name, "Exposed")) continue;
+            const Value = @TypeOf(attr.value);
+            if (@typeInfo(Value) != .@"struct") return .empty;
+            if (@hasField(Value, "identifier")) return scopesOf(attr.value.identifier);
+            if (!@hasField(Value, "identifier_list")) return .empty;
+            var all: std.EnumSet(GlobalScope) = .empty;
+            for (attr.value.identifier_list) |identifier| all.setUnion(scopesOf(identifier));
+            return all;
+        }
+        return .empty;
+    }
+}
+
+/// The scopes that an identifier of [Exposed] stands for.
+fn scopesOf(comptime identifier: []const u8) std.EnumSet(GlobalScope) {
+    comptime {
+        if (std.mem.eql(u8, identifier, "*")) return .full;
+        var all: std.EnumSet(GlobalScope) = .empty;
+        for (std.enums.values(GlobalScope)) |scope| if (scope.matchesExposure(identifier)) all.insert(scope);
+        return all;
+    }
 }
 
 /// Helper to check [Exposed] attribute in an extended_attributes tuple

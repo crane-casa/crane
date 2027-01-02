@@ -693,7 +693,8 @@ test "an abort inside a listener the binding dispatched to leaves no handle and 
     try begun.define(try v8.context_manager.getOrCreate(test_context.?, realm_allocator.allocator()));
     try std.testing.expectEqual(@as(i32, 1), try scriptInt(
         \\globalThis.abortTarget = new EventTarget();
-        \\abortTarget.addEventListener('spin', () => { begun(); for (;;) {} });
+        // (A call hears of the abort as it begins. An empty loop goes on for some hundred million instructions first.)
+        \\abortTarget.addEventListener('spin', () => { begun(); for (;;) (() => {})(); });
         \\1
     ));
     const body = "abortTarget.dispatchEvent(new Event('spin')); 1";

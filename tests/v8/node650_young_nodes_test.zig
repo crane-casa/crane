@@ -33,6 +33,7 @@ const ffi = v8.ffi;
 const layout = v8.v8_layout;
 const test_process = @import("test_process.zig");
 const page_mod = @import("evt657_page.zig");
+const every_allocation = @import("every_allocation.zig");
 const Page = page_mod.Page;
 const ok = page_mod.ok;
 const DeferredTeardown = runtime.gc.DeferredTeardown;
@@ -415,30 +416,37 @@ test "node650: a wrapper that a native algorithm makes while V8 collects is as g
     defer queue.deinit();
     var page = try Page.makeWithQueue(.{}, &queue);
     defer page.end();
+    try every_allocation.install(page.realm);
     try ok(page.realm,
-        \\globalThis.root = document.createElement('div'); for (let i = 0; i < 3000; i++) root.appendChild(document.createElement('i')).title = 't' + i;
+        \\globalThis.root = document.createElement('div'); for (let i = 0; i < 1000; i++) root.appendChild(document.createElement('i')).title = 't' + i;
         \\globalThis.host = document.createElement('div'); host.attachShadow({ mode: 'open' }).appendChild(document.createElement('slot'));
-        \\globalThis.many = '<i></i>'.repeat(1000); 'ok'
+        \\globalThis.many = '<i></i>'.repeat(1000);
+        // Each of `times` calls of `work` finds so much room in V8's young generation that a collection comes in it, and a little later in each.
+        \\globalThis.collected = (times, step, work) => {
+        \\  for (let r = 0; r < times; r++) {
+        \\    if (!leave(r * step)) throw new Error('no room of ' + r * step);
+        \\    const last = collections(); work(r);
+        \\    if (collections() === last) throw new Error('no collection came in round ' + r);
+        \\  }
+        \\  return 'ok';
+        \\}; 'ok'
     );
     for ([_][]const u8{
         // A thousand wrappers in one call, of nodes that had none, and little else is made: V8 collects in the middle of one.
-        "for (let r = 0; r < 150; r++) { host.innerHTML = many; const all = host.shadowRoot.firstChild.assignedNodes(); if (all.length !== 1000 || new Set(all).size !== 1000 || all[0] !== host.firstChild || all[999] !== host.lastChild) throw new Error('slot'); }",
-        "for (let r = 0; r < 200; r++) { const all = [...root.childNodes]; if (all.length !== 3000 || all[2999].title !== 't2999') throw new Error('list'); }",
-        // (10 MB of arrays: more than V8's young generation, whatever that has grown to.)
-        "for (let r = 0; r < 160; r++) { const all = root.querySelectorAll('i'); new Array(16000).fill(r); if (all[2999] !== root.lastChild || all[0] !== root.firstChild) throw new Error('query'); }",
+        "host.innerHTML = many; let all; collected(12, 2400, () => { host.innerHTML = many; all = host.shadowRoot.firstChild.assignedNodes(); if (all.length !== 1000 || new Set(all).size !== 1000 || all[0] !== host.firstChild || all[999] !== host.lastChild) throw new Error('slot'); })",
+        "collected(10, 1600, () => { const all = [...root.childNodes]; if (all.length !== 1000 || all[999].title !== 't999') throw new Error('list'); })",
+        "collected(12, 1600, () => { const all = root.querySelectorAll('i'); if (all[999] !== root.lastChild || all[0] !== root.firstChild || [...all].some((c) => c.parentNode !== root)) throw new Error('query'); })",
         // A callback of the page's between two of them, which collects.
-        "for (let r = 0; r < 40; r++) { let n = 0; root.childNodes.forEach((c, i) => { if (c.title !== 't' + i) throw new Error('each'); n += [i, [i], { i }].length; }); if (n !== 9000) throw new Error('n'); }",
-        "for (let r = 0; r < 8; r++) { const w = document.createTreeWalker(root, 1, (c) => { new Array(64).fill(c); return 1; }); let n = 0; while (w.nextNode()) if (w.currentNode.title !== 't' + n++) throw new Error('walk'); if (n !== 3000) throw new Error('n'); }",
+        "collected(8, 12000, () => { let n = 0; root.childNodes.forEach((c, i) => { if (c.title !== 't' + i) throw new Error('each'); n += [i, [i], { i }].length; }); if (n !== 3000) throw new Error('n'); })",
+        "collected(4, 30000, () => { const w = document.createTreeWalker(root, 1, (c) => { new Array(64).fill(c); return 1; }); let n = 0; while (w.nextNode()) if (w.currentNode.title !== 't' + n++) throw new Error('walk'); if (n !== 1000) throw new Error('n'); })",
         // Copies, which a wrapper of the root alone keeps.
-        "for (let r = 0; r < 30; r++) { const copy = root.cloneNode(true); let n = 0; for (const c of copy.childNodes) if (c.title !== 't' + n++) throw new Error('copy'); if (n !== 3000) throw new Error('n'); }",
+        "collected(10, 2400, () => { const copy = root.cloneNode(true); let n = 0; for (const c of copy.childNodes) if (c.title !== 't' + n++) throw new Error('copy'); if (n !== 1000) throw new Error('n'); })",
         // The node an object is made of, and what the call returns, before anything has a handle.
-        "let last = null; for (let i = 0; i < 60000; i++) { const n = document.createElement('u'); n.append(document.createTextNode('x' + i), last ?? 'none'); last = n.firstChild; if (last.data !== 'x' + i) throw new Error('append'); }",
+        "let last = null; collected(200, 8, (r) => { for (let i = r * 20; i < r * 20 + 20; i++) { const n = document.createElement('u'); n.append(document.createTextNode('x' + i), last ?? 'none'); last = n.firstChild; if (last.data !== 'x' + i) throw new Error('append'); } })",
     }) |work| {
         errdefer std.debug.print("{s}\n", .{work});
-        const before = try counter("minor_gc_count");
         var source: [512]u8 = undefined;
-        try ok(page.realm, try std.fmt.bufPrint(&source, "{s} 'ok'", .{work}));
-        try testing.expect(try counter("minor_gc_count") > before);
+        try ok(page.realm, try std.fmt.bufPrint(&source, "{{ {s}; }} 'ok'", .{work}));
         safePoint(&page);
     }
 }
@@ -755,6 +763,8 @@ const Agent = struct {
             errdefer std.debug.print("seed {d}, round {d}\n", .{ self.seed, round });
             var source: [64]u8 = undefined;
             const realm = if (random.uintLessThan(u8, 3) == 0) frame orelse page else page;
+            // In every other round a collection comes in the middle of what the page does, and not behind it alone.
+            if (random.boolean()) _ = ffi.v8_test_Isolate_LeaveYoung(isolate, 8 * random.uintLessThan(u32, 8192));
             try self.eval(realm, try std.fmt.bufPrint(&source, "walk({d}, 300)", .{random.int(u31)}));
             switch (random.uintLessThan(u8, 12)) {
                 0, 1 => if (frame) |gone| {
@@ -802,8 +812,9 @@ const Agent = struct {
         \\  };
         \\  const numberOf = (node) => node.nodeType === 1 ? node.getAttribute('n') : node.data.slice(1);
         \\  const mark = (node) => {
-        \\    const n = numberOf(node);
-        \\    switch (upTo(5)) {
+        \\    const n = numberOf(node), kind = upTo(5);
+        \\    if (kind !== 1 && kind !== 2) marked.add(n);
+        \\    switch (kind) {
         \\      case 0: node.mark = n; break;
         \\      case 1: if (!marks.has(node)) marks.set(node, n); break;
         \\      case 2: node.addEventListener('x', () => { heard = n; }); node.listens = n; break;
@@ -811,11 +822,11 @@ const Agent = struct {
         \\      case 4: node.self = node; node.mark = n; break;
         \\    }
         \\  };
-        \\  let heard = null;
+        \\  let heard = null; const marked = new Set();
         \\  const check = (node) => {
         \\    const n = numberOf(node);
         \\    if (n === null || n === undefined) fail(`a node without its number: ${node.nodeName}`);
-        \\    if (node.mark !== undefined && node.mark !== n) fail(`node ${n} is marked ${node.mark}`);
+        \\    if (node.mark !== (marked.has(n) ? n : undefined)) fail(`node ${n} is marked ${node.mark}`);
         \\    if (marks.has(node) && marks.get(node) !== n) fail(`node ${n} is the key of ${marks.get(node)}`);
         \\    if (node.self !== undefined && node.self !== node) fail(`node ${n} is another object`);
         \\    if (node.listens !== undefined && !globalThis.silent) { heard = null; node.dispatchEvent(new Event('x')); if (heard !== null && heard !== n) fail(`node ${n} heard ${heard}`); }
@@ -832,9 +843,9 @@ const Agent = struct {
         \\        case 4: { const node = some(); if (node) node.remove(); break; }
         \\        case 5: { const node = held[upTo(held.length)] ?? some(); if (node) mark(node); break; }
         \\        case 6: { const node = held[upTo(held.length)] ?? some(); if (node) check(node); break; }
-        \\        case 7: for (let j = upTo(200); j >= 0; j--) make().nodeType; break;
+        \\        case 7: for (let j = upTo(upTo(8) ? 20 : 200); j >= 0; j--) make().nodeType; break;
         \\        case 8: { const node = held[upTo(held.length)]; const to = some(); if (node && to && to.nodeType === 1 && !node.contains(to)) to.insertBefore(node, to.childNodes[upTo(to.childNodes.length + 1)] ?? null); break; }
-        \\        case 9: { let garbage = []; for (let j = upTo(400); j >= 0; j--) garbage.push({ j, a: [j] }); break; }
+        \\        case 9: { let garbage = []; for (let j = upTo(100); j >= 0; j--) garbage.push({ j, a: [j] }); break; }
         \\        case 10: if (root.childNodes.length > 40) { root.textContent = ''; } else { const all = root.getElementsByTagName('p'); for (let j = 0; j < all.length; j++) check(all[j]); } break;
         \\      }
         \\    }

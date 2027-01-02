@@ -87,15 +87,22 @@ fn goThrough(all: []const Way, states: []const Before, whats: []const []const u8
         \\globalThis.whole = () => { collectAt(1, true); comes(); };
         \\globalThis.young = () => { collectAt(1, false); comes(); };
         \\globalThis.marks = () => { markAt(1); comes(); };
-        // It is the same object, with what the page puts on it, behind a young collection and a full one.
-        \\globalThis.stays = (got) => { const one = Array.isArray(got) ? got[0] : got; one.mark = keep; const hold = [one]; young(); whole(); return hold[0].mark === keep; };
+        // It is the same object, with what the page puts on it, behind a young collection and a full one, which is the one that comes
+        // before the next place, where one does (`first_whole`). Each is asked once more when the call is done with.
+        \\globalThis.held = []; globalThis.first_whole = false;
+        \\globalThis.stays = (got) => { const one = Array.isArray(got) ? got[0] : got; one.mark = { of: one }; held.push(one); young(); if (!first_whole) whole(); return held.at(-1).mark.of === one; };
+        \\globalThis.stayed = () => { const all = held; held = []; whole(); return all.length > 0 && all.every((one) => one.mark.of === one) ? 'ok' : 'an object was lost'; };
         \\'ok'
     );
     for (all) |way| for (states) |before| for (whats) |what| {
         var buffer: [2048]u8 = undefined;
         fixture.ok(page.realm, try std.fmt.bufPrint(&buffer,
-            \\everyPlace({{ {s}, make: () => ({s}), before: () => {{ {s}; }}, call: (made) => {s}, right: (made, got) => ({s}) && stays(got), least: 0 }})
-        , .{ what, way.make, before.script, way.call, way.right })) catch |err| {
+            \\first_whole = {}; everyPlace({{ {s}, make: () => ({s}), before: () => {{ {s}; }}, call: (made) => {s}, right: (made, got) => ({s}) && stays(got), least: 0 }})
+        , .{ std.mem.startsWith(u8, before.script, "whole()"), what, way.make, before.script, way.call, way.right })) catch |err| {
+            std.debug.print("{s}, {s}, {s}\n", .{ way.call, before.says, what });
+            return err;
+        };
+        fixture.ok(page.realm, "stayed()") catch |err| {
             std.debug.print("{s}, {s}, {s}\n", .{ way.call, before.says, what });
             return err;
         };
