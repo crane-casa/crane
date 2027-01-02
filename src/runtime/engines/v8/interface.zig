@@ -49,6 +49,7 @@ const window_properties = @import("window_properties.zig");
 const value_operations = @import("value_operations.zig");
 const webidl_conversions = @import("webidl_conversions.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
+const rows_by_name = runtime.rows_by_name;
 const direct_members = @import("direct_members.zig");
 const found_iterator = @import("found_iterator.zig");
 const held_objects = @import("held_objects.zig");
@@ -1765,28 +1766,25 @@ pub fn freeBufferSourceArg(comptime T: type, allocator: std.mem.Allocator, arg: 
 /// lists them in `promise_returning` (WebIDL 3.7.6).
 pub fn returnsPromise(comptime Interface: type, comptime fn_name: []const u8) bool {
     if (!@hasDecl(Interface, "promise_returning")) return false;
-    inline for (Interface.promise_returning) |name| {
-        if (comptime std.mem.eql(u8, name, fn_name)) return true;
-    }
-    return false;
+    return rows_by_name.has(Interface.promise_returning, fn_name);
 }
 
 /// HTML 4.13.6 [CEReactions]: whether `fn_name` runs a custom element
 /// reactions bracket - its generated interface lists it in `ce_reactions`.
 pub fn runsCEReactions(comptime Interface: type, comptime fn_name: []const u8) bool {
     if (!@hasDecl(Interface, "ce_reactions")) return false;
-    inline for (Interface.ce_reactions) |name| {
-        if (comptime std.mem.eql(u8, name, fn_name)) return true;
-    }
-    return false;
+    return rows_by_name.has(Interface.ce_reactions, fn_name);
 }
 
 /// An operation's dispatch - installed for its first overload, which may
 /// forward to `<zig_name>__<k>`: whether any function it can run brackets.
 pub fn dispatchRunsCEReactions(comptime Interface: type, comptime zig_name: []const u8) bool {
     if (!@hasDecl(Interface, "ce_reactions")) return false;
+    if (rows_by_name.has(Interface.ce_reactions, zig_name)) return true;
+    // Only an interface with overloads has such a function.
+    if (!@hasDecl(Interface, "overloads")) return false;
     inline for (Interface.ce_reactions) |name| {
-        if (comptime std.mem.eql(u8, name, zig_name) or std.mem.startsWith(u8, name, zig_name ++ "__")) return true;
+        if (comptime std.mem.startsWith(u8, name, zig_name ++ "__")) return true;
     }
     return false;
 }
@@ -1810,10 +1808,7 @@ fn callInCatchScopeIfListed(
 
 pub fn legacyNullToEmptyMask(comptime Interface: type, comptime fn_name: []const u8) u32 {
     if (!@hasDecl(Interface, "legacy_null_to_empty")) return 0;
-    inline for (Interface.legacy_null_to_empty) |entry| {
-        if (comptime std.mem.eql(u8, entry[0], fn_name)) return entry[1];
-    }
-    return 0;
+    return comptime if (rows_by_name.placeOf(Interface.legacy_null_to_empty, fn_name)) |place| Interface.legacy_null_to_empty[place][1] else 0;
 }
 
 /// WebIDL `double` and `float`, not `unrestricted` (3.2.7, 3.2.9): the
@@ -1823,10 +1818,7 @@ pub fn legacyNullToEmptyMask(comptime Interface: type, comptime fn_name: []const
 /// interface without one answers 0 and converts as before.
 pub fn restrictedFloatMask(comptime Interface: type, comptime fn_name: []const u8) u32 {
     if (!@hasDecl(Interface, "restricted_floats")) return 0;
-    inline for (Interface.restricted_floats) |entry| {
-        if (comptime std.mem.eql(u8, entry[0], fn_name)) return entry[1];
-    }
-    return 0;
+    return comptime if (rows_by_name.placeOf(Interface.restricted_floats, fn_name)) |place| Interface.restricted_floats[place][1] else 0;
 }
 
 pub fn restrictedBit(comptime mask: u32, comptime index: usize) bool {
@@ -1846,10 +1838,7 @@ pub fn integerConversionMask(comptime Interface: type, comptime fn_name: []const
         .clamp => if (@hasDecl(Interface, "clamp")) Interface.clamp else return 0,
         .modulo => return 0,
     };
-    inline for (table) |entry| {
-        if (comptime std.mem.eql(u8, entry[0], fn_name)) return entry[1];
-    }
-    return 0;
+    return comptime if (rows_by_name.placeOf(table, fn_name)) |place| table[place][1] else 0;
 }
 
 /// A sole constructor's argument `index`: its ConvertToInt branch, the
@@ -1902,18 +1891,12 @@ fn constructorIntegerConversion(comptime Interface: type, comptime index: usize)
 /// `any` are both runtime.JSValue); an interface without one answers 0.
 pub fn objectMask(comptime Interface: type, comptime fn_name: []const u8) u32 {
     if (!@hasDecl(Interface, "object_arguments")) return 0;
-    inline for (Interface.object_arguments) |entry| {
-        if (comptime std.mem.eql(u8, entry[0], fn_name)) return entry[1];
-    }
-    return 0;
+    return comptime if (rows_by_name.placeOf(Interface.object_arguments, fn_name)) |place| Interface.object_arguments[place][1] else 0;
 }
 
 pub fn byteStringMask(comptime Interface: type, comptime fn_name: []const u8) u32 {
     if (!@hasDecl(Interface, "byte_string_arguments")) return 0;
-    inline for (Interface.byte_string_arguments) |entry| {
-        if (comptime std.mem.eql(u8, entry[0], fn_name)) return entry[1];
-    }
-    return 0;
+    return comptime if (rows_by_name.placeOf(Interface.byte_string_arguments, fn_name)) |place| Interface.byte_string_arguments[place][1] else 0;
 }
 
 /// WebIDL sequence types (3.2.21): the arguments of `fn_name` - bit i for
@@ -1924,10 +1907,7 @@ pub fn byteStringMask(comptime Interface: type, comptime fn_name: []const u8) u3
 /// slice parameter with no bit is a variadic, as before.
 pub fn sequenceArgumentMask(comptime Interface: type, comptime fn_name: []const u8) u32 {
     if (!@hasDecl(Interface, "sequence_arguments")) return 0;
-    inline for (Interface.sequence_arguments) |entry| {
-        if (comptime std.mem.eql(u8, entry[0], fn_name)) return entry[1];
-    }
-    return 0;
+    return comptime if (rows_by_name.placeOf(Interface.sequence_arguments, fn_name)) |place| Interface.sequence_arguments[place][1] else 0;
 }
 
 /// WebIDL 3.2.15 interface types: the interface argument `index` of
@@ -1942,10 +1922,8 @@ pub fn argumentInterface(comptime Interface: type, comptime fn_name: []const u8,
     comptime {
         @setEvalBranchQuota(1_000_000);
         if (!@hasDecl(Interface, "interface_arguments")) return null;
-        for (Interface.interface_arguments) |entry| {
-            if (entry[1] == index and std.mem.eql(u8, entry[0], fn_name)) return conv.interfaceNamed(entry[2]);
-        }
-        return null;
+        const place = rows_by_name.placeOfArgument(Interface.interface_arguments, fn_name, index) orelse return null;
+        return conv.interfaceNamed(Interface.interface_arguments[place][2]);
     }
 }
 
@@ -1957,10 +1935,8 @@ fn heldResultOf(comptime Interface: type, comptime fn_name: []const u8) ?struct 
         // hasdecl: codegen writes the table pub into every interface that has
         // such an operation (codegen/writer.zig writeHeldResults).
         if (!@hasDecl(Interface, "held_results")) return null;
-        for (Interface.held_results) |row| {
-            if (std.mem.eql(u8, row[0], fn_name)) return .{ .argument = row[1], .Result = conv.interfaceNamed(row[2]) };
-        }
-        return null;
+        const row = Interface.held_results[rows_by_name.placeOf(Interface.held_results, fn_name) orelse return null];
+        return .{ .argument = row[1], .Result = conv.interfaceNamed(row[2]) };
     }
 }
 
@@ -1987,8 +1963,8 @@ fn keptViewsOf(comptime Interface: type) []const type {
 fn keptAttributeOf(comptime Interface: type, comptime getter_name: []const u8) ?held_objects.KeptAttribute {
     comptime {
         if (!@hasDecl(Interface, "kept_objects")) return null;
-        for (Interface.kept_objects) |row| if (std.mem.eql(u8, row[0], getter_name)) return held_objects.KeptAttribute.ofRow(Interface, row);
-        return null;
+        const place = rows_by_name.placeOf(Interface.kept_objects, getter_name) orelse return null;
+        return held_objects.KeptAttribute.ofRow(Interface, Interface.kept_objects[place]);
     }
 }
 
@@ -2045,13 +2021,14 @@ pub const ArgMode = struct {
 };
 
 fn argModesOf(comptime Interface: type, comptime fn_name: []const u8) ArgModes {
+    // Each is asked only of an interface with the table, which few have (`V8Interface.has`).
     return .{
-        .restricted = restrictedFloatMask(Interface, fn_name),
-        .byte_string = byteStringMask(Interface, fn_name),
-        .object = objectMask(Interface, fn_name),
-        .enforce_range = integerConversionMask(Interface, fn_name, .enforce_range),
-        .clamp = integerConversionMask(Interface, fn_name, .clamp),
-        .sequence = sequenceArgumentMask(Interface, fn_name),
+        .restricted = if (@hasDecl(Interface, "restricted_floats")) restrictedFloatMask(Interface, fn_name) else 0,
+        .byte_string = if (@hasDecl(Interface, "byte_string_arguments")) byteStringMask(Interface, fn_name) else 0,
+        .object = if (@hasDecl(Interface, "object_arguments")) objectMask(Interface, fn_name) else 0,
+        .enforce_range = if (@hasDecl(Interface, "enforce_range")) integerConversionMask(Interface, fn_name, .enforce_range) else 0,
+        .clamp = if (@hasDecl(Interface, "clamp")) integerConversionMask(Interface, fn_name, .clamp) else 0,
+        .sequence = if (@hasDecl(Interface, "sequence_arguments")) sequenceArgumentMask(Interface, fn_name) else 0,
         .Interface = Interface,
         .fn_name = fn_name,
     };
@@ -2460,10 +2437,7 @@ fn realmEmulates(context: *v8.Context) runtime.Emulates {
 /// (binding_plumbing.releaseFailedFreshResult; lane leak2).
 pub fn returnsNewObject(comptime Interface: type, comptime fn_name: []const u8) bool {
     if (!@hasDecl(Interface, "new_object_operations")) return false;
-    inline for (Interface.new_object_operations) |member| {
-        if (comptime std.mem.eql(u8, member, fn_name)) return true;
-    }
-    return false;
+    return rows_by_name.has(Interface.new_object_operations, fn_name);
 }
 
 /// What the browser makes as the result of operation `fn_name` of `Interface`
@@ -2472,18 +2446,12 @@ pub fn returnsNewObject(comptime Interface: type, comptime fn_name: []const u8) 
 /// resultAcrossWorlds; GitHub #1647). `.value` for every other operation.
 pub fn madeResult(comptime Interface: type, comptime fn_name: []const u8) @import("protocol_worlds.zig").Made {
     if (!@hasDecl(Interface, "made_results")) return .value;
-    inline for (Interface.made_results) |row| {
-        if (comptime std.mem.eql(u8, row[0], fn_name)) return row[1];
-    }
-    return .value;
+    return comptime if (rows_by_name.placeOf(Interface.made_results, fn_name)) |place| Interface.made_results[place][1] else .value;
 }
 
 pub fn returnsByteString(comptime Interface: type, comptime name: []const u8) bool {
     if (!@hasDecl(Interface, "byte_string_returns")) return false;
-    inline for (Interface.byte_string_returns) |member| {
-        if (comptime std.mem.eql(u8, member, name)) return true;
-    }
-    return false;
+    return rows_by_name.has(Interface.byte_string_returns, name);
 }
 
 pub fn realmExposureScope(context: *v8.Context) webidl.helpers.GlobalScope {
@@ -2777,6 +2745,27 @@ pub fn isOnGlobalChain(comptime name: []const u8) bool {
     }
 }
 
+/// The current context, taken where a path of an indexed read uses it - wrapping or
+/// converting an item, or the realm of an error - and not for an index past
+/// the end, which answers kNo. Owned: v8_Isolate_GetCurrentContext allocates a
+/// Global per call. (Not in `V8Interface`: a type in there that needs nothing of
+/// its interface has the name of the interface that the compiler came to first,
+/// another one in each program and after many a change.)
+const CurrentContext = struct {
+    isolate: *v8.Isolate,
+    owned: ?*v8.Context = null,
+
+    fn get(self: *@This()) ?*v8.Context {
+        if (self.owned == null) self.owned = v8.v8_Isolate_GetCurrentContext(self.isolate);
+        return self.owned;
+    }
+
+    fn release(self: *@This()) void {
+        if (self.owned) |c| v8.v8_Context_Dispose(c);
+        self.owned = null;
+    }
+};
+
 pub fn V8Interface(comptime Interface: type) type {
     // Validate interface type at compile time
     const iface_info = @typeInfo(Interface);
@@ -2895,6 +2884,38 @@ pub fn V8Interface(comptime Interface: type) type {
     // each on the prototype, over the generated delegates.
     const has_css_property_attributes = comptime @hasDecl(Interface, "css_property_attributes");
 
+    // Which of codegen's tables this interface has. Each of its members asks a dozen of them, most interfaces have one or two, and the
+    // compiler makes a function for every question: it is not asked where there is no table (GitHub #2616).
+    const has = struct {
+        // hasdecl: codegen writes each of these pub into the interfaces that have such a member (codegen/writer.zig).
+        const byte_string_arguments = @hasDecl(Interface, "byte_string_arguments");
+        const byte_string_returns = @hasDecl(Interface, "byte_string_returns");
+        const ce_reactions = @hasDecl(Interface, "ce_reactions");
+        const clamp = @hasDecl(Interface, "clamp");
+        const enforce_range = @hasDecl(Interface, "enforce_range");
+        const held_results = @hasDecl(Interface, "held_results");
+        const interface_arguments = @hasDecl(Interface, "interface_arguments");
+        const legacy_null_to_empty = @hasDecl(Interface, "legacy_null_to_empty");
+        const legacy_treat_non_object_as_null = @hasDecl(Interface, "legacy_treat_non_object_as_null");
+        const made_results = @hasDecl(Interface, "made_results");
+        const new_object_operations = @hasDecl(Interface, "new_object_operations");
+        const overloads = @hasDecl(Interface, "overloads");
+        const promise_returning = @hasDecl(Interface, "promise_returning");
+        const restricted_floats = @hasDecl(Interface, "restricted_floats");
+        const exposed_members = @hasDecl(Meta, "exposed_members");
+        const exposed_static_members = @hasDecl(Meta, "exposed_static_members");
+        const fresh_result_attributes = @hasDecl(Meta, "fresh_result_attributes");
+        const frozen_array_attributes = @hasDecl(Meta, "frozen_array_attributes");
+        const lenient_this_attributes = @hasDecl(Meta, "lenient_this_attributes");
+        const same_object_attributes = @hasDecl(Meta, "same_object_attributes");
+        const unforgeable_members = @hasDecl(Meta, "unforgeable_members");
+
+        /// Which members run a security check, and are told of to a page's reports, is asked of few interfaces as well (cross_origin.zig).
+        const a_window = std.mem.eql(u8, interface_name, "Window");
+        const a_location = std.mem.eql(u8, interface_name, "Location");
+        const a_security_check = cross_origin.isSecurityChecked(interface_name);
+    };
+
     // Use pre-computed hints from Meta (generated by codegen)
     // This avoids expensive comptime reflection loops
     const properties = Meta.properties;
@@ -3009,7 +3030,7 @@ pub fn V8Interface(comptime Interface: type) type {
         /// expose none. When [SecureContext] exposure lands, this widens to
         /// every promise-returning operation but the scroll methods.
         fn bindingChecksReceiver(comptime zig_name: []const u8) bool {
-            if (comptime !cross_origin.isSecurityChecked(interface_name) or !returnsPromise(Interface, zig_name)) return false;
+            if (comptime !cross_origin.isSecurityChecked(interface_name) or !(has.promise_returning and returnsPromise(Interface, zig_name))) return false;
             const rejecting = [_][]const u8{ "call_fetch", "call_createImageBitmap", "call_createImageBitmap__1" };
             inline for (rejecting) |rejecting_name| {
                 if (comptime std.mem.eql(u8, rejecting_name, zig_name)) return true;
@@ -3385,7 +3406,7 @@ pub fn V8Interface(comptime Interface: type) type {
             inline for (Meta.constants) |constant| {
                 install_member: {
                     const const_name: []const u8 = constant[0];
-                    if (comptime hasExposureOverride(Interface, const_name, true)) {
+                    if (comptime has.exposed_static_members and hasExposureOverride(Interface, const_name, true)) {
                         if (!memberIsExposed(Interface, const_name, true, realmExposureScope(context))) break :install_member;
                     }
                     const getter_name: []const u8 = constant[1];
@@ -3441,7 +3462,7 @@ pub fn V8Interface(comptime Interface: type) type {
             if (comptime @hasDecl(Meta, "constants")) {
                 inline for (Meta.constants) |constant| {
                     install_constant: {
-                        if (comptime !hasExposureOverride(Interface, constant[0], false)) continue;
+                        if (comptime !(has.exposed_members and hasExposureOverride(Interface, constant[0], false))) continue;
                         if (!memberIsExposed(Interface, constant[0], false, realmExposureScope(context))) break :install_constant;
                         const value = @field(Interface, constant[1])();
                         const number = v8.v8_Number_New(isolate, @floatFromInt(value));
@@ -3589,8 +3610,8 @@ pub fn V8Interface(comptime Interface: type) type {
             inline for (eager_properties) |prop| {
                 install_member: {
                     const prop_name: []const u8 = prop[0];
-                    if (comptime conditional_only and !(isUnforgeableMember(prop_name) and hasExposureOverride(Interface, prop_name, false))) continue;
-                    if (comptime hasExposureOverride(Interface, prop_name, false)) {
+                    if (comptime conditional_only and !(has.unforgeable_members and has.exposed_members and isUnforgeableMember(prop_name) and hasExposureOverride(Interface, prop_name, false))) continue;
+                    if (comptime has.exposed_members and hasExposureOverride(Interface, prop_name, false)) {
                         if (!memberIsExposed(Interface, prop_name, false, realmExposureScope(context))) break :install_member;
                     }
                     const own = comptime ownAccessor(prop);
@@ -3662,7 +3683,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 .kind = .getter,
                 .name = prop_name,
                 .callback = PropertyGetterCallback(interface_name, getter_name).callback,
-                .accepts_any_receiver = acceptsAnyReceiver(prop_name, .getter),
+                .accepts_any_receiver = !has.a_security_check or acceptsAnyReceiver(prop_name, .getter),
                 .cache_key = cache_key,
             });
             const setter: ?*const v8.MemberFunction = if (setter_cb) |callback| v8.MemberFunction.of(.{
@@ -3670,9 +3691,9 @@ pub fn V8Interface(comptime Interface: type) type {
                 .name = prop_name,
                 .callback = callback,
                 .length = 1,
-                .accepts_any_receiver = acceptsAnyReceiver(prop_name, .setter),
+                .accepts_any_receiver = !has.a_security_check or acceptsAnyReceiver(prop_name, .setter),
             }) else null;
-            return .{ .getter = getter, .setter = setter, .attributes = if (isUnforgeableMember(prop_name)) v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None };
+            return .{ .getter = getter, .setter = setter, .attributes = if (has.unforgeable_members and isUnforgeableMember(prop_name)) v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None };
         }
 
         /// Reinstall accessor callbacks on a prototype object after loading from snapshot
@@ -3709,8 +3730,8 @@ pub fn V8Interface(comptime Interface: type) type {
             inline for (methods) |method| {
                 install_member: {
                     const method_name: []const u8 = method[0];
-                    if (comptime conditional_only and !(isUnforgeableMember(method_name) and hasExposureOverride(Interface, method_name, false))) continue;
-                    if (comptime hasExposureOverride(Interface, method_name, false)) {
+                    if (comptime conditional_only and !(has.unforgeable_members and has.exposed_members and isUnforgeableMember(method_name) and hasExposureOverride(Interface, method_name, false))) continue;
+                    if (comptime has.exposed_members and hasExposureOverride(Interface, method_name, false)) {
                         if (!memberIsExposed(Interface, method_name, false, realmExposureScope(context))) break :install_member;
                     }
                     // Defined, never assigned (a [[Set]] runs whatever the
@@ -3740,9 +3761,9 @@ pub fn V8Interface(comptime Interface: type) type {
                 .length = if (method.len >= 3) method[2] else 0,
                 // WebIDL's security check for a cross-origin `this`,
                 // unless HTML lists the operation (cross_origin.zig).
-                .accepts_any_receiver = !engineChecksReceiver(method_name, zig_name),
+                .accepts_any_receiver = !has.a_security_check or !engineChecksReceiver(method_name, zig_name),
             });
-            return .{ .operation = operation, .attributes = if (isUnforgeableMember(method_name)) v8.PropertyAttribute.ReadOnly | v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None };
+            return .{ .operation = operation, .attributes = if (has.unforgeable_members and isUnforgeableMember(method_name)) v8.PropertyAttribute.ReadOnly | v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None };
         }
 
         /// The members of a [Global] interface on the template that its global
@@ -4176,7 +4197,7 @@ pub fn V8Interface(comptime Interface: type) type {
             if (@hasDecl(Meta, "constants")) {
                 inline for (Meta.constants) |proto_const| {
                     const proto_const_name: []const u8 = proto_const[0];
-                    if (comptime hasExposureOverride(Interface, proto_const_name, false)) continue;
+                    if (comptime has.exposed_members and hasExposureOverride(Interface, proto_const_name, false)) continue;
                     const proto_getter_name: []const u8 = proto_const[1];
 
                     // Get constant value at comptime
@@ -4269,21 +4290,11 @@ pub fn V8Interface(comptime Interface: type) type {
             // Register only own methods on prototype (not inherited methods)
             // Inherited methods are accessible via V8's prototype chain
             //
-            // Build a comptime hash set of own method names for O(1) lookup
-            // Hash set construction and lookup still require comptime string comparisons
             @setEvalBranchQuota(10000);
 
-            const own_method_names = if (@hasDecl(Meta, "own_methods")) Meta.own_methods else &.{};
-            const OwnMethodSet = std.StaticStringMap(void);
-            const own_method_set = comptime blk: {
-                var entries: [own_method_names.len]struct { []const u8, void } = undefined;
-                for (own_method_names, 0..) |method_name, i| {
-                    entries[i] = .{ method_name, {} };
-                }
-                break :blk OwnMethodSet.initComptime(entries);
-            };
+            const own_method_names = if (@hasDecl(Meta, "own_methods")) Meta.own_methods else .{};
 
-            // Register only methods that are in the own_method_set
+            // Register only methods that are in the list
             inline for (methods) |method| {
                 const method_name: []const u8 = method[0];
                 const zig_name: []const u8 = method[1];
@@ -4297,15 +4308,15 @@ pub fn V8Interface(comptime Interface: type) type {
                 // A [Global] interface's are the global object's own instead
                 // (members_on_global_object).
                 const should_register = comptime (!members_on_global_object and !is_async_iteration and
-                    (own_method_names.len == 0 or own_method_set.has(method_name)));
+                    (own_method_names.len == 0 or rows_by_name.has(own_method_names, method_name)));
 
                 if (should_register) {
                     // Pass zig_name as comptime parameter to generate proper callback
                     // Also pass template, a direct member's v8::Signature
                     // [LegacyUnforgeable] operations: { [[Writable]]: false,
                     // [[Configurable]]: false }, on the instance.
-                    const unforgeable = comptime isUnforgeableMember(method_name);
-                    if (comptime unforgeable and hasExposureOverride(Interface, method_name, false)) continue;
+                    const unforgeable = comptime has.unforgeable_members and isUnforgeableMember(method_name);
+                    if (comptime unforgeable and has.exposed_members and hasExposureOverride(Interface, method_name, false)) continue;
                     registerMethod(zig_name, method_name, isolate, template, if (unforgeable) instance_tmpl else proto_tmpl, arity, if (unforgeable) v8.PropertyAttribute.ReadOnly | v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None);
                 }
             }
@@ -4348,7 +4359,7 @@ pub fn V8Interface(comptime Interface: type) type {
 
         fn registerOwnUnforgeableMethods(isolate: *v8.Isolate, template: *v8.FunctionTemplate, instance_tmpl: *v8.ObjectTemplate) void {
             inline for (methods) |method| {
-                if (comptime isUnforgeableMember(method[0]) and !hasExposureOverride(Interface, method[0], false)) {
+                if (comptime has.unforgeable_members and isUnforgeableMember(method[0]) and !(has.exposed_members and hasExposureOverride(Interface, method[0], false))) {
                     registerMethod(method[1], method[0], isolate, template, instance_tmpl, if (method.len >= 3) method[2] else 0, v8.PropertyAttribute.ReadOnly | v8.PropertyAttribute.DontDelete);
                 }
             }
@@ -4364,8 +4375,8 @@ pub fn V8Interface(comptime Interface: type) type {
                 // (members_on_global_object).
                 if (comptime members_on_global_object) continue;
                 const prop_name: []const u8 = prop[0];
-                const unforgeable = comptime isUnforgeableMember(prop_name);
-                if (comptime unforgeable and hasExposureOverride(Interface, prop_name, false)) continue;
+                const unforgeable = comptime has.unforgeable_members and isUnforgeableMember(prop_name);
+                if (comptime unforgeable and has.exposed_members and hasExposureOverride(Interface, prop_name, false)) continue;
                 if (comptime only_unforgeable and !unforgeable) continue;
 
                 // Check if this property has [PutForwards] extended attribute
@@ -4403,14 +4414,14 @@ pub fn V8Interface(comptime Interface: type) type {
                     template,
                     Getter.callback,
                     comptime .{
-                        .accepts_any_receiver = acceptsAnyReceiver(prop_name, .getter),
+                        .accepts_any_receiver = !has.a_security_check or acceptsAnyReceiver(prop_name, .getter),
                         .signed = Getter.signed,
                         .fast_answer = if (Getter.fast) |fast| fast.answer else .boolean,
                     },
                     comptime if (Getter.fast) |fast| fast.function else null,
                     setter_cb,
                     comptime .{
-                        .accepts_any_receiver = acceptsAnyReceiver(prop_name, .setter),
+                        .accepts_any_receiver = !has.a_security_check or acceptsAnyReceiver(prop_name, .setter),
                         // (SetterCallback reads its receiver's fields.)
                         .signed = of_numbers,
                     },
@@ -4423,10 +4434,7 @@ pub fn V8Interface(comptime Interface: type) type {
         /// WebIDL 3.7.6/3.7.7: unannotated members remain on the prototype.
         fn isUnforgeableMember(comptime member_name: []const u8) bool {
             if (!@hasDecl(Meta, "unforgeable_members")) return false;
-            inline for (Meta.unforgeable_members) |member| {
-                if (comptime std.mem.eql(u8, member, member_name)) return true;
-            }
-            return false;
+            return rows_by_name.has(Meta.unforgeable_members, member_name);
         }
 
         /// Check if a property name is in the [LegacyLenientThis] attributes list
@@ -4434,11 +4442,7 @@ pub fn V8Interface(comptime Interface: type) type {
         /// when called with invalid `this` values - getters return undefined, setters silently return.
         fn isLenientThisProperty(comptime prop_name: []const u8) bool {
             if (!@hasDecl(Meta, "lenient_this_attributes")) return false;
-            const lenient_attrs = Meta.lenient_this_attributes;
-            inline for (lenient_attrs) |attr_name| {
-                if (std.mem.eql(u8, attr_name, prop_name)) return true;
-            }
-            return false;
+            return rows_by_name.has(Meta.lenient_this_attributes, prop_name);
         }
 
         /// Check if a type is a pointer to runtime.Instance (handles typedefs like WindowProxy)
@@ -4615,7 +4619,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// v8::Signature (`signs_receivers`; registerEagerProperties).
                 /// Not an unforgeable attribute's: it is made anew for each
                 /// heir, and for some realm by realm.
-                pub const signed = signs_receivers and (direct or keeps_child or reads_handler) and !isUnforgeableMember(prop_name);
+                pub const signed = signs_receivers and (direct or keeps_child or reads_handler) and !(has.unforgeable_members and isUnforgeableMember(prop_name));
                 const receiver: direct_members.Receiver = if (of_location) .own_location else if (of_global) (if (stepless) .own_global else .own_unwatched_global) else if (signed) .signed else .any;
 
                 /// The getter's fast call (direct_members.fastOf), if it has one.
@@ -4623,7 +4627,7 @@ pub fn V8Interface(comptime Interface: type) type {
 
                 /// The attribute's type is a promise: codegen lists its getter
                 /// in `promise_returning`.
-                const returns_promise = returnsPromise(Interface, getter_name);
+                const returns_promise = has.promise_returning and returnsPromise(Interface, getter_name);
 
                 /// Whether the attribute takes the lean member path (lane
                 /// lean1): an instance attribute of a node interface, none of
@@ -4633,11 +4637,11 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// [LegacyLenientThis], not promise-typed, not [ByteString],
                 /// FrozenArray or a fresh result per read - with a result
                 /// type the lean path converts (`leanGetterResult`).
-                const lean = node_interface and plain and !frozenArrayAttribute(prop_name) and !returnsByteString(Interface, getter_name) and binding_plumbing.leanGetterResult(LeanPayload);
+                const lean = node_interface and plain and !(has.frozen_array_attributes and frozenArrayAttribute(prop_name)) and !(has.byte_string_returns and returnsByteString(Interface, getter_name)) and binding_plumbing.leanGetterResult(LeanPayload);
 
                 /// An instance attribute with none of the generic callback's
                 /// own steps, of any interface.
-                const plain = plain_but_checked and !plumbing.checks_receiver and acceptsAnyReceiver(prop_name, .getter);
+                const plain = plain_but_checked and !plumbing.checks_receiver and (!has.a_security_check or acceptsAnyReceiver(prop_name, .getter));
 
                 /// `plain`, but that its receiver may have a security check.
                 const plain_but_checked = stepless and !is_global_interface;
@@ -4648,7 +4652,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// `stepless`, but that its reads may be reported.
                 const unreported = kind == .instance and !returns_promise and
                     !plumbing.answers_window and !plumbing.returns_global_this and !plumbing.lenient_this and
-                    (!frozenArrayAttribute(prop_name) or answers_array) and !freshResultAttribute(prop_name);
+                    (!(has.frozen_array_attributes and frozenArrayAttribute(prop_name)) or answers_array) and !(has.fresh_result_attributes and freshResultAttribute(prop_name));
 
                 /// A frozen array's attribute whose object keeps the array, which a direct member gives. The one step the generic callback
                 /// has for such an attribute is another world's array, and a direct member that gives a value asks the generic callback
@@ -4681,7 +4685,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 const kind: binding_plumbing.Getter.Kind = if (params.len == 0) .constant else .instance;
                 // [SameObject]: the generated `cached_<name>` the owner keeps
                 // its child in (`recordSameObjectEdge`).
-                const same_object = kind == .instance and stateCachesSameObject("cached_" ++ prop_name);
+                const same_object = kind == .instance and stateCachesSameObject(prop_name);
 
                 /// What this attribute's getter callback needs that is its
                 /// own; the rest of its steps are
@@ -4691,7 +4695,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     .interface_name = interface_name,
                     .getter_name = getter_name,
                     .kind = kind,
-                    .checks_receiver = std.mem.eql(u8, iface_name, "Location") and
+                    .checks_receiver = has.a_location and
                         !acceptsAnyReceiver(getter_name["get_".len..], .getter),
                     .answers_window = kind == .instance and is_global_interface and (std.mem.eql(u8, getter_name, "get_window") or
                         std.mem.eql(u8, getter_name, "get_self") or std.mem.eql(u8, getter_name, "get_frames")),
@@ -4699,7 +4703,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // when its edge must be drawn (binding_plumbing.
                     // linkSameObject; lane lean1).
                     .needs_this_handle = kind == .instance and is_global_interface,
-                    .lenient_this = isLenientThisProperty(prop_name),
+                    .lenient_this = has.lenient_this_attributes and isLenientThisProperty(prop_name),
                     .global_interface = is_global_interface,
                     .returns_global_this = is_global_interface and std.mem.eql(u8, iface_name, "Window") and
                         (std.mem.eql(u8, getter_name, "get_self") or
@@ -4708,7 +4712,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     .implements = implementsInterface,
                     .read = if (kind == .instance) read else null,
                     .read_constant = if (kind == .constant) readConstant else null,
-                    .window_access = if (kind == .instance) windowAccess(prop_name, .getter) else null,
+                    .window_access = if (has.a_window and kind == .instance) windowAccess(prop_name, .getter) else null,
                 };
 
                 /// A constant's value, as a long.
@@ -4748,14 +4752,14 @@ pub fn V8Interface(comptime Interface: type) type {
 
                     binding_plumbing.finishGetter(
                         PayloadType,
-                        comptime returnsByteString(Interface, getter_name),
+                        comptime has.byte_string_returns and returnsByteString(Interface, getter_name),
                         info,
                         result,
                         cleanup_allocator,
                         if (comptime same_object) .{ .info = info, .owner = instance, .prop_name = prop_name } else null,
                         instance.ctx,
-                        comptime frozenArrayAttribute(getter_name["get_".len..]),
-                        comptime freshResultAttribute(getter_name["get_".len..]),
+                        comptime has.frozen_array_attributes and frozenArrayAttribute(getter_name["get_".len..]),
+                        comptime has.fresh_result_attributes and freshResultAttribute(getter_name["get_".len..]),
                     );
                 }
             };
@@ -4777,10 +4781,7 @@ pub fn V8Interface(comptime Interface: type) type {
         /// conversion across isolated worlds.
         fn frozenArrayAttribute(comptime attribute_name: []const u8) bool {
             if (!@hasDecl(Interface, "Meta") or !@hasDecl(Interface.Meta, "frozen_array_attributes")) return false;
-            inline for (Interface.Meta.frozen_array_attributes) |attribute| {
-                if (comptime std.mem.eql(u8, attribute, attribute_name)) return true;
-            }
-            return false;
+            return rows_by_name.has(Interface.Meta.frozen_array_attributes, attribute_name);
         }
 
         /// Whether attribute `attribute_name` (its getter's name less `get_`)
@@ -4791,26 +4792,22 @@ pub fn V8Interface(comptime Interface: type) type {
         /// (binding_plumbing.releaseFailedFreshResult; lane leak2).
         fn freshResultAttribute(comptime attribute_name: []const u8) bool {
             if (!@hasDecl(Interface, "Meta") or !@hasDecl(Interface.Meta, "fresh_result_attributes")) return false;
-            inline for (Interface.Meta.fresh_result_attributes) |attribute| {
-                if (comptime std.mem.eql(u8, attribute, attribute_name)) return true;
-            }
-            return false;
+            return rows_by_name.has(Interface.Meta.fresh_result_attributes, attribute_name);
         }
 
-        fn stateCachesSameObject(comptime field_name: []const u8) bool {
+        fn stateCachesSameObject(comptime attribute: []const u8) bool {
             // The generated list (codegen `Meta.same_object_attributes`): an
             // element's caches live in its rare data or its impl, not its
             // State (lane cg1, N1). The State field answers for a hand-written State.
-            if (@hasDecl(Interface, "Meta") and @hasDecl(Interface.Meta, "same_object_attributes")) {
-                inline for (Interface.Meta.same_object_attributes) |attribute| {
-                    if (comptime std.mem.eql(u8, "cached_" ++ attribute, field_name)) return true;
-                }
-            }
+            if (has.same_object_attributes and rows_by_name.has(Meta.same_object_attributes, attribute)) return true;
+            return @hasField(StatePart("own"), "cached_" ++ attribute) or @hasField(StatePart("mixins"), "cached_" ++ attribute);
+        }
+
+        /// A part of this interface's State that is a struct of its own, or an empty one.
+        fn StatePart(comptime part: []const u8) type {
             const S = Interface.State;
-            if (@typeInfo(S) != .@"struct") return false;
-            if (@hasField(S, "own") and @typeInfo(@FieldType(S, "own")) == .@"struct" and @hasField(@FieldType(S, "own"), field_name)) return true;
-            if (@hasField(S, "mixins") and @typeInfo(@FieldType(S, "mixins")) == .@"struct" and @hasField(@FieldType(S, "mixins"), field_name)) return true;
-            return false;
+            if (@typeInfo(S) != .@"struct" or !@hasField(S, part) or @typeInfo(@FieldType(S, part)) != .@"struct") return struct {};
+            return @FieldType(S, part);
         }
 
         /// Generate a method callback for a specific method at comptime
@@ -4944,9 +4941,8 @@ pub fn V8Interface(comptime Interface: type) type {
             comptime {
                 for (.{ "methods", "static_methods" }) |table| {
                     if (!@hasDecl(Meta, table)) continue;
-                    for (@field(Meta, table)) |entry| {
-                        if (entry.len >= 3 and std.mem.eql(u8, entry[1], zig_name)) return entry[2];
-                    }
+                    const rows = @field(Meta, table);
+                    if (rows_by_name.placeOfFunction(rows, zig_name)) |place| if (rows[place].len >= 3) return rows[place][2];
                 }
                 return 0;
             }
@@ -4995,7 +4991,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     };
                     // An operation that answers a held object, called with
                     // nothing to convert (held_objects.zig).
-                    if (comptime heldResultOf(Interface, zig_name)) |held| {
+                    if (comptime if (has.held_results) heldResultOf(Interface, zig_name) else null) |held| {
                         const Of = comptime argumentInterface(Interface, zig_name, held.argument).?;
                         const arguments = comptime @typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn".param_types.len - 1;
                         if (held_objects.returnedAtOnce(held.Result, Of, info, held.argument, arguments)) return;
@@ -5067,7 +5063,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// CallFunctionTemplate_CheckCompatibleReceiver). That is 71
                 /// instructions of `collection.item(0)`; the member's own
                 /// question is 33.
-                pub const signed = signs_receivers and (direct or of_number_operation) and !isUnforgeableMember(operation_name) and (!has_named_getter or shadows_as_own_properties);
+                pub const signed = signs_receivers and (direct or of_number_operation) and !(has.unforgeable_members and isUnforgeableMember(operation_name)) and (!has_named_getter or shadows_as_own_properties);
 
                 /// The operation is a function of its object's numbers too (number_operations.zig).
                 const of_number_operation = blk: {
@@ -5107,24 +5103,24 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// (external_references.names_only).
                 const stepless = !std.mem.startsWith(u8, zig_name, "call_static_") and
                     !returns_promise and !checks_receiver and
-                    overloadSetFor(zig_name) == null and window_access == null and !runs_default_to_json;
+                    !(has.overloads and overloadSetFor(zig_name) != null) and window_access == null and !runs_default_to_json;
 
-                const returns_promise = returnsPromise(Interface, zig_name);
-                const window_access = windowAccessOfOperation(zig_name);
+                const returns_promise = has.promise_returning and returnsPromise(Interface, zig_name);
+                const window_access = if (has.a_window) windowAccessOfOperation(zig_name) else null;
 
                 /// WebIDL operation 2.1.2.2 / HTML 7.2.1.1. Location's
                 /// Proxy needs an explicit check; promise-returning
                 /// members keep this inside rejectOnThrow. Cross-origin
                 /// replace is allowed by the same table that configures
                 /// V8's checks.
-                const checks_receiver = bindingChecksReceiver(zig_name) or location_checks_receiver: {
-                    if (!std.mem.eql(u8, interface_name, "Location")) break :location_checks_receiver false;
+                const checks_receiver = has.a_security_check and (bindingChecksReceiver(zig_name) or location_checks_receiver: {
+                    if (!has.a_location) break :location_checks_receiver false;
                     for (methods) |method| {
                         if (std.mem.eql(u8, method[1], zig_name))
                             break :location_checks_receiver !acceptsAnyReceiver(method[0], .operation);
                     }
                     break :location_checks_receiver true;
-                };
+                });
 
                 /// Whether the operation takes a variadic argument (`isVariadicParam`).
                 const has_variadic_param = blk: {
@@ -5143,9 +5139,9 @@ pub fn V8Interface(comptime Interface: type) type {
                         if (std.mem.startsWith(u8, zig_name, prefix)) break zig_name[prefix.len..];
                     } else zig_name,
                     .returns_promise = returns_promise,
-                    .ce_reactions = dispatchRunsCEReactions(Interface, zig_name),
+                    .ce_reactions = has.ce_reactions and dispatchRunsCEReactions(Interface, zig_name),
                     .checks_receiver = checks_receiver,
-                    .forward_overload = if (overloadSetFor(zig_name) != null) forward else null,
+                    .forward_overload = if (has.overloads and overloadSetFor(zig_name) != null) forward else null,
                     // Whether converting an argument may make the engine
                     // keep the context (`typeRetainsContext`, an ALLOWLIST:
                     // tests/v8/retention_predicate_test.zig).
@@ -5189,7 +5185,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // An operation whose object may have no native half runs
                     // the function that says so where the realm keeps such
                     // objects (held_objects.zig).
-                    if (comptime heldResultOf(Interface, zig_name)) |held| {
+                    if (comptime if (has.held_results) heldResultOf(Interface, zig_name) else null) |held| {
                         if (held_objects.preparedFor(held.Result, isolate, info, held.argument, instance.ctx) != null)
                             return invokeAs("held_" ++ zig_name, instance, info, allocator, isolate, frame, result_owned);
                     }
@@ -5227,7 +5223,7 @@ pub fn V8Interface(comptime Interface: type) type {
                         params,
                         webidl_param_count,
                         ReturnType,
-                        comptime legacyNullToEmptyMask(Interface, zig_name),
+                        comptime if (has.legacy_null_to_empty) legacyNullToEmptyMask(Interface, zig_name) else 0,
                         comptime argModesOf(Interface, zig_name),
                         instance,
                         info,
@@ -5298,7 +5294,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // getter read draws it. Owned, like every getThis().
             const needs_this = comptime blk: {
                 for (entries) |entry| {
-                    if (V8Interface(entry[1]).stateCachesSameObject("cached_" ++ entry[0])) break :blk true;
+                    if (V8Interface(entry[1]).stateCachesSameObject(entry[0])) break :blk true;
                 }
                 break :blk false;
             };
@@ -5383,7 +5379,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 comptime OwnerBinding.frozenArrayAttribute(attribute),
                 comptime OwnerBinding.freshResultAttribute(attribute),
             ) orelse return conv.ConversionError.ExceptionPending;
-            if (comptime OwnerBinding.stateCachesSameObject("cached_" ++ attribute)) {
+            if (comptime OwnerBinding.stateCachesSameObject(attribute)) {
                 binding_plumbing.recordSameObjectEdge(isolate, this_handle.?, instance, attribute, v8_value);
             }
             conv.defineMember(context, result, key, v8_value);
@@ -5751,13 +5747,13 @@ pub fn V8Interface(comptime Interface: type) type {
                     result_owned.* = true;
                     return @ptrCast(held_objects.make(isolate, prepared, of) orelse return null);
                 },
-                .instance => |made| return binding_plumbing.finishOperation(anyerror!*runtime.Instance, false, raw_info, instance, made, allocator, isolate, frame, result_owned, comptime returnsNewObject(Interface, modes.fn_name), .value),
+                .instance => |made| return binding_plumbing.finishOperation(anyerror!*runtime.Instance, false, raw_info, instance, made, allocator, isolate, frame, result_owned, comptime has.new_object_operations and returnsNewObject(Interface, modes.fn_name), .value),
             };
 
             // The result's cleanup and conversion depend on its type alone:
             // binding_plumbing.finishOperation, shared by every operation
             // that returns a `ReturnType`.
-            return binding_plumbing.finishOperation(ReturnType, comptime returnsByteString(Interface, modes.fn_name), raw_info, instance, zig_result, allocator, isolate, frame, result_owned, comptime returnsNewObject(Interface, modes.fn_name), comptime madeResult(Interface, modes.fn_name));
+            return binding_plumbing.finishOperation(ReturnType, comptime has.byte_string_returns and returnsByteString(Interface, modes.fn_name), raw_info, instance, zig_result, allocator, isolate, frame, result_owned, comptime has.new_object_operations and returnsNewObject(Interface, modes.fn_name), comptime if (has.made_results) madeResult(Interface, modes.fn_name) else .value);
         }
 
         /// Register a method on the prototype template using generated callback:
@@ -5775,7 +5771,7 @@ pub fn V8Interface(comptime Interface: type) type {
         ) void {
             const Callback = MethodCallback(zig_name);
             binding_plumbing.registerMethod(isolate, proto_tmpl, receiver_template, Callback.callback, comptime .{
-                .accepts_any_receiver = !engineChecksReceiver(method_name, zig_name),
+                .accepts_any_receiver = !has.a_security_check or !engineChecksReceiver(method_name, zig_name),
                 .signed = Callback.signed,
                 .fast_answer = if (Callback.fast) |fast| fast.answer else .boolean,
             }, comptime if (Callback.fast) |fast| fast.function else null, method_name, arity, attributes);
@@ -6088,24 +6084,6 @@ pub fn V8Interface(comptime Interface: type) type {
         noinline fn indexedPropertyGetterSteps(index: u32, info: *const v8.PropertyCallbackInfo) v8.Intercepted {
             const indexed_getter = @field(Interface, indexed_getter_name.?);
             const isolate = info.getIsolate();
-            // The current context, taken where a path uses it - wrapping or
-            // converting an item, or the realm of an error - and not for an
-            // index past the end, which answers kNo. Owned:
-            // v8_Isolate_GetCurrentContext allocates a Global per call.
-            const CurrentContext = struct {
-                isolate: *v8.Isolate,
-                owned: ?*v8.Context = null,
-
-                fn get(self: *@This()) ?*v8.Context {
-                    if (self.owned == null) self.owned = v8.v8_Isolate_GetCurrentContext(self.isolate);
-                    return self.owned;
-                }
-
-                fn release(self: *@This()) void {
-                    if (self.owned) |c| v8.v8_Context_Dispose(c);
-                    self.owned = null;
-                }
-            };
             var current_context: CurrentContext = .{ .isolate = isolate };
             defer current_context.release();
 
@@ -7141,7 +7119,7 @@ pub fn V8Interface(comptime Interface: type) type {
         const NamedValue = struct { value: *v8.Value, owned: bool };
 
         fn convertSpecialResult(comptime T: type, comptime delegate: []const u8, isolate: *v8.Isolate, context: *v8.Context, value: T) !*v8.Value {
-            if (comptime returnsByteString(Interface, delegate)) return conv.byteStringToV8(T, isolate, value);
+            if (comptime has.byte_string_returns and returnsByteString(Interface, delegate)) return conv.byteStringToV8(T, isolate, value);
             return conv.toV8Value(T, isolate, context, value);
         }
 
@@ -9241,6 +9219,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 const prop_name = if (setter_name_param.len > 4 and std.mem.eql(u8, setter_name_param[0..4], "set_")) setter_name_param[4..] else setter_name_param;
                 // The value's handle: released unless it was handed to a
                 // conversion that may keep it (`argHandleIsCopied`).
+                const null_to_empty = has.legacy_null_to_empty and legacyNullToEmptyMask(Interface, setter_name_param) != 0;
                 const value_is_copied = blk: {
                     if (setter_params.len < 2) break :blk true;
                     break :blk argHandleIsCopied(setter_params[1].type orelse break :blk false);
@@ -9259,7 +9238,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 const plumbing: binding_plumbing.Setter = .{
                     .interface_name = interface_name,
                     .name = setter_name_param["set_".len..] ++ "",
-                    .ce_reactions = runsCEReactions(Interface, setter_name_param),
+                    .ce_reactions = has.ce_reactions and runsCEReactions(Interface, setter_name_param),
                     // Released unless converting the value may keep it - the
                     // allowlist every other binding path consults.
                     .value_retains_context = blk: {
@@ -9268,9 +9247,9 @@ pub fn V8Interface(comptime Interface: type) type {
                     },
                     // WebIDL attribute setter 4.5.2 precedes conversion.
                     // CrossOriginProperties exempts href's setter.
-                    .checks_receiver = std.mem.eql(u8, interface_name, "Location") and
+                    .checks_receiver = has.a_location and
                         !acceptsAnyReceiver(setter_name_param["set_".len..], .setter),
-                    .null_to_empty = legacyNullToEmptyMask(Interface, setter_name_param) != 0,
+                    .null_to_empty = null_to_empty,
                     .value_is_copied = value_is_copied,
                     .value_is_borrowed = value_is_borrowed,
                     // A callback value's Global is the value itself, borrowed
@@ -9279,11 +9258,11 @@ pub fn V8Interface(comptime Interface: type) type {
                         if (setter_params.len < 2) break :blk false;
                         break :blk isCallbackValueShape(setter_params[1].type orelse break :blk false);
                     },
-                    .lenient_this = isLenientThisProperty(prop_name),
+                    .lenient_this = has.lenient_this_attributes and isLenientThisProperty(prop_name),
                     .global_interface = is_global_interface,
                     .implements = implementsInterface,
                     .write = write,
-                    .window_access = windowAccess(prop_name, .setter),
+                    .window_access = if (has.a_window) windowAccess(prop_name, .setter) else null,
                 };
 
                 /// The attribute's own steps for `instance`: its value
@@ -9322,27 +9301,22 @@ pub fn V8Interface(comptime Interface: type) type {
                     value_handed_over.* = comptime !value_is_borrowed;
                     // An [EnforceRange] or [Clamp] attribute (`enforce_range` /
                     // `clamp`, bit 0): its branch of ConvertToInt, on the number.
-                    const setter_integer: conv.IntegerConversion = comptime if (integerConversionMask(Interface, setter_name_param, .enforce_range) & 1 != 0)
+                    const setter_integer: conv.IntegerConversion = comptime if (has.enforce_range and integerConversionMask(Interface, setter_name_param, .enforce_range) & 1 != 0)
                         .enforce_range
-                    else if (integerConversionMask(Interface, setter_name_param, .clamp) & 1 != 0)
+                    else if (has.clamp and integerConversionMask(Interface, setter_name_param, .clamp) & 1 != 0)
                         .clamp
                     else
                         .modulo;
-                    const legacy_callback = comptime blk: {
-                        if (!@hasDecl(Interface, "legacy_treat_non_object_as_null")) break :blk false;
-                        for (Interface.legacy_treat_non_object_as_null) |member| {
-                            if (std.mem.eql(u8, member, setter_name_param)) break :blk true;
-                        }
-                        break :blk false;
-                    };
-                    const value_interface = comptime argumentInterface(Interface, setter_name_param, 0);
+                    const legacy_callback = comptime has.legacy_treat_non_object_as_null and rows_by_name.has(Interface.legacy_treat_non_object_as_null, setter_name_param);
+                    const value_interface = comptime if (has.interface_arguments) argumentInterface(Interface, setter_name_param, 0) else null;
                     // A String that fits is lent to the setter from this frame,
                     // as an operation's argument is (`convertArgAtBorrowing`):
                     // the value was always freed when the setter returned, so a
                     // setter that keeps it copies it
                     // (tests/html/bind621_setter_strings_test.zig).
                     const reads_in_place = comptime value_is_copied and conv.argReadConverts(ValueType, value_interface);
-                    const borrows = comptime reads_in_place and byteStringMask(Interface, setter_name_param) & 1 == 0 and conv.argReadBorrows(ValueType);
+                    const takes_bytes = comptime has.byte_string_arguments and byteStringMask(Interface, setter_name_param) & 1 != 0;
+                    const borrows = comptime reads_in_place and !takes_bytes and conv.argReadBorrows(ValueType);
                     var buffer: [if (reads_in_place) conv.argument_buffer_len else 0]u8 = undefined;
                     // A callback is read where the call keeps it, as an
                     // operation's is (`frameCallback`): the setter that keeps
@@ -9364,7 +9338,7 @@ pub fn V8Interface(comptime Interface: type) type {
                         // any other takes its Global (`value.get`) and the
                         // current context, and converts as before.
                         if (comptime reads_in_place) {
-                            if (comptime legacyNullToEmptyMask(Interface, setter_name_param) == 0) {
+                            if (comptime !null_to_empty) {
                                 const quick = conv.quickArgument(ValueType, value_interface, setter_integer, isolate_inner, info, 0) catch |err| break :converted @as(conv.ConversionError!ValueType, err);
                                 if (quick) |done| break :converted @as(conv.ConversionError!ValueType, done);
                             }
@@ -9372,7 +9346,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             string_caches.readArgument(info, 0, &read, &buffer);
                             if (comptime borrows) if (conv.borrowedArgument(ValueType, &read, &buffer)) |lent| break :converted @as(conv.ConversionError!ValueType, lent);
                             if (read.kind != .missing) {
-                                const fast = conv.fromArgumentRead(ValueType, value_interface, setter_integer, comptime legacyNullToEmptyMask(Interface, setter_name_param) != 0, allocator, info, 0, &read, &buffer) catch |err| break :converted @as(conv.ConversionError!ValueType, err);
+                                const fast = conv.fromArgumentRead(ValueType, value_interface, setter_integer, null_to_empty, allocator, info, 0, &read, &buffer) catch |err| break :converted @as(conv.ConversionError!ValueType, err);
                                 if (fast) |done| break :converted @as(conv.ConversionError!ValueType, done);
                                 if (comptime borrows and conv.isText(ValueType)) {
                                     const text = conv.textOfArgument(ValueType, allocator, info, 0, &read, &buffer) catch |err| break :converted @as(conv.ConversionError!ValueType, err);
@@ -9420,7 +9394,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // A restricted `double` or `float` (`restricted_floats`):
                     // NaN and the infinities are a TypeError, before the
                     // setter steps run.
-                    if (comptime restrictedFloatMask(Interface, setter_name_param) & 1 != 0) {
+                    if (comptime has.restricted_floats and restrictedFloatMask(Interface, setter_name_param) & 1 != 0) {
                         conv.requireFinite(ValueType, zig_value) catch |err| {
                             conversion_texts.ofValue(err, "is not a finite number.");
                             return err;
@@ -9428,7 +9402,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     }
                     // A ByteString (`byte_string_arguments`): a code unit
                     // above 0xFF is a TypeError, before the setter steps run.
-                    if (comptime byteStringMask(Interface, setter_name_param) & 1 != 0) {
+                    if (comptime takes_bytes) {
                         conv.encodeByteStringOwned(ValueType, allocator, &zig_value) catch |err| {
                             conversion_texts.ofValue(err, "has a character above U+00FF in it.");
                             return err;

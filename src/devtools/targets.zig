@@ -439,6 +439,8 @@ pub const Session = struct {
     /// ends with it, and whether it hears of downloads. Devtools thread; OWNED.
     download_contexts: std.ArrayListUnmanaged(ids.Token) = .empty,
     download_events: bool = false,
+    /// What tells it of the service workers that are registered, while it has ServiceWorker enabled (domains/service_workers.zig). Devtools thread; its reference.
+    registrations: ?*@import("domains/service_workers.zig").Watch = null,
     /// It has enabled Crane's own domain (domains/crane_webdriver.zig). Devtools thread; its page's half
     /// knows it on its own (`States.Crane`).
     hears_of_crane: bool = false,

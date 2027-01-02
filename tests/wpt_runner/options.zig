@@ -326,6 +326,9 @@ pub const ChildRun = struct {
     /// Whether the child is this very runner, which knows every option that
     /// this one does. A child of the shared queue always is.
     this_runner: bool = false,
+    /// Whether the other runner of a repeat series has said that it opens a
+    /// first page too (`--capabilities`: `first-page`).
+    knows_first_page: bool = false,
 
     pub const Queue = struct { path: []const u8, runner: u32, spawn: u32 };
 };
@@ -333,9 +336,10 @@ pub const ChildRun = struct {
 /// The command line of a supervised child. A static child gets only the
 /// options every runner's child has always taken (a frozen runner from before
 /// `--repeat` runs as a repeat child); a child of the shared queue adds its
-/// queue, runner and spawn, and the run's `--stop-file`, `--first` and
+/// queue, runner and spawn, and the run's `--stop-file` and
 /// `--files-per-runner`. A child that is this very runner has the run's
-/// `--server-places`. Neither gets the supervisor's own: no `--parallel`,
+/// `--server-places` and `--first`, and so has another one that knows the
+/// second of them. Neither gets the supervisor's own: no `--parallel`,
 /// `--repeat*`, `--load`, `--retry-failures`, `--resume`, and never the
 /// supervisor's `--journal=` - the child's journal is `run.journal`. Strings
 /// are allocated in `arena`.
@@ -360,9 +364,9 @@ pub fn childArgv(arena: std.mem.Allocator, options: Options, run: ChildRun) ![]c
         });
         if (options.stop_file) |p| try argv.append(arena, try std.fmt.allocPrint(arena, "--stop-file={s}", .{p}));
         if (options.handle_baseline) |p| try argv.append(arena, try std.fmt.allocPrint(arena, "--handle-baseline={s}", .{p}));
-        if (options.first_page) |p| try argv.append(arena, try std.fmt.allocPrint(arena, "--first={s}", .{p}));
         if (options.files_per_runner > 0) try argv.append(arena, try std.fmt.allocPrint(arena, "--files-per-runner={d}", .{options.files_per_runner}));
     }
+    if (run.queue != null or run.this_runner or run.knows_first_page) if (options.first_page) |p| try argv.append(arena, try std.fmt.allocPrint(arena, "--first={s}", .{p}));
     if ((run.queue != null or run.this_runner) and options.server_places != server_share.places) try argv.append(arena, try std.fmt.allocPrint(arena, "--server-places={d}", .{options.server_places}));
     return argv.toOwnedSlice(arena);
 }
@@ -1140,6 +1144,23 @@ test "the page that a browser opens before its first file reaches the children o
     }
     // It is no file of the run.
     try testing.expectEqual(@as(usize, 0), options.specific_files.items.len);
+}
+
+test "each repetition of a series opens the first page, in this runner and in another one that has the option" {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const page = "--first=css/css-text/white-space/trailing-space-before-br-001.html";
+    var options = try parseArgs(testing.allocator, &.{ "--repeat=10", "--repeat-with=/frozen/wpt_runner", "css/a.html", page });
+    defer options.deinit();
+    for ([_]bool{ true, false, false }, [_]bool{ false, true, false }, [_]usize{ 1, 1, 0 }) |this_runner, knows, times| {
+        const argv = try childArgv(arena.allocator(), options, .{ .exe = "r", .worklist = "w", .start_index = 0, .journal = "j", .output_dir = "o", .heartbeat = "h", .this_runner = this_runner, .knows_first_page = knows });
+        var found: usize = 0;
+        for (argv) |arg| if (std.mem.eql(u8, arg, page)) {
+            found += 1;
+        };
+        try testing.expectEqual(times, found);
+    }
 }
 
 test "a queue child names its report after its runner's journal and its spawn: a runner's children do not overwrite each other's" {
