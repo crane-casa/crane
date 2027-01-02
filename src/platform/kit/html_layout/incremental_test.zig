@@ -7,11 +7,13 @@
 
 const std = @import("std");
 const platform = @import("platform");
+const dropping = @import("dropping");
 const sorting = @import("sorting");
 const root = @import("root.zig");
 const turn_mod = @import("turn.zig");
 const Turn = turn_mod.Turn;
 const test_tree = @import("test_tree.zig");
+const smallest_page = @import("smallest_page.zig");
 const test_grid = @import("test_grid.zig");
 const verify = @import("verify.zig");
 
@@ -39,6 +41,9 @@ pub const Fixture = struct {
     points: [3]platform.Point = @splat(.{ .x = -1, .y = -1 }),
     /// The whole layout that `expectWhole` made last, and the number that the kept one had then.
     last: ?struct { whole: *root.Layout, boxes: *root.DocumentLayout, number: u32 } = null,
+    /// Of a round whose page is made smaller where it differs (`Model.shrinks`): its pages until now, and what the layout was told since the last one.
+    pages: ?*smallest_page.Pages = null,
+    reports: std.ArrayList(smallest_page.Report) = .empty,
     /// The source was asked to paint a box that is none (`Painting`).
     has_wrong_box: bool = false,
 
@@ -54,6 +59,13 @@ pub const Fixture = struct {
         self.layout.deinit();
         self.tree.deinit();
         self.log.deinit(testing.allocator);
+        self.reports.deinit(testing.allocator);
+    }
+
+    /// The layout is told, as `tell` and the like have it.
+    fn invalidate(self: *Fixture, node: u64, reason: platform.InvalidationReason, child: u64) bool {
+        if (self.pages != null) self.reports.append(testing.allocator, .{ .node = node, .reason = reason, .child = child }) catch {};
+        return self.layout.invalidate(TestTree.document, .{ .id = node }, reason, .{ .id = child });
     }
 
     fn forgetLast(self: *Fixture) void {
@@ -128,7 +140,7 @@ pub const Fixture = struct {
             return;
         }
         self.tree.touch();
-        if (self.layout.invalidate(TestTree.document, .{ .id = node }, reason, .{ .id = child }) and self.marks and of_node) n.marked = true;
+        if (self.invalidate(node, reason, child) and self.marks and of_node) n.marked = true;
     }
 
     fn inSelect(self: *Fixture, node: u64) bool {
@@ -176,7 +188,7 @@ pub const Fixture = struct {
 
     fn tellAdopted(self: *Fixture, node: u64) void {
         if (self.tree.at(node).kind != .element) return;
-        _ = self.layout.invalidate(TestTree.document, .{ .id = node }, .adopted, .none);
+        _ = self.invalidate(node, .adopted, 0);
         for (self.tree.at(node).children.items) |child| self.tellAdopted(child);
     }
 
@@ -184,7 +196,7 @@ pub const Fixture = struct {
     pub fn restyled(self: *Fixture, node: u64) void {
         self.note("style {d}; ", .{node});
         if (self.elsewhere) return self.note("(in another document) ", .{});
-        _ = self.layout.invalidate(TestTree.document, .{ .id = node }, .style, .none);
+        _ = self.invalidate(node, .style, 0);
     }
 
     pub fn rect(self: *Fixture, node: u64) !Rect {
@@ -227,6 +239,88 @@ pub const Fixture = struct {
         return true;
     }
 
+    /// Lays the document out from nothing, by `whole`. Until that is asked for nothing more the source is another one (`endWhole`).
+    fn beginWhole(self: *Fixture, whole: *root.Layout) !*root.DocumentLayout {
+        self.tree.keeps_marks = true;
+        {
+            const numbers = self.tree.numbers;
+            self.tree.numbers = false;
+            defer self.tree.numbers = numbers;
+            // It reads everything at once, with the containers as large as the
+            // layout said that they are.
+            var source = self.tree.source();
+            source.containerSized = null;
+            source.passEnds = null;
+            whole.setSource(source);
+        }
+        self.tree.all_told = true;
+        try whole.holdTo(TestTree.document, self.doc());
+        const fresh = whole.ensure(TestTree.document) orelse return error.NoLayout;
+        if (self.doc().tree.lays_out_skipped) {
+            // What is skipped has boxes too, once one was asked for.
+            fresh.tree.lays_out_skipped = true;
+            fresh.revision = null;
+            fresh.clean = false;
+            self.tree.all_told = true;
+            // (What it was told of anchors went with the boxes that it did not have.)
+            try whole.holdTo(TestTree.document, self.doc());
+            _ = whole.ensure(TestTree.document) orelse return error.NoLayout;
+        }
+        return fresh;
+    }
+
+    /// (The next pass is held to it again that every size is said before what it decides is read.)
+    fn endWhole(self: *Fixture) void {
+        self.tree.keeps_marks, self.tree.all_told = .{ false, false };
+    }
+
+    /// Whether the layout is another one than that.
+    fn differs(self: *Fixture) !bool {
+        _ = self.layout.ensure(TestTree.document) orelse return error.NoLayout;
+        var whole: root.Layout = .init(testing.allocator);
+        defer whole.deinit();
+        defer self.endWhole();
+        const fresh = try self.beginWhole(&whole);
+        var message: [512]u8 = undefined;
+        return verify.differs(&self.doc().tree, &fresh.tree, &message) != null;
+    }
+
+    /// The page is `step`'s from here on, and the layout is told what it was then, and what nobody said of a page that was made smaller since.
+    fn become(self: *Fixture, step: *const smallest_page.Step) !void {
+        const allocator = self.tree.allocator;
+        var nodes: std.ArrayList(test_tree.Node) = .empty;
+        // (Their texts are the step's.)
+        try nodes.appendSlice(allocator, step.nodes);
+        for (nodes.items) |*node| {
+            node.children = try node.children.clone(allocator);
+            node.attributes = try node.attributes.clone(allocator);
+        }
+        var old = self.tree.nodes;
+        self.tree.nodes = nodes;
+        defer {
+            for (old.items) |*node| {
+                node.children.deinit(allocator);
+                node.attributes.deinit(allocator);
+            }
+            old.deinit(allocator);
+        }
+        for (nodes.items[0..@min(nodes.items.len, old.items.len)], 0..) |*node, n| node.answered, node.resolved, node.styled = .{ old.items[n].answered, old.items[n].resolved, old.items[n].styled };
+        dropping.all(&self.tree.top_layer);
+        try self.tree.top_layer.appendSlice(allocator, step.top_layer);
+        if (self.layout.documents.count() == 0) return;
+        self.tree.touch();
+        for (step.reports) |report| _ = self.layout.invalidate(TestTree.document, .{ .id = report.node }, report.reason, .{ .id = report.child });
+        for (nodes.items[0..@min(nodes.items.len, old.items.len)], old.items[0..@min(nodes.items.len, old.items.len)], 1..) |*node, *was, id| {
+            if (node.freed) continue;
+            const is_told = for (step.reports) |report| {
+                if (report.node == id and report.reason != .transform) break true;
+            } else false;
+            if (!is_told) if (smallest_page.changeOf(was, node)) |reason| {
+                _ = self.layout.invalidate(TestTree.document, .{ .id = id }, reason, .none);
+            };
+        }
+    }
+
     pub fn expectWhole(self: *Fixture) !void {
         const laid_out = self.layout.ensure(TestTree.document) orelse return error.NoLayout;
         try self.expectStylesHeld();
@@ -240,8 +334,7 @@ pub const Fixture = struct {
             std.debug.print("after: {s}\nboxes of what node {d} has are kept, and its next change would not be told\n", .{ self.log.items, node.id });
             return error.TestUnexpectedResult;
         }
-        self.tree.keeps_marks = true;
-        defer self.tree.keeps_marks = false;
+        defer self.endWhole();
         const whole = try testing.allocator.create(root.Layout);
         whole.* = .init(testing.allocator);
         var is_kept = false;
@@ -249,33 +342,7 @@ pub const Fixture = struct {
             whole.deinit();
             testing.allocator.destroy(whole);
         };
-        {
-            const numbers = self.tree.numbers;
-            self.tree.numbers = false;
-            defer self.tree.numbers = numbers;
-            // It reads everything at once, with the containers as large as the
-            // layout said that they are.
-            var source = self.tree.source();
-            source.containerSized = null;
-            source.passEnds = null;
-            whole.setSource(source);
-        }
-        self.tree.all_told = true;
-        // (Of this layout alone: the next pass is held to it again that every size is said
-        // before what it decides is read.)
-        defer self.tree.all_told = false;
-        try whole.holdTo(TestTree.document, self.doc());
-        const fresh = whole.ensure(TestTree.document) orelse return error.NoLayout;
-        if (self.doc().tree.lays_out_skipped) {
-            // What is skipped has boxes too, once one was asked for.
-            fresh.tree.lays_out_skipped = true;
-            fresh.revision = null;
-            fresh.clean = false;
-            self.tree.all_told = true;
-            // (What it was told of anchors went with the boxes that it did not have.)
-            try whole.holdTo(TestTree.document, self.doc());
-            _ = whole.ensure(TestTree.document) orelse return error.NoLayout;
-        }
+        const fresh = try self.beginWhole(whole);
         var message: [512]u8 = undefined;
         for (fresh.tree.boxes.items) |*box| if (!box.flags.free and box.flags.laid_out and !(std.math.isFinite(box.x) and std.math.isFinite(box.y) and std.math.isFinite(box.width) and std.math.isFinite(box.height))) {
             self.dump(TestTree.document.id, 0);
@@ -5461,7 +5528,7 @@ const Fuzz = struct {
             const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
             f.tree.at(element).moves = self.moves();
             f.note("transform {d}; ", .{element});
-            _ = f.layout.invalidate(TestTree.document, .{ .id = element }, .transform, .none);
+            _ = f.invalidate(element, .transform, 0);
             return;
         }
         if (self.version >= 29 and self.elements.items.len != 0 and r.uintLessThan(u8, 4) == 0) {
@@ -5555,7 +5622,7 @@ const Fuzz = struct {
                         if (!self.connected(element)) f.tree.at(child).inherited_outside = true;
                     }
                     f.note("inherited {d}; ", .{element});
-                    _ = f.layout.invalidate(TestTree.document, .{ .id = element }, .inherited, .none);
+                    _ = f.invalidate(element, .inherited, 0);
                 }
             },
             // An element or a text inserted.
@@ -5740,6 +5807,7 @@ const Fuzz = struct {
         // A read that lays out what is skipped does so for the rest of the
         // round: seldom, so that rounds go on without.
         if (self.skipsContents() and !self.f.layout.isRendered(TestTree.document, .{ .id = node }) and self.rand.uintLessThan(u8, 30) != 0) return;
+        if (self.f.pages) |pages| pages.steps[pages.steps.len - 1].read = node;
         _ = self.f.layout.layoutBox(TestTree.document, .{ .id = node });
     }
 };
@@ -5874,10 +5942,9 @@ const Painting = struct {
         all: std.ArrayList([7]f32) = .empty,
 
         fn take(self: *Sheets, list: *const platform.display_list.List, first: u32, count: u32) !void {
-            const dl = platform.display_list;
-            const At = struct { by: [6]f64, clip: dl.Rect, is_known: bool };
+            const At = struct { by: [6]f64, clip: Shape, is_known: bool };
             var stack: std.ArrayList(At) = .empty;
-            try stack.append(self.allocator, .{ .by = .{ 1, 0, 0, 1, 0, 0 }, .clip = .of(-1e9, -1e9, 2e9, 2e9), .is_known = true });
+            try stack.append(self.allocator, .{ .by = .{ 1, 0, 0, 1, 0, 0 }, .clip = &.{ .{ -1e9, -1e9 }, .{ 1e9, -1e9 }, .{ 1e9, 1e9 }, .{ -1e9, 1e9 } }, .is_known = true });
             for (list.commandsOf(list.main)) |command| {
                 var now = stack.items[stack.items.len - 1];
                 switch (list.item(command)) {
@@ -5891,7 +5958,7 @@ const Painting = struct {
                         try stack.append(self.allocator, now);
                     },
                     .clip_rect => |clip| {
-                        now.clip = both(now.clip, seen(&now.by, clip.shape.rect));
+                        now.clip = try self.both(now.clip, &seen(&now.by, clip.shape.rect));
                         try stack.append(self.allocator, now);
                     },
                     .projection => {
@@ -5900,15 +5967,14 @@ const Painting = struct {
                     },
                     .clip_path, .layer => try stack.append(self.allocator, now),
                     .fill_rect => |fill| if (now.is_known) {
-                        const at = both(now.clip, seen(&now.by, fill.rect));
-                        if (!(at.width > 0.5 and at.height > 0.5)) continue;
-                        const from_sheet: u32 = @intFromFloat(std.math.clamp(@floor(at.y / self.step), @as(f64, @floatFromInt(first)), @as(f64, @floatFromInt(first + count))));
-                        const to_sheet: u32 = @intFromFloat(std.math.clamp(@floor((at.y + at.height) / self.step) + 1, @as(f64, @floatFromInt(from_sheet)), @as(f64, @floatFromInt(first + count))));
+                        const shape = try self.both(now.clip, &seen(&now.by, fill.rect));
+                        const whole = boundsOf(shape) orelse continue;
+                        const from_sheet: u32 = @intFromFloat(std.math.clamp(@floor(whole.y / self.step), @as(f64, @floatFromInt(first)), @as(f64, @floatFromInt(first + count))));
+                        const to_sheet: u32 = @intFromFloat(std.math.clamp(@floor((whole.y + whole.height) / self.step) + 1, @as(f64, @floatFromInt(from_sheet)), @as(f64, @floatFromInt(first + count))));
                         for (from_sheet..to_sheet) |n| {
                             const from: f64 = @as(f64, @floatFromInt(n)) * self.step;
-                            if (at.y + at.height <= from or at.y >= from + self.height) continue;
-                            const top, const end = .{ @max(at.y, from) - from, @min(at.y + at.height, from + self.height) - from };
-                            try self.all.append(self.allocator, .{ @floatFromInt(n), tenths(at.x), tenths(top), tenths(at.width), tenths(end - top), @floatFromInt(stack.items.len), @round(fill.paint.color.blue * 255) + 256 * @round(fill.paint.color.green * 255) });
+                            const at = boundsOf(try self.both(shape, &.{ .{ -2e9, from }, .{ 2e9, from }, .{ 2e9, from + self.height }, .{ -2e9, from + self.height } })) orelse continue;
+                            try self.all.append(self.allocator, .{ @floatFromInt(n), tenths(at.x), tenths(at.y - from), tenths(at.width), tenths(at.height), @floatFromInt(stack.items.len), @round(fill.paint.color.blue * 255) + 256 * @round(fill.paint.color.green * 255) });
                         }
                     },
                     else => {},
@@ -5916,20 +5982,64 @@ const Painting = struct {
             }
         }
 
-        fn seen(by: *const [6]f64, rect: platform.display_list.Rect) platform.display_list.Rect {
-            var from = [2]f64{ std.math.inf(f64), std.math.inf(f64) };
-            var to = [2]f64{ -std.math.inf(f64), -std.math.inf(f64) };
-            for ([_]f64{ rect.x, rect.x + rect.width }) |x| for ([_]f64{ rect.y, rect.y + rect.height }) |y| for (&from, &to, 0..) |*least, *most, i| {
-                const at = by[i] * x + by[2 + i] * y + by[4 + i];
-                least.*, most.* = .{ @min(least.*, at), @max(most.*, at) };
-            };
-            return .of(@floatCast(from[0]), @floatCast(from[1]), @floatCast(to[0] - from[0]), @floatCast(to[1] - from[1]));
+        /// The corners of what is seen of a rectangle, which other ones cut and a matrix may turn: a rectangle around it would have more in it than is seen, and a box that is all cut off would count.
+        const Shape = []const [2]f64;
+
+        fn seen(by: *const [6]f64, rect: platform.display_list.Rect) [4][2]f64 {
+            var out: [4][2]f64 = undefined;
+            for (&out, [4][2]f64{ .{ 0, 0 }, .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }) |*corner, at| {
+                const x = rect.x + at[0] * rect.width;
+                const y = rect.y + at[1] * rect.height;
+                corner.* = .{ by[0] * x + by[2] * y + by[4], by[1] * x + by[3] * y + by[5] };
+            }
+            return out;
         }
 
-        fn both(a: platform.display_list.Rect, b: platform.display_list.Rect) platform.display_list.Rect {
-            const x = @max(a.x, b.x);
-            const y = @max(a.y, b.y);
-            return .of(x, y, @max(0, @min(a.x + a.width, b.x + b.width) - x), @max(0, @min(a.y + a.height, b.y + b.height) - y));
+        /// What is in both: of `a` what is on the inner side of each edge of `b`.
+        fn both(self: *Sheets, a: Shape, b: Shape) !Shape {
+            const side = areaOf(b);
+            if (side == 0) return &.{};
+            var left = a;
+            for (b, 0..) |from, n| {
+                const to = b[(n + 1) % b.len];
+                var out: std.ArrayList([2]f64) = .empty;
+                for (left, 0..) |one, k| {
+                    const next = left[(k + 1) % left.len];
+                    const here, const there = .{ std.math.sign(side) * beside(from, to, one), std.math.sign(side) * beside(from, to, next) };
+                    if (here >= 0) try out.append(self.allocator, one);
+                    if ((here >= 0) == (there >= 0)) continue;
+                    const part = here / (here - there);
+                    try out.append(self.allocator, .{ one[0] + part * (next[0] - one[0]), one[1] + part * (next[1] - one[1]) });
+                }
+                left = out.items;
+            }
+            return left;
+        }
+
+        fn beside(from: [2]f64, to: [2]f64, at: [2]f64) f64 {
+            return (to[0] - from[0]) * (at[1] - from[1]) - (to[1] - from[1]) * (at[0] - from[0]);
+        }
+
+        /// Twice that, and less than nothing where the corners go the other way around.
+        fn areaOf(shape: Shape) f64 {
+            var out: f64 = 0;
+            for (shape, 0..) |one, n| {
+                const next = shape[(n + 1) % shape.len];
+                out += one[0] * next[1] - next[0] * one[1];
+            }
+            return out;
+        }
+
+        /// Null for one that is no wider than half a pixel, whichever way it lies: what rounding leaves of two that touch.
+        fn boundsOf(shape: Shape) ?platform.Rect {
+            if (shape.len < 3) return null;
+            var from, var to = .{ shape[0], shape[0] };
+            for (shape[1..]) |one| for (one, &from, &to) |at, *least, *most| {
+                least.*, most.* = .{ @min(least.*, at), @max(most.*, at) };
+            };
+            const size: [2]f64 = .{ to[0] - from[0], to[1] - from[1] };
+            if (!(@abs(areaOf(shape)) / 2 > 0.5 * @max(size[0], size[1]))) return null;
+            return .{ .x = from[0], .y = from[1], .width = size[0], .height = size[1] };
         }
 
         fn tenths(n: f64) f32 {
@@ -6001,6 +6111,30 @@ test "pages of random rounds that were painted, and laid out in another way than
     try fuzzRoundWith(0xec80c7d96145ab62, 44, .{ .paints = true, .changes = 3, .compares = .all });
     // The backdrop of a box whose inside is skipped, which is in no box.
     try fuzzRoundWith(0xd7d751874e9b90a4, 17, .{ .paints = true, .changes = 3, .compares = .all });
+    // #2646: no fault of these, but of who compares them: a clip that is turned, and a box that it cuts off.
+    try fuzzRoundWith(0x6f37f3973b195336, 57, .{ .paints = true, .changes = 40 });
+}
+
+test "what a turned clip cuts off of a turned box is not seen on any sheet, though upright rectangles around the two meet (GitHub #2646)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // Of a box of 800 by 1,000 px, turned by six degrees: what is in its first 100 px down, or in the 100 px that begin 50 px below it.
+    for ([_]f32{ 0, 1050 }, [_]usize{ 1, 0 }) |top, count| {
+        var to: platform.display_list.Builder = .init(testing.allocator);
+        defer to.deinit();
+        try to.add(.transform, .{ .a = 0.995, .b = 0.0998, .c = -0.0998, .d = 0.995 });
+        try to.add(.clip_rect, .{ .shape = .{ .rect = .of(0, top, 800, 100) } });
+        try to.add(.fill_rect, .{ .rect = .of(0, 0, 800, 1000), .paint = .of(.hex(1)) });
+        try to.pop();
+        try to.pop();
+        var list = try to.finish(.{ .x = 1, .y = 1 });
+        defer list.deinit();
+        var sheets: Painting.Sheets = .{ .allocator = arena.allocator(), .count = 1, .step = 2000, .height = 1500 };
+        try sheets.take(&list.list, 0, 1);
+        errdefer std.debug.print("{any}\n", .{sheets.sorted()});
+        try testing.expectEqual(count, sheets.sorted().len);
+        if (count != 0) try testing.expectEqual([7]f32{ 0, -10, 0, 806, 179.3, 3, 1 }, sheets.sorted()[0]);
+    }
 }
 
 test "fuzz: random pages of each kind are painted, on a screen and on paper (GitHub #717)" {
@@ -6044,6 +6178,8 @@ const Model = struct {
     extremes: ?*usize = null,
     /// Boxes have names, and a third of all are positioned and placed by such ones (`Fuzz.asAnchored`); this has how many asked.
     anchors: ?*usize = null,
+    /// A page that differs is made as small as it gets and printed, which takes a minute or two. For who looks for a cause: no test that stays says so.
+    shrinks: bool = false,
     /// Each read comes after one in which an allocation fails, one of the first thousand that it makes: this has how many did.
     failures: ?*usize = null,
 };
@@ -6057,6 +6193,31 @@ const font_scales = [_]f32{ 0, 1e-30, 0.5, 1, 1e7, 1e30, std.math.floatMax(f32) 
 fn syllablesOf(_: *anyopaque, characters: []const u21, each: []i32) usize {
     @memset(each[0..characters.len], 9_000);
     return characters.len;
+}
+
+/// Whether a layout that goes through `steps`, as that of `round` did, is another one in the end than one of the last page alone.
+fn differsAfter(round: *const Fixture, steps: []const smallest_page.Step) !bool {
+    return goThrough(round, steps, false);
+}
+
+/// `prints`: the boxes of both are printed in the end.
+fn goThrough(round: *const Fixture, steps: []const smallest_page.Step, prints: bool) !bool {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.marks = round.marks;
+    f.tree.draws, f.tree.paths, f.tree.quirks, f.tree.viewport, f.tree.numbers = .{ round.tree.draws, round.tree.paths, round.tree.quirks, round.tree.viewport, round.tree.numbers };
+    try f.become(&steps[0]);
+    if (round.tree.resolves != null) f.reportWhatResolves();
+    try f.start();
+    f.doc().tree.compact_at = 1;
+    for (steps[1..], 1..) |*step, n| {
+        try f.become(step);
+        if (step.read != 0 and !f.tree.at(step.read).freed) _ = f.layout.layoutBox(TestTree.document, .{ .id = step.read });
+        if (prints and n + 1 == steps.len) f.expectWhole() catch return true;
+        const has_fault = f.differs() catch return false;
+        if (has_fault) return n + 1 == steps.len;
+    }
+    return false;
 }
 
 fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
@@ -6089,6 +6250,12 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     if (fuzz.isExtreme()) f.tree.viewport = .{ .width = fuzz.extremeSize(false), .height = fuzz.extremeSize(false) };
     try fuzz.build(10 + rand.uintLessThan(usize, 50));
     if (version >= 7) f.reportWhatResolves();
+    var pages: smallest_page.Pages = .init(testing.allocator);
+    defer pages.deinit();
+    if (model.shrinks) {
+        f.pages = &pages;
+        try pages.add(&f.tree, &.{});
+    }
     try f.start();
     // Compacted whenever half the fragment list is garbage: thirty steps
     // never reach the 1,024 slots a page's does.
@@ -6111,6 +6278,10 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
             count.* += @intFromBool(failing.has_induced_failure);
             f.note("read with a failure at {d} | ", .{failing.fail_index});
         }
+        if (model.shrinks) {
+            try pages.add(&f.tree, f.reports.items);
+            dropping.all(&f.reports);
+        }
         try fuzz.read();
         f.note("read | ", .{});
         if (version >= 17) {
@@ -6122,7 +6293,16 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
                 if (std.mem.indexOfScalar(u64, f.tree.top_layer.items, node) == null) try f.tree.top_layer.append(testing.allocator, node);
             };
         }
+        // (Nobody tells of the top layer.)
+        if (model.shrinks) pages.steps[pages.steps.len - 1].top_layer = try pages.kept.allocator().dupe(u64, f.tree.top_layer.items);
         f.expectWhole() catch |err| {
+            if (model.shrinks) {
+                f.pages = null;
+                if (try pages.smallest(&f, differsAfter)) {
+                    pages.print();
+                    _ = try goThrough(&f, pages.steps, true);
+                } else std.debug.print("the page differs no more when its steps are gone through again\n", .{});
+            }
             std.debug.print("fuzz round seed 0x{x}, version {d}{s}{s}{s}{s}, at most {d} changes between two reads\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "", if (model.marks) ", told as Crane tells" else "", if (model.subgrids) ", with subgrids" else "", if (model.lines) ", with lines beside floats" else "", model.changes });
             return err;
         };
@@ -8466,4 +8646,13 @@ test "fuzz: a layout in which an allocation fails keeps nothing that the next on
     }
     errdefer std.debug.print("{d} failures\n", .{failures});
     try testing.expect(failures > 500);
+}
+
+test "a fuzz round that once differed (version 47): a table with a padding in percent, whose lines cross its grid's, has another width by its contents in its own layout, and that was kept as the grid's (GitHub #2628)" {
+    try fuzzRoundWith(0xfc706aabe425f041, 47, .{ .paths = true });
+}
+
+test "a fuzz round that once differed (version 47): an element of a drawing kept a name to what is in it, which a layout knew only of one that had no box before (GitHub #2648)" {
+    var asked: usize = 0;
+    try fuzzRoundWith(0xb5846f878ab9c39c, 47, .{ .anchors = &asked, .changes = 40 });
 }

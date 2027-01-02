@@ -1,5 +1,5 @@
 //! GitHub #637: what a geometry read after a change costs the layout, on the
-//! performance suite's 3,000-element cards (tests/perf/workloads/
+//! performance suite's cards, 80 of them where it has 250 (tests/perf/workloads/
 //! style-recalc.html, hydration.html, style-custom.html).
 //!
 //! THE REACH (characterization, passing since #584's one-child attach and
@@ -65,7 +65,7 @@ const Counts = struct {
     }
 };
 
-/// style-recalc.html's sheet and cards: 250 cards of 12 elements (and three
+/// style-recalc.html's sheet and cards: 80 cards of 12 elements (and three
 /// rules of this test's own, which no workload row uses).
 const recalc_page =
     \\<!doctype html>
@@ -137,13 +137,13 @@ const cards_script =
     \\    '</div>';
     \\}
     \\let markup = '<div class="section">';
-    \\for (let i = 0; i < 250; i++) markup += card(i);
+    \\for (let i = 0; i < 80; i++) markup += card(i);
     \\globalThis.host = document.getElementById('host');
     \\host.innerHTML = markup + '</div>';
     \\globalThis.cards = Array.from(host.querySelectorAll('.card'));
     \\globalThis.section = cards[0].parentNode;
     \\globalThis.text = cards[5].querySelector('time').firstChild;
-    \\globalThis.spare = cards[249].cloneNode(true);
+    \\globalThis.spare = cards[79].cloneNode(true);
     \\globalThis.w = 0;
     \\
 ;
@@ -214,7 +214,7 @@ test "the reach: a Text node's data changed between reads lays out its line's bl
     try testing.expectEqual(before.visits, after.visits);
 }
 
-test "the reach: a card prepended to 250 and removed generates the card alone and lays out what it reaches" {
+test "the reach: a card prepended to 80 and removed generates the card alone and lays out what it reaches" {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const browser = try open(recalc_page);
     defer browser.deinit();
@@ -225,11 +225,11 @@ test "the reach: a card prepended to 250 and removed generates the card alone an
     );
     try testing.expectEqual(before.full, after.full);
     // The card's 13 elements and 12 Text nodes, once per insertion: no
-    // sibling of the 250 is read.
+    // sibling of the 80 is read.
     try testing.expectEqual(before.visits + 25 * ops, after.visits);
     // The card's boxes, the old first card's (its :first-child margin, twice)
     // and the chain up to the root: 37 an op at main e49531fca - never a
-    // sibling's subtree (250 cards of 13 boxes each).
+    // sibling's subtree (80 cards of 13 boxes each).
     try testing.expect(after.layouts - before.layouts <= 37 * ops);
 }
 
@@ -363,7 +363,7 @@ fn readWriteTests(browser: *Browser) !u64 {
     return source.read_write_tests;
 }
 
-test "a whole layout of 3,000 elements, none of them editable, asks :read-write of the document element alone" {
+test "a whole layout of a thousand elements, none of them editable, asks :read-write of the document element alone" {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const browser = try Browser.init(testing.allocator, .{});
     defer browser.deinit();

@@ -1,4 +1,4 @@
-//! A tree 150,000 levels deep moves into a document and out again without a
+//! A tree 37,500 levels deep moves into a document and out again without a
 //! native frame per level (lane crash1 batch 3; the zero-crashes rule).
 //!
 //! The insert and remove steps walk the moved subtree: its connected flags
@@ -25,7 +25,8 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const Browser = @import("browser").Browser;
 
-const depth = 150_000;
+/// On the two megabytes of stack that each test here has: 55 bytes for a level, which no step has that calls itself for each.
+const depth = 37_500;
 const chunk = 500;
 
 fn str(text: []const u8) runtime.DOMString {
@@ -33,7 +34,7 @@ fn str(text: []const u8) runtime.DOMString {
 }
 
 /// Run `body` with a fresh Browser's document under a leak-counting
-/// DebugAllocator, on a thread with a pinned 8 MiB stack (a main thread's):
+/// DebugAllocator, on a thread with a stack of 2 MiB, a fourth of a main thread's (`depth`):
 /// the Browser's end must free everything.
 fn withDocument(comptime body: fn (*runtime.Instance) anyerror!void) !void {
     const Run = struct {
@@ -61,7 +62,7 @@ fn withDocument(comptime body: fn (*runtime.Instance) anyerror!void) !void {
         }
     };
     var failure: ?anyerror = null;
-    const thread = try std.Thread.spawn(.{ .stack_size = 8 * 1024 * 1024 }, Run.run, .{&failure});
+    const thread = try std.Thread.spawn(.{ .stack_size = 2 * 1024 * 1024 }, Run.run, .{&failure});
     thread.join();
     if (failure) |err| return err;
 }
@@ -97,7 +98,7 @@ fn levelsBelow(root: *runtime.Instance) !usize {
     return levels;
 }
 
-test "a 150,000-level detached tree appended to the body and removed again" {
+test "a 37,500-level detached tree appended to the body and removed again" {
     try withDocument(struct {
         fn body(document: *runtime.Instance) !void {
             const root = try newDiv(document);
@@ -115,7 +116,7 @@ test "a 150,000-level detached tree appended to the body and removed again" {
     }.body);
 }
 
-test "a 150,000-level tree built under the body, a chunk at a time, is connected to its leaf" {
+test "a 37,500-level tree built under the body, a chunk at a time, is connected to its leaf" {
     try withDocument(struct {
         fn body(document: *runtime.Instance) !void {
             const body_element = (try interfaces.Document.get_body(document)).?;

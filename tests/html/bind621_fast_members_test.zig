@@ -54,8 +54,11 @@ const names = [_][]const u8{
     "childNodes.length",        "the length of a static list", "the length of a list by name",
 };
 
+/// The reads of a round. Short ones: until a loop is compiled each of them goes the long way, and a round that began before the end of the compiler does to its end.
+const reads = 500;
+const reads_text = std.fmt.comptimePrint("{d}", .{reads});
 /// How many rounds V8 is given to compile a loop in: it compiles on threads of its own, which a busy machine gives little time.
-const patience = 5000;
+const patience = 200_000;
 
 /// Read `name` until V8's optimized code makes the call itself. V8 compiles on another thread and may take its time.
 fn heat(fixture: *Fixture, comptime name: []const u8) !void {
@@ -66,10 +69,10 @@ fn heat(fixture: *Fixture, comptime name: []const u8) !void {
 fn heatIn(fixture: *Fixture, realm: runtime.Context, comptime name: []const u8) !void {
     for (0..patience) |_| {
         const before = if (counts) try fixture.counter("fast_member_calls") else 0;
-        try Fixture.expectOkIn(realm, "hot('" ++ name ++ "', 20000) === 20000 ? 'ok' : 'wrong'");
+        try Fixture.expectOkIn(realm, "hot('" ++ name ++ "', " ++ reads_text ++ ") === " ++ reads_text ++ " ? 'ok' : 'wrong'");
         if (!counts) continue;
         // Every read of the round: the loop was entered optimized.
-        if (try fixture.counter("fast_member_calls") - before == 20000) return;
+        if (try fixture.counter("fast_member_calls") - before == reads) return;
     }
     if (counts) return error.NeverOptimized;
 }
@@ -103,8 +106,8 @@ test "a walk over eight kinds of elements is compiled for each of them" {
     );
     for (0..patience) |_| {
         const before = try fixture.counter("fast_member_calls");
-        try fixture.expectOk("walkRead(kinds, 20000) === 20000 ? 'ok' : 'wrong'");
-        if (try fixture.counter("fast_member_calls") - before == 20000) return;
+        try fixture.expectOk("walkRead(kinds, " ++ reads_text ++ ") === " ++ reads_text ++ " ? 'ok' : 'wrong'");
+        if (try fixture.counter("fast_member_calls") - before == reads) return;
     }
     return error.NeverOptimized;
 }

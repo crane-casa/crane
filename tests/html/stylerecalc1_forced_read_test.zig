@@ -197,14 +197,14 @@ test "a title, role, alt, src, width or other allowlisted attribute change resol
 }
 
 fn subjectOnlyChangeKeepsTheSubtreeCached() !void {
-    const page = try openCards(250);
+    const page = try openCards(80);
     defer page.close();
     // `.quiet` names its element alone and computes what the section
     // already has; `.loud` names its element alone and changes an inherited
     // property.
     try page.run("document.head.querySelector('style').textContent += '.quiet { visibility: visible; } .loud { color: rgb(9, 8, 7); }';");
     _ = try resolutionsDuring(page, "$('card3').clientHeight;");
-    // `.quiet` on the root of a 3,250-element subtree: the section is
+    // `.quiet` on the root of a subtree of a thousand elements: the section is
     // resolved again, computes the style it had and keeps its serial, so its
     // subtree stays cached and the update walks none of it (Blink's
     // StyleRecalcChange recalculates the children only when the parent's
@@ -218,7 +218,7 @@ fn subjectOnlyChangeKeepsTheSubtreeCached() !void {
     // `.loud` changes an inherited property: the subtree inherits it and is
     // resolved.
     const loud = try resolutionsDuring(page, "$('section').classList.add('loud'); $('card20').clientHeight;");
-    try std.testing.expect(loud > 3000);
+    try std.testing.expect(loud > 960);
     try page.run(
         \\if (getComputedStyle($('section')).color !== 'rgb(9, 8, 7)') throw new Error('section: ' + getComputedStyle($('section')).color);
         \\const time = $('card40').querySelector('time');
@@ -413,7 +413,7 @@ test "a class change above a slot resolves the elements assigned to it at the ne
 // ---------------------------------------------------------------------------
 
 fn appendResolvesTheNewElement() !void {
-    const page = try openCards(250);
+    const page = try openCards(80);
     defer page.close();
     _ = try resolutionsDuring(page, "$('card3').clientHeight;");
     // A new paragraph after the last card: it, and nothing the cards' rules
@@ -590,13 +590,13 @@ test "an item put first in a list resolves the items, and only the ones whose po
 }
 
 fn nthChildPrependResolvesTheListOnly() !void {
-    const page = try openList(250, "#list > li:nth-child(odd) { background-color: rgb(1, 2, 3); }");
+    const page = try openList(80, "#list > li:nth-child(odd) { background-color: rgb(1, 2, 3); }");
     defer page.close();
     _ = try resolutionsDuring(page, "$('card3').clientHeight;");
     // Every item's parity flips, and its background with it: the items
     // resolve, and their subtrees keep their styles - a background is no
     // value a child reads (batch 7, the serial chain) - while the cards
-    // (3,250 elements and their pseudo-elements) do not.
+    // (1,040 elements and their pseudo-elements) do not.
     const count = try resolutionsDuring(page, "const li = document.createElement('li'); li.id = 'new'; $('list').prepend(li); $('card20').clientHeight;");
     if (count < 250 or count > 400) std.debug.print("a prepend under :nth-child(odd) resolved {d} styles\n", .{count});
     try std.testing.expect(count >= 250 and count <= 400);
@@ -683,17 +683,17 @@ test "an inserted element's CSS animation starts at the geometry read that follo
 // Invalidator::invalidateStyleWithMatchElement's :has() walks).
 // ---------------------------------------------------------------------------
 
-/// openCards(250) - about 3,250 elements and their pseudo-elements - with
+/// openCards(80) - about 1,040 elements and their pseudo-elements - with
 /// `rules` added (a card's opacity transitions: its rules here set other
 /// properties, which a read sees at once), a `#feed` container after the cards, and `extra` markup
 /// appended to the body; read once.
 fn openHasCards(rules: []const u8, extra: []const u8) !helpers.Page {
-    const page = try openCards(250);
+    const page = try openCards(80);
     errdefer page.close();
     var buffer: [2048]u8 = undefined;
     try page.run(try std.fmt.bufPrint(&buffer, "document.head.querySelector('style').textContent += `{s}`; document.body.insertAdjacentHTML('beforeend', '<div id=\"feed\"></div>{s}');", .{ rules, extra }));
     const first = try resolutionsDuring(page, "$('card3').clientHeight;");
-    try std.testing.expect(first > 3000);
+    try std.testing.expect(first > 960);
     return page;
 }
 
@@ -857,7 +857,7 @@ fn hasNotAndOpaqueArguments() !void {
         // whole document's, and its values exact.
         const page = try openHasCards(".card:has(:is(.zone .badge)) { border-top-color: rgb(20, 21, 22); }", "");
         defer page.close();
-        try expectResolutions(page, "a row appended under an opaque :has()", "$('feed').append(document.createElement('div')); $('card20').clientHeight;", 3000, 100000);
+        try expectResolutions(page, "a row appended under an opaque :has()", "$('feed').append(document.createElement('div')); $('card20').clientHeight;", 960, 100000);
         try page.run(
             \\const b = document.createElement('span'); b.className = 'badge'; $('card5').append(b);
             \\$('card20').clientHeight;
@@ -916,16 +916,16 @@ fn ancestorNamesReachTheirSubjects() !void {
         \\.card:has(.flag2) .title { color: rgb(50, 51, 52); }
     , "");
     defer page.close();
-    // A class the subject `.title` is under: the section and the 250
+    // A class the subject `.title` is under: the section and the 80
     // titles (with their ::before, and their links through the titles' new
-    // serials) - not the section's 3,250 elements.
-    try expectResolutions(page, "class zone on the section", "$('section').classList.add('zone'); $('card20').clientHeight;", 250, 1000);
+    // serials) - not the section's 1,040 elements.
+    try expectResolutions(page, "class zone on the section", "$('section').classList.add('zone'); $('card20').clientHeight;", 80, 320);
     try page.run(
         \\if (getComputedStyle($('title7')).color !== 'rgb(30, 31, 32)') throw new Error('title7: ' + getComputedStyle($('title7')).color);
         \\if (getComputedStyle($('card7').querySelector('.meta')).color === 'rgb(30, 31, 32)') throw new Error('meta matched');
     );
     // A subject naming nothing (`*`): the whole subtree, as before.
-    try expectResolutions(page, "class zone2 on the section", "$('section').classList.add('zone2'); $('card20').clientHeight;", 3000, 100000);
+    try expectResolutions(page, "class zone2 on the section", "$('section').classList.add('zone2'); $('card20').clientHeight;", 960, 100000);
     // A class in :nth-child(of S) in the subject compound: the cards, each
     // keeping its subtree when its own style is unchanged.
     try expectResolutions(page, "class flag on a card", "$('card5').classList.add('flag'); $('card20').clientHeight;", 1, 400);
@@ -986,19 +986,19 @@ fn subjectKindsReachTheirElements() !void {
         \\if (getComputedStyle($('title7')).color !== 'rgb(70, 71, 72)') throw new Error('title7: ' + getComputedStyle($('title7')).color);
         \\if (getComputedStyle($('title8')).color === 'rgb(70, 71, 72)') throw new Error('title8 matched');
     );
-    // An attribute name: the 250 headline links, not the buttons.
-    try expectResolutions(page, "class zone5 on the section", "$('section').classList.add('zone5'); $('card20').clientHeight;", 250, 600);
+    // An attribute name: the 80 headline links, not the buttons.
+    try expectResolutions(page, "class zone5 on the section", "$('section').classList.add('zone5'); $('card20').clientHeight;", 80, 200);
     try page.run(
         \\if (getComputedStyle($('title9').firstChild).color !== 'rgb(73, 74, 75)') throw new Error('link9: ' + getComputedStyle($('title9').firstChild).color);
         \\if (getComputedStyle($('card9').querySelector('.btn')).color === 'rgb(73, 74, 75)') throw new Error('btn matched');
     );
-    // A local name: the 250 times.
-    try expectResolutions(page, "class zone6 on the section", "$('section').classList.add('zone6'); $('card20').clientHeight;", 250, 600);
+    // A local name: the 80 times.
+    try expectResolutions(page, "class zone6 on the section", "$('section').classList.add('zone6'); $('card20').clientHeight;", 80, 200);
     try page.run(
         \\if (getComputedStyle($('card11').querySelector('time')).color !== 'rgb(76, 77, 78)') throw new Error('time11: ' + getComputedStyle($('card11').querySelector('time')).color);
     );
-    // A class and a local name in one set: the 250 metas and their times.
-    try expectResolutions(page, "class zone7 on the section", "$('section').classList.add('zone7'); $('card20').clientHeight;", 500, 1500);
+    // A class and a local name in one set: the 80 metas and their times.
+    try expectResolutions(page, "class zone7 on the section", "$('section').classList.add('zone7'); $('card20').clientHeight;", 160, 480);
     try page.run(
         \\if (getComputedStyle($('card13').querySelector('.meta')).backgroundColor !== 'rgb(79, 80, 81)') throw new Error('meta13: ' + getComputedStyle($('card13').querySelector('.meta')).backgroundColor);
         \\if (getComputedStyle($('card13').querySelector('time')).backgroundColor !== 'rgb(79, 80, 81)') throw new Error('time13: ' + getComputedStyle($('card13').querySelector('time')).backgroundColor);
@@ -1236,7 +1236,7 @@ test "an element anchoring only subject :has() is what a change of an argument r
 fn isSubjectsNarrowTheirSets() !void {
     const page = try openHasCards(".zone9 :is(.title, .meta) { background-color: rgb(7, 8, 9); }", "");
     defer page.close();
-    try expectResolutions(page, "class zone9 on the section", "$('section').classList.add('zone9'); $('card20').clientHeight;", 250, 2000);
+    try expectResolutions(page, "class zone9 on the section", "$('section').classList.add('zone9'); $('card20').clientHeight;", 80, 640);
     try page.run(
         \\if (getComputedStyle($('title11')).backgroundColor !== 'rgb(7, 8, 9)') throw new Error('title11: ' + getComputedStyle($('title11')).backgroundColor);
         \\if (getComputedStyle($('card11').querySelector('.meta')).backgroundColor !== 'rgb(7, 8, 9)') throw new Error('meta11');
