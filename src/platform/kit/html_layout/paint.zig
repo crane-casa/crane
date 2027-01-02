@@ -566,7 +566,13 @@ pub const Painter = struct {
             ends.* = of_all;
             self.copy = copies.one(many.*, @intCast(n));
             if (many.in_pieces) self.copy_area = try self.areaOfPiece(many.box, n);
-            if (n != 0) self.cutsAgain(order[at..end], many.box);
+            if (n != 0) {
+                self.cutsAgain(order[at..end], many.box);
+                // (So is what ::first-line has of its own.)
+                if (self.first_lines_done.count() != 0) for (order[at..end]) |index| if (self.tree.under.get(index)) |line| {
+                    _ = self.first_lines_done.remove(line.line);
+                };
+            }
             for (at..end) |k| try self.oneOf(order, k, ends);
             if (n != 0 and many.down != null) try self.edgesOfHeader(many.box);
             if (self.parted.items.len != 0) try self.partsBefore(null, order.len);
