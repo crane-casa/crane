@@ -1771,7 +1771,8 @@ test "site: the reference tests have a line of their own, and are in no other nu
     // The headline is what it was.
     try expectHas(index, "<span class=\"hl-pass\">5</span><span class=\"hl-of\"> / 8</span>");
     try expectBefore(index, "hl-pass", "reference-tests");
-    try expectHas(index, "Reference tests have a count of their own");
+    // The worklist has some files of canvas and of rendering, so the page says of none that it is left out.
+    try expectHas(index, "Reference tests have a count of their own, <a href=\"#reference-tests\">at the head of this page</a>, and every total describes this scope and nothing wider.");
 }
 
 test "site: one page per directory, mirroring the WPT tree; each test file a section of its directory's page" {
