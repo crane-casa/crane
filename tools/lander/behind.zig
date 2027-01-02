@@ -277,7 +277,7 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
         if (c.apart and try single.goesFirst(l, arena, c.name)) return false;
         const is_afternoon = minuteOfDay(l.now) >= noon;
         const day = if (c.daily or (c.isRare() and is_afternoon)) try land.dayOf(arena, l.now) else p.day;
-        if (c.daily and std.mem.eql(u8, p.day, day)) return false;
+        if (c.daily and (std.mem.eql(u8, p.day, day) or minuteOfDay(l.now) < 60 * @as(i64, c.from))) return false;
         if (c.isRare() and !p.again and !isBehind(chain, p, night) and (c.nights or !is_afternoon or std.mem.eql(u8, p.day, day))) return false;
         const newest = (if (c.daily) lastGood(chain, passes, .but_daily) else if (isAhead(chain, p, night, undone)) night else pick(chain, passes, p, l.checks, c.within <= soon or c.isRare(), undone)) orelse return false;
         if (hasUndone(undone, chain, newest)) return false;
