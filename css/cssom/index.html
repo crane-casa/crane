@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../css/"><code>css/</code></a></li><li aria-current="page"><code>cssom/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">18.69</span><code>css/<wbr>cssom/</code></h1>
 <div class="figures" role="group" aria-label="css/cssom/">
-<p class="figures-main"><span class="fg-pass">4,395</span><span class="fg-of"> / 4,415</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>20</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>282</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">4,396</span><span class="fg-of"> / 4,415</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>19</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>282</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>4,239</b> / 4,377 WPT subtests passing on the same files, <span class="blk">5 blocking</span>, <span class="quiet">35 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/cssom/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">282 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="267 clean, 15 with failures, 0 blocking, 0 with no subtests, 0 not run, of 282 files"><span class="m-clean" style="width:94.681%"></span><span class="m-partial" style="width:5.319%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>267</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>15</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="268 clean, 14 with failures, 0 blocking, 0 with no subtests, 0 not run, of 282 files"><span class="m-clean" style="width:95.035%"></span><span class="m-partial" style="width:4.965%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>268</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>14</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -1812,10 +1812,10 @@
 </div>
 </div>
 </details>
-<details class="tf" id="getComputedStyle-inset-inline-containing-block-vertical.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>getComputedStyle-<wbr>inset-<wbr>inline-<wbr>containing-<wbr>block-<wbr>vertical.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="getComputedStyle-inset-inline-containing-block-vertical.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>getComputedStyle-<wbr>inset-<wbr>inline-<wbr>containing-<wbr>block-<wbr>vertical.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>2</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom/getComputedStyle-inset-inline-containing-block-vertical.html"><code>css/<wbr>cssom/<wbr>getComputedStyle-<wbr>inset-<wbr>inline-<wbr>containing-<wbr>block-<wbr>vertical.<wbr>html</code></a></dd></div>
 </dl>
@@ -1824,10 +1824,7 @@
 <dl class="evidence"><div><dt>Failing assertion</dt><dd>assert_equals: expected 10 but got 762 (right), expected -10 but got 562 (bottom)</dd></div></dl>
 </div>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-14a00880e528"><details><summary><span class="mark">FAIL</span><span class="sub-name">Resolved right measures the inline containing block&#39;s physical width</span></summary><pre class="msg">assert_equals: expected 21.1484375 but got 21.0742</pre></details><a class="self" href="#s-14a00880e528" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Resolved bottom measures the inline containing block&#39;s physical height</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Resolved right measures the inline containing block&#39;s physical width</li><li>Resolved bottom measures the inline containing block&#39;s physical height</li></ol></details>
 </div>
 </div>
 </details>
