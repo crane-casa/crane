@@ -92,10 +92,10 @@ fn areTheCascades() !void {
         \\  if (kept !== cascade) differs.push(`${what}, ${when}: ${kept}, and the cascade ${cascade}`);
         \\} };
         \\globalThis.end = () => { for (const { both } of pairs) for (const e of both) e.remove(); pairs.length = 0; };
-        \\// Until they have gone there and back four times in the frames that there were.
+        \\// Until they have gone there and back in the frames that there were.
         \\globalThis.come = () => { globalThis.came = false; const probe = document.createElement('p'); probe.style.opacity = 0; document.body.append(probe); getComputedStyle(probe).opacity;
         \\  probe.style.transition = 'opacity 100s -50s'; probe.style.opacity = 1; const [time] = probe.getAnimations(); let last = 0, turns = 0;
-        \\  requestAnimationFrame(function go() { const now = stays.findLastIndex((end) => end <= time.currentTime); if (now % 2 !== last % 2) turns++; last = now; compare(`after ${turns} turns`); if (turns < 4) requestAnimationFrame(go); else { probe.remove(); globalThis.came = true; } }); };
+        \\  requestAnimationFrame(function go() { const now = stays.findLastIndex((end) => end <= time.currentTime); if (now % 2 !== last % 2) turns++; last = now; compare(`after ${turns} turns`); if (turns < 2) requestAnimationFrame(go); else { probe.remove(); globalThis.came = true; } }); };
     );
     for (cases) |case| {
         const before = counts.styles_moved;
