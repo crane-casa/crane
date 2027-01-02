@@ -55,7 +55,12 @@ test "a target's line says that its counted profile is too old, and nothing of o
     defer a.free(old);
     try testing.expectEqualStrings("; slower than it could be: its optimizer still had 62.4 percent of its [counted profile](https://github.com/crane-casa/crane/blob/main/docs/releasing.md#the-counted-profile)", old);
     try expectClean(old);
-    try testing.expectEqualStrings("", try notes.countedText(a, "91.0 percent of the counts are of functions that this program has as they were counted: 11 of 12 functions, counted on x86_64-linux at 0123456789\n"));
+    // Most of the counts are there, and pages like one of the training's have lost what they do most.
+    const page = try notes.countedText(a, "98.1 percent of the counts are of functions that this program has as they were counted: 11 of 12 functions, counted on x86_64-linux at 0123456789\nthe training page that has lost the most: 14.1 percent of what it does, own/events.html; the middle one of 212: 2.3 percent\nTOO OLD: less than 90 percent of what a training page does is as it was counted. Pages like it are slower for it.\n");
+    defer a.free(page);
+    try testing.expectEqualStrings("; slower than it could be on some pages: its optimizer had another [counted profile](https://github.com/crane-casa/crane/blob/main/docs/releasing.md#the-counted-profile) than they ask for", page);
+    try expectClean(page);
+    try testing.expectEqualStrings("", try notes.countedText(a, "97.0 percent of the counts are of functions that this program has as they were counted: 11 of 12 functions, counted on x86_64-linux at 0123456789\n"));
     try testing.expectEqualStrings("", try notes.countedText(a, "no counted profile: none has been recorded for x86_64-macos yet (GitHub #790)\n"));
     try testing.expectEqualStrings("", try notes.countedText(a, ""));
 }
@@ -254,4 +259,27 @@ test "the symbols asset's line names the channel's program" {
     try testing.expect(std.mem.indexOf(u8, notes.symbolsSummary("v9.8.7", .debuglink), "(crane.debug,") != null);
     try testing.expect(std.mem.indexOf(u8, notes.symbolsSummary("nightly-2026-12-15", .dsym), "(crane-nightly.dSYM)") != null);
     try testing.expect(std.mem.indexOf(u8, notes.symbolsSummary("nightly-2026-12-15", .debuglink), "(crane-nightly.debug,") != null);
+}
+
+test "the log says which counted profile a program has, and how old it was at its commit (GitHub #2680)" {
+    const a = testing.allocator;
+    const report = "96.9 percent of the counts are of functions that this program has as they were counted: 9 of 12 functions, counted on x86_64-linux at a8d9d0427423d42cacbb40d910885d4e456e6d6c\nthe training page that has lost the most: 4.9 percent of what it does, own/events.html; the middle one of 212: 2.3 percent\n";
+    try testing.expectEqualStrings("a8d9d0427423d42cacbb40d910885d4e456e6d6c", notes.countedAt(report).?);
+    for ([_]struct { ?i64, []const u8 }{
+        .{ 11 * 3600 + 1799, "its counted profile was recorded at a8d9d0427, 11 hours before this commit: 96.9 percent of its counts fit, and the training page that has lost the most has 4.9 percent less" },
+        .{ 3600, "its counted profile was recorded at a8d9d0427, 1 hour before this commit: 96.9 percent of its counts fit, and the training page that has lost the most has 4.9 percent less" },
+        .{ null, "its counted profile was recorded at a8d9d0427: 96.9 percent of its counts fit, and the training page that has lost the most has 4.9 percent less" },
+    }) |c| {
+        const line = try notes.countedLine(a, report, c[0]);
+        defer a.free(line);
+        try testing.expectEqualStrings(c[1], line);
+    }
+    // One from before the pages were written down, and a build without any.
+    const old = try notes.countedLine(a, "88.2 percent of the counts are of functions that this program has as they were counted: 9 of 12 functions, counted on x86_64-linux at f859a0cc6e0a12d1cae30b8f2b47f3d5d11bcf57\nTOO OLD: less than 97 percent.\n", 30 * 3600);
+    defer a.free(old);
+    try testing.expectEqualStrings("its counted profile was recorded at f859a0cc6, 30 hours before this commit: 88.2 percent of its counts fit", old);
+    const none = try notes.countedLine(a, "no counted profile: none has been recorded for x86_64-macos yet (GitHub #790)\n", null);
+    defer a.free(none);
+    try testing.expectEqualStrings("no counted profile: none has been recorded for x86_64-macos yet (GitHub #790)", none);
+    try testing.expectEqual(null, notes.countedAt("no report of its counted profile\n"));
 }
