@@ -259,6 +259,8 @@ test "what is no message is refused, wherever it ends" {
 
 test "a long text is handed over in a few instructions for each of its characters, by V8 too, in a program that is not optimized (GitHub #2660)" {
     if (!supported) return error.SkipZigTest;
+    // A thread-checked program has these lists as they are written (engine_build.zig `apartFlags`, GitHub #2715): 135 there.
+    if (@import("builtin").sanitize_thread) return error.SkipZigTest;
     var session: Session = .{};
     try session.start();
     defer session.end();
