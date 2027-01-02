@@ -9160,3 +9160,23 @@ test "where the line of an item with a ratio is, whose lines cross those of its 
 test "a fuzz round that once differed (version 44): an item whose lines cross those of its grid, with a ratio, said where its line is for another width than was asked (GitHub #2703)" {
     try fuzzRoundWith(0x715804aabde925bf, 44, .{ .marks = true, .changes = 40 });
 }
+
+test "a name that an element has for anchors, one that it scopes and one of those around it are three styles, and not one by their hash" {
+    const names = [_]platform.LayoutAnchors.Name{.{ .name = 1, .tree = 1 }};
+    const all = [_]platform.LayoutAnchors{
+        .{ .names = &names, .name_count = 1 },
+        .{ .scopes = &names, .scope_count = 1 },
+        .{ .around = &names, .around_count = 1 },
+    };
+    const hashStyle = @import("style.zig").hashStyle;
+    for (&all, 0..) |*one, i| for (all[0..i]) |*other| {
+        try testing.expect(hashStyle(&.{ .anchors = one }) != hashStyle(&.{ .anchors = other }));
+    };
+}
+
+test "fuzz rounds that once differed (version 8): a box had the style of another one, whose name for anchors was a scope of its own" {
+    for ([_]struct { u64, bool, usize }{ .{ 0x5d39625b2049674c, true, 40 }, .{ 0xe426d5b1b444efbe, false, 1 }, .{ 0x461fb81e4cea9671, false, 40 }, .{ 0x464970a716080600, true, 40 } }) |one| {
+        var asked: usize = 0;
+        try fuzzRoundWith(one[0], 8, .{ .marks = one[1], .changes = one[2], .anchors = &asked });
+    }
+}
