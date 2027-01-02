@@ -8789,3 +8789,39 @@ test "a fuzz round that once differed (version 26): an item whose lines cross th
 test "a fuzz round that once differed (version 27): a collapsed item got higher at the width that its strut is of, and not at the one that it is laid out at, and its container did not hear of it (GitHub #1483)" {
     try fuzzRoundWith(0xf4631a96f294581, 27, .{ .changes = 1 });
 }
+
+test "an item whose lines cross those of its grid, with a ratio, and that is to stand by its baseline there, is as wide as what is in it also once its line was asked for (GitHub #2663)" {
+    for ([_]bool{ false, true }) |stands| {
+        errdefer std.debug.print("it stands by its baseline: {}\n", .{stands});
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var grid = sized(test_tree.block(), 30, null);
+        grid.display.inner = .grid;
+        _ = try test_grid.declare(arena.allocator(), &grid, "grid-template-columns", "20px 1fr");
+        const outer = try f.tree.element(body, "div", grid);
+        var down = test_tree.block();
+        down.writing_mode = .sideways_lr;
+        down.aspect_ratio = 2;
+        down.width = LayoutLength.percentage(96);
+        if (stands) down.justify_self = .{ .position = .baseline };
+        const item = try f.tree.element(outer, "div", down);
+        _ = try f.tree.element(item, "div", sized(test_tree.inlineBlock(), 111, null));
+        try f.start();
+        try f.expectWhole();
+        // It goes into the second column then, which is as wide as it needs.
+        const words = try f.tree.text(outer, "XX");
+        _ = f.tree.at(outer).children.pop();
+        try f.tree.at(outer).children.insert(f.tree.allocator, 0, words);
+        f.inserted(outer, words);
+        try f.expectWhole();
+        try testing.expect((try f.rect(item)).width > 100);
+    }
+}
+
+test "a fuzz round that once differed (version 53): an item was asked where its line is, and that was kept for how wide it is, 0 px by its ratio and not what its contents need (GitHub #2663)" {
+    var asked: usize = 0;
+    try fuzzRoundWith(0xa1ad6a3bb8026cf1, 53, .{ .anchors = &asked, .marks = true });
+}
