@@ -158,8 +158,10 @@ pub const SheetRecord = struct {
     /// "constructor document" (a raw back link with its generation).
     constructed: bool = false,
     disallow_modification: bool = false,
-    /// What no rule in it says, every one having been asked (`says`).
+    /// What no rule in it says, every one having been asked (`says`), and what one does. Of a rule that went or is written otherwise that stays: who asks is told of more than there is then, and never of
+    /// less. (What the sheets say that it imports is in neither.)
     unsaid: Says = .{},
+    said: Says = .{},
     constructor_document: ?*runtime.Instance = null,
     constructor_document_generation: u64 = 0,
     mode: ParseMode = .{},
@@ -434,6 +436,7 @@ pub const SheetRecord = struct {
     /// What the sheet contributes changed.
     pub fn changed(self: *SheetRecord) void {
         self.unsaid = .{};
+        self.said = .{};
         self.dropEdits();
         self.tellOfChange();
     }
@@ -463,7 +466,10 @@ pub const SheetRecord = struct {
     }
 
     fn askAlone(self: *SheetRecord, rule: *Rule) void {
-        if (!self.unsaid.isNone()) self.unsaid = self.unsaid.without(sheet_says.ofRule(rule, self.unsaid));
+        if (self.unsaid.isNone()) return;
+        const new = sheet_says.ofRule(rule, self.unsaid);
+        self.unsaid = self.unsaid.without(new);
+        self.said = self.said.with(new);
     }
 
     /// `changed` where a rule went, and nothing came: deleteRule(). `rule` is that
@@ -578,6 +584,7 @@ pub const SheetRecord = struct {
         }
         self.dropCompiled();
         to.unsaid = self.unsaid;
+        to.said = self.said;
         if (self.namespaces) |map| map.release();
         self.namespaces = null;
         self.namespaces_version = 0;
@@ -585,25 +592,31 @@ pub const SheetRecord = struct {
 
     /// What of `open` a rule of the sheet says. All are asked, until it is known that none does.
     pub fn says(self: *SheetRecord, open: Says) callconv(hot) Says {
-        if (builtin.mode != .debug and self.same == null and open.without(self.unsaid).isNone()) return .{};
+        if (builtin.mode != .debug and self.same == null and self.import_slots.items.len == 0 and open.without(self.unsaid).without(self.said).isNone()) return open.of(self.said);
         return self.ask(open);
     }
 
     fn ask(self: *SheetRecord, open: Says) Says {
         if (self.same) |same| return same.says(open);
-        const known = open.of(self.unsaid);
-        if (builtin.mode == .debug and self.isSmall() and !sheet_says.ofSheet(self, known).isNone()) invariant.fail(@src(), "a rule says what every rule of its sheet is said not to");
-        const left = open.without(known);
-        if (left.isNone()) return .{};
-        const found = sheet_says.ofSheet(self, left);
-        if (self.keepsAnswers()) self.unsaid = self.unsaid.with(left.without(found));
+        if (builtin.mode == .debug and self.isSmall() and !sheet_says.ofOwn(self, open.of(self.unsaid)).isNone()) invariant.fail(@src(), "a rule says what every rule of its sheet is said not to");
+        var found = open.of(self.said);
+        const left = open.without(self.unsaid).without(found);
+        if (!left.isNone()) {
+            const new = sheet_says.ofOwn(self, left);
+            // (Not while it is said of the text, which is not read as the rules will be: a name with an escape in it.)
+            if (self.rules != null) {
+                self.unsaid = self.unsaid.with(left.without(new));
+                self.said = self.said.with(new);
+            }
+            found = found.with(new);
+        }
+        // The sheet of an @import comes later, and changes by itself: it is asked each time, and has its own answer.
+        for (self.import_slots.items) |slot| if (slot) |rule| if (rule.data.import.child) |child| {
+            const open_still = open.without(found);
+            if (open_still.isNone()) break;
+            found = found.with(child.says(open_still));
+        };
         return found;
-    }
-
-    /// Whether what no rule does is kept: not while it is said of the text, which is not read as the rules will be (a name with an escape in it), and
-    /// not with an @import, whose sheet comes later and may change by itself.
-    fn keepsAnswers(self: *const SheetRecord) bool {
-        return self.rules != null and self.import_slots.items.len == 0;
     }
 
     /// Debug: whether every rule is asked again to hold a kept answer to it. A
@@ -768,6 +781,7 @@ pub const SheetRecord = struct {
     fn noteAsks(self: *SheetRecord, asks: rules_mod.Asks) void {
         const certain = self.text == null and self.import_slots.items.len == 0;
         self.unsaid = if (certain) rules_mod.Asks.of_each_rule.without(asks.says) else .{};
+        self.said = .{};
     }
 
     /// How many CSS rules the sheet has. Those of a text that several sheets
