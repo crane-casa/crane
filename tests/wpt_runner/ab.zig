@@ -107,6 +107,7 @@ const host = @import("host");
 const common = @import("window_common");
 const journal = @import("journal.zig");
 const build_compare = @import("build_compare.zig");
+const build_mode = @import("build_mode.zig");
 const server_share = @import("server_share.zig");
 
 const Allocator = std.mem.Allocator;
@@ -886,8 +887,15 @@ pub fn writeCrashes(w: *Io.Writer, step: []const u8, crashes: []const FoundCrash
 /// the bug-finding runner and wpt_build_compare when the A/B runs its `bug`
 /// step. Every other file it lists is checked too (window_common
 /// sumsProblem): the snapshot file beside a runner from before GitHub #211.
+/// A runner that drives a `crane` (GitHub #2040, `drives_crane`) needs that
+/// beside it, with the crane.modes that says what it is, and the two are the side.
 pub const runner_files = [_][]const u8{"wpt_runner"};
 pub const bug_files = [_][]const u8{ "wpt_runner", "wpt_runner_bug_finding", "wpt_build_compare" };
+
+/// The program that the production runner drives, and the word with which that says so (main.zig `capabilities`).
+const crane_file = "crane";
+const modes_file = crane_file ++ ".modes";
+const drives_crane = "drives-crane";
 
 pub const Frozen = struct {
     dir: []const u8,
@@ -897,7 +905,11 @@ pub const Frozen = struct {
     runner: []const u8,
     bug_runner: []const u8,
     build_compare: []const u8,
+    /// The runner's, or that of its and its crane's.
     runner_sha256: [64]u8,
+    has_crane: bool,
+    /// What lies beside that and says what it is; null: nothing does.
+    crane_modes: ?[]const u8,
     worklist: []const u8,
     known: []const u8,
     /// The tree's tools/wpt_handle_leaks_baseline.txt and
@@ -931,6 +943,11 @@ pub fn checkFrozen(arena: Allocator, io: Io, dir: []const u8, commit: []const u8
     const nested = try std.fs.path.join(arena, &.{ dir, "zig-out", "bin" });
     const bin = if (exists(io, try std.fs.path.join(arena, &.{ nested, "SHA256SUMS" }))) nested else dir;
     if (try common.sumsProblem(arena, io, bin, if (need_bug) &bug_files else &runner_files)) |p| return bad(arena, "{s}", .{p});
+    const its_crane = try std.fs.path.join(arena, &.{ bin, crane_file });
+    const has_crane = exists(io, its_crane);
+    if (has_crane) if (try common.sumsProblem(arena, io, bin, &.{crane_file})) |p| return bad(arena, "{s}", .{p});
+    const crane_modes: ?[]const u8 = if (has_crane) Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ bin, modes_file }), arena, .limited(64 * 1024)) catch null else null;
+    if (crane_modes != null) if (try common.sumsProblem(arena, io, bin, &.{modes_file})) |p| return bad(arena, "{s}", .{p});
     const worklist = try std.fs.path.join(arena, &.{ dir, "worklist.txt" });
     if (!exists(io, worklist)) return bad(arena, "{s} missing", .{worklist});
     const known = try std.fs.path.join(arena, &.{ dir, "wpt_build_differences.txt" });
@@ -946,6 +963,14 @@ pub fn checkFrozen(arena: Allocator, io: Io, dir: []const u8, commit: []const u8
     const runner = try std.fs.path.join(arena, &.{ bin, "wpt_runner" });
     var sha: [64]u8 = undefined;
     try common.sha256File(io, runner, &sha);
+    if (has_crane) {
+        var both: [128]u8 = undefined;
+        both[0..64].* = sha;
+        try common.sha256File(io, its_crane, both[64..]);
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(&both, &digest, .{});
+        sha = std.fmt.bytesToHex(digest, .lower);
+    }
     return .{ .ok = .{
         .dir = dir,
         .commit = commit,
@@ -954,6 +979,8 @@ pub fn checkFrozen(arena: Allocator, io: Io, dir: []const u8, commit: []const u8
         .bug_runner = try std.fs.path.join(arena, &.{ bin, "wpt_runner_bug_finding" }),
         .build_compare = try std.fs.path.join(arena, &.{ bin, "wpt_build_compare" }),
         .runner_sha256 = sha,
+        .has_crane = has_crane,
+        .crane_modes = crane_modes,
         .worklist = worklist,
         .known = known,
         .handle_baseline = handle_baseline,
@@ -1007,8 +1034,24 @@ fn capabilitiesOf(arena: Allocator, io: Io, runner: []const u8) Allocator.Error!
     return std.mem.concat(arena, u8, &.{ r.stdout, r.stderr });
 }
 
-/// What a quick build's runner says of itself there (main.zig `capabilities`; -Dquick-release, docs/building.md "A quick build").
+/// What the runner of a quick build says there (main.zig `capabilities`; -Dquick-release, docs/building.md "A quick build").
 pub const quick_build = "quick-build";
+
+/// Whether what `side` runs is a quick build. Where its runner drives a crane, that one says so, for the runner is the same program beside any of them; a runner that
+/// has the browser in it says it itself, in `says`. Or why it is no side.
+fn isQuickBuild(arena: Allocator, side: Frozen, says: []const u8) !Checked(bool) {
+    if (std.mem.find(u8, says, drives_crane) == null) return .{ .ok = std.mem.find(u8, says, quick_build) != null };
+    const why = why: {
+        if (!side.has_crane) break :why "there is none beside it: freeze zig-out/bin/crane and crane.modes with it, and name them in SHA256SUMS";
+        const modes = side.crane_modes orelse break :why "nothing says what that is: freeze the crane.modes that its build wrote with it, and name it in SHA256SUMS";
+        switch (build_mode.drivenBy(modes) orelse break :why "its crane.modes does not say what that is") {
+            .ships => return .{ .ok = false },
+            .quick => return .{ .ok = true },
+            .development => break :why "that is a development build, whose results count for nobody: take crane-release's",
+        }
+    };
+    return .{ .problem = try std.fmt.allocPrint(arena, "{s}: its runner drives a crane, and {s}", .{ side.bin, why }) };
+}
 
 /// The page that each new browser opens before files that are asked again (GitHub #2552). Ten upstream files measure letters of the web
 /// font Ahem and do not wait for it, so the first of them that a browser opens fails, in Chrome 160, Firefox 162 and Safari 27.3 as in
@@ -1521,6 +1564,8 @@ const Window = struct {
     /// runners that take the number (server_share.zig).
     places: u32 = 0,
     take_places: []const []const u8 = &.{},
+    /// The runners that have to say which commit ran (`drives_crane`).
+    drivers: []const []const u8 = &.{},
     /// What a run that asks files again is given beside its list: the page that each new browser opens first (`first_page`), when both
     /// sides' runners take one.
     again: []const []const u8 = &.{},
@@ -1602,6 +1647,10 @@ const Window = struct {
         }
         for (w.take_places) |x| if (std.mem.eql(u8, x, runner)) {
             try argv.append(w.arena, try std.fmt.allocPrint(w.arena, "--server-places={d}", .{w.places}));
+            break;
+        };
+        for (w.drivers) |x| if (std.mem.eql(u8, x, runner)) {
+            try argv.append(w.arena, "--published");
             break;
         };
         try argv.appendSlice(w.arena, extra);
@@ -1864,8 +1913,17 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
     // as many as there are.
     const tip_says = try capabilitiesOf(arena, io, tip.runner);
     const base_says = if (base) |b| try capabilitiesOf(arena, io, b.runner) else "";
-    const quick_tip = std.mem.find(u8, tip_says, quick_build) != null;
-    const quick_base = std.mem.find(u8, base_says, quick_build) != null;
+    var drivers: std.ArrayList([]const u8) = .empty;
+    var quick: [2]bool = .{ false, false };
+    for ([_]?Frozen{ tip, base }, [_][]const u8{ tip_says, base_says }, &quick) |side, says, *its_quick| if (side) |its| {
+        its_quick.* = switch (try isQuickBuild(arena, its, says)) {
+            .ok => |is| is,
+            .problem => |p| return input(&w, "{s}", .{p}),
+        };
+        if (std.mem.find(u8, says, drives_crane) != null and !its_quick.*) try drivers.append(arena, its.runner);
+    };
+    w.drivers = drivers.items;
+    const quick_tip, const quick_base = quick;
     if (shared != null and quick_base) return input(&w, "{s}: the base of a store is main's production runner, and this is a quick build's", .{base.?.dir});
     if (!opts.quick) {
         if (quick_tip or quick_base) return input(&w, "{s} is a quick build's runner: a comparison that counts has production runners alone. --quick compares with it, for who made the change", .{if (quick_tip) tip.dir else base.?.dir});
@@ -1878,7 +1936,11 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
             .ok => |f| f,
             .problem => |p| return input(&w, "{s}", .{p}),
         };
-        if (!quick_tip or std.mem.find(u8, try capabilitiesOf(arena, io, quick_main.?.runner), quick_build) == null) return input(&w, "--quick-base={s}: it and the tip have to be quick builds", .{dir});
+        const is_quick = switch (try isQuickBuild(arena, quick_main.?, try capabilitiesOf(arena, io, quick_main.?.runner))) {
+            .ok => |is| is,
+            .problem => |p| return input(&w, "{s}", .{p}),
+        };
+        if (!quick_tip or !is_quick) return input(&w, "--quick-base={s}: it and the tip have to be quick builds", .{dir});
     }
     const tip_takes = std.mem.indexOf(u8, tip_says, "server-places") != null;
     const base_takes = std.mem.indexOf(u8, base_says, "server-places") != null;
@@ -3015,6 +3077,18 @@ test "a frozen dir: its runners' sums, its worklist, its commit; nested or flat"
     try testing.expect(std.mem.endsWith(u8, ok.runner, "zig-out/bin/wpt_runner"));
     try testing.expect(std.mem.endsWith(u8, ok.handle_baseline, "wpt_handle_leaks_baseline.txt"));
     try testing.expect(std.mem.indexOf(u8, (try checkFrozen(a, io, dir, "0aa42fcdc", true)).problem, "does not name commit 0aa42fcdc") != null);
+    // A crane beside the runner is part of the side: named in the sums, and two sides with one runner are two where their cranes are.
+    try tmp.dir.writeFile(io, .{ .sub_path = "zig-out/bin/crane", .data = "one" });
+    try testing.expect(std.mem.indexOf(u8, (try checkFrozen(a, io, dir, "97ab1aaf2", true)).problem, "does not cover crane") != null);
+    var of_crane: [2][64]u8 = undefined;
+    for ([_][]const u8{ "one", "two" }, &of_crane) |bytes, *its| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "zig-out/bin/crane", .data = bytes });
+        var hex: [64]u8 = undefined;
+        try common.sha256File(io, try std.fs.path.join(a, &.{ dir, "zig-out/bin/crane" }), &hex);
+        try tmp.dir.writeFile(io, .{ .sub_path = "zig-out/bin/SHA256SUMS", .data = try std.fmt.allocPrint(a, "{s}{s}  crane\n", .{ sums.written(), &hex }) });
+        its.* = (try checkFrozen(a, io, dir, "97ab1aaf2", true)).ok.runner_sha256;
+    }
+    try testing.expect(!std.mem.eql(u8, &ok.runner_sha256, &of_crane[0]) and !std.mem.eql(u8, &of_crane[0], &of_crane[1]));
     try tmp.dir.deleteFile(io, "worklist.txt");
     try testing.expect(std.mem.indexOf(u8, (try checkFrozen(a, io, dir, "97ab1aaf2", true)).problem, "worklist.txt missing") != null);
 }
@@ -3260,18 +3334,37 @@ const FakeSides = struct {
             \\places=; first=; for x in "$@"; do case "$x" in --first=*) first=${{x#--first=}} ;; --output=*) out=${{x#--output=}} ;; --from-file=*) list=${{x#--from-file=}} ;; --server-places=*) places=${{x#--server-places=}} ;; esac; done
             \\echo "${{places:-not}} given" >> "{s}/given"
             \\echo "${{first:-none}}" >> "{s}/first"
+            \\case "$*" in *--published*) echo published ;; *) echo not ;; esac >> "{s}/published"
             \\case "{s}" in *server-places*) ;; *) [ -z "$places" ] || exit 2 ;; esac
             \\case "{s}" in *first-page*) ;; *) [ -z "$first" ] || exit 2 ;; esac
             \\mkdir -p "$out"; i=0
             \\while read -r p; do echo "{{\"index\":$i,\"path\":\"$p\",\"context\":\"\",\"status\":\"OK\",\"passed\":{d}}}" >> "$out/journal.jsonl"; i=$((i+1)); done < "$list"
             \\
-        , .{ capabilities, dir, dir, capabilities, capabilities, passed }) });
+        , .{ capabilities, dir, dir, dir, capabilities, capabilities, passed }) });
         var hex: [64]u8 = undefined;
         try common.sha256File(io, try std.fs.path.join(f.a, &.{ dir, "wpt_runner" }), &hex);
         try d.writeFile(io, .{ .sub_path = "SHA256SUMS", .data = try std.fmt.allocPrint(f.a, "{s}  wpt_runner\n", .{&hex}) });
         try d.writeFile(io, .{ .sub_path = "worklist.txt", .data = list });
         try d.writeFile(io, .{ .sub_path = "wpt_build_differences.txt", .data = "" });
         try d.writeFile(io, .{ .sub_path = "BUILD_INFO", .data = try std.fmt.allocPrint(f.a, "tree=lane/x {s}\n", .{commit}) });
+        return dir;
+    }
+
+    /// `freeze` for a runner that drives a crane, which lies beside it with what `modes` says of it; null: nothing does.
+    fn freezeDriving(f: FakeSides, name: []const u8, commit: []const u8, modes: ?[]const u8) ![]const u8 {
+        const io = testing.io;
+        const dir = try f.freeze(name, commit, now ++ " " ++ drives_crane, 2);
+        var d = try f.dir.openDir(io, name, .{});
+        defer d.close(io);
+        var sums: Io.Writer.Allocating = .init(f.a);
+        try sums.writer.writeAll(try f.told(dir, "SHA256SUMS"));
+        for ([_][]const u8{ "crane", "crane.modes" }, [_]?[]const u8{ name, modes }) |file, text| {
+            try d.writeFile(io, .{ .sub_path = file, .data = text orelse continue });
+            var hex: [64]u8 = undefined;
+            try common.sha256File(io, try std.fs.path.join(f.a, &.{ dir, file }), &hex);
+            try sums.writer.print("{s}  {s}\n", .{ &hex, file });
+        }
+        try d.writeFile(io, .{ .sub_path = "SHA256SUMS", .data = sums.written() });
         return dir;
     }
 
@@ -3373,6 +3466,47 @@ test "a comparison takes a quick build's runner only where it is asked for, and 
     try testing.expectEqual(Exit.input, try run(a, testing.io, o));
     o.quick = true;
     try testing.expectEqual(Exit.clean, try run(a, testing.io, o));
+}
+
+test "a runner that drives a crane is a quick build's where that one is, and no side where nothing says what its crane is (GitHub #2040)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ships = "optimize=root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc\ntarget_cpu=baseline\n";
+    const quick = "optimize=quick build, never a release: root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc\ntarget_cpu=baseline\n";
+    const development = "optimize=development build, never a release: root Debug\ntarget_cpu=baseline\n";
+    for ([_]struct { base: ?[]const u8 = ships, tip: ?[]const u8 = ships, quick: bool = false, exit: Exit }{
+        .{ .exit = .clean },
+        .{ .tip = quick, .exit = .input },
+        .{ .tip = quick, .quick = true, .exit = .clean },
+        .{ .base = quick, .exit = .input },
+        .{ .base = quick, .tip = quick, .quick = true, .exit = .clean },
+        .{ .quick = true, .exit = .input },
+        .{ .tip = null, .exit = .input },
+        .{ .tip = null, .quick = true, .exit = .input },
+        .{ .base = null, .exit = .input },
+        .{ .tip = development, .exit = .input },
+        .{ .tip = quick, .base = development, .quick = true, .exit = .input },
+    }) |case| {
+        errdefer std.debug.print("base {s}\ntip {s}\n--quick {}\n", .{ case.base orelse "nothing", case.tip orelse "nothing", case.quick });
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const sides: FakeSides = try .init(a, tmp.dir);
+        const base = try sides.freezeDriving("base", "0aa42fcdc", case.base);
+        const tip = try sides.freezeDriving("tip", "97ab1aaf2", case.tip);
+        var o = try sides.options(tip, "out");
+        o.base = base;
+        o.base_commit = "0aa42fcdc";
+        o.steps = &.{.ab};
+        o.quick = case.quick;
+        try testing.expectEqual(case.exit, try run(a, testing.io, o));
+        if (case.exit != .clean) continue;
+        // What a quick build says is given to nobody, and the other side's numbers are.
+        for ([_][]const u8{ base, tip }, [_]?[]const u8{ case.base, case.tip }) |side, modes|
+            try testing.expectEqualStrings(if (std.mem.eql(u8, modes.?, quick)) "not\n" else "published\n", try sides.told(side, "published"));
+        const report = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(a, &.{ o.out, "ab-compare.txt" }), a, .limited(1 << 20));
+        try testing.expect(std.mem.startsWith(u8, report, if (case.quick) "==== A QUICK BUILD'S A/B " else "==== THE A/B "));
+    }
 }
 
 test "what a quick build lost is run again with main's quick build, and the report says what that one loses too (GitHub #2201)" {
