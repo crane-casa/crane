@@ -41,6 +41,7 @@ const style_mod = @import("style.zig");
 const breaks = @import("column_breaks.zig");
 const column_units = @import("column_units.zig");
 const fragments_mod = @import("fragments.zig");
+const Slice = @import("sheets.zig").Sheets.Slice;
 
 const Allocator = std.mem.Allocator;
 const Arena = @import("scratch_arena.zig").Arena;
@@ -1562,6 +1563,8 @@ const Moving = struct {
     /// how far each fragment of it goes, those of one box after the other, with the line that it is on.
     runs: std.ArrayList(struct { block: Index, box: Index, by: Point }) = .empty,
     fragments: std.ArrayList(struct { by: Point, place: Place, line: Index }) = .empty,
+    /// On paper, of the lines that are looked at now: whether one is higher than what is left of its sheet.
+    has_tall_line: bool = false,
     /// Whose lines are in several columns, and how far each was moved.
     lined: std.ArrayList(struct { block: column_units.Block, by: []const Point }) = .empty,
     /// The positioned boxes in the container, and those that a box in it has where it is (`Moves.taken`): with the last row of columns that each is in
@@ -1622,6 +1625,7 @@ const Moving = struct {
                     const is_as_high = @abs(end.y - place.y - (list.units.items[unit.link].bottom - unit.top)) <= column_units.tiny;
                     if (place.isIn(end) and is_as_high and !runner.goesOn(i, place)) {
                         try self.keep(unit.box, self.shiftOf(place, unit.top));
+                        if (list.is_paper and place.y < -column_units.tiny) try self.keepTall(unit.box, place, end);
                         // (What goes over the end of something in it may be on the next sheets.)
                         if (list.is_paper) for (list.units.items[i..unit.link], i..) |*one, k| if (one.kind == .solid) try self.keepTall(one.box, runner.places[k], runner.ends[k]);
                         i = unit.link;
@@ -1856,8 +1860,17 @@ const Moving = struct {
         const by = try self.scratch.alloc(Point, own.lines.len);
         for (by, own.units) |*shift, unit| shift.* = self.shiftOf(self.filling.runner.places[unit], self.filling.list.units.items[unit].top);
         try self.lined.append(self.scratch, .{ .block = own.*, .by = by });
+        self.has_tall_line = self.filling.list.is_paper and for (own.units) |unit| {
+            if (self.sheetsOfLine(unit)[0] != self.sheetsOfLine(unit)[1]) break true;
+        } else false;
         var from: usize = 0;
         try self.onLines(own.box, own, by, &from);
+    }
+
+    /// The sheet that the line of unit `unit` begins on, and the one that it ends on.
+    fn sheetsOfLine(self: *const Moving, unit: u32) [2]u32 {
+        const runner = &self.filling.runner;
+        return .{ self.filling.inRow(runner.places[unit]).column, self.filling.inRow(runner.ends[unit]).column };
     }
 
     /// What is in `index`, an inline box or the block container whose lines `own` has. `from`: the line that what was before it ended on.
@@ -1874,6 +1887,7 @@ const Moving = struct {
                     var next = from.*;
                     var last = next;
                     const rows: []const bool = if (c.flags.block_line) tree.block_rows.get(child).? else &.{};
+                    var slices: std.ArrayList(Slice) = .empty;
                     for (tree.fragmentsOf(c), 0..) |rect, k| {
                         const is_block = k < rows.len and rows[k];
                         last = lineOf(list, rect.y + rect.height / 2, next, is_block);
@@ -1882,7 +1896,21 @@ const Moving = struct {
                         try self.fragments.append(self.scratch, .{ .by = by[last], .place = self.filling.runner.places[own.units[last]], .line = if (rect.height > 0 and is_block) list[last].block else box_tree.none });
                         // (On a line that a block has to itself the box has one, and so it has on one with nothing on it.)
                         next = if (list[last].block != box_tree.none or isBare(&list[last])) @min(last + 1, list.len - 1) else last;
+                        if (self.has_tall_line and !is_block) {
+                            const on = self.sheetsOfLine(own.units[last]);
+                            for (on[0]..on[1] + 1) |sheet| {
+                                const own_slice: Slice = .{ .at = on[0], .sheet = @intCast(sheet) };
+                                // (Those of the lines before on the same sheet are the last ones.)
+                                var k_th = slices.items.len;
+                                const is_known = while (k_th > 0 and slices.items[k_th - 1].at == on[0]) {
+                                    k_th -= 1;
+                                    if (slices.items[k_th].sheet == sheet) break true;
+                                } else false;
+                                if (!is_known) try slices.append(self.scratch, own_slice);
+                            }
+                        }
                     }
+                    for (slices.items) |*slice| if (slice.at != slice.sheet) break try tree.sheets.?.keepLines(child, slices.items);
                     try self.runs.append(self.scratch, .{ .block = holder, .box = child, .by = by[lineAt(list, c.y + c.height / 2)] });
                     if (c.kind == .inline_box) try self.onLines(child, own, by, from);
                     from.* = @max(from.*, last);
@@ -1901,7 +1929,7 @@ const Moving = struct {
 
     /// Box `index`, which is not parted, is on more sheets of paper than one if it does not end where it begins, nor does what is in it.
     noinline fn keepTall(self: *Moving, index: Index, begins: Place, ends: Place) Allocator.Error!void {
-        const first = self.filling.inRow(begins).column;
+        var first = self.filling.inRow(begins).column;
         var end = self.filling.inRow(ends);
         const more = if (fragments_mod.clipsAt(self.tree, index)[1] or fragments_mod.isScrollContainer(self.tree, index)) 0 else fragments_mod.extent(self.tree, index)[1] - self.tree.get(index).height;
         if (more > column_units.tiny) {
@@ -1910,7 +1938,14 @@ const Moving = struct {
             while (end.y > self.filling.runner.heightAt(end) + column_units.tiny) end = .{ .row = end.row, .column = end.column + 1, .y = end.y - self.filling.runner.heightAt(end) };
         }
         const last = end.column;
-        if (first != last) try self.tree.sheets.?.keepTall(index, first, last);
+        // (A margin of less than nothing behind a break that was asked for may have it over the top of its sheet: there it is on the one before.)
+        const at = first;
+        var above = begins.y;
+        while (above < -column_units.tiny and first > 0) {
+            first -= 1;
+            above += self.filling.runner.heightAt(.{ .row = end.row, .column = first, .y = 0 });
+        }
+        if (first != last) try self.tree.sheets.?.keepTall(index, first, last, at);
     }
 
     /// The line that is at `y`, of those from `first` on that a block has to itself, or of the others: one with nothing on it may be right there, and others below it.
