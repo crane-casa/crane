@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const engine = @import("engine");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const dom = @import("dom");
@@ -33,6 +34,11 @@ pub const InternalState = struct {
     /// The alpha flag: "if the flag is set to false, then the output bitmap's alpha component must be fixed to 1.0 (fully opaque) for all pixels".
     alpha: bool,
     canvas: dom.ContextCanvas = .{},
+
+    /// The engine is told of it with the context, and again by who puts another one here or takes this.
+    pub fn outsideBytes(self: *const InternalState) usize {
+        return Bitmap.heldBytes(self.bitmap);
+    }
 
     /// "Set an ImageBitmapRenderingContext's output bitmap" with no bitmap, step 1: the mode is blank, and the bitmap transparent black, of the canvas's size.
     fn blank(self: *InternalState, width: u32, height: u32) error{OutOfMemory}!void {
@@ -104,7 +110,9 @@ fn source(instance: *runtime.Instance) dom.image_sources.ImageSource {
 
 fn resized(instance: *runtime.Instance, width: u32, height: u32) error{OutOfMemory}!void {
     const internal = getInternal(instance) orelse return;
-    if (internal.mode == .blank) try internal.blank(width, height);
+    if (internal.mode != .blank) return;
+    try internal.blank(width, height);
+    engine.instanceStorageChanged(instance);
 }
 
 fn take(instance: *runtime.Instance) error{OutOfMemory}!*Bitmap {
@@ -115,6 +123,7 @@ fn take(instance: *runtime.Instance) error{OutOfMemory}!*Bitmap {
     internal.width = width;
     internal.height = height;
     internal.mode = .blank;
+    engine.instanceStorageChanged(instance);
     return bitmap;
 }
 
@@ -134,6 +143,7 @@ pub fn call_transferFromImageBitmap(instance: *runtime.Instance, bitmap: ?*runti
     const given = bitmap orelse {
         const width, const height = try sizeOf(internal);
         try internal.blank(width, height);
+        engine.instanceStorageChanged(instance);
         return changed(internal);
     };
     // 3. "If the value of bitmap's [[Detached]] internal slot is set to true, then throw an "InvalidStateError" DOMException."
@@ -149,6 +159,7 @@ pub fn call_transferFromImageBitmap(instance: *runtime.Instance, bitmap: ?*runti
     if (!internal.alpha) InternalState.close(taken);
     internal.put(taken);
     internal.mode = .valid;
+    engine.instanceStorageChanged(instance);
     changed(internal);
 }
 

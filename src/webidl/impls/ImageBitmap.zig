@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const engine = @import("engine");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
 const ImageBitmap = interfaces.ImageBitmap;
@@ -38,6 +39,10 @@ pub const InternalState = struct {
     bitmap: ?*Bitmap = null,
     /// [[Detached]]: set by close() and by the transfer steps.
     detached: bool = false,
+
+    pub fn outsideBytes(self: *const InternalState) usize {
+        return Bitmap.heldBytes(self.bitmap);
+    }
 };
 
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
@@ -103,6 +108,7 @@ pub fn call_close(instance: *runtime.Instance) anyerror!void {
     internal.detached = true;
     if (internal.bitmap) |bitmap| bitmap.destroy();
     internal.bitmap = null;
+    engine.instanceStorageChanged(instance);
 }
 
 // ============================================================================
@@ -163,6 +169,7 @@ pub fn deserializationSteps(serialized: *runtime.DeserializationRecord, value: *
     if (said != width) bitmap.space = .display_p3;
     if (internal.bitmap) |old| old.destroy();
     internal.bitmap = bitmap;
+    engine.instanceStorageChanged(value);
 }
 
 // ============================================================================
@@ -181,6 +188,7 @@ fn take(instance: *runtime.Instance) ?*Bitmap {
     const bitmap = internal.bitmap;
     internal.detached = true;
     internal.bitmap = null;
+    engine.instanceStorageChanged(instance);
     return bitmap;
 }
 
@@ -203,6 +211,7 @@ fn transferSteps(instance: *runtime.Instance) anyerror!*Bitmap {
     // Steps 2-3, then 5.6.
     internal.bitmap = null;
     internal.detached = true;
+    engine.instanceStorageChanged(instance);
     return bitmap;
 }
 

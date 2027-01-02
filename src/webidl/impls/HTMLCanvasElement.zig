@@ -56,6 +56,8 @@ pub const InternalState = struct {
     context_kept: same_object.KeptChild = .{},
     /// What a placeholder shows: the last frame of its OffscreenCanvas (dom.canvas_frames), OWNED. Null: none has come, and it is transparent black.
     shown: ?*Bitmap = null,
+    /// The DOM memory of its Browser (runtime.BrowserScope.dom_memory), which has the pixels of `shown`: they are a node's. (Those of a context count with the context.)
+    told: ?*runtime.gc.ExternalMemory = null,
     /// The size of that.
     size: [2]u32 = .{ 0, 0 },
 
@@ -67,14 +69,23 @@ pub const InternalState = struct {
         return self.context_kept.get();
     }
 
+    /// `frame`, which it takes, is what it shows from here on.
+    fn show(self: *InternalState, frame: ?*Bitmap) void {
+        if (self.told) |memory| {
+            memory.add(runtime.gc.ExternalMemory.blockBytes(Bitmap.heldBytes(frame)));
+            memory.sub(runtime.gc.ExternalMemory.blockBytes(Bitmap.heldBytes(self.shown)));
+        }
+        if (self.shown) |before| before.destroy();
+        self.shown = frame;
+    }
+
     /// What the state owns, with no canvas, realm or engine call: the final
     /// sweep's (`sweepRemaining`). The context, if it is still the one this
     /// canvas made, goes whole, as the canvas's own teardown sends it - its
     /// bitmap with it (GH #411: an orphan's 2D context kept its bitmap past
     /// its Browser's end).
     pub fn deinit(self: *InternalState) void {
-        if (self.shown) |frame| frame.destroy();
-        self.shown = null;
+        self.show(null);
         if (self.context()) |made| self.context_kept.releaseOwned(made);
     }
 };
@@ -113,8 +124,8 @@ fn shownSize(instance: *runtime.Instance) ?[2]u32 {
 fn showFrame(instance: *runtime.Instance, frame: *Bitmap) void {
     const internal = internalOf(instance) orelse return frame.destroy();
     if (internal.mode != .placeholder) return frame.destroy();
-    if (internal.shown) |before| before.destroy();
-    internal.shown = frame;
+    internal.told = &runtime.BrowserScope.ofInstance(instance).dom_memory;
+    internal.show(frame);
     const before = internal.size;
     internal.size = .{ frame.width, frame.height };
     if (before[0] != frame.width) reflection.set(u32, instance, .{ .name = "width", .default = 300 }, frame.width) catch {};

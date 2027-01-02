@@ -430,6 +430,21 @@ pub const Context2D = struct {
         return .{ .allocator = allocator, .bitmap = .init(allocator) };
     }
 
+    /// It is the state of `context`, which keeps its styles' gradients and patterns, and whose the pixels are.
+    pub fn ownedBy(self: *Context2D, context: *runtime.Instance) void {
+        self.owner = .of(context);
+        self.bitmap.counted_by = .{ .context = context, .changed = countAgain };
+    }
+
+    fn countAgain(context: *anyopaque) void {
+        engine.instanceStorageChanged(@ptrCast(@alignCast(context)));
+    }
+
+    /// What it holds beside itself: the engine is told of it with the context (engines/v8 interface_bindings.zig `outsideCounter`; GitHub #2732).
+    pub fn outsideBytes(self: *const Context2D) usize {
+        return self.bitmap.outsideBytes();
+    }
+
     /// "Reset the rendering context to its default state" (4.12.5.1.3)
     /// steps 2-4: 2. empty the list of subpaths in the current default
     /// path; 3. clear the drawing state stack; 4. reset everything the
