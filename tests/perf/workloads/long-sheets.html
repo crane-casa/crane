@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Style: frames of a page with long style sheets</title>
+<script src="../harness.js"></script>
+<body>
+<script>
+// Something moves on a page whose style sheets have thousands of rules, which say far down that a scroll container has a scroll-padding, and whose parts are watched as they come near the window, and with
+// rows that snap: the front page of a product (GitHub #2731). An operation is a frame, in which one element is as wide as it was not before, so that the page is laid out. Nothing reads a rule.
+perf.add('style.frame-long-sheets', {
+  ops: 30,
+  setup() {
+    this.sheets = [];
+    for (let s = 0; s < 8; s++) {
+      let text = '';
+      for (let i = 0; i < 500; i++) text += '.part-' + s + '-' + i + ' > .label { color: rgb(1, 2, ' + i % 250 + '); padding: ' + i % 7 + 'px 12px; border-radius: 4px; background: linear-gradient(white, gray) }\n';
+      if (s === 7) text += '.never { scroll-padding: 4rem }';
+      const sheet = document.createElement('style');
+      sheet.textContent = text;
+      document.head.append(sheet);
+      this.sheets.push(sheet);
+    }
+    this.box = document.body.appendChild(document.createElement('div'));
+    this.seen = 0;
+    this.observer = new IntersectionObserver((entries) => { this.seen += entries.length; }, { rootMargin: '100px' });
+    for (let i = 0; i < 20; i++) {
+      const list = document.createElement('div');
+      list.style.cssText = 'display: flex; overflow: auto; height: 60px; width: 300px; scroll-snap-type: x mandatory';
+      for (let k = 0; k < 5; k++) {
+        const item = list.appendChild(document.createElement('p'));
+        item.textContent = 'part ' + k;
+        item.style.cssText = 'flex: 0 0 200px; scroll-snap-align: start';
+        this.observer.observe(item);
+      }
+      this.box.append(list);
+    }
+    this.moved = this.box.appendChild(document.createElement('div'));
+    this.moved.textContent = 'moves';
+  },
+  run(n) {
+    return new Promise((resolve) => {
+      let k = 0;
+      const frame = () => {
+        if (k++ === n) return resolve();
+        this.moved.style.width = 100 + k + 'px';
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    });
+  },
+  teardown() {
+    this.observer.disconnect();
+    this.box.remove();
+    for (const sheet of this.sheets) sheet.remove();
+  },
+});
+</script>
