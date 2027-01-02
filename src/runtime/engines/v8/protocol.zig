@@ -1837,11 +1837,17 @@ pub fn bindConstructed(instance: *Instance) Error!bool {
 /// wrapper has: whoever asks of one that script just handed in, as the steps
 /// that make `response.headers`, asks no more than that word (GitHub #2653).
 pub fn hasWrapper(instance: *Instance) callconv(hot) bool {
-    // (In a realm with a cache: nothing else was ever wrapped.)
-    if (instance.ctx.getV8WrapperCacheStorage() != null and @import("wrapper_cache.zig").mainRecordOf(instance) != null) return true;
+    const wrapper_cache = @import("wrapper_cache.zig");
+    // (The cache first: in a realm with none nothing was ever wrapped, and of the object no more than its realm is read.)
+    if (instance.ctx.getV8WrapperCacheStorage()) |storage| if (instance.vtable.counted == null and !@as(*const wrapper_cache.WrapperCache, @ptrCast(@alignCast(storage))).world) {
+        // (None: an event that the browser fired at a page that did not look at it. Only an isolated world may have one then.)
+        if (wrapper_cache.mainRecordOf(instance) != null) return true;
+        return protocol_worlds.realmMayHaveWorlds(instance.ctx) and protocol_worlds.hasWrapperInOtherWorld(instance);
+    };
     return hasWrapperElsewhere(instance);
 }
 
+/// `hasWrapper` of a node, of an object of an isolated world's realm, and in a realm that waits for its context.
 noinline fn hasWrapperElsewhere(instance: *Instance) bool {
     @import("wrapper_cache.zig").countSearch(instance.ctx.getV8WrapperCacheStorage());
     if (hasOwnRealmWrapper(instance)) return true;
