@@ -4191,8 +4191,9 @@ test "the page's own sentences are few and short: one line over each chart, no t
     }
     // One in each panel of three sections, one under the rounds, one under the method and one on Safari over the charts.
     // Where Crane is behind, a chart says how often, and there is a line where there is a list: here it is nowhere behind.
-    // Speedometer has four: what it is, what ran, what ran on the Mac, and in what Safari's engine ran there. So have JetStream and MotionMark.
-    try testing.expectEqual(@as(usize, 3 * 4 + 3 + 3 * 4), captions);
+    // Speedometer has four: what it is, what ran, what ran on the Mac, and in what Safari's engine ran there. So have JetStream and MotionMark,
+    // and one more each: that two of the browsers have one engine, and what Crane would leave out in MotionMark's other tests.
+    try testing.expectEqual(@as(usize, 3 * 4 + 3 + 3 * 4 + 2), captions);
     try testing.expect(!has(page, "<details open"));
 }
 
